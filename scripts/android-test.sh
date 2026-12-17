@@ -42,13 +42,15 @@ $ps -NoProfile -NonInteractive -Command "
   & \$adb shell pm grant net.tinyrack.agent_app android.permission.ACCESS_COARSE_LOCATION | Out-Null
   & \$adb logcat -c
   & \$adb shell am start -W -n net.tinyrack.agent_app/.MainActivity | Out-Null
-  # Keep the fix fresh while the test asks for it.
-  for (\$i = 0; \$i -lt 90; \$i++) {
-    & \$adb emu geo fix 126.978 37.5665 | Out-Null
+  # The emulator's GNSS reports a fix only while it receives them: send one
+  # every half second in the background while the test runs.
+  \$feed = Start-Job { param(\$adb) while (\$true) { & \$adb emu geo fix 126.978 37.5665 | Out-Null; Start-Sleep -Milliseconds 500 } } -ArgumentList \$adb
+  for (\$i = 0; \$i -lt 120; \$i++) {
     \$log = & \$adb logcat -d -s flutter:I
     if (\$log -match 'All tests passed|Some tests failed|tests failed') { break }
     Start-Sleep 1
   }
+  Stop-Job \$feed; Remove-Job \$feed -Force
   \$log | Select-String -Pattern 'All tests passed|Some tests failed|Expected|Actual|reason|Exception' | % { \$_.Line }
   & \$adb shell am force-stop net.tinyrack.agent_app | Out-Null
   if (\$log -match 'All tests passed') { 'ok   android test'; exit 0 } else { 'FAIL android test'; exit 1 }
