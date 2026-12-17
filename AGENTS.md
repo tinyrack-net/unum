@@ -29,12 +29,6 @@ cargo build -p envd && HUB_API_TOKEN=<token> scripts/smoke.sh
 cd app && dart format lib test && flutter analyze && flutter test
 ```
 
-After every change, redeploy the local stack so the user can follow along:
-`scripts/dev-deploy.sh` (add `--all` when env-hub or the sandbox image
-changed). Data is reset each time; the server starts unconfigured with the
-fixed setup code `CORE_SETUP_CODE` from `deploy/.env`, and
-`http://localhost:7000/?setup_code=<code>` pre-fills it.
-
 ## Live preview
 
 The user watches progress on http://localhost:7000. After every meaningful
