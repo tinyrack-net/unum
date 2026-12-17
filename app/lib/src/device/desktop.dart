@@ -56,10 +56,15 @@ class TrayFeature extends PlatformFeature {
     }
   }
 
+  /// The native window exists only after the first frame; until then try
+  /// again on each frame.
   void _hookClose() {
     if (_hooked) return;
     final window = wm.WindowManager.instance.getCurrent();
-    if (window == null) return;
+    if (window == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _hookClose());
+      return;
+    }
     _hooked = true;
     window.addListener((event) {
       if (event is wm.WindowCloseRequestedEvent && _enabled) {
