@@ -8,9 +8,11 @@ set -euo pipefail
 BASE=$1   # as WSL sees it, e.g. http://127.0.0.1:17010
 port=${BASE##*:}
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+# Never wait forever on Windows: a stuck emulator fails the suite.
+ps="timeout 600 $ps"
 head=$(git rev-parse HEAD)
 cd /mnt/c
-"$ps" -NoProfile -NonInteractive -Command "
+$ps -NoProfile -NonInteractive -Command "
   \$ErrorActionPreference = 'Continue'
   function Need(\$what) { if (\$LASTEXITCODE -ne 0) { Write-Output \"FAIL \$what\"; exit 1 } }
   \$sdk = \"\$env:LOCALAPPDATA\\Android\\Sdk\"
@@ -19,8 +21,10 @@ cd /mnt/c
   \$running = & \$adb devices | Select-String 'emulator-' 
   if (-not \$running) {
     Start-Process \"\$sdk\\emulator\\emulator.exe\" -ArgumentList '-avd','agent_test','-no-snapshot-save','-no-boot-anim','-gpu','auto' -WindowStyle Minimized
-    & \$adb wait-for-device
-    for (\$i = 0; \$i -lt 120; \$i++) { if ((& \$adb shell getprop sys.boot_completed 2>\$null) -match '1') { break }; Start-Sleep 1 }
+    for (\$i = 0; \$i -lt 180; \$i++) { if ((& \$adb shell getprop sys.boot_completed 2>\$null) -match '1') { break }; Start-Sleep 1 }
+  }
+  if (-not ((& \$adb shell getprop sys.boot_completed 2>\$null) -match '1')) {
+    Write-Output 'FAIL the emulator did not boot or is not authorized (adb devices):'; & \$adb devices; exit 1
   }
   & \$adb shell settings put secure location_mode 3 | Out-Null
   & \$adb emu geo fix 126.978 37.5665 | Out-Null
