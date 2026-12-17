@@ -60,14 +60,17 @@ class LlmFields extends StatefulWidget {
 }
 
 class _LlmFieldsState extends State<LlmFields> {
-  String _filter = '';
-
   LlmFieldsController get c => widget.controller;
 
   @override
   void initState() {
     super.initState();
     c.addListener(_changed);
+    // The list is what makes the picker useful; load it right away when the
+    // server can answer without a new key.
+    if (c.models.isEmpty && !c.loading && c.serverHasKey) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    }
   }
 
   @override
@@ -88,10 +91,11 @@ class _LlmFieldsState extends State<LlmFields> {
 
   @override
   Widget build(BuildContext context) {
-    final current = c.model.text;
-    final filtered = c.models.where((m) => m.toLowerCase().contains(_filter.toLowerCase())).toList()
-      // The selected model first, so it is visible without scrolling.
-      ..sort((a, b) => (b == current ? 1 : 0) - (a == current ? 1 : 0));
+    final current = c.model.text.trim();
+    // The saved model stays selectable even when the provider no longer
+    // lists it (or the list could not be loaded).
+    final models = [if (current.isNotEmpty && !c.models.contains(current)) current, ...c.models];
+    final phone = MediaQuery.sizeOf(context).width < 600;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: TRSpacing.large,
@@ -109,18 +113,32 @@ class _LlmFieldsState extends State<LlmFields> {
           spacing: TRSpacing.small,
           children: [
             Expanded(
-              child: TRTextField(
+              child: TRSelect<String>.controlled(
                 label: 'Model',
-                controller: c.model,
-                placeholder: 'provider/model',
-                onChanged: (v) => setState(() => _filter = v),
+                // Fill the row like the text fields above; without a width the
+                // trigger shrinks to the selected name.
+                width: double.infinity,
+                value: current.isEmpty ? null : current,
+                placeholder: c.loading ? 'Loading models…' : 'Choose a model',
+                enabled: models.isNotEmpty,
+                searchable: true,
+                searchPlaceholder: 'Search models',
+                noResultsText: 'No model matches',
+                presentation: phone
+                    ? const TRSelectPresentation.sheet(maxExtent: 0.85)
+                    : const TRSelectPresentation.layer(),
+                items: [for (final m in models) TRSelectItem(value: m, label: m)],
+                onValueChange: (v) {
+                  if (v != null) setState(() => c.model.text = v);
+                },
               ),
             ),
-            TRButton(
+            TRIconButton(
               appearance: TRAppearance.outline,
+              label: c.models.isEmpty ? 'Load models' : 'Reload models',
               loading: c.loading,
+              icon: const Icon(LucideIcons.refreshCw),
               onPressed: c.loading ? null : _load,
-              child: Text(c.models.isEmpty ? 'Load models' : 'Reload'),
             ),
           ],
         ),
@@ -130,107 +148,7 @@ class _LlmFieldsState extends State<LlmFields> {
             title: const Text('Could not load models'),
             description: Text(c.error!),
           ),
-        if (c.models.isNotEmpty)
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.small,
-            children: [
-              TRText(
-                _filter.isEmpty
-                    ? '${c.models.length} models available. Type to filter.'
-                    : '${filtered.length} of ${c.models.length} models match.',
-                variant: TRTextVariant.caption,
-                color: TRTextColor.muted,
-              ),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 240),
-                child: TRCard(
-                  variant: TRCardVariant.outlined,
-                  padding: TRCardPadding.none,
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.all(TRSpacing.extraSmall),
-                    itemCount: filtered.length,
-                    itemBuilder: (context, i) {
-                      final m = filtered[i];
-                      return _ModelRow(
-                        name: m,
-                        selected: m == current,
-                        onTap: () => setState(() {
-                          c.model.text = m;
-                          _filter = '';
-                        }),
-                      );
-                    },
-                  ),
-                ),
-              ),
-            ],
-          ),
       ],
-    );
-  }
-}
-
-/// One selectable model in the list. A navigation row draws a disclosure
-/// chevron, which reads as "go somewhere"; this is a choice, so it shows a
-/// check on the selected row instead.
-class _ModelRow extends StatefulWidget {
-  const _ModelRow({required this.name, required this.selected, required this.onTap});
-
-  final String name;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  State<_ModelRow> createState() => _ModelRowState();
-}
-
-class _ModelRowState extends State<_ModelRow> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.tinyrackTheme;
-    return Semantics(
-      button: true,
-      selected: widget.selected,
-      label: widget.name,
-      excludeSemantics: true,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium, vertical: TRSpacing.small),
-            decoration: BoxDecoration(
-              color: widget.selected
-                  ? colors.surfaceSelected
-                  : _hover
-                  ? colors.surfaceHover
-                  : null,
-              borderRadius: const BorderRadius.all(TRRadii.medium),
-            ),
-            child: Row(
-              spacing: TRSpacing.small,
-              children: [
-                Expanded(
-                  child: TRText(
-                    widget.name,
-                    variant: TRTextVariant.bodySm,
-                    color: widget.selected ? TRTextColor.defaultColor : TRTextColor.muted,
-                    weight: widget.selected ? TRTextWeight.medium : null,
-                    truncate: true,
-                  ),
-                ),
-                if (widget.selected) Icon(LucideIcons.check, size: 16, color: colors.primaryForeground),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
