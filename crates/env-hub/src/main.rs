@@ -8,6 +8,7 @@
 //!
 //! env-hub is the only component with access to the Docker socket.
 
+mod browsers;
 mod conn;
 mod provider;
 mod registry;
@@ -73,6 +74,25 @@ struct Args {
     /// URL sandboxes use to dial home to this hub.
     #[arg(long, env = "HUB_ENVD_URL", default_value = "ws://env-hub:7100")]
     envd_url: String,
+    /// Prefix of every container, volume, network, image and label this hub
+    /// creates, so several stacks can share one Docker host (tests).
+    #[arg(long, env = "HUB_PREFIX", default_value = "agent")]
+    prefix: String,
+    /// Token browser-hub uses; it can only start and stop browsers.
+    #[arg(long, env = "HUB_BROWSER_TOKEN", hide_env_values = true)]
+    browser_token: Option<String>,
+    #[arg(long, env = "HUB_BROWSER_IMAGE", default_value = "agent-browser:dev")]
+    browser_image: String,
+    /// Container name of browser-hub (joined to each browser's network).
+    #[arg(long, env = "HUB_BROWSER_HUB_CONTAINER", default_value = "agent-browser-hub")]
+    browser_hub_container: String,
+    /// Extra `/etc/hosts` entries for browsers, comma separated (development:
+    /// `host.docker.internal:host-gateway`).
+    #[arg(long, env = "HUB_BROWSER_EXTRA_HOSTS", default_value = "")]
+    browser_extra_hosts: String,
+    /// `a.b.c.0/24` for browser networks (/28 each). Default: Docker's pools.
+    #[arg(long, env = "HUB_BROWSER_SUBNET_POOL", default_value = "")]
+    browser_subnet_pool: String,
 }
 
 struct App {
@@ -80,6 +100,7 @@ struct App {
     registry: Registry,
     conns: Conns,
     docker: Option<DockerProvider>,
+    browsers: Option<browsers::Browsers>,
     node: NodeProvider,
     repairing: Mutex<HashSet<String>>,
 }
@@ -157,7 +178,7 @@ impl App {
                 if !rec.snapshots.contains(&label) {
                     bail!("snapshot {label} does not exist");
                 }
-                let image = provider::snapshot_image(&rec.name, &label);
+                let image = provider::snapshot_image(&self.args.prefix, &rec.name, &label);
                 provider.recreate(rec, &image).await?;
                 self.registry.update(&rec.name, |r| r.current_image = Some(image.clone())).await?;
                 format!("rolled back the system to snapshot {label}; /workspace was kept")
@@ -216,7 +237,12 @@ async fn main() -> Result<()> {
 
     let docker = match bollard::Docker::connect_with_local_defaults() {
         Ok(d) => {
-            let p = DockerProvider::new(d, args.sandbox_network.clone(), args.envd_url.clone());
+            let p = DockerProvider::new(
+                d,
+                args.sandbox_network.clone(),
+                args.envd_url.clone(),
+                args.prefix.clone(),
+            );
             match p.runtimes().await {
                 Ok(r) => {
                     info!(runtimes = ?r, "docker provider ready");
@@ -234,11 +260,35 @@ async fn main() -> Result<()> {
         }
     };
 
+    let browsers = match (&docker, &args.browser_token) {
+        (Some(_), Some(_)) => {
+            bollard::Docker::connect_with_local_defaults().ok().map(|d| browsers::Browsers {
+                docker: d,
+                image: args.browser_image.clone(),
+                runtime: args.default_runtime.clone(),
+                hub_container: args.browser_hub_container.clone(),
+                prefix: args.prefix.clone(),
+                subnet_pool: browsers::parse_pool(&args.browser_subnet_pool),
+                extra_hosts: args
+                    .browser_extra_hosts
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+            })
+        }
+        _ => None,
+    };
+    if let Some(b) = &browsers {
+        b.sweep().await;
+    }
     let app = Arc::new(App {
         args,
         registry,
         conns: Conns::default(),
         docker,
+        browsers,
         node: NodeProvider,
         repairing: Mutex::new(HashSet::new()),
     });
@@ -263,6 +313,8 @@ async fn main() -> Result<()> {
         .route("/envs/{name}/ops", post(run_op))
         .route("/envs/{name}/snapshots", post(create_snapshot))
         .route("/envs/{name}/repair", post(repair_env))
+        .route("/browsers", post(create_browser))
+        .route("/browsers/{id}", axum::routing::delete(delete_browser))
         .route(agent_proto::envd::ENVD_PATH, get(envd_connect))
         .with_state(app.clone());
 
@@ -352,6 +404,37 @@ fn authorize(app: &App, headers: &HeaderMap) -> Result<(), ApiError> {
         Some(v) if v == expected => Ok(()),
         _ => Err(ApiError(StatusCode::UNAUTHORIZED, "unauthorized".into())),
     }
+}
+
+fn authorize_browser<'a>(app: &'a App, headers: &HeaderMap) -> Result<&'a browsers::Browsers, ApiError> {
+    let token = app.args.browser_token.as_deref().unwrap_or_default();
+    let given =
+        headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    match (given, &app.browsers) {
+        (Some(g), Some(b)) if !token.is_empty() && g == token => Ok(b),
+        (Some(g), None) if !token.is_empty() && g == token => {
+            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "browsers are not available".into()))
+        }
+        _ => Err(ApiError(StatusCode::UNAUTHORIZED, "unauthorized".into())),
+    }
+}
+
+async fn create_browser(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<agent_proto::browser::BrowserContainer>, ApiError> {
+    let b = authorize_browser(&app, &headers)?;
+    Ok(Json(b.create().await?))
+}
+
+async fn delete_browser(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<uuid::Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let b = authorize_browser(&app, &headers)?;
+    b.remove(id).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_runtimes(

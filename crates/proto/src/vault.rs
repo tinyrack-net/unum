@@ -20,6 +20,9 @@ pub enum SecretKind {
     ApiToken,
     /// OAuth tokens: `access_token`, `refresh_token`, `expires_at`, ...
     OAuth,
+    /// Saved browser sign-in state (cookies, local storage) of one site.
+    /// Written by browser-hub only; the origin is `https://<site>`.
+    BrowserState,
 }
 
 /// Metadata of a stored secret. Never contains a secret value.

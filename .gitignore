@@ -4,3 +4,4 @@
 .env
 *.log
 out/
+__pycache__/

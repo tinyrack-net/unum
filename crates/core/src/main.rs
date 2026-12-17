@@ -6,6 +6,7 @@
 
 mod agent;
 mod api;
+mod browser;
 mod chat;
 mod db;
 mod hub;
@@ -53,6 +54,11 @@ pub struct Args {
     vault_url: String,
     #[arg(long, env = "VAULT_API_TOKEN", hide_env_values = true)]
     vault_token: String,
+    #[arg(long, env = "BROWSER_HUB_URL", default_value = "http://browser-hub:7300")]
+    browser_hub_url: String,
+    /// Without it the browser tools are not offered.
+    #[arg(long, env = "BROWSER_HUB_TOKEN", hide_env_values = true, default_value = "")]
+    browser_hub_token: String,
     /// Defaults for first-run setup. The admin can change them in the client.
     #[arg(long, env = "LLM_BASE_URL", default_value = "https://api.openai.com/v1")]
     pub llm_base_url: String,
@@ -74,6 +80,7 @@ pub struct App {
     pub mcp: mcp::Mcp,
     pub hub: HubClient,
     pub vault: vault::VaultClient,
+    pub browsers: browser::Browsers,
     /// One-time code required to run first-run setup. Printed to the logs.
     pub setup_code: String,
 }
@@ -117,6 +124,7 @@ async fn main() -> Result<()> {
             db.clone(),
             vault::VaultClient::new(args.vault_url.clone(), args.vault_token.clone()),
         ),
+        browsers: browser::Browsers::new(args.browser_hub_url.clone(), args.browser_hub_token.clone()),
         setup_code,
         args,
     });

@@ -2,18 +2,31 @@
 # requires-python = ">=3.11"
 # dependencies = ["websockets>=13", "httpx>=0.27"]
 # ///
-"""End-to-end test against a fresh (not yet set up) agent-core.
+"""End-to-end test against a fresh (not yet set up) stack, driven by the
+scripted mock LLM (scripts/mock_llm.py). Run it through scripts/test.sh,
+which starts the stack and the fixtures.
 
-    uv run scripts/e2e.py http://127.0.0.1:7001 <setup-code>
+    uv run scripts/e2e.py <base-url> <setup-code>
 
-Runs first-run setup, signs in a second device, creates a sandbox, asks the
-agent to use it over the chat WebSocket, then cleans the sandbox up.
+Env: MCP_TEST_URL / MCP_TEST_LOCAL (scripts/mcp_test_server.py as the stack
+and as this script reach it), TEST_SITE_URL / TEST_SITE_LOCAL
+(scripts/browser_test_site.py).
+
+Chat messages are scripts: `@call tool {args}` lines make the mock model
+call tools, `@say text` is its answer ({{last}} is the latest tool output).
+So the checks are about AGENT (tools, policy, requests, vault, transcript),
+not about what a model chooses to do. After setup, independent sections run
+concurrently; every failure is listed and the exit code is their number.
 """
 
 import asyncio
+import io
 import json
+import os
 import sys
 import time
+import urllib.parse
+import zipfile
 
 import httpx
 import websockets
@@ -21,483 +34,502 @@ import websockets
 BASE, CODE = sys.argv[1].rstrip("/"), sys.argv[2]
 ENV = "e2e-sandbox"
 PASSWORD = "e2e-password-123"
+MCP_URL = os.environ.get("MCP_TEST_URL", "http://host.docker.internal:8800")
+MCP_LOCAL = os.environ.get("MCP_TEST_LOCAL", "http://127.0.0.1:8800")
+SITE = os.environ.get("TEST_SITE_URL", "http://host.docker.internal:8810")
+SITE_LOCAL = os.environ.get("TEST_SITE_LOCAL", "http://127.0.0.1:8810")
+fails: list[str] = []
 
 
 def check(cond, msg):
-    print(("ok:   " if cond else "FAIL: ") + msg)
+    print(("ok:   " if cond else "FAIL: ") + msg, flush=True)
     if not cond:
-        sys.exit(1)
+        fails.append(msg)
+    return bool(cond)
 
 
 def ws_url(token: str) -> str:
     return BASE.replace("http", "ws", 1) + f"/ws?token={token}"
 
 
-def log(ev: dict):
-    kind = ev["type"]
-    if kind == "tool_call":
-        print(f"      tool_call   {ev['name']} {json.dumps(ev['arguments'])[:120]}")
-    elif kind == "tool_result":
-        print(f"      tool_result ok={ev['ok']} {ev['output'][:120]!r}")
-    elif kind == "error":
-        print(f"      error       {ev['message'][:300]}")
-
-
-async def until_done(ws) -> list[dict]:
-    events = []
-    while True:
-        ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
-        events.append(ev)
-        log(ev)
-        if ev["type"] == "turn_done":
-            return events
-
-
 def answer(events: list[dict]) -> str:
     return "".join(e["text"] for e in events if e["type"] == "assistant_delta")
 
 
-async def chat(token: str, text: str, conversation: str | None = None) -> tuple[str, list[dict]]:
-    """Sends one message (to a new conversation unless given) and returns
-    the conversation id and the events of the turn."""
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": conversation}))
-        opened = json.loads(await ws.recv())
-        assert opened["type"] == "opened", opened
-        await ws.send(json.dumps({"type": "user_message", "text": text}))
-        events = await until_done(ws)
-        cid = conversation or next(e["conversation"]["id"] for e in events if e["type"] == "created")
-        print(f"      assistant   {answer(events)[:300]!r}")
-        return cid, events
+def outputs(events: list[dict]) -> str:
+    return " | ".join(e["output"] for e in events if e["type"] == "tool_result")
 
 
-async def conversations_checks(c: httpx.Client, token: str, h: dict):
-    # Streaming: text arrives in several deltas.
-    cid, events = await chat(token, "Count from 1 to 30, one number per line. No other text.")
-    deltas = [e for e in events if e["type"] == "assistant_delta"]
-    check(len(deltas) > 1, f"reply is streamed ({len(deltas)} deltas)")
-    check(any(e["type"] == "created" for e in events), "first message creates a conversation")
-    listed = c.get(f"{BASE}/api/conversations", headers=h).json()
-    check(any(x["id"] == cid and x["title"].startswith("Count from 1") for x in listed), "conversation listed with a title")
-
-    # Follow-up in the same conversation remembers context.
-    _, events = await chat(token, "What was the last number you wrote? Answer with the number only.", cid)
-    check("30" in answer(events), "follow-up keeps the conversation history")
-
-    # Reopen: transcript replay.
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": cid}))
-        opened = json.loads(await ws.recv())
-        kinds = [i["type"] for i in opened["items"]]
-        check(opened["type"] == "opened" and kinds.count("user") == 2 and kinds.count("assistant") >= 2,
-              f"reopen replays the transcript ({kinds})")
-        check(not opened["running"], "reopened conversation is idle")
-
-    # Stop: cancel a long reply, keep the partial text, conversation usable.
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": None}))
-        json.loads(await ws.recv())
-        await ws.send(json.dumps({"type": "user_message", "text": "Write a 2000 word essay about the history of computing."}))
-        got = []
-        while True:
-            ev = json.loads(await asyncio.wait_for(ws.recv(), 120))
-            got.append(ev)
-            if ev["type"] == "assistant_delta" and len(answer(got)) > 80:
-                break
-        await ws.send(json.dumps({"type": "stop"}))
-        rest = await until_done(ws)
-        done = rest[-1]
-        check(done.get("stopped") is True, "stop ends the turn as stopped")
-        stop_cid = next(e["conversation"]["id"] for e in got if e["type"] == "created")
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": stop_cid}))
-        opened = json.loads(await ws.recv())
-        partial = [i for i in opened["items"] if i["type"] == "assistant"]
-        check(partial and len(partial[-1]["text"]) > 40, "stopped reply keeps the streamed text")
-    _, events = await chat(token, "Reply with the single word OK.", stop_cid)
-    check("OK" in answer(events).upper(), "a stopped conversation can continue")
-
-    # Reattach: a turn keeps running when its socket closes; reopening shows it.
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": None}))
-        json.loads(await ws.recv())
-        await ws.send(json.dumps({"type": "user_message", "text": "Count from 1 to 60, one number per line. No other text."}))
-        while True:
-            ev = json.loads(await asyncio.wait_for(ws.recv(), 120))
-            if ev["type"] == "created":
-                live_cid = ev["conversation"]["id"]
-            if ev["type"] == "assistant_delta":
-                break
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": live_cid}))
-        opened = json.loads(await ws.recv())
-        rest = [] if not opened["running"] else await until_done(ws)
-        text = "".join(i["text"] for i in opened["items"] if i["type"] == "assistant") + answer(rest)
-        check("60" in text, f"reattached to a running turn (running={opened['running']})")
-
-    # Delete.
-    check(c.delete(f"{BASE}/api/conversations/{cid}", headers=h).status_code == 204, "conversation deleted")
-    check(all(x["id"] != cid for x in c.get(f"{BASE}/api/conversations", headers=h).json()), "deleted conversation is gone")
-    check(c.delete(f"{BASE}/api/conversations/{cid}", headers=h).status_code == 404, "deleting twice is 404")
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": cid}))
-        first = json.loads(await ws.recv())
-        check(first["type"] == "error", "opening a deleted conversation reports an error")
+def calls(events: list[dict]) -> list[str]:
+    return [e["name"] for e in events if e["type"] == "tool_call"]
 
 
-async def request_checks(c: httpx.Client, token: str, h: dict):
-    """Approval, choice and credential requests in a live turn."""
-    secret_value = "pw-never-in-chat-5513"
+def script(*steps: str) -> str:
+    return "\n".join(steps)
 
-    async def turn(ws, text, on_request):
-        """Sends a message and answers each request with on_request(event)."""
-        await ws.send(json.dumps({"type": "user_message", "text": text}))
+
+def call(tool: str, args: dict | None = None) -> str:
+    return f"@call {tool} {json.dumps(args or {})}"
+
+
+class Chat:
+    """One chat socket. `turn` sends a message and answers requests with
+    `on_request(event) -> response` until the turn ends."""
+
+    def __init__(self, token: str):
+        self.token = token
+
+    async def __aenter__(self):
+        self.ws = await websockets.connect(ws_url(self.token), max_size=None)
+        return self
+
+    async def __aexit__(self, *a):
+        await self.ws.close()
+
+    async def open(self, cid: str | None = None) -> dict:
+        await self.ws.send(json.dumps({"type": "open", "id": cid}))
+        return json.loads(await self.ws.recv())
+
+    async def recv(self, timeout=60) -> dict:
+        return json.loads(await asyncio.wait_for(self.ws.recv(), timeout))
+
+    async def turn(self, text: str, on_request=None, timeout=60) -> list[dict]:
+        await self.ws.send(json.dumps({"type": "user_message", "text": text}))
         events = []
         while True:
-            ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
+            ev = await self.recv(timeout)
             events.append(ev)
-            log(ev)
             if ev["type"] == "request":
-                await ws.send(json.dumps({"type": "respond", "request": ev["id"], "response": on_request(ev)}))
+                resp = on_request(ev) if on_request else {"type": "dismiss"}
+                await self.ws.send(json.dumps({"type": "respond", "request": ev["id"], "response": resp}))
             if ev["type"] == "turn_done":
                 return events
 
-    # Approval: env_repair asks by default. Deny, then approve.
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": None}))
-        json.loads(await ws.recv())
-        events = await turn(ws, f"Run env_repair on {ENV} with level kill_processes. Do it now, no questions.",
-                            lambda ev: {"type": "deny"})
-        reqs = [e for e in events if e["type"] == "request"]
+
+async def chat(token: str, text: str, cid: str | None = None, on_request=None) -> tuple[str, list[dict]]:
+    async with Chat(token) as c:
+        opened = await c.open(cid)
+        assert opened["type"] == "opened", opened
+        events = await c.turn(text, on_request)
+        cid = cid or next(e["conversation"]["id"] for e in events if e["type"] == "created")
+        return cid, events
+
+
+def created(events: list[dict]) -> str:
+    return next(e["conversation"]["id"] for e in events if e["type"] == "created")
+
+
+# ---------------------------------------------------------------------------
+
+
+async def environment_checks(c: httpx.AsyncClient, token: str, h: dict):
+    _, ev = await chat(token, script(
+        "run uname",
+        call("env_exec", {"env": ENV, "cmd": "uname -s > /workspace/uname.txt"}),
+        call("env_read_file", {"env": ENV, "path": "/workspace/uname.txt"}),
+        "@say content: {{last}}"))
+    check(calls(ev) == ["env_exec", "env_read_file"], f"tools ran in the sandbox ({calls(ev)})")
+    check("Linux" in answer(ev), f"the file holds the command output ({answer(ev)[:80]!r})")
+    r = await c.post(f"{BASE}/api/envs/{ENV}/repair", headers=h, json={"level": "kill_processes"})
+    check(r.status_code == 200, "repair through core works")
+
+
+async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
+    """Approval, choice and credential requests in a live turn."""
+    secret_value = "pw-never-in-chat-5513"
+    async with Chat(token) as ch:
+        await ch.open()
+        repair = call("env_repair", {"env": ENV, "level": "kill_processes"})
+        ev = await ch.turn(script(repair, "@say {{last}}"), lambda e: {"type": "deny"})
+        reqs = [e for e in ev if e["type"] == "request"]
         check(reqs and reqs[0]["request"]["kind"] == "approval" and reqs[0]["request"]["tool"] == "env_repair",
               "ask policy shows an approval request")
-        check(any(e["type"] == "request_updated" and e["state"]["state"] == "denied" for e in events),
-              "denial is recorded")
-        results = [e for e in events if e["type"] == "tool_result" and "denied" in e["output"]]
-        check(bool(results), "a denied call does not run")
-
-        events = await turn(ws, "I changed my mind, run it now.", lambda ev: {"type": "approve"})
-        check(any(e["type"] == "request_updated" and e["state"]["state"] == "approved" for e in events),
+        check(any(e["type"] == "request_updated" and e["state"]["state"] == "denied" for e in ev), "denial is recorded")
+        check("denied" in outputs(ev), "a denied call does not run")
+        ev = await ch.turn(script(repair, "@say {{last}}"), lambda e: {"type": "approve"})
+        check(any(e["type"] == "request_updated" and e["state"]["state"] == "approved" for e in ev),
               "approval is recorded")
-        check(any(e["type"] == "tool_result" and e["ok"] and "denied" not in e["output"] for e in events),
+        check(any(e["type"] == "tool_result" and e["ok"] and "denied" not in e["output"] for e in ev),
               "an approved call runs")
 
-    # Choice and credential in a new conversation.
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": None}))
-        json.loads(await ws.recv())
+    def answer_req(ev):
+        r = ev["request"]
+        if r["kind"] == "choice":
+            return {"type": "choose", "option": 1}
+        if r["kind"] == "credential":
+            return {"type": "credential", "fields": {f["name"]: (secret_value if f["secret"] else "e2e-user")
+                                                      for f in r["fields"] if not f.get("optional")}}
+        return {"type": "dismiss"}
 
-        def answer(ev):
-            r = ev["request"]
-            if r["kind"] == "choice":
-                return {"type": "choose", "option": 1}
-            if r["kind"] == "credential":
-                return {"type": "credential", "fields": {f["name"]: (secret_value if f["secret"] else "e2e-user")
-                                                          for f in r["fields"] if not f.get("optional")}}
-            return {"type": "dismiss"}
-
-        events = await turn(ws, "Use ask_user to ask me whether I prefer tea or coffee, then call request_credential "
-                                "for an api_token for https://api.example.com named Example. Then tell me what I chose "
-                                "and the secret id you received.", answer)
-        cid = next(e["conversation"]["id"] for e in events if e["type"] == "created")
-        kinds = [e["request"]["kind"] for e in events if e["type"] == "request"]
-        check("choice" in kinds and "credential" in kinds, f"choice and credential requests shown ({kinds})")
-        stored = [e for e in events if e["type"] == "request_updated" and e["state"]["state"] == "stored"]
-        check(bool(stored), "credential stored in the vault")
-        everything = json.dumps(events)
-        check(secret_value not in everything, "the credential value is in no chat event")
-        if stored:
-            sid = stored[0]["state"]["secret"]
-            check(sid in answer_text(events), "the agent received only the secret id")
-            secrets = c.get(f"{BASE}/api/vault/secrets", headers=h).json()
-            check(any(s["id"] == sid and s["origin"] == "https://api.example.com" for s in secrets),
-                  "the vault lists the stored credential")
-            c.delete(f"{BASE}/api/vault/secrets/{sid}", headers=h)
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": cid}))
-        opened = await ws.recv()
+    cid, ev = await chat(token, script(
+        call("ask_user", {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]}),
+        call("request_credential", {"name": "Example", "origin": "https://api.example.com",
+                                    "purpose": "e2e", "kind": "api_token"}),
+        "@say {{out:0}} / {{out:1}}"), on_request=answer_req)
+    kinds = [e["request"]["kind"] for e in ev if e["type"] == "request"]
+    check(kinds == ["choice", "credential"], f"choice and credential requests shown ({kinds})")
+    check("The user chose: Coffee" in answer(ev), "the choice reaches the agent")
+    stored = [e for e in ev if e["type"] == "request_updated" and e["state"]["state"] == "stored"]
+    check(bool(stored), "credential stored in the vault")
+    check(secret_value not in json.dumps(ev), "the credential value is in no chat event")
+    if stored:
+        sid = stored[0]["state"]["secret"]
+        check(sid in answer(ev), "the agent received only the secret id")
+        secrets = (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json()
+        check(any(s["id"] == sid and s["origin"] == "https://api.example.com" for s in secrets),
+              "the vault lists the stored credential")
+        await c.delete(f"{BASE}/api/vault/secrets/{sid}", headers=h)
+    async with Chat(token) as ch:
+        opened = json.dumps(await ch.open(cid))
         check(secret_value not in opened, "the credential value is not in the stored transcript")
-        check('"state": "stored"' in opened.replace('":"', '": "') or '"stored"' in opened,
-              "the stored request survives a reopen")
+        check('"stored"' in opened, "the stored request survives a reopen")
 
     # A request left unanswered is cancelled when the turn is stopped.
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": None}))
-        json.loads(await ws.recv())
-        await ws.send(json.dumps({"type": "user_message", "text": "Use ask_user: red or blue?"}))
+    async with Chat(token) as ch:
+        await ch.open()
+        await ch.ws.send(json.dumps({"type": "user_message", "text":
+                                     call("ask_user", {"question": "Red or blue?", "options": ["Red", "Blue"]})}))
         while True:
-            ev = json.loads(await asyncio.wait_for(ws.recv(), 120))
-            if ev["type"] == "request":
-                await ws.send(json.dumps({"type": "stop"}))
-            if ev["type"] == "request_updated":
-                check(ev["state"]["state"] == "cancelled", "stopping cancels a pending request")
-            if ev["type"] == "turn_done":
-                check(ev.get("stopped") is True, "the turn ends as stopped")
+            e = await ch.recv()
+            if e["type"] == "request":
+                await ch.ws.send(json.dumps({"type": "stop"}))
+            if e["type"] == "request_updated":
+                check(e["state"]["state"] == "cancelled", "stopping cancels a pending request")
+            if e["type"] == "turn_done":
+                check(e.get("stopped") is True, "the turn ends as stopped")
                 break
 
+    # Policy: deny removes a tool, ask asks for it.
+    pol = (await c.get(f"{BASE}/api/settings/policy", headers=h)).json()
+    await c.put(f"{BASE}/api/settings/policy", headers=h,
+                json={**pol, "rules": {**pol["rules"], "env_list": "deny"}})
+    _, ev = await chat(token, "@say {{tools}}")
+    check("env_list" not in answer(ev).split(","), "a denied tool is not offered")
+    _, ev = await chat(token, script(call("env_list"), "@say {{last}}"))
+    check("does not allow" in outputs(ev), "a denied tool called anyway is refused")
+    await c.put(f"{BASE}/api/settings/policy", headers=h, json=pol)
 
-def answer_text(events: list[dict]) -> str:
-    return answer(events) + " ".join(e.get("output", "") for e in events if e["type"] == "tool_result")
 
-
-async def skill_checks(c: httpx.Client, token: str, h: dict):
-    import io, zipfile
+async def skill_checks(c: httpx.AsyncClient, token: str, h: dict):
     marker = "SKILL-MARKER-4417"
     body = {"name": "e2e-greeting", "description": "Use when the user asks for the e2e greeting.",
-            "body": f"Run scripts/greet.sh in the sandbox and reply with its output.\n",
+            "body": "Run scripts/greet.sh in the sandbox and reply with its output.\n",
             "files": [{"path": "scripts/greet.sh", "content": f"#!/bin/sh\necho {marker}\n"}]}
-    r = c.post(f"{BASE}/api/skills", headers=h, json=body)
+    r = await c.post(f"{BASE}/api/skills", headers=h, json=body)
     check(r.status_code == 200, f"skill created ({r.status_code} {r.text[:120]})")
     sid = r.json()["id"]
-    check(c.post(f"{BASE}/api/skills", headers=h, json=body).status_code == 400, "duplicate names are rejected")
+    check((await c.post(f"{BASE}/api/skills", headers=h, json=body)).status_code == 400, "duplicate names are rejected")
     for bad in ({**body, "name": "Bad Name"}, {**body, "name": "x2", "files": [{"path": "../evil", "content": ""}]}):
-        check(c.post(f"{BASE}/api/skills", headers=h, json=bad).status_code == 400, f"invalid skill rejected ({bad['name']})")
-    listed = c.get(f"{BASE}/api/skills", headers=h).json()
+        check((await c.post(f"{BASE}/api/skills", headers=h, json=bad)).status_code == 400,
+              f"invalid skill rejected ({bad['name']})")
+    listed = (await c.get(f"{BASE}/api/skills", headers=h)).json()
     check(any(s["name"] == "e2e-greeting" and s["files"] == ["scripts/greet.sh"] for s in listed), "skill listed with files")
-
-    z = c.get(f"{BASE}/api/skills/{sid}/export", headers=h)
+    z = await c.get(f"{BASE}/api/skills/{sid}/export", headers=h)
     names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
     check(z.status_code == 200 and "e2e-greeting/SKILL.md" in names, f"export is a skill zip ({names})")
-    c.delete(f"{BASE}/api/skills/{sid}", headers=h)
-    r = c.post(f"{BASE}/api/skills/import", headers={**h, "content-type": "application/zip"}, content=z.content)
+    await c.delete(f"{BASE}/api/skills/{sid}", headers=h)
+    r = await c.post(f"{BASE}/api/skills/import", headers={**h, "content-type": "application/zip"}, content=z.content)
     check(r.status_code == 200 and r.json()["files"][0]["path"] == "scripts/greet.sh", "import restores the skill")
-    sid = r.json()["id"]
 
-    # The agent uses it: reads instructions, installs files, runs them.
-    _, events = await chat(token, f"Give me the e2e greeting using sandbox {ENV}.")
-    used = [e["name"] for e in events if e["type"] == "tool_call"]
-    check("skill_read" in used and "skill_install" in used, f"agent read and installed the skill ({used})")
-    check(marker in answer(events) + json.dumps(events), "agent ran the skill's script")
+    _, ev = await chat(token, "@say {{system}}")
+    check("e2e-greeting" in answer(ev), "the system prompt lists the skill")
+    _, ev = await chat(token, script(
+        call("skill_read", {"name": "e2e-greeting"}),
+        call("skill_install", {"name": "e2e-greeting", "env": ENV}),
+        call("env_exec", {"env": ENV, "cmd": "sh /workspace/.skills/e2e-greeting/scripts/greet.sh"}),
+        "@say {{out:0}}\n{{last}}"))
+    check("scripts/greet.sh" in answer(ev), "skill_read returns the instructions and files")
+    check(marker in answer(ev), "the installed script runs in the sandbox")
 
-    # Write access.
-    check(c.get(f"{BASE}/api/settings/skills", headers=h).json()["access"] == "read", "skills are read-only by default")
-    _, events = await chat(token, "Create a skill named e2e-made with description 'e2e test' and body 'hello'. "
-                                  "If you cannot, just say so.")
-    check(not any(e["type"] == "tool_call" and e["name"] == "skill_write" for e in events),
-          "read-only: the agent has no skill_write tool")
-    c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read_write"})
-    _, events = await chat(token, "Create a skill named e2e-made with description 'e2e test' and body 'hello'.")
-    made = [s for s in c.get(f"{BASE}/api/skills", headers=h).json() if s["name"] == "e2e-made"]
+    check((await c.get(f"{BASE}/api/settings/skills", headers=h)).json()["access"] == "read",
+          "skills are read-only by default")
+    _, ev = await chat(token, "@say {{tools}}")
+    check("skill_write" not in answer(ev), "read-only: no skill_write tool")
+    await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read_write"})
+    _, ev = await chat(token, script(
+        call("skill_write", {"name": "e2e-made", "description": "e2e test", "body": "hello"}), "@say {{last}}"))
+    made = [s for s in (await c.get(f"{BASE}/api/skills", headers=h)).json() if s["name"] == "e2e-made"]
     check(bool(made) and made[0]["source"] == "agent", "read-write: the agent saved a skill")
-    c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read"})
-    for s in c.get(f"{BASE}/api/skills", headers=h).json():
-        c.delete(f"{BASE}/api/skills/{s['id']}", headers=h)
+    await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read"})
+    for s in (await c.get(f"{BASE}/api/skills", headers=h)).json():
+        await c.delete(f"{BASE}/api/skills/{s['id']}", headers=h)
 
 
-async def mcp_checks(c: httpx.Client, token: str, h: dict):
-    """Needs scripts/mcp_test_server.py on the host (port 8800); skipped
-    otherwise. Covers modern, legacy, token and OAuth servers, the agent
-    calling MCP tools, policy, and mcp_add with a connect card."""
-    import os, urllib.parse
-    host = os.environ.get("MCP_TEST_URL", "http://host.docker.internal:8800")
-    local = os.environ.get("MCP_TEST_LOCAL", "http://127.0.0.1:8800")
-    try:
-        httpx.get(f"{local}/debug/log", timeout=3)
-    except Exception:
-        print("skip: MCP test server not running (python3 scripts/mcp_test_server.py)")
-        return
-    def add(body):
-        r = c.post(f"{BASE}/api/mcp", headers=h, json=body)
+async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
+    async def add(body):
+        r = await c.post(f"{BASE}/api/mcp", headers=h, json=body)
         check(r.status_code == 200, f"added {body['title']} ({r.status_code} {r.text[:160]})")
         return r.json()
-    s = add({"title": "Open", "url": f"{host}/open/mcp", "auth": "none"})
+
+    s = await add({"title": "Open", "url": f"{MCP_URL}/open/mcp", "auth": "none"})
     check(s["status"] == "connected" and {t["name"] for t in s["tools"]} >= {"echo", "add"}, "modern server lists tools")
-    seen = httpx.get(f"{local}/debug/log").json()
+    seen = httpx.get(f"{MCP_LOCAL}/debug/log").json()
     modern = [e for e in seen if e["path"] == "/open/mcp"]
     check(bool(modern) and modern[-1]["headers"].get("mcp-protocol-version") == "2026-07-28"
           and "mcp-session-id" not in modern[-1]["headers"], "modern requests carry the version header and no session")
-    lg = add({"title": "Legacy", "url": f"{host}/legacy/mcp", "auth": "none"})
+    lg = await add({"title": "Legacy", "url": f"{MCP_URL}/legacy/mcp", "auth": "none"})
     check(lg["status"] == "connected" and len(lg["tools"]) >= 4, "legacy server falls back to initialize")
 
-    tk = add({"title": "Tok", "url": f"{host}/token/mcp", "auth": "token", "token": "wrong"})
+    tk = await add({"title": "Tok", "url": f"{MCP_URL}/token/mcp", "auth": "token", "token": "wrong"})
     check(tk["status"] == "needs_auth", f"a wrong token needs auth ({tk['status']} {tk.get('last_error')})")
-    r = c.put(f"{BASE}/api/mcp/{tk['id']}/token", headers=h, json={"token": "test-token-123"})
+    r = await c.put(f"{BASE}/api/mcp/{tk['id']}/token", headers=h, json={"token": "test-token-123"})
     check(r.status_code == 200 and r.json()["status"] == "connected", "a stored token connects")
-    check("test-token-123" not in json.dumps(c.get(f"{BASE}/api/mcp", headers=h).json()), "the token is not in the list")
+    check("test-token-123" not in (await c.get(f"{BASE}/api/mcp", headers=h)).text, "the token is not in the list")
 
-    oa = add({"title": "OAuth", "url": f"{host}/oauth/mcp", "auth": "oauth"})
+    oa = await add({"title": "OAuth", "url": f"{MCP_URL}/oauth/mcp", "auth": "oauth"})
     check(oa["status"] == "needs_auth", "an oauth server starts unconnected")
-    r = c.post(f"{BASE}/api/mcp/{oa['id']}/connect", headers=h)
-    check(r.status_code == 200, f"oauth sign-in starts ({r.status_code} {r.text[:200]})")
-    if r.status_code == 200:
+    r = await c.post(f"{BASE}/api/mcp/{oa['id']}/connect", headers=h)
+    if check(r.status_code == 200, f"oauth sign-in starts ({r.status_code} {r.text[:200]})"):
         url = r.json()["authorize_url"]
         q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
-        check(q.get("code_challenge_method") == "S256" and q.get("resource") == f"{host}/oauth/mcp", "PKCE and resource sent")
-        # Play the browser: the test authorization server approves at once.
-        auth = httpx.get(url.replace(host, local), follow_redirects=False)
+        check(q.get("code_challenge_method") == "S256" and q.get("resource") == f"{MCP_URL}/oauth/mcp",
+              "PKCE and resource sent")
+        auth = httpx.get(url.replace(MCP_URL, MCP_LOCAL), follow_redirects=False)
         cb = auth.headers["location"]
-        check(cb.startswith(f"{BASE}/oauth/callback") or "/oauth/callback?" in cb, f"redirects back to AGENT ({cb[:80]})")
-        page = httpx.get(BASE + "/oauth/callback?" + urllib.parse.urlparse(cb).query)
+        check("/oauth/callback?" in cb, f"redirects back to AGENT ({cb[:80]})")
+        page = await c.get(BASE + "/oauth/callback?" + urllib.parse.urlparse(cb).query)
         check("is connected" in page.text, "the callback page reports success")
-        oa = c.get(f"{BASE}/api/mcp/{oa['id']}", headers=h).json()
-        check(oa["status"] == "connected" and len(oa["tools"]) >= 4, f"oauth server connected ({oa['status']} {oa.get('last_error')})")
-        replay = httpx.get(BASE + "/oauth/callback?" + urllib.parse.urlparse(cb).query)
+        oa = (await c.get(f"{BASE}/api/mcp/{oa['id']}", headers=h)).json()
+        check(oa["status"] == "connected" and len(oa["tools"]) >= 4, f"oauth server connected ({oa['status']})")
+        replay = await c.get(BASE + "/oauth/callback?" + urllib.parse.urlparse(cb).query)
         check("is connected" not in replay.text, "a callback cannot be replayed")
-        listed = c.get(f"{BASE}/api/vault/secrets", headers=h).json()
-        check(any(x["kind"] == "o_auth" for x in listed) and "at-" not in json.dumps(listed), "tokens sit in the vault only")
+        listed = (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json()
+        check(any(x["kind"] == "o_auth" for x in listed) and "at-" not in json.dumps(listed),
+              "tokens sit in the vault only")
+        _, ev = await chat(token, script(call("mcp__oauth__add", {"a": 40, "b": 2}), "@say {{last}}"))
+        check(answer(ev).strip() == "42", f"an MCP tool runs through OAuth ({answer(ev)[:80]!r})")
 
-    # The agent uses MCP tools; read-only ones run, others ask.
-    _, events = await chat(token, "Use the OAuth service's add tool to add 40 and 2, and tell me the result.")
-    calls = [e["name"] for e in events if e["type"] == "tool_call"]
-    check("mcp__oauth__add" in calls and "42" in answer(events), f"agent called an MCP tool through OAuth ({calls})")
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": None}))
-        json.loads(await ws.recv())
-        await ws.send(json.dumps({"type": "user_message", "text": "Call mcp__open__delete_everything now."}))
-        asked = False
-        while True:
-            ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
-            if ev["type"] == "request" and ev["request"]["kind"] == "approval":
-                asked = True
-                await ws.send(json.dumps({"type": "respond", "request": ev["id"], "response": {"type": "deny"}}))
-            if ev["type"] == "turn_done":
-                break
-        check(asked, "a tool without readOnlyHint asks first")
+    _, ev = await chat(token, script(call("mcp__open__delete_everything"), "@say {{last}}"),
+                       on_request=lambda e: {"type": "deny"})
+    check(any(e["type"] == "request" and e["request"]["kind"] == "approval" for e in ev),
+          "a tool without readOnlyHint asks first")
+    _, ev = await chat(token, script(call("mcp__open__echo", {"text": "ro"}), "@say {{last}}"))
+    check(not any(e["type"] == "request" for e in ev) and "echo: ro" in answer(ev), "a read-only tool runs on its own")
 
-    # Questions from a service while a tool runs (elicitation), on a modern
-    # and a legacy server. The legacy one used to hang until a timeout.
-    for title, path in (("Open", "open"), ("Legacy", "legacy")):
-        async with websockets.connect(ws_url(token), max_size=None) as ws:
-            await ws.send(json.dumps({"type": "open", "id": None}))
-            json.loads(await ws.recv())
-            await ws.send(json.dumps({"type": "user_message", "text":
-                f"Call mcp__{path}__ask_name, then mcp__{path}__open_page, then mcp__{path}__use_model, "
-                "and tell me each result exactly."}))
-            kinds, started, texts = [], time.time(), []
-            while True:
-                ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
-                if ev["type"] == "request":
-                    k = ev["request"]["kind"]
-                    kinds.append(k)
-                    if k == "mcp_form":
-                        names = [f["name"] for f in ev["request"]["fields"]]
-                        check(names == ["name", "color"] and ev["request"]["fields"][1]["kind"] == "choice",
-                              f"{title}: form fields from the schema ({names})")
-                        resp = {"type": "form", "values": {"name": "Ada", "color": "green"}}
-                    elif k == "mcp_link":
-                        check(ev["request"]["url"] == "https://example.com/setup", f"{title}: link request shows the URL")
-                        resp = {"type": "done"}
-                    else:
-                        resp = {"type": "approve"}
-                    await ws.send(json.dumps({"type": "respond", "request": ev["id"], "response": resp}))
-                if ev["type"] == "tool_result":
-                    texts.append(ev["output"])
-                if ev["type"] == "turn_done":
-                    break
-            out = " | ".join(texts)
-            check("mcp_form" in kinds and "mcp_link" in kinds, f"{title}: form and link cards shown ({kinds})")
-            check("hello Ada (green)" in out, f"{title}: the form answer reached the tool ({out[:160]})")
-            check("page step: accept" in out, f"{title}: the link step was confirmed")
-            check("sampling: decline" in out, f"{title}: sampling is declined without asking")
-            check(time.time() - started < 100, f"{title}: no hang ({time.time() - started:.0f}s)")
+    # Questions from a service while a tool runs (elicitation), modern and
+    # legacy. The legacy one used to hang until a timeout.
+    def answer_form(e):
+        k = e["request"]["kind"]
+        if k == "mcp_form":
+            names = [f["name"] for f in e["request"]["fields"]]
+            check(names == ["name", "color"] and e["request"]["fields"][1]["kind"] == "choice",
+                  f"form fields from the schema ({names})")
+            return {"type": "form", "values": {"name": "Ada", "color": "green"}}
+        if k == "mcp_link":
+            check(e["request"]["url"] == "https://example.com/setup", "link request shows the URL")
+            return {"type": "done"}
+        return {"type": "approve"}
+
+    async def elicit(path: str):
+        started = time.time()
+        _, ev = await chat(token, script(call(f"mcp__{path}__ask_name"), call(f"mcp__{path}__open_page"),
+                                         call(f"mcp__{path}__use_model"), "@say done"), on_request=answer_form)
+        kinds = [e["request"]["kind"] for e in ev if e["type"] == "request"]
+        out = outputs(ev)
+        check(kinds == ["mcp_form", "mcp_link"], f"{path}: form and link cards ({kinds})")
+        check("hello Ada (green)" in out, f"{path}: the form answer reached the tool ({out[:120]})")
+        check("page step: accept" in out, f"{path}: the link step was confirmed")
+        check("sampling: decline" in out, f"{path}: sampling is declined without asking")
+        check(time.time() - started < 15, f"{path}: no hang ({time.time() - started:.1f}s)")
+
+    await asyncio.gather(elicit("open"), elicit("legacy"))
 
     # mcp_add needs permission, then shows a connect card.
-    for s_ in c.get(f"{BASE}/api/mcp", headers=h).json():
-        c.delete(f"{BASE}/api/mcp/{s_['id']}", headers=h)
-    _, events = await chat(token, f"Add the MCP server {host}/token/mcp (token auth) named Tok2. If you cannot, say so.")
-    check(not any(e["type"] == "tool_call" and e["name"] == "mcp_add" for e in events), "mcp_add is not offered by default")
-    c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "manage"})
-    async with websockets.connect(ws_url(token), max_size=None) as ws:
-        await ws.send(json.dumps({"type": "open", "id": None}))
-        json.loads(await ws.recv())
-        await ws.send(json.dumps({"type": "user_message", "text":
-            f"Add the MCP server {host}/token/mcp with token auth, title Tok2, then use its echo tool with text hi."}))
-        connected = False
-        while True:
-            ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
-            log(ev)
-            if ev["type"] == "request" and ev["request"]["kind"] == "mcp_connect":
-                sid = ev["request"]["server"]
-                c.put(f"{BASE}/api/mcp/{sid}/token", headers=h, json={"token": "test-token-123"})
-                await ws.send(json.dumps({"type": "respond", "request": ev["id"], "response": {"type": "connected"}}))
-                connected = True
-            if ev["type"] == "turn_done":
-                break
-        check(connected, "mcp_add shows a connect card")
-    c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "use"})
-    for s_ in c.get(f"{BASE}/api/mcp", headers=h).json():
-        c.delete(f"{BASE}/api/mcp/{s_['id']}", headers=h)
+    _, ev = await chat(token, "@say {{tools}}")
+    check("mcp_add" not in answer(ev), "mcp_add is not offered by default")
+    await c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "manage"})
+
+    def connect(e):
+        if e["request"]["kind"] == "mcp_connect":
+            sid = e["request"]["server"]
+            httpx.put(f"{BASE}/api/mcp/{sid}/token", headers=h, json={"token": "test-token-123"})
+            return {"type": "connected"}
+        return {"type": "dismiss"}
+
+    _, ev = await chat(token, script(
+        call("mcp_add", {"title": "Tok2", "url": f"{MCP_URL}/token/mcp", "auth": "token", "purpose": "e2e"}),
+        "@say {{last}}"), on_request=connect)
+    check(any(e["type"] == "request" and e["request"]["kind"] == "mcp_connect" for e in ev),
+          "mcp_add shows a connect card")
+    _, ev = await chat(token, script(call("mcp__tok2__whoami"), "@say {{last}}"))
+    check("auth=" in answer(ev), f"the added server's tools are offered next turn ({answer(ev)[:60]!r})")
+    await c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "use"})
 
 
-def vault_checks(c: httpx.Client, h: dict):
+async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
+    """The agent browses, the sign-in card stores a login, browser-hub fills
+    it from the vault. The password and TOTP seed appear nowhere."""
+    password, seed = "s3cret-Pa55", "JBSWY3DPEHPK3PXP"
+    origin = SITE
+
+    def sign_in(e):
+        r = e["request"]
+        if r["kind"] == "credential":
+            check(r["origin"] == origin, f"the card asks for the page's origin ({r['origin']})")
+            return {"type": "credential", "fields": {"username": "ada", "password": password, "totp": seed}}
+        return {"type": "dismiss"}
+
+    cid, ev = await chat(token, script(
+        call("browser_open", {"url": f"{SITE}/account"}),
+        call("browser_login", {"name": "Test site"}),
+        call("browser_screenshot"),
+        "@say {{out:1}}"), on_request=sign_in)
+    check(calls(ev) == ["browser_open", "browser_login", "browser_screenshot"], f"browser tools ran ({calls(ev)})")
+    check("sign-in form" in outputs(ev).split(" | ")[0], "the first view points at the sign-in form")
+    check("Signed in as ada" in answer(ev), "signed in through the 3-step form")
+    check("3 step(s): username, then password, then otp" in answer(ev), f"steps reported ({answer(ev)[:120]!r})")
+    check(any(e["type"] == "image" for e in ev), "the screenshot is shown in the chat")
+    check(password not in json.dumps(ev) and seed not in json.dumps(ev), "no password or TOTP seed in any chat event")
+
+    _, ev = await chat(token, script(call("browser_open", {"url": f"{SITE}/echo"}),
+                                     call("browser_type", {"ref": 2, "text": "x"}), "@say {{last}}"))
+    check("password field" in answer(ev), "typing into a password field is refused")
+
+    before = httpx.get(f"{SITE_LOCAL}/stats").json()["logins"]
+    _, ev = await chat(token, script(call("browser_open", {"url": f"{SITE}/account"}), "@say {{last}}"))
+    check("Signed in as ada" in answer(ev) and not any(e["type"] == "request" for e in ev),
+          "a new conversation's browser is already signed in")
+    check(httpx.get(f"{SITE_LOCAL}/stats").json()["logins"] == before, "no new sign-in was needed")
+    async with Chat(token) as ch:
+        opened = json.dumps(await ch.open(cid))
+        check(password not in opened and seed not in opened, "no secret in the stored transcript")
+    kinds = sorted(s["kind"] for s in (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json())
+    check("login" in kinds and "browser_state" in kinds, f"the vault holds the sign-in and the saved state ({kinds})")
+
+
+async def vault_checks(c: httpx.AsyncClient, h: dict):
     secret_value = "s3cr3t-e2e-value-zz9"
-    body = {"kind": "api_token", "name": "Echo", "origin": "https://postman-echo.com",
-            "fields": {"token": secret_value}}
-    r = c.post(f"{BASE}/api/vault/secrets", headers=h, json=body)
+    body = {"kind": "api_token", "name": "Echo", "origin": "https://postman-echo.com", "fields": {"token": secret_value}}
+    r = await c.post(f"{BASE}/api/vault/secrets", headers=h, json=body)
     check(r.status_code == 200, f"secret stored ({r.status_code} {r.text[:120]})")
     info = r.json()
     check(secret_value not in r.text and info["fields"] == ["token"], "store response holds field names only")
-    listed = c.get(f"{BASE}/api/vault/secrets", headers=h)
-    check(secret_value not in listed.text and any(s["id"] == info["id"] for s in listed.json()),
-          "list holds metadata only")
-    check(c.get(f"{BASE}/api/vault/secrets", headers={}).status_code == 401, "vault API requires a session")
+    listed = await c.get(f"{BASE}/api/vault/secrets", headers=h)
+    check(secret_value not in listed.text and any(s["id"] == info["id"] for s in listed.json()), "list holds metadata only")
+    check((await c.get(f"{BASE}/api/vault/secrets")).status_code == 401, "vault API requires a session")
     bad = dict(body, origin="file:///etc/passwd")
-    check(c.post(f"{BASE}/api/vault/secrets", headers=h, json=bad).status_code == 400, "non-http origins rejected")
-    r = c.put(f"{BASE}/api/vault/secrets/{info['id']}", headers=h, json=dict(body, fields={"token": "rotated-value"}))
+    check((await c.post(f"{BASE}/api/vault/secrets", headers=h, json=bad)).status_code == 400, "non-http origins rejected")
+    r = await c.put(f"{BASE}/api/vault/secrets/{info['id']}", headers=h, json=dict(body, fields={"token": "rotated-value"}))
     check(r.status_code == 200 and "rotated-value" not in r.text, "replacing values returns metadata only")
-    check(c.delete(f"{BASE}/api/vault/secrets/{info['id']}", headers=h).status_code == 204, "secret deleted")
-    check(all(s["id"] != info["id"] for s in c.get(f"{BASE}/api/vault/secrets", headers=h).json()), "deleted secret gone")
+    check((await c.delete(f"{BASE}/api/vault/secrets/{info['id']}", headers=h)).status_code == 204, "secret deleted")
+
+
+async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
+    cid, ev = await chat(token, "Count to 30\n@count 1 30")
+    deltas = [e for e in ev if e["type"] == "assistant_delta"]
+    check(len(deltas) >= 30, f"reply is streamed ({len(deltas)} deltas)")
+    listed = (await c.get(f"{BASE}/api/conversations", headers=h)).json()
+    check(any(x["id"] == cid and x["title"] == "Count to 30" for x in listed), "conversation listed with a title")
+    _, ev = await chat(token, "@say last: {{prev}}", cid)
+    check(answer(ev).rstrip().endswith("30"), "follow-up keeps the conversation history")
+    async with Chat(token) as ch:
+        opened = await ch.open(cid)
+        kinds = [i["type"] for i in opened["items"]]
+        check(kinds == ["user", "assistant", "user", "assistant"], f"reopen replays the transcript ({kinds})")
+        check(not opened["running"], "reopened conversation is idle")
+
+    # Stop keeps the streamed text; the conversation continues.
+    async with Chat(token) as ch:
+        await ch.open()
+        await ch.ws.send(json.dumps({"type": "user_message", "text": "@slow 0.05 " + "word " * 400}))
+        got = []
+        while len(answer(got)) < 80:
+            got.append(await ch.recv())
+        await ch.ws.send(json.dumps({"type": "stop"}))
+        while (e := await ch.recv())["type"] != "turn_done":
+            pass
+        check(e.get("stopped") is True, "stop ends the turn as stopped")
+        stop_cid = created(got)
+    async with Chat(token) as ch:
+        partial = [i for i in (await ch.open(stop_cid))["items"] if i["type"] == "assistant"]
+        check(partial and 40 < len(partial[-1]["text"]) < 1000, "stopped reply keeps the streamed text")
+    _, ev = await chat(token, "@say OK", stop_cid)
+    check(answer(ev) == "OK", "a stopped conversation can continue")
+
+    # Reattach: a turn keeps running when its socket closes.
+    async with Chat(token) as ch:
+        await ch.open()
+        await ch.ws.send(json.dumps({"type": "user_message", "text": "@count 1 60 0.02"}))
+        while (e := await ch.recv())["type"] != "assistant_delta":
+            if e["type"] == "created":
+                live = e["conversation"]["id"]
+    async with Chat(token) as ch:
+        opened = await ch.open(live)
+        rest = []
+        if opened["running"]:
+            while (e := await ch.recv())["type"] != "turn_done":
+                rest.append(e)
+        text = "".join(i["text"] for i in opened["items"] if i["type"] == "assistant") + answer(rest)
+        check(opened["running"] and text.rstrip().endswith("60"), f"reattached to a running turn (running={opened['running']})")
+
+    # LLM errors surface as an error event.
+    _, ev = await chat(token, "@fail 500 mock outage")
+    check(any(e["type"] == "error" and "mock outage" in e["message"] for e in ev), "an LLM error is shown")
+
+    check((await c.delete(f"{BASE}/api/conversations/{cid}", headers=h)).status_code == 204, "conversation deleted")
+    check(all(x["id"] != cid for x in (await c.get(f"{BASE}/api/conversations", headers=h)).json()),
+          "deleted conversation is gone")
+    check((await c.delete(f"{BASE}/api/conversations/{cid}", headers=h)).status_code == 404, "deleting twice is 404")
+    async with Chat(token) as ch:
+        check((await ch.open(cid))["type"] == "error", "opening a deleted conversation reports an error")
 
 
 async def main():
-    c = httpx.Client(timeout=120)
-    st = c.get(f"{BASE}/api/status").json()
-    check(not st["configured"], "server is not set up yet")
-    check(st["llm_defaults"]["has_key"], "server env provides an LLM key")
+    started = time.time()
+    async with httpx.AsyncClient(timeout=60) as c:
+        st = (await c.get(f"{BASE}/api/status")).json()
+        check(not st["configured"], "server is not set up yet")
+        check(st["llm_defaults"]["has_key"], "server env provides an LLM key")
+        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": "WRONG-CODE", "base_url": st["llm_defaults"]["base_url"]})
+        check(r.status_code == 403, "wrong setup code is rejected")
+        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": CODE, "base_url": st["llm_defaults"]["base_url"]})
+        check(r.status_code == 200 and r.json() == ["mock-model", "mock-other"], f"models listed ({r.text[:80]})")
+        r = await c.post(f"{BASE}/api/setup", json={
+            "setup_code": CODE, "password": PASSWORD, "device_name": "e2e web",
+            "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
+            "create_sandbox": False,
+        })
+        if not check(r.status_code == 200, f"setup completed ({r.status_code} {r.text[:200]})"):
+            sys.exit(1)
+        token = r.json()["token"]
+        h = {"authorization": f"Bearer {token}"}
+        check((await c.get(f"{BASE}/api/status")).json()["configured"], "server reports configured")
+        r = await c.post(f"{BASE}/api/setup", json={"setup_code": CODE, "password": "x" * 10, "device_name": "x",
+                                                    "llm": {"base_url": "x", "model": "x"}})
+        check(r.status_code == 409, "setup cannot run twice")
+        check((await c.post(f"{BASE}/api/auth/login", json={"password": "nope", "device_name": "phone"})).status_code == 401,
+              "wrong password rejected")
+        r = await c.post(f"{BASE}/api/auth/login", json={"password": PASSWORD, "device_name": "e2e phone"})
+        check(r.status_code == 200, "second device signs in")
+        phone = r.json()["token"]
+        check(len((await c.get(f"{BASE}/api/sessions", headers=h)).json()) == 2, "two device sessions listed")
+        llm = (await c.get(f"{BASE}/api/settings/llm", headers=h)).json()
+        check(llm["key_source"] == "server" and "api_key" not in llm, "LLM settings never return the key")
+        check((await c.get(f"{BASE}/api/envs")).status_code == 401, "API requires a session")
 
-    r = c.post(f"{BASE}/api/llm/models", json={"setup_code": "WRONG-CODE", "base_url": st["llm_defaults"]["base_url"]})
-    check(r.status_code == 403, "wrong setup code is rejected")
-    r = c.post(f"{BASE}/api/llm/models", json={"setup_code": CODE, "base_url": st["llm_defaults"]["base_url"]})
-    check(r.status_code == 200 and st["llm_defaults"]["model"] in r.json(), f"models listed ({len(r.json())}) and include the default model")
+        sandbox = c.post(f"{BASE}/api/envs", headers=h, json={"name": ENV, "provider": "docker"})
+        # Sections that need no sandbox start while it boots.
+        independent = asyncio.gather(
+            conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
+            browser_checks(c, token, h), return_exceptions=True)
+        r = await sandbox
+        check(r.status_code == 200 and r.json()["env"]["state"] == "connected", "sandbox created through core")
+        dependent = asyncio.gather(environment_checks(c, token, h), request_checks(c, token, h),
+                                   skill_checks(c, token, h), return_exceptions=True)
+        for res in [*await independent, *await dependent]:
+            if isinstance(res, BaseException):
+                check(False, f"section crashed: {type(res).__name__}: {res}")
+        await c.delete(f"{BASE}/api/envs/{ENV}", headers=h)
 
-    r = c.post(f"{BASE}/api/setup", json={
-        "setup_code": CODE, "password": PASSWORD, "device_name": "e2e web",
-        "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
-        "create_sandbox": False,
-    })
-    check(r.status_code == 200, f"setup completed ({r.status_code} {r.text[:200]})")
-    token = r.json()["token"]
-    check(c.get(f"{BASE}/api/status").json()["configured"], "server reports configured")
-    r = c.post(f"{BASE}/api/setup", json={
-        "setup_code": CODE, "password": "x" * 10, "device_name": "x",
-        "llm": {"base_url": "x", "model": "x"},
-    })
-    check(r.status_code == 409, "setup cannot run twice")
+        sid = next(s["id"] for s in (await c.get(f"{BASE}/api/sessions", headers=h)).json() if not s["current"])
+        check((await c.delete(f"{BASE}/api/sessions/{sid}", headers=h)).status_code == 204, "revoked the phone session")
+        check((await c.get(f"{BASE}/api/envs", headers={"authorization": f"Bearer {phone}"})).status_code == 401,
+              "revoked token no longer works")
 
-    check(c.post(f"{BASE}/api/auth/login", json={"password": "nope", "device_name": "phone"}).status_code == 401, "wrong password rejected")
-    r = c.post(f"{BASE}/api/auth/login", json={"password": PASSWORD, "device_name": "e2e phone"})
-    check(r.status_code == 200, "second device signs in")
-    phone = r.json()["token"]
-    h = {"authorization": f"Bearer {token}"}
-    sessions = c.get(f"{BASE}/api/sessions", headers=h).json()
-    check(len(sessions) == 2, "two device sessions listed")
-    llm = c.get(f"{BASE}/api/settings/llm", headers=h).json()
-    check(llm["key_source"] == "server" and "api_key" not in llm, "LLM settings never return the key")
-    check(c.get(f"{BASE}/api/envs").status_code == 401, "API requires a session")
-
-    r = c.post(f"{BASE}/api/envs", headers=h, json={"name": ENV, "provider": "docker"})
-    check(r.status_code == 200 and r.json()["env"]["state"] == "connected", "sandbox created through core")
-    try:
-        _, events = await chat(token, f"In the environment {ENV}, run `uname -s` and write the output to /workspace/uname.txt. Then tell me the content of that file.")
-        calls = [e for e in events if e["type"] == "tool_call"]
-        answers = answer(events)
-        check(any(e["name"] == "env_exec" for e in calls), "agent used env_exec")
-        check("Linux" in answers, "agent answered with the command output")
-        r = c.post(f"{BASE}/api/envs/{ENV}/repair", headers=h, json={"level": "kill_processes"})
-        check(r.status_code == 200, "repair through core works")
-        await request_checks(c, token, h)
-        await skill_checks(c, token, h)
-        await mcp_checks(c, token, h)
-    finally:
-        c.delete(f"{BASE}/api/envs/{ENV}", headers=h)
-
-    vault_checks(c, h)
-    await conversations_checks(c, token, h)
-
-    sid = next(s["id"] for s in c.get(f"{BASE}/api/sessions", headers=h).json() if not s["current"])
-    check(c.delete(f"{BASE}/api/sessions/{sid}", headers=h).status_code == 204, "revoked the phone session")
-    check(c.get(f"{BASE}/api/envs", headers={"authorization": f"Bearer {phone}"}).status_code == 401, "revoked token no longer works")
-    print("\nall e2e checks passed")
+    print(f"\n{len(fails)} failure(s) in {time.time() - started:.0f}s")
+    for f in fails:
+        print("  -", f)
+    sys.exit(len(fails))
 
 
 asyncio.run(main())

@@ -28,6 +28,9 @@ from playwright.async_api import Page, async_playwright
 
 BASE, CODE, OUT = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
 CHAT = "--chat" in sys.argv
+# --part setup: setup and chat; --part settings: everything after, on a
+# server set up through the API. scripts/test.sh runs both side by side.
+PART = sys.argv[sys.argv.index("--part") + 1] if "--part" in sys.argv else "all"
 PASSWORD = "00000000"
 OUT.mkdir(parents=True, exist_ok=True)
 SIZES = {"desktop": (1280, 800), "mobile": (390, 844)}
@@ -100,6 +103,76 @@ async def shot(page: Page, name: str):
     print("captured", name)
 
 
+async def settings_part(page: Page):
+    """Settings, drawer and sign-out screens."""
+    await click(page, "Settings", exact=True)
+    await page.wait_for_timeout(1500)
+    await shot(page, "10-settings-model")
+    # The model picker is the select showing the current model.
+    await sem(page).get_by_role("button", name=re.compile(r"mock-model")).first.click()
+    await page.wait_for_timeout(800)
+    await shot(page, "10b-settings-model-picker")
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(500)
+    await click(page, "Environments")
+    await page.wait_for_timeout(1500)
+    await shot(page, "11-settings-environments")
+    await click(page, "Add", exact=True)
+    await shot(page, "11b-env-add")
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(500)
+    await click(page, "Signed-in devices")
+    await page.wait_for_timeout(800)
+    await click(page, "Vault")
+    await page.wait_for_timeout(1200)
+    await shot(page, "12d-settings-vault")
+    await click(page, "Policy")
+    await page.wait_for_timeout(1200)
+    await shot(page, "12e-settings-policy")
+    await click(page, "Signed-in devices")
+    await page.wait_for_timeout(1200)
+    await shot(page, "12-settings-devices")
+    await click(page, "Account")
+    await page.wait_for_timeout(800)
+    await shot(page, "12b-settings-account")
+
+    # Phone: settings list, then a category pushed over it.
+    await page.set_viewport_size({"width": 390, "height": 844})
+    await page.goto(f"{BASE}/settings")
+    await enable_semantics(page)
+    await page.wait_for_timeout(1200)
+    for scheme in ("dark", "light"):
+        await page.emulate_media(color_scheme=scheme)
+        await page.wait_for_timeout(300)
+        await page.screenshot(path=OUT / f"12c-settings-list-mobile-{scheme}.png")
+    await page.emulate_media(color_scheme="dark")
+    await page.set_viewport_size({"width": 1280, "height": 800})
+    await page.goto(f"{BASE}/")
+    await enable_semantics(page)
+    await page.wait_for_timeout(1200)
+
+    # Mobile navigation drawer.
+    await page.set_viewport_size({"width": 390, "height": 844})
+    await page.wait_for_timeout(800)
+    await click(page, "Open navigation")
+    await page.wait_for_timeout(800)
+    for scheme in ("dark", "light"):
+        await page.emulate_media(color_scheme=scheme)
+        await page.wait_for_timeout(300)
+        await page.screenshot(path=OUT / f"13-drawer-mobile-{scheme}.png")
+    await page.emulate_media(color_scheme="dark")
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(500)
+    await page.set_viewport_size({"width": 1280, "height": 800})
+
+    await page.goto(f"{BASE}/settings/account")
+    await enable_semantics(page)
+    await page.wait_for_timeout(1200)
+    await click(page, "Sign out", exact=True)
+    await page.wait_for_timeout(1500)
+    await shot(page, "14-login")
+
+
 async def main():
     async with async_playwright() as p:
         browser = await p.chromium.launch()
@@ -112,6 +185,31 @@ async def main():
             and "401" not in m.text
             and problems.append(f"console: {m.text[:200]}"),
         )
+        if PART == "settings":
+            import json
+            import urllib.request
+
+            def post(path, body):
+                req = urllib.request.Request(BASE + path, data=json.dumps(body).encode(),
+                                             headers={"content-type": "application/json"})
+                return json.load(urllib.request.urlopen(req))
+
+            st = json.load(urllib.request.urlopen(BASE + "/api/status"))
+            token = post("/api/setup", {"setup_code": CODE, "password": PASSWORD, "device_name": "tour",
+                                        "create_sandbox": True,
+                                        "llm": {"base_url": st["llm_defaults"]["base_url"],
+                                                "model": st["llm_defaults"]["model"]}})["token"]
+            await page.goto(BASE + "/")
+            await page.evaluate(
+                f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+                f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));")
+            await page.goto(BASE + "/")
+            await enable_semantics(page)
+            await page.wait_for_timeout(1500)
+            await settings_part(page)
+            await browser.close()
+            return report()
+
         await page.goto(f"{BASE}/?setup_code={CODE}&password={PASSWORD}")
         await enable_semantics(page)
 
@@ -132,9 +230,13 @@ async def main():
             box = sem(page).get_by_role("textbox").last
             await box.click()
             await page.wait_for_timeout(200)
+            # Scripted (scripts/mock_llm.py): a tool call, then markdown
+            # with a table, a code block and bold text.
             await page.keyboard.type(
-                "sandbox-1에서 uname -a 를 실행하고 결과를 표로 정리해줘. "
-                "실행한 명령은 bash 코드 블록으로 보여주고, 중요한 부분은 **굵게** 표시해줘."
+                "sandbox-1에서 uname -a 결과를 표로 정리해줘 "
+                '@call env_exec {"env": "sandbox-1", "cmd": "uname -a"} '
+                "@say **결과**입니다.\\n\\n```bash\\nuname -a\\n```\\n\\n| 항목 | 값 |\\n|---|---|\\n"
+                "| 커널 | **Linux** |\\n| 상태 | 완료 |"
             )
             await page.screenshot(path=OUT / "06-chat-typing-desktop-dark.png")
             await page.keyboard.press("Enter")
@@ -142,7 +244,7 @@ async def main():
             # Only the desktop dark frame: resizing mid-turn is covered by
             # the screens that follow.
             await page.screenshot(path=OUT / "07-chat-running-desktop-dark.png")
-            for _ in range(150):
+            for _ in range(60):
                 if await sem(page).get_by_text("Thinking").count() == 0:
                     break
                 await page.wait_for_timeout(1000)
@@ -155,74 +257,14 @@ async def main():
                 await page.wait_for_timeout(600)
                 await shot(page, "09-chat-tool-open")
 
-        await click(page, "Settings", exact=True)
-        await page.wait_for_timeout(1500)
-        await shot(page, "10-settings-model")
-        # The model picker is the select showing the current model.
-        await sem(page).get_by_role("button", name=re.compile(r"deepseek|gpt|claude")).first.click()
-        await page.wait_for_timeout(800)
-        await shot(page, "10b-settings-model-picker")
-        await page.keyboard.press("Escape")
-        await page.wait_for_timeout(500)
-        await click(page, "Environments")
-        await page.wait_for_timeout(1500)
-        await shot(page, "11-settings-environments")
-        await click(page, "Add", exact=True)
-        await shot(page, "11b-env-add")
-        await page.keyboard.press("Escape")
-        await page.wait_for_timeout(500)
-        await click(page, "Signed-in devices")
-        await page.wait_for_timeout(800)
-        await click(page, "Vault")
-        await page.wait_for_timeout(1200)
-        await shot(page, "12d-settings-vault")
-        await click(page, "Policy")
-        await page.wait_for_timeout(1200)
-        await shot(page, "12e-settings-policy")
-        await click(page, "Signed-in devices")
-        await page.wait_for_timeout(1200)
-        await shot(page, "12-settings-devices")
-        await click(page, "Account")
-        await page.wait_for_timeout(800)
-        await shot(page, "12b-settings-account")
-
-        # Phone: settings list, then a category pushed over it.
-        await page.set_viewport_size({"width": 390, "height": 844})
-        await page.goto(f"{BASE}/settings")
-        await enable_semantics(page)
-        await page.wait_for_timeout(1200)
-        for scheme in ("dark", "light"):
-            await page.emulate_media(color_scheme=scheme)
-            await page.wait_for_timeout(300)
-            await page.screenshot(path=OUT / f"12c-settings-list-mobile-{scheme}.png")
-        await page.emulate_media(color_scheme="dark")
-        await page.set_viewport_size({"width": 1280, "height": 800})
-        await page.goto(f"{BASE}/")
-        await enable_semantics(page)
-        await page.wait_for_timeout(1200)
-
-        # Mobile navigation drawer.
-        await page.set_viewport_size({"width": 390, "height": 844})
-        await page.wait_for_timeout(800)
-        await click(page, "Open navigation")
-        await page.wait_for_timeout(800)
-        for scheme in ("dark", "light"):
-            await page.emulate_media(color_scheme=scheme)
-            await page.wait_for_timeout(300)
-            await page.screenshot(path=OUT / f"13-drawer-mobile-{scheme}.png")
-        await page.emulate_media(color_scheme="dark")
-        await page.keyboard.press("Escape")
-        await page.wait_for_timeout(500)
-        await page.set_viewport_size({"width": 1280, "height": 800})
-
-        await page.goto(f"{BASE}/settings/account")
-        await enable_semantics(page)
-        await page.wait_for_timeout(1200)
-        await click(page, "Sign out", exact=True)
-        await page.wait_for_timeout(1500)
-        await shot(page, "14-login")
+        if PART == "all":
+            await settings_part(page)
         await browser.close()
 
+    report()
+
+
+def report():
     print("problems:" if problems else "no problems found")
     for p in problems:
         print("  -", p)

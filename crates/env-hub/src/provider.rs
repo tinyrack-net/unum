@@ -68,11 +68,12 @@ pub struct DockerProvider {
     docker: Docker,
     network: String,
     envd_url: String,
+    prefix: String,
 }
 
 impl DockerProvider {
-    pub fn new(docker: Docker, network: String, envd_url: String) -> Self {
-        Self { docker, network, envd_url }
+    pub fn new(docker: Docker, network: String, envd_url: String, prefix: String) -> Self {
+        Self { docker, network, envd_url, prefix }
     }
 
     pub async fn runtimes(&self) -> Result<Vec<String>> {
@@ -80,23 +81,23 @@ impl DockerProvider {
         Ok(info.runtimes.unwrap_or_default().into_keys().collect())
     }
 
-    fn container(name: &str) -> String {
-        format!("agent-env-{name}")
+    fn container(&self, name: &str) -> String {
+        format!("{}-env-{name}", self.prefix)
     }
 
-    fn volume(name: &str) -> String {
-        format!("agent-env-{name}-workspace")
+    fn volume(&self, name: &str) -> String {
+        format!("{}-env-{name}-workspace", self.prefix)
     }
 
-    fn snapshot_repo(name: &str) -> String {
-        format!("agent-snapshot/{name}")
+    fn snapshot_repo(&self, name: &str) -> String {
+        snapshot_repo(&self.prefix, name)
     }
 
     async fn create_and_start(&self, rec: &EnvRecord, image: &str) -> Result<()> {
-        let labels = HashMap::from([("agent.env".to_string(), rec.name.clone())]);
+        let labels = HashMap::from([(format!("{}.env", self.prefix), rec.name.clone())]);
         self.docker
             .create_volume(VolumeCreateRequest {
-                name: Some(Self::volume(&rec.name)),
+                name: Some(self.volume(&rec.name)),
                 labels: Some(labels.clone()),
                 ..Default::default()
             })
@@ -116,7 +117,7 @@ impl DockerProvider {
             labels: Some(labels),
             host_config: Some(HostConfig {
                 runtime: rec.runtime.clone(),
-                binds: Some(vec![format!("{}:/workspace", Self::volume(&rec.name))]),
+                binds: Some(vec![format!("{}:/workspace", self.volume(&rec.name))]),
                 network_mode: Some(self.network.clone()),
                 init: Some(true),
                 // Resource limits keep a runaway sandbox from taking the host
@@ -131,16 +132,16 @@ impl DockerProvider {
             }),
             ..Default::default()
         };
-        let opts = CreateContainerOptionsBuilder::new().name(&Self::container(&rec.name)).build();
+        let opts = CreateContainerOptionsBuilder::new().name(&self.container(&rec.name)).build();
         self.docker.create_container(Some(opts), body).await.context("create container")?;
-        self.docker.start_container(&Self::container(&rec.name), None).await.context("start container")?;
+        self.docker.start_container(&self.container(&rec.name), None).await.context("start container")?;
         info!(env = %rec.name, %image, runtime = ?rec.runtime, "container started");
         Ok(())
     }
 
     async fn remove_container(&self, name: &str) -> Result<()> {
         let opts = RemoveContainerOptions { force: true, ..Default::default() };
-        match self.docker.remove_container(&Self::container(name), Some(opts)).await {
+        match self.docker.remove_container(&self.container(name), Some(opts)).await {
             Ok(()) => Ok(()),
             Err(e) if is_not_found(&e) => Ok(()),
             Err(e) => Err(e).context("remove container"),
@@ -156,12 +157,12 @@ impl Provider for DockerProvider {
 
     async fn ensure_running(&self, rec: &EnvRecord) -> Result<()> {
         let image = rec.current_image.as_deref().context("docker env without image")?;
-        match self.docker.inspect_container(&Self::container(&rec.name), None).await {
+        match self.docker.inspect_container(&self.container(&rec.name), None).await {
             Ok(c) => {
                 let running = c.state.and_then(|s| s.running).unwrap_or(false);
                 if !running {
                     self.docker
-                        .start_container(&Self::container(&rec.name), None)
+                        .start_container(&self.container(&rec.name), None)
                         .await
                         .context("start container")?;
                 }
@@ -174,7 +175,7 @@ impl Provider for DockerProvider {
 
     async fn restart(&self, rec: &EnvRecord) -> Result<()> {
         let opts = RestartContainerOptions { t: Some(5), ..Default::default() };
-        match self.docker.restart_container(&Self::container(&rec.name), Some(opts)).await {
+        match self.docker.restart_container(&self.container(&rec.name), Some(opts)).await {
             Ok(()) => Ok(()),
             Err(e) if is_not_found(&e) => self.ensure_running(rec).await,
             Err(e) => Err(e).context("restart container"),
@@ -187,11 +188,11 @@ impl Provider for DockerProvider {
     }
 
     async fn snapshot(&self, rec: &EnvRecord, label: &str) -> Result<String> {
-        let repo = Self::snapshot_repo(&rec.name);
+        let repo = self.snapshot_repo(&rec.name);
         self.docker
             .commit_container(
                 CommitContainerOptions {
-                    container: Some(Self::container(&rec.name)),
+                    container: Some(self.container(&rec.name)),
                     repo: Some(repo.clone()),
                     tag: Some(label.to_string()),
                     comment: Some(format!("agent snapshot {label}")),
@@ -208,7 +209,7 @@ impl Provider for DockerProvider {
     async fn destroy(&self, rec: &EnvRecord) -> Result<()> {
         self.remove_container(&rec.name).await?;
         for label in &rec.snapshots {
-            let image = format!("{}:{label}", Self::snapshot_repo(&rec.name));
+            let image = format!("{}:{label}", self.snapshot_repo(&rec.name));
             let opts = RemoveImageOptions { force: true, ..Default::default() };
             if let Err(e) = self.docker.remove_image(&image, Some(opts), None).await
                 && !is_not_found(&e)
@@ -216,7 +217,7 @@ impl Provider for DockerProvider {
                 return Err(e).context("remove snapshot image");
             }
         }
-        match self.docker.remove_volume(&Self::volume(&rec.name), None::<RemoveVolumeOptions>).await {
+        match self.docker.remove_volume(&self.volume(&rec.name), None::<RemoveVolumeOptions>).await {
             Ok(()) => Ok(()),
             Err(e) if is_not_found(&e) => Ok(()),
             Err(e) => Err(e).context("remove workspace volume"),
@@ -229,6 +230,10 @@ fn is_not_found(e: &DockerError) -> bool {
 }
 
 /// Image reference of a snapshot label.
-pub fn snapshot_image(env: &str, label: &str) -> String {
-    format!("{}:{label}", DockerProvider::snapshot_repo(env))
+fn snapshot_repo(prefix: &str, name: &str) -> String {
+    format!("{prefix}-snapshot/{name}")
+}
+
+pub fn snapshot_image(prefix: &str, env: &str, label: &str) -> String {
+    format!("{}:{label}", snapshot_repo(prefix, env))
 }

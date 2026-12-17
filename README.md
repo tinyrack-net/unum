@@ -80,10 +80,15 @@ own MCP tools; AGENT only uses its `env_*` tools.
 ## Tests
 
 ```bash
-cargo build -p envd && HUB_API_TOKEN=<token> scripts/smoke.sh   # environments, no LLM
-uv run scripts/e2e.py http://127.0.0.1:7000 <setup-code>         # fresh server: setup, auth, agent
-cd app && flutter analyze && flutter test
+scripts/test.sh            # everything, in parallel, against a scripted mock LLM
+cargo build -p envd && HUB_API_TOKEN=<token> scripts/smoke.sh   # env-hub alone
 ```
+
+`scripts/test.sh` runs the Rust and Flutter checks and builds the images,
+then starts one isolated stack per suite (API end-to-end, vault, browser,
+MCP, and Playwright UI suites) and runs them side by side. No real LLM is
+called: `scripts/mock_llm.py` answers with scripts written into each chat
+message. See AGENTS.md.
 
 ### gVisor
 

@@ -10,9 +10,9 @@ COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p agent-core -p env-hub -p envd -p vault \
+    cargo build --release --locked -p agent-core -p env-hub -p envd -p vault -p browser-hub \
  && mkdir -p /out \
- && cp target/release/agent-core target/release/env-hub target/release/envd target/release/agent-vault /out/
+ && cp target/release/agent-core target/release/env-hub target/release/envd target/release/agent-vault target/release/browser-hub /out/
 
 # ---------------------------------------------------------------------------
 # Flutter web client (same app as mobile/desktop)
@@ -66,6 +66,23 @@ FROM runtime-base AS env-hub
 COPY --from=builder /out/env-hub /usr/local/bin/env-hub
 # Needs the Docker socket; runs as root inside its own container.
 ENTRYPOINT ["env-hub"]
+
+FROM runtime-base AS browser-hub
+COPY --from=builder /out/browser-hub /usr/local/bin/browser-hub
+USER 65532:65532
+ENTRYPOINT ["browser-hub"]
+
+# Browser image env-hub starts for browser-hub. Stateless: read-only root,
+# profile on tmpfs.
+FROM debian:bookworm-slim AS browser
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium socat ca-certificates \
+      fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -m -u 1000 browser
+COPY deploy/browser/start.sh /usr/local/bin/start-browser
+USER 1000:1000
+ENTRYPOINT ["start-browser"]
 
 # Default sandbox image. Anything works as long as it runs envd and has /bin/sh.
 FROM debian:bookworm AS sandbox

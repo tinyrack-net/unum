@@ -60,6 +60,8 @@ pub struct Turn<'a> {
     pub skill_access: SkillAccess,
     pub mcp: &'a crate::mcp::Mcp,
     pub mcp_access: agent_proto::mcp::McpAccess,
+    pub browsers: &'a crate::browser::Browsers,
+    pub vault: &'a crate::vault::VaultClient,
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
@@ -101,12 +103,16 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
     let mut specs = tools::specs();
     specs.extend(user_tools());
     specs.extend(skill_tools::specs(turn.skill_access));
+    if turn.browsers.configured() {
+        specs.extend(crate::browser::specs());
+    }
     // Skills and MCP servers are read once per turn, so one added mid-turn
     // shows from the next message on.
     let mcp = mcp_tools::prepare(turn.mcp, turn.mcp_access).await;
     specs.extend(mcp.specs.iter().cloned());
     let system = format!(
-        "{SYSTEM_PROMPT}{}{}",
+        "{SYSTEM_PROMPT}{}{}{}",
+        if turn.browsers.configured() { crate::browser::PROMPT } else { "" },
         skill_tools::prompt_section(turn.skills, turn.skill_access).await,
         mcp_tools::prompt_section(&mcp)
     );
@@ -196,6 +202,9 @@ async fn call_tool(turn: &Turn<'_>, mcp: &mcp_tools::McpTurn, name: &str, args: 
         "request_credential" => request_credential(turn, args).await,
         n if n == "mcp_add" || mcp.routes.contains_key(n) => {
             mcp_tools::call(turn.mcp, turn.conv, mcp, n, args).await
+        }
+        n if crate::browser::is_browser_tool(n) => {
+            crate::browser::call(turn.browsers, turn.vault, turn.conv, n, args).await
         }
         n if skill_tools::is_skill_tool(n) => {
             skill_tools::call(turn.skills, turn.hub, turn.skill_access, n, args).await

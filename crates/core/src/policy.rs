@@ -54,6 +54,9 @@ impl Default for Policy {
             ("skill_write", Decision::Auto),
             ("skill_delete", Decision::Ask),
             ("mcp_add", Decision::Auto),
+            // Browsing and signing in from the vault run on their own; the
+            // first sign-in to a site asks for the credential anyway.
+            ("browser_*", Decision::Auto),
         ];
         Self { rules: rules.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), default: Decision::Ask }
     }

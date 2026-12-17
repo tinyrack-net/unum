@@ -19,6 +19,10 @@ if [[ "${DB:-sqlite}" == "postgres" ]]; then
 fi
 
 grep -q '^CORE_SETUP_CODE=' deploy/.env || echo 'CORE_SETUP_CODE=DEV-SETUP' >>deploy/.env
+for t in BROWSER_HUB_TOKEN HUB_BROWSER_TOKEN VAULT_BROWSER_TOKEN; do
+  grep -q "^$t=" deploy/.env || echo "$t=$(openssl rand -hex 24)" >>deploy/.env
+done
+grep -q '^HUB_BROWSER_EXTRA_HOSTS=' deploy/.env || echo 'HUB_BROWSER_EXTRA_HOSTS=host.docker.internal:host-gateway' >>deploy/.env
 code=$(sed -n 's/^CORE_SETUP_CODE=//p' deploy/.env)
 # Admin password pre-filled by the printed URL (client-side only).
 password=${DEV_PASSWORD:-00000000}
@@ -26,11 +30,12 @@ password=${DEV_PASSWORD:-00000000}
 if [[ "${1:-}" == "--all" ]]; then
   "${compose[@]}" --profile build build 2>&1 | grep -E 'ERROR|error:' || true
 else
-  "${compose[@]}" build core vault 2>&1 | grep -E 'ERROR|error:' || true
+  "${compose[@]}" build core vault browser-hub 2>&1 | grep -E 'ERROR|error:' || true
 fi
 
 # Fresh data: drop sandboxes and both data volumes.
 for c in $(docker ps -aq --filter label=agent.env); do docker rm -f "$c" >/dev/null; done
+for c in $(docker ps -aq --filter label=agent.browser); do docker rm -f "$c" >/dev/null; done
 "${compose[@]}" down >/dev/null 2>&1
 docker compose -f deploy/compose.yaml --profile postgres down >/dev/null 2>&1
 docker volume rm agent_core-data agent_env-hub-data agent_vault-data agent_postgres-data >/dev/null 2>&1 || true

@@ -16,26 +16,35 @@
 #   secrets   core <-> vault. Internal only; env-hub and sandboxes are not
 #             on it.
 #   vault-egress  vault -> internet, for requests it sends with a secret.
+#   browsing      core <-> browser-hub. Internal only.
+#   browser-env   browser-hub <-> env-hub (start/stop browsers). Internal.
+#   browser-vault browser-hub <-> vault (sign-in values, saved state).
+#                 Internal.
+#   Each browser gets its own network that only browser-hub joins.
 
-name: agent
+# STACK names one stack (default `agent`, the live preview). Tests run
+# several stacks side by side (scripts/test.sh): every container, network,
+# volume and port is derived from it.
+name: ${STACK:-agent}
 
 services:
   core:
     image: agent-core:dev
     build: { context: .., dockerfile: deploy/Dockerfile, target: core }
     restart: unless-stopped
-    env_file: .env
+    env_file: ${ENV_FILE:-.env}
     environment:
       HUB_URL: http://env-hub:7100
       # Passed through so dev-deploy.sh can switch the backend per run.
       DATABASE_URL: ${DATABASE_URL:-}
       VAULT_URL: http://vault:7200
+      BROWSER_HUB_URL: http://browser-hub:7300
     ports:
       - "${AGENT_BIND:-0.0.0.0}:${AGENT_PORT:-7000}:7000"
     volumes:
       - core-data:/data
-    networks: [control, egress, secrets]
-    depends_on: [env-hub, vault]
+    networks: [control, egress, secrets, browsing]
+    depends_on: [env-hub, vault, browser-hub]
 
   # Sealed secrets. Only core can reach it. The master key lives in the
   # vault volume (local development); never mount it anywhere else.
@@ -43,30 +52,53 @@ services:
     image: agent-vault:dev
     build: { context: .., dockerfile: deploy/Dockerfile, target: vault }
     restart: unless-stopped
-    env_file: .env
+    env_file: ${ENV_FILE:-.env}
     environment:
       VAULT_API_TOKEN: ${VAULT_API_TOKEN:?set VAULT_API_TOKEN in deploy/.env}
       VAULT_DATABASE_URL: ${VAULT_DATABASE_URL:-}
+      VAULT_BROWSER_TOKEN: ${VAULT_BROWSER_TOKEN:?set VAULT_BROWSER_TOKEN in deploy/.env}
     volumes:
       - vault-data:/data
-    networks: [secrets, vault-egress]
+    networks: [secrets, vault-egress, browser-vault]
+
+  # Drives stateless browsers for the agent. Holds no data; sign-in state is
+  # sealed in the vault.
+  browser-hub:
+    image: agent-browser-hub:dev
+    build: { context: .., dockerfile: deploy/Dockerfile, target: browser-hub }
+    container_name: ${STACK:-agent}-browser-hub
+    restart: unless-stopped
+    environment:
+      BROWSER_HUB_TOKEN: ${BROWSER_HUB_TOKEN:?set BROWSER_HUB_TOKEN in deploy/.env}
+      HUB_URL: http://env-hub:7100
+      HUB_BROWSER_TOKEN: ${HUB_BROWSER_TOKEN:?set HUB_BROWSER_TOKEN in deploy/.env}
+      VAULT_URL: http://vault:7200
+      VAULT_BROWSER_TOKEN: ${VAULT_BROWSER_TOKEN:?set VAULT_BROWSER_TOKEN in deploy/.env}
+    networks: [browsing, browser-env, browser-vault]
+    depends_on: [env-hub, vault]
 
   env-hub:
     image: agent-env-hub:dev
     build: { context: .., dockerfile: deploy/Dockerfile, target: env-hub }
     restart: unless-stopped
-    env_file: .env
+    env_file: ${ENV_FILE:-.env}
     environment:
       HUB_DATA_DIR: /data
-      HUB_SANDBOX_NETWORK: agent-sandbox
+      HUB_SANDBOX_NETWORK: ${STACK:-agent}-sandbox
       HUB_ENVD_URL: ws://env-hub:7100
+      HUB_PREFIX: ${STACK:-agent}
+      HUB_BROWSER_TOKEN: ${HUB_BROWSER_TOKEN:-}
+      HUB_BROWSER_IMAGE: agent-browser:dev
+      HUB_BROWSER_HUB_CONTAINER: ${STACK:-agent}-browser-hub
+      # Development only: lets browsers open test pages on the host.
+      HUB_BROWSER_EXTRA_HOSTS: ${HUB_BROWSER_EXTRA_HOSTS:-}
     ports:
       # For "My Computer" envd connecting from other machines.
       - "${AGENT_BIND:-0.0.0.0}:${HUB_PORT:-7100}:7100"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - env-hub-data:/data
-    networks: [control, sandbox]
+    networks: [control, sandbox, browser-env]
 
   # Optional. Used when DATABASE_URL points at it; SQLite needs nothing.
   postgres:
@@ -93,6 +125,13 @@ services:
     build: { context: .., dockerfile: deploy/Dockerfile, target: sandbox }
     profiles: [build]
 
+  # Not a long-running service: the browser image env-hub starts for
+  # browser-hub.
+  browser-image:
+    image: agent-browser:dev
+    build: { context: .., dockerfile: deploy/Dockerfile, target: browser }
+    profiles: [build]
+
 volumes:
   core-data:
   env-hub-data:
@@ -105,6 +144,12 @@ networks:
   secrets:
     internal: true
   vault-egress: {}
+  browsing:
+    internal: true
+  browser-env:
+    internal: true
+  browser-vault:
+    internal: true
   egress: {}
   sandbox:
-    name: agent-sandbox
+    name: ${STACK:-agent}-sandbox

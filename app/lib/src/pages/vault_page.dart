@@ -104,8 +104,10 @@ class _VaultSettingsState extends State<VaultSettings> {
       ),
       children: [
         const TRText(
-          'Sign-ins and tokens the assistant uses on your behalf. They are sealed on the server: '
-          'the assistant can use them but never read them, and this page never shows them.',
+          'Sign-ins and tokens the assistant uses on your behalf, and the sign-in state its browser '
+          'keeps between sessions. They are sealed on the server: the assistant can use them but '
+          'never read them, and this page never shows them. Delete a saved browser sign-in to sign '
+          'the browser out of that site.',
           color: TRTextColor.muted,
         ),
         if (_error != null) ErrorAlert(_error!),
@@ -157,9 +159,14 @@ class _SecretRow extends StatelessWidget {
       'login' => 'Sign-in',
       'api_token' => 'API token',
       'o_auth' => 'Connected account',
+      'browser_state' => 'Saved browser sign-in',
       _ => s.kind,
     };
-    final used = s.lastUsedAt == null ? 'never used' : 'used ${_ago(s.lastUsedAt!)}';
+    final used = s.kind == 'browser_state'
+        ? 'updated ${_ago(s.updatedAt)}'
+        : s.lastUsedAt == null
+        ? 'never used'
+        : 'used ${_ago(s.lastUsedAt!)}';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
       child: Row(
@@ -168,6 +175,7 @@ class _SecretRow extends StatelessWidget {
           Icon(switch (s.kind) {
             'login' => LucideIcons.keyRound,
             'o_auth' => LucideIcons.link,
+            'browser_state' => LucideIcons.cookie,
             _ => LucideIcons.keySquare,
           }, color: context.tinyrackTheme.textMuted),
           Expanded(
@@ -195,7 +203,7 @@ class _SecretRow extends StatelessWidget {
             icon: const Icon(LucideIcons.ellipsis),
             label: 'Options for ${s.name}',
             menuChildren: [
-              if (s.kind != 'o_auth')
+              if (s.kind != 'o_auth' && s.kind != 'browser_state')
                 TRMenuItem(
                   leadingIcon: const Icon(LucideIcons.refreshCw),
                   onPressed: onReplace,

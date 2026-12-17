@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Scripted OpenAI-compatible LLM for tests (stdlib only).
+
+    python3 scripts/mock_llm.py --port 8900
+
+Every test uses this instead of a real model: no cost, the same answer every
+time, and replies in milliseconds. It keeps no state: what to do next is
+read from the conversation the client sends, so any number of servers and
+conversations can use one instance at once.
+
+The latest user message carries the script: steps starting with `@verb`,
+on their own lines or inline (`Sign in @call browser_open {...} @say ok`,
+handy when a UI test types the message). Text before the first step is
+ignored, so a message can start with a readable title. Each LLM request
+plays the step whose number is the count of assistant messages since that
+user message:
+
+    @call NAME {json args}       call a tool (several @call on one line,
+                                 separated by " && ", call them together)
+    @say TEXT                    final answer (streamed in small chunks)
+    @count FROM TO [DELAY]       final answer: numbers, one per line, one
+                                 chunk each, DELAY seconds apart
+    @slow SECONDS TEXT           final answer, one word per chunk
+                                 (`WORD*N` in TEXT repeats WORD N times)
+    @fail STATUS MESSAGE         answer with an HTTP error
+
+Placeholders in TEXT and in call arguments:
+
+    {{last}}           output of the latest tool call
+    {{tools}}          names of the tools offered in this request
+    {{prev}}           the assistant's last answer before this user message
+    {{system}}         the system prompt
+    {{out:N}}          output of the N-th tool call of this turn (from 0)
+
+`\\n` in TEXT is a line break.
+
+A request without any step gets "mock: no script" (so a stray real
+message is obvious). `GET /v1/models` lists `mock-model` and `mock-other`.
+"""
+
+import argparse
+import http.server
+import json
+import re
+import socketserver
+import time
+import uuid
+
+MODELS = ["mock-model", "mock-other"]
+
+
+def text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
+
+
+STEP = re.compile(r"(?:^|\s)@(?=(?:call|say|count|slow|fail) )")
+
+
+def steps(text: str) -> list[str]:
+    parts = STEP.split(text)
+    return [p.strip() for p in parts[1:] if p.strip()]
+
+
+def plan(body: dict) -> tuple[str, list, dict]:
+    """Returns (kind, payload, context) for this request."""
+    messages = body.get("messages") or []
+    last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=None)
+    if last_user is None:
+        return "say", ["mock: no user message"], {}
+    script = steps(text_of(messages[last_user].get("content")))
+    step = sum(1 for m in messages[last_user + 1:] if m.get("role") == "assistant")
+    tool_outputs = [text_of(m.get("content")) for m in messages[last_user + 1:] if m.get("role") == "tool"]
+    prev = next((text_of(m.get("content")) for m in reversed(messages[:last_user])
+                 if m.get("role") == "assistant" and text_of(m.get("content"))), "")
+    ctx = {
+        "last": tool_outputs[-1] if tool_outputs else "",
+        "outs": tool_outputs,
+        "tools": ",".join(sorted(t["function"]["name"] for t in body.get("tools") or [])),
+        "prev": prev,
+        "system": next((text_of(m.get("content")) for m in messages if m.get("role") == "system"), ""),
+    }
+    if not script:
+        return "say", ["mock: no script"], ctx
+    if step >= len(script):
+        return "say", ["mock: script finished"], ctx
+    line = script[step]
+    verb, _, rest = line.partition(" ")
+    return verb, [rest], ctx
+
+
+def fill(s: str, ctx: dict) -> str:
+    def sub(m):
+        key = m.group(1)
+        if key.startswith("out:"):
+            outs, n = ctx.get("outs", []), int(key[4:])
+            return outs[n] if n < len(outs) else ""
+        return ctx.get(key, "")
+    return re.sub(r"\{\{([a-z]+(?::\d+)?)\}\}", sub, s.replace("\\n", "\n"))
+
+
+def json_fill(value, ctx):
+    if isinstance(value, str):
+        return fill(value, ctx)
+    if isinstance(value, list):
+        return [json_fill(v, ctx) for v in value]
+    if isinstance(value, dict):
+        return {k: json_fill(v, ctx) for k, v in value.items()}
+    return value
+
+
+def parse_calls(rest: str, ctx: dict) -> list[dict]:
+    calls = []
+    for part in rest.split(" && "):
+        name, _, args = part.strip().partition(" ")
+        args = json.loads(args) if args.strip() else {}
+        # Placeholders are filled inside string values only, so outputs with
+        # quotes or newlines cannot break the JSON.
+        calls.append({"name": name, "arguments": json.dumps(json_fill(args, ctx))})
+    return calls
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, status: int, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path.rstrip("/").endswith("/models"):
+            return self.send_json(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in MODELS]})
+        if self.path == "/healthz":
+            return self.send_json(200, {"ok": True})
+        self.send_json(404, {"error": {"message": "not found"}})
+
+    def do_POST(self):
+        if not self.path.rstrip("/").endswith("/chat/completions"):
+            return self.send_json(404, {"error": {"message": "not found"}})
+        n = int(self.headers.get("content-length") or 0)
+        body = json.loads(self.rfile.read(n) or b"{}")
+        verb, (rest,), ctx = plan(body)
+        stream = bool(body.get("stream"))
+        chunks: list[tuple[float, dict]] = []  # (delay before, delta)
+        finish = "stop"
+        if verb == "fail":
+            status, _, msg = rest.partition(" ")
+            return self.send_json(int(status), {"error": {"message": msg or "mock failure"}})
+        if verb == "call":
+            calls = parse_calls(rest, ctx)
+            finish = "tool_calls"
+            deltas = [{"tool_calls": [{"index": i, "id": f"call_{uuid.uuid4().hex[:8]}", "type": "function",
+                                       "function": {"name": c["name"], "arguments": c["arguments"]}}]}
+                      for i, c in enumerate(calls)]
+            chunks = [(0, d) for d in deltas]
+        elif verb == "count":
+            parts = rest.split()
+            a, b = int(parts[0]), int(parts[1])
+            delay = float(parts[2]) if len(parts) > 2 else 0
+            chunks = [(delay, {"content": f"{i}\n" if i < b else str(i)}) for i in range(a, b + 1)]
+        elif verb == "slow":
+            delay, _, text = rest.partition(" ")
+            words = []
+            for w in fill(text, ctx).split(" "):
+                m = re.fullmatch(r"(.+)\*(\d+)", w)
+                words += [m.group(1)] * int(m.group(2)) if m else [w]
+            chunks = [(float(delay), {"content": w + (" " if i < len(words) - 1 else "")}) for i, w in enumerate(words)]
+        else:  # say (and unknown verbs, shown as text)
+            text = fill(rest, ctx) if verb == "say" else f"mock: unknown step @{verb}"
+            chunks = [(0, {"content": text[i:i + 12]}) for i in range(0, len(text), 12)] or [(0, {"content": ""})]
+
+        model = body.get("model", MODELS[0])
+        if not stream:
+            msg = {"role": "assistant", "content": None}
+            text = "".join(d.get("content", "") for _, d in chunks)
+            if text:
+                msg["content"] = text
+            calls = [tc for _, d in chunks for tc in d.get("tool_calls", [])]
+            if calls:
+                msg["tool_calls"] = [{k: v for k, v in c.items() if k != "index"} for c in calls]
+            return self.send_json(200, {"id": "mock", "object": "chat.completion", "model": model,
+                                        "choices": [{"index": 0, "message": msg, "finish_reason": finish}]})
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("cache-control", "no-cache")
+        self.send_header("connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+        def emit(obj):
+            self.wfile.write(f"data: {json.dumps(obj)}\n\n".encode())
+            self.wfile.flush()
+
+        try:
+            emit({"id": "mock", "object": "chat.completion.chunk", "model": model,
+                  "choices": [{"index": 0, "delta": {"role": "assistant"}}]})
+            for delay, delta in chunks:
+                if delay:
+                    time.sleep(delay)
+                emit({"id": "mock", "object": "chat.completion.chunk", "model": model,
+                      "choices": [{"index": 0, "delta": delta}]})
+            emit({"id": "mock", "object": "chat.completion.chunk", "model": model,
+                  "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the client stopped the turn
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8900)
+    a = ap.parse_args()
+    Server(("0.0.0.0", a.port), Handler).serve_forever()

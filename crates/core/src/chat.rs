@@ -363,6 +363,15 @@ impl Conversation {
         });
     }
 
+    /// Shows an image in the transcript (not sent to the model).
+    pub(crate) async fn show_image(&self, mime: &str, data: &str) {
+        self.with(|st| {
+            st.stored.items.push(TranscriptItem::Image { mime: mime.into(), data: data.into() });
+            self.emit_locked(st, CoreToClient::Image { mime: mime.into(), data: data.into() });
+        });
+        self.persist_logged().await;
+    }
+
     pub(crate) async fn tool_finished(&self, id: Uuid, call_id: &str, ok: bool, output: String) {
         self.with(|st| {
             for item in st.stored.items.iter_mut().rev() {
@@ -536,6 +545,8 @@ pub struct TurnDeps {
     pub skill_access: agent_proto::skills::SkillAccess,
     pub mcp: crate::mcp::Mcp,
     pub mcp_access: agent_proto::mcp::McpAccess,
+    pub browsers: crate::browser::Browsers,
+    pub vault: crate::vault::VaultClient,
 }
 
 pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -> Result<()> {
@@ -562,6 +573,8 @@ pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -
             skill_access: deps.skill_access,
             mcp: &deps.mcp,
             mcp_access: deps.mcp_access,
+            browsers: &deps.browsers,
+            vault: &deps.vault,
         };
         let stopped = match crate::agent::run(&turn).await {
             Ok(stopped) => stopped,

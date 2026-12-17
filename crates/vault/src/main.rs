@@ -7,9 +7,11 @@
 //!   `POST /proxy` sends an HTTP request with headers built from the secret to
 //!   the secret's own origin.
 //! * Every use is recorded in `secret_uses`.
+//! * browser-hub has its own token for `/browser/*` (see `browser.rs`).
 //!
 //! Runs on the internal network next to core; nothing else can reach it.
 
+mod browser;
 mod oauth;
 mod seal;
 mod store;
@@ -49,11 +51,15 @@ struct Args {
     /// Bearer token core uses to call the vault.
     #[arg(long, env = "VAULT_API_TOKEN", hide_env_values = true)]
     api_token: String,
+    /// Bearer token browser-hub uses; it reaches only `/browser/*`.
+    #[arg(long, env = "VAULT_BROWSER_TOKEN", hide_env_values = true)]
+    browser_token: Option<String>,
 }
 
 struct App {
     store: Store,
     token: String,
+    browser_token: Option<String>,
     http: reqwest::Client,
     flows: oauth::Flows,
     /// Serializes refreshes so two requests do not spend one refresh token.
@@ -81,6 +87,7 @@ async fn main() -> Result<()> {
     let app = Arc::new(App {
         store,
         token: args.api_token,
+        browser_token: args.browser_token.filter(|t| !t.is_empty()),
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
             // A redirect to another origin would carry the secret headers
@@ -97,6 +104,8 @@ async fn main() -> Result<()> {
         .route("/proxy", post(proxy))
         .route("/oauth/start", post(oauth_start))
         .route("/oauth/finish", post(oauth_finish))
+        .route("/browser/fill", post(browser::fill))
+        .route("/browser/state", get(browser::get_state).put(browser::put_state))
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     info!(addr = %args.listen, "vault listening");

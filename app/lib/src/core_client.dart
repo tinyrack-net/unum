@@ -646,6 +646,7 @@ sealed class TranscriptItem {
       AgentRequest.fromJson(j['request'] as Map<String, dynamic>),
       RequestState.fromJson(j['state'] as Map<String, dynamic>),
     ),
+    'image' => ImageItem(j['mime'] as String, j['data'] as String),
     _ => ErrorItem(j['message'] as String? ?? 'unknown item ${j['type']}'),
   };
 }
@@ -667,6 +668,13 @@ class ToolItem extends TranscriptItem {
   final Object? arguments;
   final bool? ok;
   final String? output;
+}
+
+/// An image for the user (a browser screenshot), base64.
+class ImageItem extends TranscriptItem {
+  const ImageItem(this.mime, this.data);
+  final String mime;
+  final String data;
 }
 
 class ErrorItem extends TranscriptItem {
@@ -921,9 +929,16 @@ sealed class CoreEvent {
       j['id'] as String,
       RequestState.fromJson(j['state'] as Map<String, dynamic>),
     ),
+    'image' => ImageEvent(j['mime'] as String, j['data'] as String),
     'turn_done' => TurnDone(stopped: j['stopped'] as bool? ?? false),
     _ => CoreError(j['message'] as String? ?? 'unknown event ${j['type']}'),
   };
+}
+
+class ImageEvent extends CoreEvent {
+  const ImageEvent(this.mime, this.data);
+  final String mime;
+  final String data;
 }
 
 class Opened extends CoreEvent {

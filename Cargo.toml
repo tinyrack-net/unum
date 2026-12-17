@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/proto", "crates/envd", "crates/env-hub", "crates/core", "crates/vault"]
+members = ["crates/proto", "crates/cdp", "crates/envd", "crates/env-hub", "crates/core", "crates/vault", "crates/browser-hub"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 agent-proto = { path = "crates/proto" }
+cdp = { path = "crates/cdp" }
 
 anyhow = "1.0.105"
 async-trait = "0.1.92"

@@ -99,7 +99,7 @@ async def main():
         await page.wait_for_timeout(1500)
 
         # Approval: env_repair asks by default.
-        await send(page, "Run env_repair on sandbox-1 with level kill_processes now. No questions.")
+        await send(page, 'Repair it @call env_repair {"env": "sandbox-1", "level": "kill_processes"} @say {{last}}')
         allow = sem(page).get_by_role("button", name="Allow", exact=True)
         check(await wait(page, lambda: allow.count()), "approval card shows Allow")
         await shots(page, "01-approval")
@@ -109,7 +109,7 @@ async def main():
         await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
 
         # Choice.
-        await send(page, "Use ask_user to ask whether I prefer tea or coffee. Then say which one I picked.")
+        await send(page, 'Ask me @call ask_user {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]} @say {{last}}')
         coffee = sem(page).get_by_role("button", name=re.compile("^[Cc]offee"))
         check(await wait(page, lambda: coffee.count()), "choice card shows the options")
         await shots(page, "02-choice")
@@ -119,8 +119,8 @@ async def main():
         await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
 
         # Credential.
-        await send(page, "Call request_credential for a login to https://example.com named Example, then tell me "
-                         "the secret id you got.")
+        await send(page, 'Sign in @call request_credential {"name": "Example", "origin": "https://example.com", '
+                         '"purpose": "Sign in to Example", "kind": "login"} @say {{last}}')
         save = sem(page).get_by_role("button", name="Save to vault")
         check(await wait(page, lambda: save.count()), "credential card shows the form")
         await shots(page, "03-credential")

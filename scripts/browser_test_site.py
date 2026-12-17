@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""A small site for browser e2e tests (stdlib only).
+
+    python3 scripts/browser_test_site.py --port 8810
+
+Pages (reach it from browsers as http://host.docker.internal:8810):
+
+  /            public page with a link to /account
+  /login       two-step sign-in: username, then password, then a TOTP code
+               (seed JBSWY3DPEHPK3PXP) for user "ada" / password "s3cret-Pa55"
+  /account     needs the session cookie; shows "Signed in as ada" and saves a
+               token in localStorage
+  /app         client-side app: signed in only when localStorage has the token
+  /echo        shows whatever was typed into its field (and its password
+               field, to prove masking)
+  /stats       JSON: how many sign-ins happened (to tell restored sessions
+               from new sign-ins)
+"""
+
+import argparse
+import base64
+import hashlib
+import hmac
+import html
+import http.server
+import json
+import secrets
+import struct
+import time
+import urllib.parse
+
+USER, PASSWORD, SEED = "ada", "s3cret-Pa55", "JBSWY3DPEHPK3PXP"
+sessions: dict[str, str] = {}
+pending: dict[str, str] = {}  # step cookie -> stage
+stats = {"logins": 0}
+
+
+def totp(seed: str, t: float | None = None) -> str:
+    key = base64.b32decode(seed)
+    msg = struct.pack(">Q", int((t or time.time()) // 30))
+    h = hmac.new(key, msg, hashlib.sha1).digest()
+    o = h[19] & 15
+    return f"{(struct.unpack('>I', h[o:o + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
+
+
+def page(title: str, body: str) -> bytes:
+    return f"<!doctype html><title>{title}</title><body><h1>{title}</h1>{body}</body>".encode()
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def cookies(self):
+        out = {}
+        for part in (self.headers.get("cookie") or "").split(";"):
+            if "=" in part:
+                k, v = part.strip().split("=", 1)
+                out[k] = v
+        return out
+
+    def send(self, body: bytes, status=200, headers=()):
+        self.send_response(status)
+        self.send_header("content-type", "text/html; charset=utf-8")
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def redirect(self, to, headers=()):
+        self.send_response(303)
+        self.send_header("location", to)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+
+    def user(self):
+        return sessions.get(self.cookies().get("sid", ""))
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/":
+            return self.send(page("Test site", '<p>Welcome.</p><a href="/account">My account</a>'))
+        if path == "/stats":
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            return self.wfile.write(json.dumps(stats).encode())
+        if path == "/login":
+            stage = pending.get(self.cookies().get("step", ""), "user")
+            if stage == "user":
+                form = ('<form method=post><label for=u>Email or username</label>'
+                        '<input id=u name=username autocomplete=username>'
+                        '<button type=submit>Next</button></form>')
+            elif stage == "password":
+                form = ('<form method=post><label for=p>Password</label>'
+                        '<input id=p name=password type=password autocomplete=current-password>'
+                        '<button type=submit>Sign in</button></form>')
+            else:
+                form = ('<form method=post><label for=c>Verification code</label>'
+                        '<input id=c name=otp autocomplete=one-time-code inputmode=numeric maxlength=6>'
+                        '<button type=submit>Verify</button></form>')
+            return self.send(page("Sign in", form))
+        if path == "/account":
+            u = self.user()
+            if not u:
+                return self.redirect("/login")
+            return self.send(page("Account", f"<p>Signed in as {html.escape(u)}</p>"
+                                  "<script>localStorage.setItem('app_token','tok-'+Date.now())</script>"
+                                  '<a href="/app">Open app</a>'))
+        if path == "/app":
+            return self.send(page("App", "<p id=s>checking</p><script>document.getElementById('s').textContent="
+                                  "localStorage.getItem('app_token')?'App signed in':'App signed out'</script>"))
+        if path == "/echo":
+            return self.send(page("Echo", '<form method=post><input name=note aria-label=Note>'
+                                  '<input name=pw type=password aria-label=Secret><button>Send</button></form>'))
+        self.send(page("Not found", ""), 404)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        n = int(self.headers.get("content-length") or 0)
+        form = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode()).items()}
+        if path == "/echo":
+            # Echoes both fields: the page text would leak a typed secret
+            # unless browser-hub masks it.
+            return self.send(page("Echo", f"<p>note: {html.escape(form.get('note', ''))}</p>"
+                                  f"<p>secret: {html.escape(form.get('pw', ''))}</p>"))
+        if path != "/login":
+            return self.send(page("Not found", ""), 404)
+        step = self.cookies().get("step") or secrets.token_hex(8)
+        stage = pending.get(step, "user")
+        if stage == "user":
+            if form.get("username") != USER:
+                return self.send(page("Sign in", "<p>Unknown user</p><a href=/login>Back</a>"), 401)
+            pending[step] = "password"
+            return self.redirect("/login", [("set-cookie", f"step={step}; Path=/; HttpOnly")])
+        if stage == "password":
+            if form.get("password") != PASSWORD:
+                pending.pop(step, None)
+                return self.send(page("Sign in", "<p>Wrong password</p><a href=/login>Back</a>"), 401)
+            pending[step] = "otp"
+            return self.redirect("/login")
+        ok = form.get("otp") in {totp(SEED, time.time() + d) for d in (-30, 0, 30)}
+        pending.pop(step, None)
+        if not ok:
+            return self.send(page("Sign in", "<p>Wrong code</p><a href=/login>Back</a>"), 401)
+        sid = secrets.token_hex(16)
+        sessions[sid] = USER
+        stats["logins"] += 1
+        # Session cookie with a long expiry, as most sites do.
+        self.redirect("/account", [("set-cookie", f"sid={sid}; Path=/; HttpOnly; Max-Age=86400"),
+                                   ("set-cookie", "step=; Path=/; Max-Age=0")])
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8810)
+    a = ap.parse_args()
+    http.server.ThreadingHTTPServer(("0.0.0.0", a.port), H).serve_forever()

@@ -14,6 +14,7 @@ agent add a server and connects it from the chat card.
 """
 
 import asyncio
+import json
 import pathlib
 import re
 import sys
@@ -25,7 +26,9 @@ from playwright.async_api import Page, async_playwright
 BASE = sys.argv[1].rstrip("/")
 OUT = pathlib.Path(sys.argv[2])
 OUT.mkdir(parents=True, exist_ok=True)
-HOST = "http://host.docker.internal:8800"
+import os
+HOST = os.environ.get("MCP_TEST_URL", "http://host.docker.internal:8800")
+LOCAL = os.environ.get("MCP_TEST_LOCAL", "http://127.0.0.1:8800")
 fails: list[str] = []
 
 
@@ -82,8 +85,7 @@ async def main():
         ctx = await b.new_context(viewport={"width": 1280, "height": 900}, color_scheme="dark")
         # The test authorization server lives at host.docker.internal for the
         # containers; the browser reaches it on 127.0.0.1.
-        await ctx.route("http://host.docker.internal:8800/**",
-                        lambda route: route.continue_(url=route.request.url.replace(HOST, "http://127.0.0.1:8800")))
+        await ctx.route(HOST + "/**", lambda route: route.continue_(url=route.request.url.replace(HOST, LOCAL)))
         page = await ctx.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -136,10 +138,10 @@ async def main():
         await page.wait_for_timeout(1500)
         await sem(page).get_by_role("textbox", name="Message AGENT").click()
         await page.wait_for_timeout(200)
-        await page.keyboard.type(f"Add the MCP server {HOST}/token/mcp with token auth titled Echo, "
-                                 "then use its echo tool with the text card-ok.")
+        add = json.dumps({"title": "Echo", "url": f"{HOST}/token/mcp", "auth": "token", "purpose": "ui test"})
+        await page.keyboard.type(f"Add Echo @call mcp_add {add} @say {{{{last}}}}")
         await page.keyboard.press("Enter")
-        check(await wait(page, r"Connect Echo", 120), "connect card shown")
+        check(await wait(page, r"Connect Echo", 60), "connect card shown")
         await shot(page, "03-connect-card")
         boxes = sem(page).get_by_role("textbox")
         await boxes.nth(0).click()
@@ -147,7 +149,12 @@ async def main():
         await page.keyboard.type("test-token-123")
         await sem(page).get_by_role("button", name="Connect", exact=True).click()
         check(await wait(page, r"Connect Echo.*Connected$", 30), "card collapses to Connected")
-        check(await wait(page, r"card-ok", 120), "the agent used the new server")
+        await wait(page, r"^Send$", 30)
+        await sem(page).get_by_role("textbox", name="Message AGENT").click()
+        await page.wait_for_timeout(200)
+        await page.keyboard.type('Echo @call mcp__echo__echo {"text": "card-ok"} @say {{last}}')
+        await page.keyboard.press("Enter")
+        check(await wait(page, r"echo: card-ok", 60), "the agent used the new server")
         await shot(page, "04-after")
         check("test-token-123" not in await page.content(), "the token is not on the page")
 
@@ -157,7 +164,7 @@ async def main():
         await page.wait_for_timeout(800)
         await sem(page).get_by_role("textbox", name="Message AGENT").click()
         await page.wait_for_timeout(200)
-        await page.keyboard.type("Call mcp__old__ask_name and tell me exactly what it returned.")
+        await page.keyboard.type("Ask @call mcp__old__ask_name {} @say {{last}}")
         await page.keyboard.press("Enter")
         check(await wait(page, r"Old asks", 120), "the service's question shows as a card")
         await shot(page, "05-form-card")

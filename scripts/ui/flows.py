@@ -23,13 +23,20 @@ import sys
 from playwright.async_api import Page, async_playwright
 
 BASE = sys.argv[1].rstrip("/")
+# Scripted for scripts/mock_llm.py: a slow reply that runs until stopped.
+ESSAY = "Write a long essay about the history of computing @slow 0.05 computing*600"
 CODE = sys.argv[2] if len(sys.argv) > 2 else "DEV-SETUP"
 PASSWORD = sys.argv[3] if len(sys.argv) > 3 else "00000000"
+# Parts run on separate stacks in parallel (scripts/test.sh): desktop, phone.
+PART = sys.argv[4] if len(sys.argv) > 4 else "all"
 fails: list[str] = []
 
 
+T0 = __import__("time").monotonic()
+
+
 def check(cond, msg):
-    print(("ok   " if cond else "FAIL ") + msg)
+    print(("ok   " if cond else "FAIL ") + msg + f"  [{__import__('time').monotonic() - T0:.0f}s]", flush=True)
     if not cond:
         fails.append(msg)
 
@@ -132,7 +139,7 @@ async def desktop(page: Page):
     # Chat: stream, stop, sidebar entry, reload, delete.
     await button(page, "New chat")
     check(path(page) == "/", f"new chat is / ({path(page)})")
-    await type_into(page, "Write a long essay about the history of computing, at least 1500 words.")
+    await type_into(page, ESSAY)
     await page.keyboard.press("Enter")
     check(await wait_text(page, "Stop", 30), "send turns the button into Stop")
     for _ in range(60):
@@ -144,7 +151,7 @@ async def desktop(page: Page):
     await page.wait_for_timeout(4000)
     await button(page, "Stop")
     check(await wait_text(page, "Stopped", 30, exact=True), "stop ends the reply")
-    title = "Write a long essay about the history of computing, at least 1500 words."[:60].rstrip() + "…"
+    title = ESSAY[:60].rstrip() + "…"
     check(await sem(page).get_by_role("button", name=f"Options for {title}", exact=True).count() == 1, "conversation listed in the sidebar")
 
     await page.reload()
@@ -152,7 +159,7 @@ async def desktop(page: Page):
     check(path(page) == conv, f"reload keeps the conversation address ({path(page)})")
     check(await wait_text(page, "Stopped", 15, exact=True) or await wait_text(page, "computing", 5), "reload restores the transcript")
 
-    await type_into(page, "Reply with the single word PONG.")
+    await type_into(page, "@say PONG")
     await page.keyboard.press("Enter")
     check(await wait_text(page, "PONG", 90), "the restored conversation continues")
 
@@ -207,9 +214,11 @@ async def main():
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         await setup(page)
-        await desktop(page)
-        await page.set_viewport_size({"width": 390, "height": 844})
-        await phone(page)
+        if PART in ("all", "desktop"):
+            await desktop(page)
+        if PART in ("all", "phone"):
+            await page.set_viewport_size({"width": 390, "height": 844})
+            await phone(page)
         check(not errors, f"no page errors {errors[:3]}")
         await b.close()
     print(f"\n{len(fails)} failure(s)")

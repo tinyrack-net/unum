@@ -12,22 +12,37 @@ Read `README.md` for the architecture. Keep these invariants:
 * Never return the LLM API key or session tokens other than at creation.
 * Wire types live only in `crates/proto`. When they change, update the Dart
   mirrors in `app/lib/src/core_client.dart`.
-* Sandbox secrets are readable by the agent by design. Only browser
-  credentials (planned vault) are hidden from the agent; never pass them
-  through any environment.
+* Sandbox secrets are readable by the agent by design. Credentials in the
+  vault (sign-ins, tokens, saved browser state) are never readable by the
+  agent, core or any environment; only the vault and, for typing a sign-in
+  into a page of its own origin, browser-hub handle their values.
+* env-hub only starts and stops browser containers; browser-hub drives them.
+  Browser containers keep nothing: sign-in state is sealed in the vault.
 
 ## Checks
 
-Work in WSL2/Linux.
+Work in WSL2/Linux. One command runs everything:
 
 ```bash
-cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
-docker compose -f deploy/compose.yaml --profile build build
-docker compose -f deploy/compose.yaml up -d
-cargo build -p envd && HUB_API_TOKEN=<token> scripts/smoke.sh
-
-cd app && dart format lib test && flutter analyze && flutter test
+scripts/test.sh                 # all checks and suites (about 90 s)
+scripts/test.sh e2e ui-mcp      # some suites
+scripts/test.sh 'ui-requests*4' # a suite 4 times side by side (flakiness)
 ```
+
+* Tests never call a real LLM. `scripts/mock_llm.py` is an OpenAI-compatible
+  server that plays scripts written into the chat message (`@call tool
+  {args}`, `@say text`, `@count`, `@slow`, `@fail`; see its docstring). Write
+  new chat tests as scripts: they check AGENT, not a model's choices, and
+  give the same result every run.
+* Checks and builds run in parallel, then every suite gets its own stack
+  (`STACK=t<n>`, own networks, volumes, ports and Docker names) with its own
+  mock LLM, MCP test server and test site, all side by side. Keep suites
+  independent and keep a suite under about a minute; split long ones into
+  parts instead (see `ui-flows`, `ui-tour`).
+* No fixed sleeps longer than needed and no long timeouts: with the mock a
+  step answers in milliseconds, so a wait over a few seconds is a bug.
+* Logs and screenshots: `out/test/<suite>.log`, `out/test/<suite>.out/`.
+* `scripts/smoke.sh` (env-hub alone) is not part of the loop yet.
 
 ## Live preview
 
@@ -39,8 +54,8 @@ scripts/dev-deploy.sh          # core (web + API); --all also rebuilds env-hub a
 ```
 
 Data is reset on every deploy. `DB=postgres scripts/dev-deploy.sh` runs the
-same stack on Postgres; run `scripts/e2e.py` against both after a schema
-change. Migrations live per backend in `crates/core/migrations/{sqlite,postgres}`. The server comes up unconfigured with the fixed
+same stack on Postgres; check both after a schema change. The live preview
+uses the real LLM from `deploy/.env`; tests never do. Migrations live per backend in `crates/core/migrations/{sqlite,postgres}`. The server comes up unconfigured with the fixed
 setup code `CORE_SETUP_CODE` from `deploy/.env` (default `DEV-SETUP`), and
 `http://localhost:7000/?setup_code=DEV-SETUP&password=00000000` pre-fills it
 and the admin password (`00000000`, also on the sign-in page). Always give the

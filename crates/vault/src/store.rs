@@ -51,6 +51,7 @@ fn kind_str(kind: SecretKind) -> &'static str {
         SecretKind::Login => "login",
         SecretKind::ApiToken => "api_token",
         SecretKind::OAuth => "o_auth",
+        SecretKind::BrowserState => "browser_state",
     }
 }
 
@@ -103,6 +104,17 @@ impl Store {
             .fetch_all(&self.pool)
             .await?;
         rows.iter().map(info_from).collect()
+    }
+
+    /// The newest secret of `kind` bound to `origin`.
+    pub async fn find(&self, kind: SecretKind, origin: &str) -> Result<Option<Uuid>> {
+        let row =
+            sqlx::query("SELECT id FROM secrets WHERE kind = $1 AND origin = $2 ORDER BY updated_at DESC")
+                .bind(kind_str(kind))
+                .bind(origin)
+                .fetch_optional(&self.pool)
+                .await?;
+        row.map(|r| r.get::<String, _>("id").parse().map_err(Into::into)).transpose()
     }
 
     pub async fn info(&self, id: Uuid) -> Result<Option<SecretInfo>> {

@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:go_router/go_router.dart';
 
 import '../core_client.dart';
@@ -48,6 +50,11 @@ class _RequestItem extends _Item {
   final String id;
   final AgentRequest request;
   RequestState state;
+}
+
+class _ImageItem extends _Item {
+  _ImageItem(String data) : bytes = base64Decode(data);
+  final Uint8List bytes;
 }
 
 class _NoticeItem extends _Item {
@@ -156,15 +163,24 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (_link == _Link.online) _conn?.open(id);
   }
 
+  /// Following stops only when the user scrolls away. Content growing under
+  /// an animation that aims at an old bottom (events that arrive within one
+  /// frame, a card that lays out taller) must not count as scrolling away.
   void _onScroll() {
     if (!_scroll.hasClients) return;
-    final atBottom = _scroll.position.maxScrollExtent - _scroll.offset < 48;
-    if (atBottom != _followBottom) setState(() => _followBottom = atBottom);
+    final pos = _scroll.position;
+    final atBottom = pos.maxScrollExtent - pos.pixels < 48;
+    final byUser = pos.userScrollDirection != ScrollDirection.idle;
+    if (atBottom && !_followBottom) {
+      setState(() => _followBottom = true);
+    } else if (!atBottom && _followBottom && byUser) {
+      setState(() => _followBottom = false);
+    }
   }
 
   void _scrollToBottom({bool animate = true}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
+      if (!_scroll.hasClients || !mounted) return;
       final target = _scroll.position.maxScrollExtent;
       if (animate) {
         _scroll.animateTo(target, duration: TRMotion.normal, curve: TRMotion.standard);
@@ -172,6 +188,20 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         _scroll.jumpTo(target);
       }
     });
+  }
+
+  /// The list changed size without scrolling: content grew (a reply, a card
+  /// laying out), the window was resized, or the list was rebuilt for
+  /// another layout and attached at the top. A following view stays at the
+  /// newest message.
+  bool _onMetrics(ScrollMetricsNotification n) {
+    if (_followBottom && n.metrics.extentAfter > 1 && _scroll.hasClients) {
+      final pos = _scroll.position;
+      if (pos.userScrollDirection == ScrollDirection.idle && !pos.isScrollingNotifier.value) {
+        _scrollToBottom(animate: false);
+      }
+    }
+    return false;
   }
 
   static _Item _fromTranscript(TranscriptItem i) => switch (i) {
@@ -186,6 +216,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     ),
     ErrorItem(:final message) => _ErrorItem(message),
     RequestItem(:final id, :final request, :final state) => _RequestItem(id, request, state),
+    ImageItem(:final data) => _ImageItem(data),
   };
 
   void _onEvent(CoreEvent e) {
@@ -232,6 +263,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           }
         case RequestEvent(:final id, :final request):
           _items.add(_RequestItem(id, request, const RequestPending()));
+        case ImageEvent(:final data):
+          _items.add(_ImageItem(data));
         case RequestUpdated(:final id, :final state):
           for (final item in _items.whereType<_RequestItem>()) {
             if (item.id == id) item.state = state;
@@ -410,10 +443,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       children.add(const _Thinking());
     }
     return SelectionArea(
-      child: ListView(
-        controller: _scroll,
-        padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge),
-        children: [for (final c in children) _centered(_hPad(c))],
+      child: NotificationListener<ScrollMetricsNotification>(
+        onNotification: _onMetrics,
+        child: ListView(
+          controller: _scroll,
+          padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge),
+          children: [for (final c in children) _centered(_hPad(c))],
+        ),
       ),
     );
   }
@@ -445,6 +481,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       state: r.state,
       responder: this,
     ),
+    _ImageItem(:final bytes) => _Screenshot(bytes: bytes),
     _NoticeItem(:final message) => TRChatStatusRow(
       label: message,
       status: TRChatToolStatus.denied,
@@ -542,6 +579,16 @@ class _Thinking extends StatelessWidget {
     ),
     'skill_write' => (icon: LucideIcons.bookOpenText, label: 'Save a skill', detail: a['name'] as String?),
     'skill_delete' => (icon: LucideIcons.bookOpenText, label: 'Delete a skill', detail: a['name'] as String?),
+    'browser_open' => (icon: LucideIcons.globe, label: 'Open a page', detail: a['url'] as String?),
+    'browser_click' => (icon: LucideIcons.mousePointerClick, label: 'Click', detail: null),
+    'browser_type' => (icon: LucideIcons.textCursorInput, label: 'Type', detail: a['text'] as String?),
+    'browser_press' => (icon: LucideIcons.keyboard, label: 'Press a key', detail: a['key'] as String?),
+    'browser_scroll' => (icon: LucideIcons.arrowDownUp, label: 'Scroll', detail: null),
+    'browser_back' => (icon: LucideIcons.arrowLeft, label: 'Go back', detail: null),
+    'browser_snapshot' => (icon: LucideIcons.globe, label: 'Read the page', detail: null),
+    'browser_screenshot' => (icon: LucideIcons.camera, label: 'Take a screenshot', detail: null),
+    'browser_login' => (icon: LucideIcons.keyRound, label: 'Sign in from the vault', detail: null),
+    'browser_close' => (icon: LucideIcons.globe, label: 'Close the browser', detail: null),
     _ when name.startsWith('mcp__') => (icon: LucideIcons.plug, label: _mcpLabel(name), detail: null),
     _ => (icon: LucideIcons.wrench, label: name, detail: null),
   };
@@ -735,6 +782,46 @@ class _SuggestionState extends State<_Suggestion> {
                 Icon(widget.icon, size: 16, color: colors.textMuted),
                 Expanded(child: TRText(widget.text, variant: TRTextVariant.bodySm)),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A browser screenshot in the transcript. Tap to see it full size.
+class _Screenshot extends StatelessWidget {
+  const _Screenshot({required this.bytes});
+
+  final Uint8List bytes;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = context.tinyrackTheme;
+    final image = Image.memory(bytes, gaplessPlayback: true, filterQuality: FilterQuality.medium);
+    return Semantics(
+      button: true,
+      label: 'Browser screenshot',
+      child: GestureDetector(
+        onTap: () => showTRDialog<void>(
+          context: context,
+          builder: (_) => TRDialog(
+            title: const Text('Browser screenshot'),
+            content: InteractiveViewer(maxScale: 4, child: image),
+          ),
+        ),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                border: Border.all(color: theme.border),
+                borderRadius: const BorderRadius.all(TRRadii.large),
+              ),
+              child: ClipRRect(borderRadius: const BorderRadius.all(TRRadii.large), child: image),
             ),
           ),
         ),

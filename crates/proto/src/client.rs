@@ -210,6 +210,12 @@ pub enum CoreToClient {
         id: Uuid,
         request: RequestKind,
     },
+    /// An image for the user (a browser screenshot).
+    Image {
+        mime: String,
+        /// Base64.
+        data: String,
+    },
     /// A request was answered (on this or another device) or cancelled.
     RequestUpdated {
         id: Uuid,
@@ -252,6 +258,10 @@ pub enum TranscriptItem {
         id: Uuid,
         request: RequestKind,
         state: RequestState,
+    },
+    Image {
+        mime: String,
+        data: String,
     },
 }
 

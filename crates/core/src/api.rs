@@ -472,6 +472,8 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     skill_access: app.store.skill_access().await,
                     mcp: app.mcp.clone(),
                     mcp_access: app.store.mcp_access().await,
+                    browsers: app.browsers.clone(),
+                    vault: app.vault.clone(),
                 };
                 if let Err(e) = chat::start_turn(conv, deps, text).await {
                     send_error(format!("{e:#}")).await;
@@ -846,6 +848,7 @@ async fn delete_conversation(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if app.conversations.delete(id).await? {
+        app.browsers.close(id).await;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::new(StatusCode::NOT_FOUND, "no such conversation"))

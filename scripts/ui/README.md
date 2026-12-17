@@ -23,9 +23,16 @@ dark background (invisible text).
 Widget-level behavior (keyboard handling, IME composition) is covered by
 `flutter test` in `app/test`.
 
+## In the test loop
+
+`scripts/test.sh` runs `flows.py` (desktop and phone parts), `tour.py`
+(setup and settings parts), `requests.py`, `mcp.py` and `browser.py`, each on
+its own stack with the scripted mock LLM. Chat messages in these scripts are
+mock scripts (`@call ...`, `@say ...`).
+
 ## Navigation and chat flows
 
-Against a freshly deployed live preview (`scripts/dev-deploy.sh`):
+Against a freshly deployed stack:
 
 ```bash
 uv run scripts/ui/flows.py http://localhost:7000          # setup, routes, history, chat, phone
