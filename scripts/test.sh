@@ -21,6 +21,9 @@ if [[ -z "${TEST_ROOT:-}" ]]; then
   TEST_ROOT=$TEST_ROOT exec bash "$copy" "$@"
 fi
 cd "$TEST_ROOT"
+# One run at a time: stacks t1.. are shared names.
+exec 9>/tmp/agent-test.lock
+flock -n 9 || { echo "another scripts/test.sh is running"; exit 2; }
 export PATH="$HOME/.cargo/bin:$PATH" PYTHONUNBUFFERED=1
 OUT=out/test
 rm -rf "$OUT" && mkdir -p "$OUT"
@@ -95,6 +98,19 @@ TEST_SITE_PORT=$((17004 + n * 10))
 EOF
 }
 
+# Removes everything of $STACK (also what a crashed or kept run left).
+clean_stack() {
+  # Sandboxes and browsers first: they hold the stack's networks.
+  docker ps -aq --filter "label=$STACK.env" | xargs -r docker rm -f >/dev/null 2>&1
+  docker ps -aq --filter "label=$STACK.browser" | xargs -r docker rm -f >/dev/null 2>&1
+  timeout 60 "$@" down -v --remove-orphans -t 2 >/dev/null 2>&1
+  for net in $(docker network ls -q --filter "label=$STACK.browser"); do docker network rm "$net" >/dev/null 2>&1; done
+  docker network rm "$STACK-sandbox" >/dev/null 2>&1
+  docker volume ls -q --filter "label=$STACK.env" | xargs -r docker volume rm >/dev/null 2>&1
+  docker images -q "$STACK-snapshot/*" | xargs -r docker rmi -f >/dev/null 2>&1
+  return 0
+}
+
 run_suite() {
   local n=$1 suite=$2 id=$3
   local envf="$OUT/$id.env" log="$OUT/$id.log"
@@ -124,21 +140,14 @@ run_suite() {
   mkdir -p "$OUT"
   export OUT ENVD_BIN="$PWD/target/debug/envd"
   local status=0
+  clean_stack "${compose[@]}"
   {
     echo "stack $STACK on $BASE"
     "${compose[@]}" up -d --wait --wait-timeout 120 core vault env-hub browser-hub 2>&1 | tail -3
     for _ in $(seq 120); do curl -sf "$BASE/api/status" >/dev/null && break; sleep 0.5; done
     eval "${SUITES[$suite]}" || status=$?
   } >"$log" 2>&1
-  if [[ -z "${KEEP:-}" ]]; then
-    # Sandboxes and browsers first: they hold the stack's networks.
-    docker ps -aq --filter "label=$STACK.env" | xargs -r docker rm -f >/dev/null 2>&1
-    docker ps -aq --filter "label=$STACK.browser" | xargs -r docker rm -f >/dev/null 2>&1
-    timeout 60 "${compose[@]}" down -v --remove-orphans -t 2 >/dev/null 2>&1
-    for net in $(docker network ls -q --filter "label=$STACK.browser"); do docker network rm "$net" >/dev/null 2>&1; done
-    docker volume ls -q --filter "label=$STACK.env" | xargs -r docker volume rm >/dev/null 2>&1
-    docker images -q "$STACK-snapshot/*" | xargs -r docker rmi -f >/dev/null 2>&1
-  fi
+  [[ -z "${KEEP:-}" ]] && clean_stack "${compose[@]}"
   kill "${fixtures[@]}" 2>/dev/null
   return $status
 }

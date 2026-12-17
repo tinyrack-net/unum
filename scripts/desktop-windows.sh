@@ -23,7 +23,7 @@ cd /mnt/c
   cmd /c 'flutter build windows --debug -t integration_test/desktop_test.dart 2>&1' | Select -Last 2 | Out-Null; Need 'app build'
   \$env:AGENT_TEST_BASE = '$BASE'
   \$env:AGENT_TEST_ROOT = \"\$env:TEMP\\agent-desktop-test\"
-  \$p = Start-Process -FilePath build\\windows\\x64\\runner\\Debug\\agent.exe -PassThru -Wait -NoNewWindow -RedirectStandardOutput \"\$env:TEMP\\agent-desktop-test.log\"
-  Get-Content \"\$env:TEMP\\agent-desktop-test.log\" | Select-String -Pattern '^(ok|FAIL)|Expected|Actual|reason|Exception' | % { \$_.Line }
+  \$p = Start-Process -FilePath build\\windows\\x64\\runner\\Debug\\agent.exe -PassThru -Wait -NoNewWindow -RedirectStandardOutput \"\$env:TEMP\\agent-desktop-test-$$.log\"
+  Get-Content \"\$env:TEMP\\agent-desktop-test-$$.log\" | Select-String -Pattern '^(ok|FAIL)|Expected|Actual|reason|Exception' | % { \$_.Line }
   exit \$p.ExitCode
 "
