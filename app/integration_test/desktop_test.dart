@@ -124,17 +124,23 @@ void main() {
     ws.add(
       jsonEncode({
         'type': 'user_message',
-        'text': '@call env_read_file {"env": "test-pc", "path": "$root/note.txt"} @say {{last}}',
+        // jsonEncode: Windows paths have backslashes.
+        'text':
+            '@call env_read_file ${jsonEncode({'env': 'test-pc', 'path': '$root${Platform.pathSeparator}note.txt'})} '
+            '@say {{last}}',
       }),
     );
     final text = StringBuffer();
+    final events = <String>[];
     await for (final m in ws) {
       final ev = jsonDecode(m as String) as Map<String, dynamic>;
+      events.add(ev['type'] as String);
       if (ev['type'] == 'assistant_delta') text.write(ev['text']);
+      if (ev['type'] == 'error') text.write('error: ${ev['message']}');
       if (ev['type'] == 'turn_done') break;
     }
     await ws.close();
-    expect(text.toString(), contains('desktop-marker-42'));
+    expect(text.toString(), contains('desktop-marker-42'), reason: 'events: $events');
 
     // Read-write: the mode is changed here only, and envd restarts with it.
     await computer.update(readWrite: true);
