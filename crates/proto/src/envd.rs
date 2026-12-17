@@ -1,0 +1,129 @@
+//! env-hub <-> envd protocol.
+//!
+//! envd always dials home to env-hub over WebSocket and authenticates with a
+//! per-environment token. After the [`Hello`] frame, env-hub sends
+//! [`HubToEnvd::Request`] frames and envd answers each with exactly one
+//! [`EnvdToHub::Response`] carrying the same id.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{AccessMode, Capability};
+
+/// Query parameters of the envd WebSocket endpoint.
+pub const ENVD_PATH: &str = "/envd/connect";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Hello {
+    pub env_name: String,
+    pub envd_version: String,
+    pub mode: AccessMode,
+    pub capabilities: Vec<Capability>,
+    /// Absolute directories the agent may touch. Empty means unrestricted
+    /// (sandboxes); "My Computer" always sends at least one root.
+    pub roots: Vec<String>,
+    pub os: String,
+    pub hostname: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EnvdToHub {
+    Hello(Hello),
+    Response { id: Uuid, result: OpResult },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HubToEnvd {
+    Request { id: Uuid, op: Op },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    Exec(ExecRequest),
+    ReadFile {
+        path: String,
+        max_bytes: Option<u64>,
+    },
+    WriteFile {
+        path: String,
+        content: String,
+    },
+    ListDir {
+        path: String,
+    },
+    Stat {
+        path: String,
+    },
+    /// Recovery L0: kill every process envd started.
+    KillAll,
+    Status,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecRequest {
+    pub cmd: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    #[serde(default)]
+    pub stdin: Option<String>,
+    /// Defaults to [`ExecRequest::DEFAULT_TIMEOUT_SEC`].
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+}
+
+impl ExecRequest {
+    pub const DEFAULT_TIMEOUT_SEC: u64 = 120;
+    pub const MAX_TIMEOUT_SEC: u64 = 1800;
+    /// Output beyond this many bytes per stream is truncated.
+    pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OpResult {
+    Ok { value: OpValue },
+    Err { message: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OpValue {
+    Exec(ExecResult),
+    File { content: String, truncated: bool },
+    Dir { entries: Vec<DirEntry> },
+    Stat(DirEntry),
+    Status(EnvdStatus),
+    Done,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecResult {
+    /// `None` when the process was killed (timeout or KillAll).
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    pub timed_out: bool,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvdStatus {
+    pub uptime_sec: u64,
+    pub running_processes: usize,
+    pub load_avg_1m: Option<f64>,
+    pub mem_available_kb: Option<u64>,
+    pub disk_free_kb: Option<u64>,
+}

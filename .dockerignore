@@ -1,0 +1,6 @@
+target
+app
+data
+.tmp
+.git
+deploy/.env
