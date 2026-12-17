@@ -1,0 +1,334 @@
+//! Projects: a folder in an environment.
+//!
+//! A project conversation works only in that environment, runs commands in
+//! the folder by default, and reads the folder's instructions:
+//!
+//! * `AGENTS.md` at the root (or `CLAUDE.md` when there is none) goes into
+//!   the system prompt;
+//! * reading a file below a folder with its own `AGENTS.md` adds that file to
+//!   the tool output once per conversation turn (nested instructions);
+//! * skills in `.agents/skills/<name>/SKILL.md` and `.claude/skills/...` are
+//!   listed next to the saved skills. They live in the folder and are read
+//!   there; AGENT does not copy or store them.
+
+use std::collections::BTreeMap;
+
+use agent_proto::{
+    client::{Project, PutProject},
+    envd::{Op, OpResult, OpValue},
+};
+use anyhow::{Context, Result, anyhow, bail};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::{db::Db, hub::HubClient};
+
+/// The instructions file is cut to this size in the system prompt.
+const MAX_INSTRUCTIONS: usize = 32 * 1024;
+const MAX_SKILLS: usize = 100;
+
+#[derive(Clone)]
+pub struct Projects {
+    db: Db,
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn from_row(row: &sqlx::any::AnyRow) -> Result<Project> {
+    Ok(Project {
+        id: row.get::<String, _>("id").parse()?,
+        name: row.get("name"),
+        env: row.get("env"),
+        path: row.get("path"),
+        created_at: row.get::<i64, _>("created_at") as u64,
+        updated_at: row.get::<i64, _>("updated_at") as u64,
+    })
+}
+
+/// `/a/b/` -> `/a/b`; Windows paths keep their drive. Only absolute paths.
+pub fn normalize_path(path: &str) -> Result<String> {
+    let p = path.trim();
+    let windows = p.len() >= 3 && p.as_bytes()[1] == b':' && matches!(p.as_bytes()[2], b'\\' | b'/');
+    if !(p.starts_with('/') || windows) {
+        bail!("the folder must be an absolute path");
+    }
+    if p.split(['/', '\\']).any(|c| c == "..") {
+        bail!("the folder must not contain ..");
+    }
+    let trimmed = p.trim_end_matches(['/', '\\']);
+    Ok(if trimmed.is_empty() || (windows && trimmed.len() == 2) {
+        p[..p.len().min(3)].to_string()
+    } else {
+        trimmed.to_string()
+    })
+}
+
+/// Joins a relative path onto the project folder with its separator.
+pub fn join(base: &str, rel: &str) -> String {
+    let sep = if base.contains('\\') && !base.contains('/') { '\\' } else { '/' };
+    let rel = rel.trim_start_matches(['/', '\\']);
+    if base.ends_with(['/', '\\']) { format!("{base}{rel}") } else { format!("{base}{sep}{rel}") }
+}
+
+impl Projects {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+
+    pub async fn list(&self) -> Result<Vec<Project>> {
+        let rows =
+            sqlx::query("SELECT id, name, env, path, created_at, updated_at FROM projects ORDER BY name")
+                .fetch_all(&self.db.pool)
+                .await?;
+        rows.iter().map(from_row).collect()
+    }
+
+    pub async fn get(&self, id: Uuid) -> Result<Option<Project>> {
+        let row =
+            sqlx::query("SELECT id, name, env, path, created_at, updated_at FROM projects WHERE id = $1")
+                .bind(id.to_string())
+                .fetch_optional(&self.db.pool)
+                .await?;
+        row.as_ref().map(from_row).transpose()
+    }
+
+    /// Creates a project after checking the folder exists in the environment.
+    pub async fn create(&self, hub: &HubClient, req: &PutProject) -> Result<Project> {
+        let name = req.name.trim();
+        if name.is_empty() || name.chars().count() > 80 {
+            bail!("the name must be 1 to 80 characters");
+        }
+        let path = normalize_path(&req.path)?;
+        match hub
+            .op(&req.env, &Op::Stat { path: path.clone() })
+            .await
+            .context("the environment is not reachable")?
+        {
+            OpResult::Ok { value: OpValue::Stat(e) } if e.is_dir => {}
+            OpResult::Ok { .. } => bail!("{path} is not a folder"),
+            OpResult::Err { message } => bail!("{message}"),
+        }
+        let id = Uuid::new_v4();
+        let now = now() as i64;
+        sqlx::query(
+            "INSERT INTO projects (id, name, env, path, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5)",
+        )
+        .bind(id.to_string())
+        .bind(name)
+        .bind(&req.env)
+        .bind(&path)
+        .bind(now)
+        .execute(&self.db.pool)
+        .await
+        .map_err(|e| {
+            if e.to_string().to_lowercase().contains("unique") {
+                anyhow!("this folder is already a project")
+            } else {
+                e.into()
+            }
+        })?;
+        self.get(id).await?.context("just created")
+    }
+
+    pub async fn rename(&self, id: Uuid, name: &str) -> Result<Option<Project>> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 80 {
+            bail!("the name must be 1 to 80 characters");
+        }
+        sqlx::query("UPDATE projects SET name = $2, updated_at = $3 WHERE id = $1")
+            .bind(id.to_string())
+            .bind(name)
+            .bind(now() as i64)
+            .execute(&self.db.pool)
+            .await?;
+        self.get(id).await
+    }
+
+    /// Deletes the project. Its conversations are deleted by the caller.
+    pub async fn delete(&self, id: Uuid) -> Result<bool> {
+        let n = sqlx::query("DELETE FROM projects WHERE id = $1")
+            .bind(id.to_string())
+            .execute(&self.db.pool)
+            .await?
+            .rows_affected();
+        Ok(n > 0)
+    }
+}
+
+/// A project skill found in the folder.
+#[derive(Debug, Clone)]
+pub struct FolderSkill {
+    pub name: String,
+    pub description: String,
+    /// Folder of the skill (absolute, in the environment).
+    pub dir: String,
+}
+
+/// What a project turn knows about its folder, read at the start of a turn.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectContext {
+    /// Root instructions (AGENTS.md or CLAUDE.md) and the file they came from.
+    pub instructions: Option<(String, String)>,
+    pub skills: Vec<FolderSkill>,
+}
+
+async fn read(hub: &HubClient, env: &str, path: &str) -> Option<String> {
+    match hub.op(env, &Op::ReadFile { path: path.into(), max_bytes: Some(MAX_INSTRUCTIONS as u64) }).await {
+        Ok(OpResult::Ok { value: OpValue::File { content, .. } }) => Some(content),
+        _ => None,
+    }
+}
+
+async fn dirs(hub: &HubClient, env: &str, path: &str) -> Vec<String> {
+    match hub.op(env, &Op::ListDir { path: path.into() }).await {
+        Ok(OpResult::Ok { value: OpValue::Dir { entries } }) => {
+            entries.into_iter().filter(|e| e.is_dir).map(|e| e.name).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Front matter `name:` and `description:` of a SKILL.md.
+pub fn front_matter(md: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut lines = md.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return out;
+    }
+    for line in lines {
+        if line.trim() == "---" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let v = v.trim().trim_matches(['"', '\'']).to_string();
+            out.insert(k.trim().to_string(), v);
+        }
+    }
+    out
+}
+
+impl ProjectContext {
+    pub async fn load(hub: &HubClient, project: &Project) -> Self {
+        let mut ctx = ProjectContext::default();
+        for file in ["AGENTS.md", "CLAUDE.md"] {
+            let path = join(&project.path, file);
+            if let Some(text) = read(hub, &project.env, &path).await {
+                ctx.instructions = Some((path, text));
+                break;
+            }
+        }
+        for base in [".agents/skills", ".claude/skills"] {
+            let root = join(&project.path, base);
+            for name in dirs(hub, &project.env, &root).await {
+                if ctx.skills.len() >= MAX_SKILLS || ctx.skills.iter().any(|s| s.name == name) {
+                    continue;
+                }
+                let dir = join(&root, &name);
+                let Some(md) = read(hub, &project.env, &join(&dir, "SKILL.md")).await else { continue };
+                let fm = front_matter(&md);
+                ctx.skills.push(FolderSkill {
+                    name: fm.get("name").cloned().unwrap_or(name),
+                    description: fm.get("description").cloned().unwrap_or_default(),
+                    dir,
+                });
+            }
+        }
+        ctx
+    }
+
+    /// The system prompt block of a project conversation.
+    pub fn prompt(&self, project: &Project) -> String {
+        let mut s = format!(
+            "\n\nProject: {} — folder {} in environment {}. This conversation works in this project: use \
+             only environment {}, and run commands and resolve relative paths in the project folder unless \
+             the user asks otherwise. Instructions in the project (AGENTS.md) take precedence over your \
+             general habits; when you read files below a folder that has its own AGENTS.md, follow it \
+             too (tool output shows it).\n",
+            project.name, project.path, project.env, project.env
+        );
+        if let Some((path, text)) = &self.instructions {
+            let text = if text.len() > MAX_INSTRUCTIONS {
+                &text[..text.floor_char_boundary(MAX_INSTRUCTIONS)]
+            } else {
+                text
+            };
+            s += &format!(
+                "\nProject instructions ({path}):\n<project_instructions>\n{text}\n</project_instructions>\n"
+            );
+        }
+        if !self.skills.is_empty() {
+            s += "\nProject skills (in the folder; read SKILL.md with env_read_file before following one, \
+                  and run its files where they are):\n";
+            for k in &self.skills {
+                s += &format!("- {}: {} ({})\n", k.name, k.description, join(&k.dir, "SKILL.md"));
+            }
+        }
+        s
+    }
+}
+
+/// Nested instructions: the AGENTS.md files between the project root and
+/// `path` (exclusive of the root, which is in the prompt already).
+pub fn nested_candidates(project_root: &str, path: &str) -> Vec<String> {
+    let sep = if project_root.contains('\\') && !project_root.contains('/') { '\\' } else { '/' };
+    let Some(rest) = path.strip_prefix(project_root) else { return Vec::new() };
+    let rest = rest.trim_start_matches(['/', '\\']);
+    let parts: Vec<&str> = rest.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    let mut out = Vec::new();
+    let mut dir = project_root.trim_end_matches(['/', '\\']).to_string();
+    // Every folder above the file (the last part is the file itself).
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        dir = format!("{dir}{sep}{part}");
+        out.push(format!("{dir}{sep}AGENTS.md"));
+    }
+    out
+}
+
+pub async fn nested_instructions(hub: &HubClient, project: &Project, path: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for candidate in nested_candidates(&project.path, path) {
+        if candidate == path {
+            continue;
+        }
+        if let Some(text) = read(hub, &project.env, &candidate).await {
+            found.push((candidate, text));
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths() {
+        assert_eq!(normalize_path("/a/b/").unwrap(), "/a/b");
+        assert_eq!(normalize_path("/").unwrap(), "/");
+        assert_eq!(normalize_path("C:\\Users\\x\\").unwrap(), "C:\\Users\\x");
+        assert!(normalize_path("relative").is_err());
+        assert!(normalize_path("/a/../b").is_err());
+        assert_eq!(join("/a", "AGENTS.md"), "/a/AGENTS.md");
+        assert_eq!(join("C:\\p", ".agents/skills"), "C:\\p\\.agents/skills");
+    }
+
+    #[test]
+    fn nested() {
+        assert_eq!(
+            nested_candidates("/p", "/p/src/ui/a.rs"),
+            vec!["/p/src/AGENTS.md".to_string(), "/p/src/ui/AGENTS.md".to_string()]
+        );
+        assert!(nested_candidates("/p", "/p/a.rs").is_empty());
+        assert!(nested_candidates("/p", "/other/a.rs").is_empty());
+    }
+
+    #[test]
+    fn skill_front_matter() {
+        let fm = front_matter("---\nname: deploy\ndescription: \"Ship it\"\n---\nbody");
+        assert_eq!(fm.get("name").map(String::as_str), Some("deploy"));
+        assert_eq!(fm.get("description").map(String::as_str), Some("Ship it"));
+        assert!(front_matter("no front matter").is_empty());
+    }
+}

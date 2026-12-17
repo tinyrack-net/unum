@@ -13,13 +13,15 @@ import 'session.dart';
 /// URL scheme. Every screen has an address, so the browser history, reload
 /// and deep links work on the web, and Android Back follows the same stack.
 ///
-/// * `/` new chat, `/c/<id>` a conversation
+/// * `/` new chat, `/c/<id>` a conversation (global or in a project)
+/// * `/p/<id>` new chat in a project
 /// * `/settings` category list (phones) or the first category (wide)
 /// * `/settings/<category>`
 /// * `/connect`, `/setup`, `/login` before sign-in
 abstract final class Routes {
   static const chat = '/';
   static String conversation(String id) => '/c/$id';
+  static String project(String id) => '/p/$id';
   static const settings = '/settings';
   static String settingsCategory(SettingsCategory c) => '/settings/${c.slug}';
   static const skills = '/settings/skills';
@@ -128,6 +130,17 @@ GoRouter buildRouter(AppSession session) {
             pageBuilder: (context, state) => NoTransitionPage(
               key: const ValueKey('chat'),
               child: ChatPage(session: session, conversationId: null),
+            ),
+          ),
+          GoRoute(
+            path: '/p/:project',
+            pageBuilder: (context, state) => NoTransitionPage(
+              key: const ValueKey('chat'),
+              child: ChatPage(
+                session: session,
+                conversationId: null,
+                projectId: state.pathParameters['project'],
+              ),
             ),
           ),
           GoRoute(

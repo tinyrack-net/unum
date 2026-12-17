@@ -27,6 +27,9 @@ class AppSession extends ChangeNotifier {
   String? error;
 
   List<ConversationSummary>? conversations;
+  List<Project>? projects;
+
+  Project? project(String? id) => id == null ? null : projects?.where((p) => p.id == id).firstOrNull;
 
   CoreApi get api => CoreApi(config!);
 
@@ -54,6 +57,7 @@ class AppSession extends ChangeNotifier {
       if (!s.configured) return _set(AppStage.setup);
       if (c.token == null) return _set(AppStage.login);
       try {
+        projects = await CoreApi(c).projects();
         conversations = await CoreApi(c).conversations();
       } on ApiException catch (e) {
         if (e.unauthorized) {
@@ -116,6 +120,7 @@ class AppSession extends ChangeNotifier {
   Future<void> refreshConversations() async {
     if (config?.token == null) return;
     try {
+      projects = await api.projects();
       conversations = await api.conversations();
       notifyListeners();
     } on ApiException catch (e) {
@@ -136,6 +141,27 @@ class AppSession extends ChangeNotifier {
     final i = list.indexWhere((c) => c.id == id);
     if (i <= 0) return;
     conversations = [list[i], ...list.where((c) => c.id != id)];
+    notifyListeners();
+  }
+
+  Future<Project> createProject({required String name, required String env, required String path}) async {
+    final p = await api.createProject(name: name, env: env, path: path);
+    projects = [...?projects, p]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    notifyListeners();
+    return p;
+  }
+
+  Future<void> renameProject(String id, String name) async {
+    final p = await api.renameProject(id, name);
+    projects = [for (final x in projects ?? <Project>[]) x.id == id ? p : x];
+    notifyListeners();
+  }
+
+  /// Deletes the project and its conversations (not the folder's files).
+  Future<void> deleteProject(String id) async {
+    await api.deleteProject(id);
+    projects = projects?.where((p) => p.id != id).toList();
+    conversations = conversations?.where((c) => c.project != id).toList();
     notifyListeners();
   }
 

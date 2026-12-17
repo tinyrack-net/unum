@@ -98,9 +98,11 @@ impl Conversations {
     /// Loads every conversation. A personal server holds few enough that
     /// keeping them in memory is simpler than paging.
     pub async fn load(db: Db) -> Result<Self> {
-        let rows = sqlx::query("SELECT id, title, created_at, updated_at, history, items FROM conversations")
-            .fetch_all(&db.pool)
-            .await?;
+        let rows = sqlx::query(
+            "SELECT id, title, created_at, updated_at, history, items, project_id FROM conversations",
+        )
+        .fetch_all(&db.pool)
+        .await?;
         let mut map = HashMap::new();
         for row in rows {
             match stored_from(&row) {
@@ -161,7 +163,7 @@ impl Conversations {
     }
 
     /// Creates a conversation titled after its first message.
-    pub async fn create(&self, first_message: &str) -> Result<Arc<Conversation>> {
+    pub async fn create(&self, first_message: &str, project: Option<Uuid>) -> Result<Arc<Conversation>> {
         let id = Uuid::new_v4();
         let now = now();
         let stored = Stored {
@@ -170,6 +172,7 @@ impl Conversations {
                 title: title_from(first_message),
                 created_at: now,
                 updated_at: now,
+                project,
             },
             history: vec![],
             items: vec![],
@@ -201,6 +204,7 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
             title: row.get("title"),
             created_at: row.get::<i64, _>("created_at") as u64,
             updated_at: row.get::<i64, _>("updated_at") as u64,
+            project: row.get::<Option<String>, _>("project_id").and_then(|p| p.parse().ok()),
         },
         history: serde_json::from_str(&row.get::<String, _>("history"))?,
         items: serde_json::from_str(&row.get::<String, _>("items"))?,
@@ -276,8 +280,8 @@ impl Conversation {
             )
         };
         sqlx::query(
-            "INSERT INTO conversations (id, title, created_at, updated_at, history, items) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
              ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
              history = excluded.history, items = excluded.items",
         )
@@ -287,6 +291,7 @@ impl Conversation {
         .bind(summary.updated_at as i64)
         .bind(history)
         .bind(items)
+        .bind(summary.project.map(|p| p.to_string()))
         .execute(&self.db.pool)
         .await
         .context("save conversation")?;
@@ -548,6 +553,7 @@ pub struct TurnDeps {
     pub browsers: crate::browser::Browsers,
     pub vault: crate::vault::VaultClient,
     pub devices: crate::devices::Devices,
+    pub project: Option<agent_proto::client::Project>,
 }
 
 pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -> Result<()> {
@@ -577,6 +583,7 @@ pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -
             browsers: &deps.browsers,
             vault: &deps.vault,
             devices: &deps.devices,
+            project: deps.project.as_ref(),
         };
         let stopped = match crate::agent::run(&turn).await {
             Ok(stopped) => stopped,

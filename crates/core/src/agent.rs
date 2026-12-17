@@ -63,6 +63,8 @@ pub struct Turn<'a> {
     pub browsers: &'a crate::browser::Browsers,
     pub vault: &'a crate::vault::VaultClient,
     pub devices: &'a crate::devices::Devices,
+    /// The project of a project conversation; None for a global one.
+    pub project: Option<&'a agent_proto::client::Project>,
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
@@ -111,12 +113,22 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
     // mid-turn makes its calls fail with a clear message.
     let devices = turn.devices.prepare();
     specs.extend(devices.specs);
+    // A project conversation reads its folder's instructions and skills at
+    // the start of every turn (they may change between turns).
+    let project_ctx = match turn.project {
+        Some(p) => Some(crate::projects::ProjectContext::load(turn.hub, p).await),
+        None => None,
+    };
     // Skills and MCP servers are read once per turn, so one added mid-turn
     // shows from the next message on.
     let mcp = mcp_tools::prepare(turn.mcp, turn.mcp_access).await;
     specs.extend(mcp.specs.iter().cloned());
     let system = format!(
-        "{SYSTEM_PROMPT}{}{}{}{}",
+        "{SYSTEM_PROMPT}{}{}{}{}{}",
+        match (turn.project, &project_ctx) {
+            (Some(p), Some(c)) => c.prompt(p),
+            _ => String::new(),
+        },
         devices.prompt,
         if turn.browsers.configured() { crate::browser::PROMPT } else { "" },
         skill_tools::prompt_section(turn.skills, turn.skill_access).await,
@@ -216,8 +228,65 @@ async fn call_tool(turn: &Turn<'_>, mcp: &mcp_tools::McpTurn, name: &str, args: 
         n if skill_tools::is_skill_tool(n) => {
             skill_tools::call(turn.skills, turn.hub, turn.skill_access, n, args).await
         }
-        _ => tools::call(turn.hub, name, args).await,
+        _ => match turn.project {
+            Some(p) => project_env_call(turn, p, name, args).await,
+            None => tools::call(turn.hub, name, args).await,
+        },
     }
+}
+
+/// Environment tools in a project conversation: only the project's
+/// environment, commands and relative paths in the project folder, and the
+/// AGENTS.md of folders below the root shown with files read there.
+async fn project_env_call(
+    turn: &Turn<'_>,
+    project: &agent_proto::client::Project,
+    name: &str,
+    args: &Value,
+) -> Result<String> {
+    use crate::projects::{join, nested_instructions};
+    let mut args = args.clone();
+    if name != "env_list" {
+        match args.get("env").and_then(Value::as_str) {
+            None => args["env"] = json!(project.env),
+            Some(e) if e != project.env => bail!(
+                "this conversation belongs to project {} and works only in environment {}; \
+                 start a global conversation to use {e}",
+                project.name,
+                project.env
+            ),
+            Some(_) => {}
+        }
+    }
+    let absolute = |p: &str| p.starts_with('/') || (p.len() > 2 && p.as_bytes()[1] == b':');
+    if name == "env_exec" && args.get("cwd").and_then(Value::as_str).is_none_or(str::is_empty) {
+        args["cwd"] = json!(project.path);
+    }
+    for key in ["path", "cwd"] {
+        if let Some(p) = args.get(key).and_then(Value::as_str)
+            && !absolute(p)
+        {
+            args[key] = json!(join(&project.path, p));
+        }
+    }
+    if name == "env_list" {
+        let envs: Vec<_> = turn.hub.list().await?.into_iter().filter(|e| e.name == project.env).collect();
+        return Ok(serde_json::to_string_pretty(&envs)?);
+    }
+    let out = tools::call(turn.hub, name, &args).await?;
+    if name == "env_read_file"
+        && let Some(path) = args.get("path").and_then(Value::as_str)
+    {
+        let nested = nested_instructions(turn.hub, project, path).await;
+        if !nested.is_empty() {
+            let mut s = out;
+            for (file, text) in nested {
+                s += &format!("\n\n<nested_instructions file=\"{file}\">\n{text}\n</nested_instructions>");
+            }
+            return Ok(s);
+        }
+    }
+    Ok(out)
 }
 
 /// One line for the approval card.

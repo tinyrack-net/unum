@@ -7,6 +7,7 @@ import '../core_client.dart';
 import '../router.dart';
 import '../session.dart';
 import '../settings.dart';
+import 'project_dialog.dart';
 
 /// Signed-in chrome: the main sidebar (new chat, conversations, settings at
 /// the bottom) beside the routed content. On phones the sidebar is a drawer
@@ -75,6 +76,95 @@ class _Sidebar extends StatelessWidget {
   String? get _openConversation {
     final segments = Uri.parse(location).pathSegments;
     return segments.length == 2 && segments.first == 'c' ? segments[1] : null;
+  }
+
+  /// The project whose new chat is open (`/p/<id>`).
+  String? get _openProject {
+    final segments = Uri.parse(location).pathSegments;
+    return segments.length == 2 && segments.first == 'p' ? segments[1] : null;
+  }
+
+  Future<void> _newProject(BuildContext context) async {
+    final p = await showTRDialog<Project>(
+      context: context,
+      builder: (_) => NewProjectDialog(session: session),
+    );
+    if (p != null) onGo(Routes.project(p.id));
+  }
+
+  Future<void> _renameProject(BuildContext context, Project p) async {
+    final name = TextEditingController(text: p.name);
+    final ok = await showTRDialog<bool>(
+      context: context,
+      builder: (context) => TRDialog(
+        title: const Text('Rename project'),
+        content: TRTextField(label: 'Name', controller: name, autofocus: true),
+        actions: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          spacing: TRSpacing.small,
+          children: [
+            TRButton(
+              appearance: TRAppearance.ghost,
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            TRButton(
+              intent: TRIntent.primary,
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Rename'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true && name.text.trim().isNotEmpty) {
+      try {
+        await session.renameProject(p.id, name.text.trim());
+      } on ApiException catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.message)));
+        }
+      }
+    }
+    name.dispose();
+  }
+
+  Future<void> _deleteProject(BuildContext context, Project p) async {
+    final count = session.conversations?.where((c) => c.project == p.id).length ?? 0;
+    final confirmed = await showTRAlertDialog<bool>(
+      context: context,
+      builder: (context) => TRAlertDialog(
+        title: Text('Delete ${p.name}?'),
+        description: Text(
+          'The project and its $count conversation${count == 1 ? '' : 's'} are deleted for every device. '
+          'Files in ${p.path} are not touched.',
+        ),
+        actions: [
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TRButton(
+            intent: TRIntent.danger,
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final open =
+        _openProject == p.id ||
+        (session.conversations?.any((c) => c.id == _openConversation && c.project == p.id) ?? false);
+    try {
+      await session.deleteProject(p.id);
+      if (open && context.mounted) onGo(Routes.chat);
+    } on ApiException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
   }
 
   Future<void> _delete(BuildContext context, ConversationSummary c) async {
@@ -159,41 +249,62 @@ class _Sidebar extends StatelessWidget {
             onPressed: () => onGo(Routes.chat),
           ),
         ),
-        // Same start as a row's label edge: row inset plus its own padding.
-        const Padding(
-          padding: EdgeInsets.fromLTRB(
-            inset + TRSpacing.medium,
-            TRSpacing.large,
-            inset + TRSpacing.medium,
-            TRSpacing.small,
-          ),
-          child: TRText('Conversations', variant: TRTextVariant.label, color: TRTextColor.muted),
-        ),
         Expanded(
           child: conversations == null
               ? const Center(child: TRSpinner())
-              : conversations.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: inset + TRSpacing.medium),
-                  child: TRText(
-                    'No conversations yet.',
-                    variant: TRTextVariant.bodySm,
-                    color: TRTextColor.muted,
-                  ),
-                )
-              : ListView.separated(
+              : ListView(
                   padding: const EdgeInsets.fromLTRB(inset, 0, inset, inset),
-                  itemCount: conversations.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: TRSpacing.extraSmall),
-                  itemBuilder: (context, i) {
-                    final c = conversations[i];
-                    return _ConversationRow(
-                      conversation: c,
-                      selected: c.id == open,
-                      onOpen: () => onGo(Routes.conversation(c.id)),
-                      onDelete: () => _delete(context, c),
-                    );
-                  },
+                  children: [
+                    _SectionLabel(
+                      'Projects',
+                      action: TRIconButton(
+                        icon: const Icon(LucideIcons.folderPlus),
+                        label: 'New project',
+                        appearance: TRAppearance.ghost,
+                        uiSize: TRUiSize.sm,
+                        onPressed: () => _newProject(context),
+                      ),
+                    ),
+                    if ((session.projects ?? const []).isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
+                        child: TRText(
+                          'Work in a folder of an environment, with its AGENTS.md and skills.',
+                          variant: TRTextVariant.bodySm,
+                          color: TRTextColor.muted,
+                        ),
+                      ),
+                    for (final p in session.projects ?? const <Project>[])
+                      _ProjectGroup(
+                        project: p,
+                        conversations: conversations.where((c) => c.project == p.id).toList(),
+                        openConversation: open,
+                        newChatOpen: _openProject == p.id,
+                        onGo: onGo,
+                        onDelete: (c) => _delete(context, c),
+                        onRename: () => _renameProject(context, p),
+                        onDeleteProject: () => _deleteProject(context, p),
+                      ),
+                    const _SectionLabel('Conversations'),
+                    if (!conversations.any((c) => c.project == null))
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
+                        child: TRText(
+                          'No conversations yet.',
+                          variant: TRTextVariant.bodySm,
+                          color: TRTextColor.muted,
+                        ),
+                      ),
+                    for (final c in conversations.where((c) => c.project == null)) ...[
+                      _ConversationRow(
+                        conversation: c,
+                        selected: c.id == open,
+                        onOpen: () => onGo(Routes.conversation(c.id)),
+                        onDelete: () => _delete(context, c),
+                      ),
+                      const SizedBox(height: TRSpacing.extraSmall),
+                    ],
+                  ],
                 ),
         ),
         const TRSeparator(variant: TRSeparatorVariant.muted),
@@ -223,6 +334,133 @@ class _Sidebar extends StatelessWidget {
             ],
           ),
         ),
+      ],
+    );
+  }
+}
+
+/// A sidebar section title, aligned with the row labels.
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text, {this.action});
+
+  final String text;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(TRSpacing.medium, TRSpacing.large, 0, TRSpacing.small),
+    child: Row(
+      children: [
+        Expanded(
+          child: TRText(text, variant: TRTextVariant.label, color: TRTextColor.muted),
+        ),
+        ?action,
+      ],
+    ),
+  );
+}
+
+/// One project: a header row that opens a new chat in it and folds its
+/// conversations, which are listed below it.
+class _ProjectGroup extends StatefulWidget {
+  const _ProjectGroup({
+    required this.project,
+    required this.conversations,
+    required this.openConversation,
+    required this.newChatOpen,
+    required this.onGo,
+    required this.onDelete,
+    required this.onRename,
+    required this.onDeleteProject,
+  });
+
+  final Project project;
+  final List<ConversationSummary> conversations;
+  final String? openConversation;
+  final bool newChatOpen;
+  final ValueChanged<String> onGo;
+  final ValueChanged<ConversationSummary> onDelete;
+  final VoidCallback onRename;
+  final VoidCallback onDeleteProject;
+
+  @override
+  State<_ProjectGroup> createState() => _ProjectGroupState();
+}
+
+class _ProjectGroupState extends State<_ProjectGroup> {
+  late bool _expanded =
+      widget.newChatOpen || widget.conversations.any((c) => c.id == widget.openConversation);
+
+  @override
+  void didUpdateWidget(_ProjectGroup old) {
+    super.didUpdateWidget(old);
+    // Opening one of its chats from elsewhere unfolds the project.
+    if (!_expanded &&
+        (widget.newChatOpen || widget.conversations.any((c) => c.id == widget.openConversation))) {
+      _expanded = true;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.project;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: TRSpacing.extraSmall,
+      children: [
+        TRNavigationRow(
+          leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
+          label: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          disclosure: false,
+          onPressed: () => setState(() => _expanded = !_expanded),
+          trailing: TRMenu.icon(
+            icon: const Icon(LucideIcons.ellipsis),
+            label: 'Options for project ${p.name}',
+            uiSize: TRUiSize.sm,
+            menuChildren: [
+              TRMenuItem(
+                leadingIcon: const Icon(LucideIcons.squarePen),
+                onPressed: () => widget.onGo(Routes.project(p.id)),
+                child: const Text('New chat in project'),
+              ),
+              TRMenuItem(
+                leadingIcon: const Icon(LucideIcons.pencil),
+                onPressed: widget.onRename,
+                child: const Text('Rename'),
+              ),
+              TRMenuItem(
+                leadingIcon: const Icon(LucideIcons.trash2),
+                onPressed: widget.onDeleteProject,
+                child: const Text('Delete project'),
+              ),
+            ],
+          ),
+        ),
+        if (_expanded)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: TRSpacing.extraSmall,
+              children: [
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.squarePen),
+                  label: const Text('New chat'),
+                  disclosure: false,
+                  selected: widget.newChatOpen,
+                  onPressed: () => widget.onGo(Routes.project(p.id)),
+                ),
+                for (final c in widget.conversations)
+                  _ConversationRow(
+                    conversation: c,
+                    selected: c.id == widget.openConversation,
+                    onOpen: () => widget.onGo(Routes.conversation(c.id)),
+                    onDelete: () => widget.onDelete(c),
+                  ),
+              ],
+            ),
+          ),
+        const SizedBox(height: TRSpacing.extraSmall),
       ],
     );
   }

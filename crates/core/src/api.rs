@@ -5,8 +5,8 @@ use std::{sync::Arc, time::Duration};
 use agent_proto::{
     client::{
         AuthResponse, ChangePasswordRequest, ClientToCore, ConversationSummary, CoreToClient, LlmDefaults,
-        LlmModelsRequest, LlmSettingsInput, LlmSettingsView, LoginRequest, ServerStatus, SessionView,
-        SetupRequest,
+        LlmModelsRequest, LlmSettingsInput, LlmSettingsView, LoginRequest, Project, PutProject, ServerStatus,
+        SessionView, SetupRequest,
     },
     hub::{CreateEnvRequest, ProviderKind, RepairRequest},
     mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
@@ -54,6 +54,8 @@ pub fn router(app: AppState) -> Router {
         .route("/sessions/{id}", delete(delete_session))
         .route("/conversations", get(list_conversations))
         .route("/conversations/{id}", delete(delete_conversation))
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{id}", get(get_project).put(rename_project).delete(delete_project))
         .route("/vault/secrets", get(list_secrets).post(create_secret))
         .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
         .route("/settings/llm", get(get_llm).put(put_llm))
@@ -76,6 +78,7 @@ pub fn router(app: AppState) -> Router {
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", delete(delete_env))
         .route("/envs/{name}/repair", post(repair_env))
+        .route("/envs/{name}/dir", get(list_env_dir))
         // An unknown API path is an error, not the web client.
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") });
     Router::new()
@@ -386,6 +389,31 @@ async fn delete_env(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(serde::Deserialize)]
+struct DirQuery {
+    path: String,
+}
+
+/// Folders of a directory in an environment, for choosing a project folder.
+/// The environment's own roots and mode still apply (envd checks them).
+async fn list_env_dir(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<DirQuery>,
+) -> Result<Json<Vec<agent_proto::envd::DirEntry>>, ApiError> {
+    use agent_proto::envd::{Op, OpResult, OpValue};
+    match app.hub.op(&name, &Op::ListDir { path: q.path }).await? {
+        OpResult::Ok { value: OpValue::Dir { mut entries } } => {
+            entries.retain(|e| e.is_dir);
+            entries.sort_by_key(|e| e.name.to_lowercase());
+            Ok(Json(entries))
+        }
+        OpResult::Ok { .. } => Err(ApiError::new(StatusCode::BAD_GATEWAY, "unexpected answer")),
+        OpResult::Err { message } => Err(ApiError::new(StatusCode::BAD_REQUEST, message)),
+    }
+}
+
 async fn repair_env(
     State(app): State<AppState>,
     _: Authed,
@@ -419,6 +447,8 @@ async fn chat_session(app: AppState, socket: WebSocket) {
     });
 
     let mut current: Option<Arc<Conversation>> = None;
+    // The project a new conversation (opened with id None) will belong to.
+    let mut new_project: Option<Uuid> = None;
     let mut forward: Option<tokio::task::JoinHandle<()>> = None;
     while let Some(Ok(msg)) = stream.next().await {
         let Message::Text(text) = msg else { continue };
@@ -429,12 +459,21 @@ async fn chat_session(app: AppState, socket: WebSocket) {
             }
         };
         match serde_json::from_str::<ClientToCore>(&text) {
-            Ok(ClientToCore::Open { id }) => {
+            Ok(ClientToCore::Open { id, project }) => {
                 if let Some(f) = forward.take() {
                     f.abort();
                 }
                 current = None;
+                new_project = None;
                 let Some(id) = id else {
+                    if let Some(pid) = project {
+                        match app.projects.get(pid).await {
+                            Ok(Some(_)) => new_project = Some(pid),
+                            _ => {
+                                send_error("This project no longer exists.".into()).await;
+                            }
+                        }
+                    }
                     let _ =
                         out_tx.send(CoreToClient::Opened { id: None, items: vec![], running: false }).await;
                     continue;
@@ -459,7 +498,7 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                 };
                 let conv = match current.clone() {
                     Some(c) => c,
-                    None => match app.conversations.create(&text).await {
+                    None => match app.conversations.create(&text, new_project).await {
                         Ok(c) => {
                             let _ = out_tx.send(CoreToClient::Created { conversation: c.summary() }).await;
                             forward = Some(follow(c.open().events, out_tx.clone()));
@@ -483,6 +522,16 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     browsers: app.browsers.clone(),
                     vault: app.vault.clone(),
                     devices: app.devices.clone(),
+                    project: match conv.summary().project {
+                        Some(pid) => match app.projects.get(pid).await {
+                            Ok(Some(p)) => Some(p),
+                            _ => {
+                                send_error("This conversation's project was deleted.".into()).await;
+                                continue;
+                            }
+                        },
+                        None => None,
+                    },
                 };
                 if let Err(e) = chat::start_turn(conv, deps, text).await {
                     send_error(format!("{e:#}")).await;
@@ -512,6 +561,67 @@ async fn chat_session(app: AppState, socket: WebSocket) {
     }
     drop(out_tx);
     let _ = writer.await;
+}
+
+// ---------------------------------------------------------------------------
+// Projects
+
+async fn list_projects(State(app): State<AppState>, _: Authed) -> Result<Json<Vec<Project>>, ApiError> {
+    Ok(Json(app.projects.list().await?))
+}
+
+async fn get_project(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Project>, ApiError> {
+    app.projects
+        .get(id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such project"))
+}
+
+async fn create_project(
+    State(app): State<AppState>,
+    _: Authed,
+    Json(req): Json<PutProject>,
+) -> Result<Json<Project>, ApiError> {
+    app.projects
+        .create(&app.hub, &req)
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}")))
+}
+
+async fn rename_project(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    Json(req): Json<PutProject>,
+) -> Result<Json<Project>, ApiError> {
+    match app.projects.rename(id, &req.name).await {
+        Ok(Some(p)) => Ok(Json(p)),
+        Ok(None) => Err(ApiError::new(StatusCode::NOT_FOUND, "no such project")),
+        Err(e) => Err(ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"))),
+    }
+}
+
+/// Deletes the project and its conversations. Files in the folder are not
+/// touched.
+async fn delete_project(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    if !app.projects.delete(id).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such project"));
+    }
+    for c in app.conversations.list().await.into_iter().filter(|c| c.project == Some(id)) {
+        app.conversations.delete(c.id).await?;
+        app.browsers.close(c.id).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------

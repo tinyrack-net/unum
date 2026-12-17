@@ -1,0 +1,162 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["playwright", "httpx", "websockets"]
+# ///
+"""Projects in the browser: create one through the dialog (browsing folders
+of the sandbox), chat in it, and see the project and global chats apart.
+
+    scripts/test.sh ui-projects
+
+Screenshots of the sidebar, the dialog and a project chat at desktop and
+phone width, dark and light.
+"""
+
+import asyncio
+import json
+import os
+import pathlib
+import re
+import sys
+import time
+
+import httpx
+from playwright.async_api import Page, async_playwright
+
+BASE = sys.argv[1].rstrip("/")
+OUT = pathlib.Path(sys.argv[2])
+OUT.mkdir(parents=True, exist_ok=True)
+fails: list[str] = []
+
+
+def check(cond, msg):
+    print(("ok   " if cond else "FAIL ") + msg, flush=True)
+    if not cond:
+        fails.append(msg)
+
+
+def sem(page: Page):
+    return page.locator("flt-semantics-host")
+
+
+async def labels(page: Page) -> list[str]:
+    return await page.evaluate(
+        "[...document.querySelectorAll('flt-semantics')].map(e => e.getAttribute('aria-label') || e.innerText || '')"
+    )
+
+
+async def wait(page: Page, pattern: str, timeout=30) -> bool:
+    rx = re.compile(pattern, re.S)
+    for _ in range(timeout * 4):
+        if any(rx.search(l) for l in await labels(page)):
+            return True
+        await page.wait_for_timeout(250)
+    return False
+
+
+async def shots(page: Page, name: str, sizes=("desktop", "mobile")):
+    dims = {"desktop": (1280, 860), "mobile": (390, 844)}
+    for tag in sizes:
+        w, h = dims[tag]
+        await page.set_viewport_size({"width": w, "height": h})
+        for scheme in ("dark", "light"):
+            await page.emulate_media(color_scheme=scheme)
+            await page.wait_for_timeout(350)
+            await page.screenshot(path=OUT / f"{name}-{tag}-{scheme}.png")
+    await page.set_viewport_size({"width": 1280, "height": 860})
+    await page.emulate_media(color_scheme="dark")
+    await page.wait_for_timeout(300)
+
+
+async def send(page: Page, text: str):
+    await sem(page).get_by_role("textbox", name="Message AGENT").click()
+    await page.wait_for_timeout(150)
+    await page.keyboard.type(text)
+    await page.keyboard.press("Enter")
+
+
+async def main():
+    c = httpx.Client(timeout=60)
+    st = c.get(f"{BASE}/api/status").json()
+    token = c.post(f"{BASE}/api/setup", json={
+        "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "projects-ui", "create_sandbox": True,
+        "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
+    }).json()["token"]
+    h = {"authorization": f"Bearer {token}"}
+    for _ in range(60):
+        envs = c.get(f"{BASE}/api/envs", headers=h).json()
+        if envs and envs[0]["state"] == "connected":
+            break
+        time.sleep(0.5)
+    env = envs[0]["name"]
+    # A folder with instructions, made through the agent (mock LLM script).
+    import websockets
+    async with websockets.connect(BASE.replace("http", "ws", 1) + f"/ws?token={token}") as ws:
+        await ws.send(json.dumps({"type": "open", "id": None}))
+        await ws.recv()
+        cmd = "mkdir -p /workspace/site/src && printf 'Use British spelling.\\n' > /workspace/site/AGENTS.md"
+        await ws.send(json.dumps({"type": "user_message",
+                                  "text": f"@call env_exec {json.dumps({'env': env, 'cmd': cmd})} @say done"}))
+        while json.loads(await ws.recv())["type"] != "turn_done":
+            pass
+
+    async with async_playwright() as p:
+        b = await p.chromium.launch()
+        page = await b.new_page(viewport={"width": 1280, "height": 860}, color_scheme="dark")
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        await page.goto(BASE + "/")
+        await page.evaluate(
+            f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+            f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));"
+        )
+        await page.goto(BASE + "/")
+        await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
+        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+        await page.wait_for_timeout(1200)
+        check(await wait(page, r"Work in a folder"), "the sidebar explains projects when there are none")
+        await shots(page, "01-empty")
+
+        await sem(page).get_by_role("button", name="New project").click()
+        check(await wait(page, r"^New project$|A project is a folder"), "the new project dialog opens")
+        check(await wait(page, r"^site$"), "the dialog lists folders of the sandbox")
+        await shots(page, "02-dialog", sizes=("desktop",))
+        await sem(page).get_by_role("button", name="site", exact=True).click()
+        check(await wait(page, r"^src$"), "opening a folder lists its sub-folders")
+        await sem(page).get_by_role("button", name="Create project").click()
+        check(await wait(page, r"I work in site"), "creating opens a new chat in the project")
+        check("/p/" in page.url, f"the project chat has an address ({page.url})")
+        await shots(page, "03-project-new-chat")
+
+        await send(page, "Read the rules @say {{system}}")
+        check(await wait(page, r"British spelling", 20), "the project's AGENTS.md reaches the assistant")
+        check(await wait(page, r"site · " + re.escape(env) + ":/workspace/site", 10), "the header shows the project folder")
+        await shots(page, "04-project-chat")
+
+        await sem(page).get_by_role("button", name="New chat", exact=True).first.click()
+        await page.wait_for_timeout(800)
+        await send(page, "Global chat @say hello from global")
+        check(await wait(page, r"hello from global", 20), "a global chat works")
+        await page.wait_for_timeout(500)
+        projects = c.get(f"{BASE}/api/projects", headers=h).json()
+        convs = c.get(f"{BASE}/api/conversations", headers=h).json()
+        check(sum(1 for x in convs if x.get("project") == projects[0]["id"]) == 1
+              and sum(1 for x in convs if not x.get("project")) == 2,
+              "one project chat and the global chats are kept apart")
+        await shots(page, "05-sidebar-both")
+
+        # Phone: the drawer shows projects and chats.
+        await page.set_viewport_size({"width": 390, "height": 844})
+        await page.wait_for_timeout(500)
+        await sem(page).get_by_role("button", name="Open navigation").click()
+        check(await wait(page, r"^site$"), "the drawer shows the project")
+        await shots(page, "06-drawer", sizes=("mobile",))
+        await page.keyboard.press("Escape")
+        await page.set_viewport_size({"width": 1280, "height": 860})
+
+        check(not errors, f"no page errors {errors[:3]}")
+        await b.close()
+    print(f"{len(fails)} failure(s)")
+    sys.exit(1 if fails else 0)
+
+
+asyncio.run(main())

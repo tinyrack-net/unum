@@ -86,8 +86,8 @@ class Chat:
     async def __aexit__(self, *a):
         await self.ws.close()
 
-    async def open(self, cid: str | None = None) -> dict:
-        await self.ws.send(json.dumps({"type": "open", "id": cid}))
+    async def open(self, cid: str | None = None, project: str | None = None) -> dict:
+        await self.ws.send(json.dumps({"type": "open", "id": cid, "project": project}))
         return json.loads(await self.ws.recv())
 
     async def recv(self, timeout=60) -> dict:
@@ -106,9 +106,10 @@ class Chat:
                 return events
 
 
-async def chat(token: str, text: str, cid: str | None = None, on_request=None) -> tuple[str, list[dict]]:
+async def chat(token: str, text: str, cid: str | None = None, on_request=None,
+               project: str | None = None) -> tuple[str, list[dict]]:
     async with Chat(token) as c:
-        opened = await c.open(cid)
+        opened = await c.open(cid, project)
         assert opened["type"] == "opened", opened
         events = await c.turn(text, on_request)
         cid = cid or next(e["conversation"]["id"] for e in events if e["type"] == "created")
@@ -132,6 +133,72 @@ async def environment_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("Linux" in answer(ev), f"the file holds the command output ({answer(ev)[:80]!r})")
     r = await c.post(f"{BASE}/api/envs/{ENV}/repair", headers=h, json={"level": "kill_processes"})
     check(r.status_code == 200, "repair through core works")
+
+
+async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
+    """A project is a folder in an environment: its conversations work only
+    there, start in the folder and read its AGENTS.md and skills."""
+    root = "/workspace/proj-e2e"
+    setup = (f"mkdir -p {root}/sub/deep {root}/.agents/skills/greet {root}/.claude/skills/other && "
+             f"printf 'Always answer like a pirate. ROOT-RULE-11\\n' > {root}/AGENTS.md && "
+             f"printf 'Tabs only here. SUB-RULE-22\\n' > {root}/sub/AGENTS.md && "
+             f"printf 'deep\\n' > {root}/sub/deep/file.txt && "
+             f"printf -- '---\\nname: greet\\ndescription: Greets in the project way\\n---\\nSay ahoy.\\n' > {root}/.agents/skills/greet/SKILL.md && "
+             f"printf -- '---\\nname: other\\ndescription: Claude style skill\\n---\\nx\\n' > {root}/.claude/skills/other/SKILL.md")
+    _, ev = await chat(token, script(call("env_exec", {"env": ENV, "cmd": setup}), "@say {{last}}"))
+    check("exit code 0" in answer(ev), f"project folder prepared ({answer(ev)[:80]!r})")
+
+    bad = await c.post(f"{BASE}/api/projects", headers=h, json={"name": "Nope", "env": ENV, "path": "/workspace/missing"})
+    check(bad.status_code == 400, "a missing folder cannot be a project")
+    bad = await c.post(f"{BASE}/api/projects", headers=h, json={"name": "Rel", "env": ENV, "path": "proj"})
+    check(bad.status_code == 400, "a relative path is refused")
+    r = await c.post(f"{BASE}/api/projects", headers=h, json={"name": "Pirates", "env": ENV, "path": root + "/"})
+    check(r.status_code == 200, f"project created ({r.status_code} {r.text[:120]})")
+    proj = r.json()
+    check(proj["path"] == root, "the path is normalized")
+    dup = await c.post(f"{BASE}/api/projects", headers=h, json={"name": "Again", "env": ENV, "path": root})
+    check(dup.status_code == 400 and "already" in dup.text, "a folder is one project")
+    check(any(p["id"] == proj["id"] for p in (await c.get(f"{BASE}/api/projects", headers=h)).json()), "projects listed")
+
+    cid, ev = await chat(token, "@say {{system}}", project=proj["id"])
+    sys_prompt = answer(ev)
+    check("ROOT-RULE-11" in sys_prompt, "the project's AGENTS.md is in the system prompt")
+    check("greet: Greets in the project way" in sys_prompt and "other: Claude style skill" in sys_prompt,
+          "skills from .agents/skills and .claude/skills are listed")
+    check("SUB-RULE-22" not in sys_prompt, "nested AGENTS.md is not loaded up front")
+    conv = next(x for x in (await c.get(f"{BASE}/api/conversations", headers=h)).json() if x["id"] == cid)
+    check(conv["project"] == proj["id"], "the conversation belongs to the project")
+
+    _, ev = await chat(token, script(call("env_exec", {"cmd": "pwd"}), call("env_read_file", {"path": "sub/deep/file.txt"}),
+                                     "@say {{out:0}} || {{out:1}}"), cid)
+    out = answer(ev)
+    check(root in out.split("||")[0], f"commands run in the project folder by default ({out[:100]!r})")
+    check("deep" in out.split("||")[1] and "SUB-RULE-22" in out.split("||")[1],
+          "reading below a folder with AGENTS.md shows that file")
+    _, ev = await chat(token, script(call("env_exec", {"env": "other-env", "cmd": "pwd"}), call("env_list"),
+                                     "@say {{out:0}} || {{out:1}}"), cid)
+    out = answer(ev)
+    check("works only in environment" in out.split("||")[0], "another environment is refused")
+    check(out.count('"name"') == 1 and ENV in out.split("||")[1], "env_list shows only the project environment")
+
+    _, ev = await chat(token, "@say {{system}}")
+    check("ROOT-RULE-11" not in answer(ev), "a global conversation has no project instructions")
+    check(not any(x.get("project") for x in (await c.get(f"{BASE}/api/conversations", headers=h)).json()
+                  if x["id"] == created(ev)), "a global conversation has no project")
+
+    # AGENTS.md is read every turn: a change applies to the next message.
+    await chat(token, script(call("env_exec", {"env": ENV, "cmd": f"echo NEW-RULE-33 >> {root}/AGENTS.md"}), "@say ok"))
+    _, ev = await chat(token, "@say {{system}}", cid)
+    check("NEW-RULE-33" in answer(ev), "edited instructions apply to the next message")
+
+    r = await c.put(f"{BASE}/api/projects/{proj['id']}", headers=h, json={"name": "Buccaneers"})
+    check(r.status_code == 200 and r.json()["name"] == "Buccaneers", "project renamed")
+    check((await c.delete(f"{BASE}/api/projects/{proj['id']}", headers=h)).status_code == 204, "project deleted")
+    check(all(x["id"] != cid for x in (await c.get(f"{BASE}/api/conversations", headers=h)).json()),
+          "its conversations are deleted with it")
+    _, ev = await chat(token, script(call("env_exec", {"env": ENV, "cmd": f"test -f {root}/AGENTS.md && echo kept"}),
+                                     "@say {{last}}"))
+    check("kept" in answer(ev), "the folder's files are kept")
 
 
 async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
@@ -628,7 +695,7 @@ async def main():
         r = await sandbox
         check(r.status_code == 200 and r.json()["env"]["state"] == "connected", "sandbox created through core")
         dependent = asyncio.gather(environment_checks(c, token, h), request_checks(c, token, h),
-                                   skill_checks(c, token, h), return_exceptions=True)
+                                   skill_checks(c, token, h), project_checks(c, token, h), return_exceptions=True)
         for res in [*await independent, *await dependent]:
             if isinstance(res, BaseException):
                 check(False, f"section crashed: {type(res).__name__}: {res}")

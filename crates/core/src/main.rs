@@ -16,6 +16,7 @@ mod mcp;
 mod mcp_input;
 mod mcp_tools;
 mod policy;
+mod projects;
 mod skill_tools;
 mod skills;
 mod store;
@@ -83,6 +84,7 @@ pub struct App {
     pub vault: vault::VaultClient,
     pub browsers: browser::Browsers,
     pub devices: devices::Devices,
+    pub projects: projects::Projects,
     /// One-time code required to run first-run setup. Printed to the logs.
     pub setup_code: String,
 }
@@ -127,6 +129,7 @@ async fn main() -> Result<()> {
             vault::VaultClient::new(args.vault_url.clone(), args.vault_token.clone()),
         ),
         devices: devices::Devices::default(),
+        projects: projects::Projects::new(db.clone()),
         browsers: browser::Browsers::new(args.browser_hub_url.clone(), args.browser_hub_token.clone()),
         setup_code,
         args,

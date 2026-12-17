@@ -112,10 +112,12 @@ class EnvInfo {
       capabilities = (j['capabilities'] as List).cast<String>(),
       roots = (j['roots'] as List).cast<String>(),
       snapshots = (j['snapshots'] as List).cast<String>(),
-      hostname = j['hostname'] as String?;
+      hostname = j['hostname'] as String?,
+      os = j['os'] as String?;
 
   final String name;
   final String provider;
+  final String? os;
   final String? runtime;
   final String state;
   final String mode;
@@ -350,6 +352,44 @@ class CoreApi {
 
   Future<void> deleteConversation(String id) =>
       _json(_http.delete(config.http('/api/conversations/$id'), headers: _headers));
+
+  // Projects -------------------------------------------------------------------
+
+  Future<List<Project>> projects() async {
+    final body = await _json(_http.get(config.http('/api/projects'), headers: _headers));
+    return (body as List).map((e) => Project.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<Project> createProject({required String name, required String env, required String path}) async =>
+      Project.fromJson(
+        await _json(
+          _http.post(
+            config.http('/api/projects'),
+            headers: _headers,
+            body: jsonEncode({'name': name, 'env': env, 'path': path}),
+          ),
+        ) as Map<String, dynamic>,
+      );
+
+  Future<Project> renameProject(String id, String name) async => Project.fromJson(
+    await _json(
+      _http.put(config.http('/api/projects/$id'), headers: _headers, body: jsonEncode({'name': name})),
+    ) as Map<String, dynamic>,
+  );
+
+  Future<void> deleteProject(String id) =>
+      _json(_http.delete(config.http('/api/projects/$id'), headers: _headers));
+
+  /// Sub-folders of [path] in an environment (for choosing a project folder).
+  Future<List<String>> envDirs(String env, String path) async {
+    final body = await _json(
+      _http.get(
+        config.http('/api/envs/$env/dir').replace(queryParameters: {'path': path}),
+        headers: _headers,
+      ),
+    );
+    return [for (final e in body as List) (e as Map<String, dynamic>)['name'] as String];
+  }
 
   // Settings -------------------------------------------------------------------
 
@@ -619,12 +659,30 @@ class ConversationSummary {
     : id = j['id'] as String,
       title = j['title'] as String,
       createdAt = DateTime.fromMillisecondsSinceEpoch((j['created_at'] as int) * 1000),
-      updatedAt = DateTime.fromMillisecondsSinceEpoch((j['updated_at'] as int) * 1000);
+      updatedAt = DateTime.fromMillisecondsSinceEpoch((j['updated_at'] as int) * 1000),
+      project = j['project'] as String?;
 
   final String id;
   final String title;
   final DateTime createdAt;
   final DateTime updatedAt;
+
+  /// The project it belongs to; null for a global conversation.
+  final String? project;
+}
+
+/// A folder in an environment (mirrors `proto::client::Project`).
+class Project {
+  Project.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String,
+      name = j['name'] as String,
+      env = j['env'] as String,
+      path = j['path'] as String;
+
+  final String id;
+  final String name;
+  final String env;
+  final String path;
 }
 
 /// One stored transcript entry.
@@ -1025,8 +1083,10 @@ class ChatConnection {
     );
   }
 
-  /// Switches to a conversation; null starts a new one.
-  void open(String? id) => _channel?.sink.add(jsonEncode({'type': 'open', 'id': id}));
+  /// Switches to a conversation; null starts a new one, in [project] when
+  /// given.
+  void open(String? id, {String? project}) =>
+      _channel?.sink.add(jsonEncode({'type': 'open', 'id': id, 'project': project}));
 
   void send(String text) => _channel?.sink.add(jsonEncode({'type': 'user_message', 'text': text}));
 

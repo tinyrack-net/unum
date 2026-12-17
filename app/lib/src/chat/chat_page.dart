@@ -70,10 +70,13 @@ enum _Link { connecting, online, offline }
 /// `open` on the same socket; the server replays the transcript and, when a
 /// turn is still running, keeps streaming it.
 class ChatPage extends StatefulWidget {
-  const ChatPage({required this.session, required this.conversationId, super.key});
+  const ChatPage({required this.session, required this.conversationId, this.projectId, super.key});
 
   final AppSession session;
   final String? conversationId;
+
+  /// For a new chat: the project it starts in (null for a global chat).
+  final String? projectId;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -108,7 +111,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void didUpdateWidget(ChatPage old) {
     super.didUpdateWidget(old);
     final id = widget.conversationId;
-    if (id != _open) _switchTo(id);
+    if (id != _open || (id == null && widget.projectId != old.projectId)) _switchTo(id);
   }
 
   @override
@@ -160,7 +163,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _loading = id != null;
       _followBottom = true;
     });
-    if (_link == _Link.online) _conn?.open(id);
+    if (_link == _Link.online) _conn?.open(id, project: id == null ? widget.projectId : null);
+  }
+
+  /// The project of the open conversation, or of the new chat.
+  Project? get _project {
+    final id = _open;
+    final pid = id == null
+        ? widget.projectId
+        : widget.session.conversations?.where((c) => c.id == id).firstOrNull?.project;
+    return widget.session.project(pid);
   }
 
   /// Following stops only when the user scrolls away. Content growing under
@@ -330,12 +342,21 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   Widget build(BuildContext context) {
     final empty = _items.isEmpty && !_loading;
     final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
+    final project = _project;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TRPaneHeader(
           leading: HomeShell.menuButton,
           title: Text(title ?? 'New chat', maxLines: 1, overflow: TextOverflow.ellipsis),
+          // A project chat says where it works.
+          description: project == null
+              ? null
+              : Text(
+                  '${project.name} · ${project.env}:${project.path}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
           // Only a lost connection is worth a badge; the first connect takes
           // milliseconds and a badge flashing in would shift the header.
           actions: [if (_link == _Link.offline) _LinkBadge(link: _link)],
@@ -346,7 +367,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               if (_loading)
                 const Center(child: TRSpinner())
               else if (empty)
-                _EmptyState(onPick: _pickSuggestion)
+                _EmptyState(onPick: _pickSuggestion, project: project)
               else
                 _transcript(),
               if (!_followBottom && !empty)
@@ -666,9 +687,10 @@ class _LinkBadge extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.onPick});
+  const _EmptyState({required this.onPick, this.project});
 
   final ValueChanged<String> onPick;
+  final Project? project;
 
   static const _suggestions = [
     (LucideIcons.server, 'What environments can you use right now?'),
@@ -677,9 +699,18 @@ class _EmptyState extends StatelessWidget {
     (LucideIcons.wrench, 'Take a snapshot of sandbox-1 before I install anything'),
   ];
 
+  static const _projectSuggestions = [
+    (LucideIcons.bookOpenText, 'Summarize this project and its instructions'),
+    (LucideIcons.folderTree, 'Show me how this project is organized'),
+    (LucideIcons.gitBranch, 'What changed recently in this project?'),
+    (LucideIcons.listChecks, 'Run the project\'s tests and tell me what fails'),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final colors = context.tinyrackTheme;
+    final project = this.project;
+    final suggestions = project == null ? _suggestions : _projectSuggestions;
     return LayoutBuilder(
       builder: (context, constraints) => SingleChildScrollView(
         padding: const EdgeInsets.all(TRSpacing.large),
@@ -701,12 +732,18 @@ class _EmptyState extends StatelessWidget {
                     ),
                     child: Icon(LucideIcons.sparkles, color: colors.primaryForeground),
                   ),
-                  const Column(
+                  Column(
                     spacing: TRSpacing.extraSmall,
                     children: [
-                      TRText('How can I help?', variant: TRTextVariant.headingMd, align: TRTextAlign.center),
+                      const TRText(
+                        'How can I help?',
+                        variant: TRTextVariant.headingMd,
+                        align: TRTextAlign.center,
+                      ),
                       TRText(
-                        'I work in your sandboxes and connected computers.',
+                        project == null
+                            ? 'I work in your sandboxes and connected computers.'
+                            : 'I work in ${project.name} (${project.path} on ${project.env}) and follow its AGENTS.md.',
                         color: TRTextColor.muted,
                         align: TRTextAlign.center,
                       ),
@@ -720,7 +757,7 @@ class _EmptyState extends StatelessWidget {
                         spacing: TRSpacing.small,
                         runSpacing: TRSpacing.small,
                         children: [
-                          for (final (icon, text) in _suggestions)
+                          for (final (icon, text) in suggestions)
                             SizedBox(
                               width: width,
                               child: _Suggestion(icon: icon, text: text, onTap: () => onPick(text)),

@@ -15,8 +15,8 @@ ignored, so a message can start with a readable title. Each LLM request
 plays the step whose number is the count of assistant messages since that
 user message:
 
-    @call NAME {json args}       call a tool (several @call on one line,
-                                 separated by " && ", call them together)
+    @call NAME {json args}       call a tool
+    @calls [[NAME, {args}], ...]  call several tools in one reply
     @say TEXT                    final answer (streamed in small chunks)
     @count FROM TO [DELAY]       final answer: numbers, one per line, one
                                  chunk each, DELAY seconds apart
@@ -57,7 +57,7 @@ def text_of(content) -> str:
     return ""
 
 
-STEP = re.compile(r"(?:^|\s)@(?=(?:call|say|count|slow|fail) )")
+STEP = re.compile(r"(?:^|\s)@(?=(?:calls?|say|count|slow|fail) )")
 
 
 def steps(text: str) -> list[str]:
@@ -115,15 +115,15 @@ def json_fill(value, ctx):
     return value
 
 
-def parse_calls(rest: str, ctx: dict) -> list[dict]:
-    calls = []
-    for part in rest.split(" && "):
-        name, _, args = part.strip().partition(" ")
-        args = json.loads(args) if args.strip() else {}
-        # Placeholders are filled inside string values only, so outputs with
-        # quotes or newlines cannot break the JSON.
-        calls.append({"name": name, "arguments": json.dumps(json_fill(args, ctx))})
-    return calls
+def parse_calls(rest: str, ctx: dict, many: bool = False) -> list[dict]:
+    if many:
+        pairs = json.loads(rest)
+    else:
+        name, _, args = rest.strip().partition(" ")
+        pairs = [[name, json.loads(args) if args.strip() else {}]]
+    # Placeholders are filled inside string values only, so outputs with
+    # quotes or newlines cannot break the JSON.
+    return [{"name": n, "arguments": json.dumps(json_fill(a, ctx))} for n, a in pairs]
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -159,8 +159,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if verb == "fail":
             status, _, msg = rest.partition(" ")
             return self.send_json(int(status), {"error": {"message": msg or "mock failure"}})
-        if verb == "call":
-            calls = parse_calls(rest, ctx)
+        if verb in ("call", "calls"):
+            calls = parse_calls(rest, ctx, many=verb == "calls")
             finish = "tool_calls"
             deltas = [{"tool_calls": [{"index": i, "id": f"call_{uuid.uuid4().hex[:8]}", "type": "function",
                                        "function": {"name": c["name"], "arguments": c["arguments"]}}]}

@@ -23,6 +23,9 @@ pub enum ClientToCore {
     Open {
         #[serde(default)]
         id: Option<Uuid>,
+        /// For a new conversation (`id: None`): the project it belongs to.
+        #[serde(default)]
+        project: Option<Uuid>,
     },
     UserMessage {
         text: String,
@@ -272,6 +275,33 @@ pub struct ConversationSummary {
     pub title: String,
     pub created_at: u64,
     pub updated_at: u64,
+    /// The project it belongs to; None for a global conversation.
+    #[serde(default)]
+    pub project: Option<Uuid>,
+}
+
+/// A folder in an environment the agent works in (`GET /api/projects`).
+/// Its conversations use only that environment, start in the folder, and
+/// read the folder's AGENTS.md and skills.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub id: Uuid,
+    pub name: String,
+    pub env: String,
+    /// Absolute path in the environment.
+    pub path: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+/// `POST /api/projects`, `PUT /api/projects/{id}` (name only on update).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PutProject {
+    pub name: String,
+    #[serde(default)]
+    pub env: String,
+    #[serde(default)]
+    pub path: String,
 }
 
 // ---------------------------------------------------------------------------

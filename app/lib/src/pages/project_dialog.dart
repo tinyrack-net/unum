@@ -1,0 +1,233 @@
+import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+
+import '../core_client.dart';
+import '../session.dart';
+
+/// New project: pick an environment and a folder in it (browsed through the
+/// server), then a name. Returns the created project.
+class NewProjectDialog extends StatefulWidget {
+  const NewProjectDialog({required this.session, super.key});
+
+  final AppSession session;
+
+  @override
+  State<NewProjectDialog> createState() => _NewProjectDialogState();
+}
+
+class _NewProjectDialogState extends State<NewProjectDialog> {
+  late final CoreApi _api = widget.session.api;
+  final _name = TextEditingController();
+  final _path = TextEditingController();
+  List<EnvInfo>? _envs;
+  String? _env;
+  List<String>? _dirs;
+  String? _error;
+  bool _busy = false;
+  bool _nameTouched = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _path.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final envs = (await _api.envs()).where((e) => e.state == 'connected').toList();
+      if (!mounted) return;
+      setState(() => _envs = envs);
+      if (envs.isNotEmpty) _pickEnv(envs.first);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+  }
+
+  void _pickEnv(EnvInfo env) {
+    final start = env.roots.isNotEmpty
+        ? env.roots.first
+        : env.provider == 'docker'
+        ? '/workspace'
+        : (env.os == 'windows' ? 'C:\\' : '/');
+    setState(() => _env = env.name);
+    _browse(start);
+  }
+
+  bool get _windows => _path.text.contains('\\') && !_path.text.contains('/');
+
+  String _join(String base, String name) {
+    final sep = _windows ? '\\' : '/';
+    return base.endsWith(sep) ? '$base$name' : '$base$sep$name';
+  }
+
+  String? _parent(String path) {
+    final sep = _windows ? '\\' : '/';
+    final trimmed = path.endsWith(sep) && path.length > 1 ? path.substring(0, path.length - 1) : path;
+    final i = trimmed.lastIndexOf(sep);
+    if (i < 0) return null;
+    if (i == 0) return trimmed == sep ? null : sep;
+    final parent = trimmed.substring(0, i);
+    // C: -> C:\
+    return parent.endsWith(':') ? '$parent$sep' : parent;
+  }
+
+  Future<void> _browse(String path) async {
+    final env = _env;
+    if (env == null) return;
+    setState(() {
+      _path.text = path;
+      _dirs = null;
+      _error = null;
+      if (!_nameTouched) _name.text = _baseName(path);
+    });
+    try {
+      final dirs = await _api.envDirs(env, path);
+      if (mounted && _path.text == path) {
+        setState(() => _dirs = dirs.where((d) => !d.startsWith('.')).toList());
+      }
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+  }
+
+  String _baseName(String path) {
+    final parts = path.split(RegExp(r'[\\/]')).where((p) => p.isNotEmpty && !p.endsWith(':')).toList();
+    return parts.isEmpty ? '' : parts.last;
+  }
+
+  Future<void> _create() async {
+    final env = _env;
+    if (env == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final p = await widget.session.createProject(
+        name: _name.text.trim(),
+        env: env,
+        path: _path.text.trim(),
+      );
+      if (mounted) Navigator.pop(context, p);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final envs = _envs;
+    final dirs = _dirs;
+    final parent = _parent(_path.text);
+    return TRDialog(
+      title: const Text('New project'),
+      description: const Text(
+        'A project is a folder in an environment. Its chats work only there, start in the folder and follow '
+        'its AGENTS.md and skills.',
+      ),
+      content: SizedBox(
+        width: 520,
+        child: envs == null
+            ? const Center(child: TRSpinner())
+            : envs.isEmpty
+            ? const TRText(
+                'No environment is connected. Add a sandbox or connect a computer in Settings → Environments.',
+                color: TRTextColor.muted,
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: TRSpacing.medium,
+                children: [
+                  TRSelect<String>.controlled(
+                    label: 'Environment',
+                    width: double.infinity,
+                    value: _env,
+                    items: [for (final e in envs) TRSelectItem(value: e.name, label: e.name)],
+                    onValueChange: (v) => _pickEnv(envs.firstWhere((e) => e.name == v)),
+                  ),
+                  TRTextField(
+                    label: 'Folder',
+                    controller: _path,
+                    onSubmitted: (v) => _browse(v.trim()),
+                    helperText: 'Type a path and press Enter, or choose below.',
+                  ),
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: context.tinyrackTheme.border),
+                      borderRadius: const BorderRadius.all(TRRadii.large),
+                    ),
+                    child: dirs == null && _error == null
+                        ? const Padding(
+                            padding: EdgeInsets.all(TRSpacing.large),
+                            child: Center(child: TRSpinner()),
+                          )
+                        : ListView(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.all(TRSpacing.extraSmall),
+                            children: [
+                              if (parent != null)
+                                TRNavigationRow(
+                                  leading: const Icon(LucideIcons.cornerLeftUp),
+                                  label: const Text('..'),
+                                  disclosure: false,
+                                  onPressed: () => _browse(parent),
+                                ),
+                              for (final d in dirs ?? const <String>[])
+                                TRNavigationRow(
+                                  leading: const Icon(LucideIcons.folder),
+                                  label: Text(d, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  disclosure: false,
+                                  onPressed: () => _browse(_join(_path.text, d)),
+                                ),
+                              if (dirs != null && dirs.isEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.all(TRSpacing.medium),
+                                  child: TRText(
+                                    'No folders here.',
+                                    variant: TRTextVariant.bodySm,
+                                    color: TRTextColor.muted,
+                                  ),
+                                ),
+                            ],
+                          ),
+                  ),
+                  TRTextField(label: 'Name', controller: _name, onChanged: (_) => _nameTouched = true),
+                  if (_error != null)
+                    TRText(_error!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
+                ],
+              ),
+      ),
+      actions: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        spacing: TRSpacing.small,
+        children: [
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          TRButton(
+            intent: TRIntent.primary,
+            loading: _busy,
+            onPressed: _busy || _env == null || _name.text.trim().isEmpty || _path.text.trim().isEmpty
+                ? null
+                : _create,
+            child: const Text('Create project'),
+          ),
+        ],
+      ),
+    );
+  }
+}
