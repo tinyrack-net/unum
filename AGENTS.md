@@ -12,6 +12,10 @@ Read `README.md` for the architecture. Keep these invariants:
 * Never return the LLM API key or session tokens other than at creation.
 * Wire types live only in `crates/proto`. When they change, update the Dart
   mirrors in `app/lib/src/core_client.dart`.
+* Conversations are global or belong to a project (a folder in one
+  environment). A project conversation must not use other environments;
+  its folder's AGENTS.md and skills are read from the environment every turn
+  and never copied into AGENT.
 * Device capabilities are offered by the device itself (Settings → This
   device); nothing remote turns one on. "This computer" runs the bundled
   envd as a child of the app with the mode and folders chosen on that
