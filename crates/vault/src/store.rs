@@ -1,0 +1,223 @@
+//! Secret rows. Values are sealed as one JSON object per secret; the id and
+//! kind are the associated data, so a sealed value only opens on its own row.
+
+use std::{
+    collections::BTreeMap,
+    str::FromStr,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use agent_proto::vault::{SecretInfo, SecretKind};
+use anyhow::{Context, Result};
+use sqlx::{
+    AnyPool, Row,
+    any::{AnyConnectOptions, AnyPoolOptions, AnyRow, install_default_drivers},
+    migrate::Migrator,
+};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::seal::Sealer;
+
+static SQLITE: Migrator = sqlx::migrate!("./migrations/sqlite");
+static POSTGRES: Migrator = sqlx::migrate!("./migrations/postgres");
+
+pub struct Store {
+    pool: AnyPool,
+    sealer: Sealer,
+}
+
+/// An opened secret. Values are wiped from memory on drop.
+pub struct Opened {
+    pub origin: String,
+    pub fields: BTreeMap<String, String>,
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        for v in self.fields.values_mut() {
+            zeroize::Zeroize::zeroize(v);
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn kind_str(kind: SecretKind) -> &'static str {
+    match kind {
+        SecretKind::Login => "login",
+        SecretKind::ApiToken => "api_token",
+        SecretKind::OAuth => "o_auth",
+    }
+}
+
+fn kind_from(s: &str) -> Result<SecretKind> {
+    serde_json::from_value(serde_json::Value::String(s.to_string())).context("unknown secret kind")
+}
+
+fn aad(id: Uuid, kind: SecretKind) -> Vec<u8> {
+    format!("agent-vault/v1/{id}/{}", kind_str(kind)).into_bytes()
+}
+
+fn info_from(row: &AnyRow) -> Result<SecretInfo> {
+    Ok(SecretInfo {
+        id: row.get::<String, _>("id").parse()?,
+        kind: kind_from(&row.get::<String, _>("kind"))?,
+        name: row.get("name"),
+        origin: row.get("origin"),
+        fields: serde_json::from_str(&row.get::<String, _>("fields"))?,
+        created_at: row.get::<i64, _>("created_at") as u64,
+        updated_at: row.get::<i64, _>("updated_at") as u64,
+        last_used_at: row.get::<Option<i64>, _>("last_used_at").map(|v| v as u64),
+    })
+}
+
+impl Store {
+    pub async fn connect(url: &str, sealer: Sealer) -> Result<Self> {
+        install_default_drivers();
+        let sqlite = url.starts_with("sqlite:");
+        let url = if sqlite && !url.contains("mode=") { format!("{url}?mode=rwc") } else { url.to_string() };
+        if sqlite
+            && let Some(path) = url.strip_prefix("sqlite://").map(|p| p.split('?').next().unwrap_or(p))
+            && let Some(dir) = std::path::Path::new(path).parent()
+            && !dir.as_os_str().is_empty()
+        {
+            tokio::fs::create_dir_all(dir).await.ok();
+        }
+        let pool = AnyPoolOptions::new()
+            .max_connections(if sqlite { 1 } else { 5 })
+            .connect_with(AnyConnectOptions::from_str(&url)?)
+            .await
+            .context("connect vault database")?;
+        (if sqlite { &SQLITE } else { &POSTGRES }).run(&pool).await?;
+        Ok(Self { pool, sealer })
+    }
+
+    pub async fn list(&self) -> Result<Vec<SecretInfo>> {
+        let rows = sqlx::query(
+            "SELECT id, kind, name, origin, fields, created_at, updated_at, last_used_at FROM secrets ORDER BY name",
+        )
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(info_from).collect()
+    }
+
+    pub async fn info(&self, id: Uuid) -> Result<Option<SecretInfo>> {
+        let row = sqlx::query(
+            "SELECT id, kind, name, origin, fields, created_at, updated_at, last_used_at FROM secrets WHERE id = $1",
+        )
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(info_from).transpose()
+    }
+
+    fn seal_fields(
+        &self,
+        id: Uuid,
+        kind: SecretKind,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<(String, Vec<u8>)> {
+        let names: Vec<&String> = fields.keys().collect();
+        let plain = Zeroizing::new(serde_json::to_vec(fields)?);
+        Ok((serde_json::to_string(&names)?, self.sealer.seal(&plain, &aad(id, kind))?))
+    }
+
+    pub async fn create(
+        &self,
+        kind: SecretKind,
+        name: &str,
+        origin: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<SecretInfo> {
+        let id = Uuid::new_v4();
+        let (names, sealed) = self.seal_fields(id, kind, fields)?;
+        let now = now() as i64;
+        sqlx::query(
+            "INSERT INTO secrets (id, kind, name, origin, fields, sealed, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $7)",
+        )
+        .bind(id.to_string())
+        .bind(kind_str(kind))
+        .bind(name)
+        .bind(origin)
+        .bind(names)
+        .bind(sealed)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(self.info(id).await?.expect("just inserted"))
+    }
+
+    pub async fn replace(
+        &self,
+        id: Uuid,
+        kind: SecretKind,
+        name: &str,
+        origin: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<Option<SecretInfo>> {
+        let (names, sealed) = self.seal_fields(id, kind, fields)?;
+        let n = sqlx::query(
+            "UPDATE secrets SET kind = $2, name = $3, origin = $4, fields = $5, sealed = $6, updated_at = $7 \
+             WHERE id = $1",
+        )
+        .bind(id.to_string())
+        .bind(kind_str(kind))
+        .bind(name)
+        .bind(origin)
+        .bind(names)
+        .bind(sealed)
+        .bind(now() as i64)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if n == 0 { Ok(None) } else { self.info(id).await }
+    }
+
+    pub async fn delete(&self, id: Uuid) -> Result<bool> {
+        let n = sqlx::query("DELETE FROM secrets WHERE id = $1")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        sqlx::query("DELETE FROM secret_uses WHERE secret_id = $1")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(n > 0)
+    }
+
+    /// Opens a secret for use inside the vault. Never returned over the API.
+    pub async fn open(&self, id: Uuid) -> Result<Option<Opened>> {
+        let Some(row) = sqlx::query("SELECT kind, origin, sealed FROM secrets WHERE id = $1")
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let kind = kind_from(&row.get::<String, _>("kind"))?;
+        let plain = self.sealer.open(&row.get::<Vec<u8>, _>("sealed"), &aad(id, kind))?;
+        Ok(Some(Opened { origin: row.get("origin"), fields: serde_json::from_slice(&plain)? }))
+    }
+
+    pub async fn record_use(&self, id: Uuid, purpose: &str, target: &str) -> Result<()> {
+        let now = now() as i64;
+        sqlx::query("UPDATE secrets SET last_used_at = $2 WHERE id = $1")
+            .bind(id.to_string())
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("INSERT INTO secret_uses (secret_id, purpose, target, at) VALUES ($1, $2, $3, $4)")
+            .bind(id.to_string())
+            .bind(purpose)
+            .bind(target)
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}

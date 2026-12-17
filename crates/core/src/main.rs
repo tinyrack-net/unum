@@ -12,6 +12,7 @@ mod hub;
 mod llm;
 mod store;
 mod tools;
+mod vault;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -42,6 +43,10 @@ pub struct Args {
     hub_url: String,
     #[arg(long, env = "HUB_API_TOKEN", hide_env_values = true)]
     hub_token: String,
+    #[arg(long, env = "VAULT_URL", default_value = "http://vault:7200")]
+    vault_url: String,
+    #[arg(long, env = "VAULT_API_TOKEN", hide_env_values = true)]
+    vault_token: String,
     /// Defaults for first-run setup. The admin can change them in the client.
     #[arg(long, env = "LLM_BASE_URL", default_value = "https://api.openai.com/v1")]
     pub llm_base_url: String,
@@ -60,6 +65,7 @@ pub struct App {
     pub store: Store,
     pub conversations: chat::Conversations,
     pub hub: HubClient,
+    pub vault: vault::VaultClient,
     /// One-time code required to run first-run setup. Printed to the logs.
     pub setup_code: String,
 }
@@ -95,6 +101,7 @@ async fn main() -> Result<()> {
     conversations.import_legacy(&args.data_dir.join("conversations")).await?;
     let app = Arc::new(App {
         hub: HubClient::new(args.hub_url.clone(), args.hub_token.clone()),
+        vault: vault::VaultClient::new(args.vault_url.clone(), args.vault_token.clone()),
         store,
         conversations,
         setup_code,

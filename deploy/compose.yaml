@@ -13,6 +13,9 @@
 #   egress    core -> internet (LLM API).
 #   sandbox   sandboxes <-> env-hub (dial-home) and internet. Sandboxes are
 #             attached here by env-hub and can never reach `control`.
+#   secrets   core <-> vault. Internal only; env-hub and sandboxes are not
+#             on it.
+#   vault-egress  vault -> internet, for requests it sends with a secret.
 
 name: agent
 
@@ -26,12 +29,27 @@ services:
       HUB_URL: http://env-hub:7100
       # Passed through so dev-deploy.sh can switch the backend per run.
       DATABASE_URL: ${DATABASE_URL:-}
+      VAULT_URL: http://vault:7200
     ports:
       - "${AGENT_BIND:-0.0.0.0}:${AGENT_PORT:-7000}:7000"
     volumes:
       - core-data:/data
-    networks: [control, egress]
-    depends_on: [env-hub]
+    networks: [control, egress, secrets]
+    depends_on: [env-hub, vault]
+
+  # Sealed secrets. Only core can reach it. The master key lives in the
+  # vault volume (local development); never mount it anywhere else.
+  vault:
+    image: agent-vault:dev
+    build: { context: .., dockerfile: deploy/Dockerfile, target: vault }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VAULT_API_TOKEN: ${VAULT_API_TOKEN:?set VAULT_API_TOKEN in deploy/.env}
+      VAULT_DATABASE_URL: ${VAULT_DATABASE_URL:-}
+    volumes:
+      - vault-data:/data
+    networks: [secrets, vault-egress]
 
   env-hub:
     image: agent-env-hub:dev
@@ -61,7 +79,8 @@ services:
       POSTGRES_DB: agent
     volumes:
       - postgres-data:/var/lib/postgresql/data
-    networks: [control]
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks: [control, secrets]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U agent"]
       interval: 2s
@@ -77,11 +96,15 @@ services:
 volumes:
   core-data:
   env-hub-data:
+  vault-data:
   postgres-data:
 
 networks:
   control:
     internal: true
+  secrets:
+    internal: true
+  vault-egress: {}
   egress: {}
   sandbox:
     name: agent-sandbox

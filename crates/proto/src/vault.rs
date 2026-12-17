@@ -1,0 +1,83 @@
+//! core <-> vault protocol (HTTP + bearer token, internal network only).
+//!
+//! The vault holds sealed secrets. Callers receive opaque ids and metadata;
+//! plaintext never crosses this API. A secret is only ever opened inside the
+//! vault, to fill a browser field (planned) or to send a request on the
+//! caller's behalf ([`ProxyRequest`]).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// What a secret is for. Decides where the vault may use it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretKind {
+    /// Website login: fields such as `username`, `password`, `totp_seed`.
+    Login,
+    /// API token or header values for an HTTP service (MCP).
+    ApiToken,
+    /// OAuth tokens: `access_token`, `refresh_token`, `expires_at`, ...
+    OAuth,
+}
+
+/// Metadata of a stored secret. Never contains a secret value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecretInfo {
+    pub id: Uuid,
+    pub kind: SecretKind,
+    /// Human name, e.g. "GitHub".
+    pub name: String,
+    /// Origin the secret is bound to, e.g. `https://github.com`. The vault
+    /// only uses the secret for requests or pages on this origin.
+    pub origin: String,
+    /// Field names stored (not their values), e.g. `["username", "password"]`.
+    pub fields: Vec<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub last_used_at: Option<u64>,
+}
+
+/// `POST /secrets`: store a new secret. `PUT /secrets/{id}` replaces the
+/// values of an existing one (same body).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PutSecret {
+    pub kind: SecretKind,
+    pub name: String,
+    pub origin: String,
+    /// Field name -> value. Sealed on arrival.
+    pub fields: BTreeMap<String, String>,
+}
+
+/// `POST /proxy`: the vault sends an HTTP request to the secret's origin
+/// with headers built from the secret, and returns the response. The caller
+/// never sees the header values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxyRequest {
+    pub secret: Uuid,
+    pub method: String,
+    /// Absolute URL; must be on the secret's origin.
+    pub url: String,
+    /// Plain headers from the caller.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Headers whose value comes from the secret: header name -> template
+    /// with `{field}` placeholders, e.g. `"Authorization": "Bearer {token}"`.
+    #[serde(default)]
+    pub secret_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxyResponse {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultError {
+    pub error: String,
+}

@@ -144,6 +144,26 @@ async def conversations_checks(c: httpx.Client, token: str, h: dict):
         check(first["type"] == "error", "opening a deleted conversation reports an error")
 
 
+def vault_checks(c: httpx.Client, h: dict):
+    secret_value = "s3cr3t-e2e-value-zz9"
+    body = {"kind": "api_token", "name": "Echo", "origin": "https://postman-echo.com",
+            "fields": {"token": secret_value}}
+    r = c.post(f"{BASE}/api/vault/secrets", headers=h, json=body)
+    check(r.status_code == 200, f"secret stored ({r.status_code} {r.text[:120]})")
+    info = r.json()
+    check(secret_value not in r.text and info["fields"] == ["token"], "store response holds field names only")
+    listed = c.get(f"{BASE}/api/vault/secrets", headers=h)
+    check(secret_value not in listed.text and any(s["id"] == info["id"] for s in listed.json()),
+          "list holds metadata only")
+    check(c.get(f"{BASE}/api/vault/secrets", headers={}).status_code == 401, "vault API requires a session")
+    bad = dict(body, origin="file:///etc/passwd")
+    check(c.post(f"{BASE}/api/vault/secrets", headers=h, json=bad).status_code == 400, "non-http origins rejected")
+    r = c.put(f"{BASE}/api/vault/secrets/{info['id']}", headers=h, json=dict(body, fields={"token": "rotated-value"}))
+    check(r.status_code == 200 and "rotated-value" not in r.text, "replacing values returns metadata only")
+    check(c.delete(f"{BASE}/api/vault/secrets/{info['id']}", headers=h).status_code == 204, "secret deleted")
+    check(all(s["id"] != info["id"] for s in c.get(f"{BASE}/api/vault/secrets", headers=h).json()), "deleted secret gone")
+
+
 async def main():
     c = httpx.Client(timeout=120)
     st = c.get(f"{BASE}/api/status").json()
@@ -193,6 +213,7 @@ async def main():
     finally:
         c.delete(f"{BASE}/api/envs/{ENV}", headers=h)
 
+    vault_checks(c, h)
     await conversations_checks(c, token, h)
 
     sid = next(s["id"] for s in c.get(f"{BASE}/api/sessions", headers=h).json() if not s["current"])

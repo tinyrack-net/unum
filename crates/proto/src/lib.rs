@@ -3,10 +3,12 @@
 //! * [`envd`]: env-hub <-> envd (the daemon inside every execution environment)
 //! * [`hub`]: core <-> env-hub control API
 //! * [`client`]: Flutter client <-> core
+//! * [`vault`]: core <-> vault (sealed secrets)
 
 pub mod client;
 pub mod envd;
 pub mod hub;
+pub mod vault;
 
 use serde::{Deserialize, Serialize};
 

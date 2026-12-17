@@ -31,8 +31,13 @@ Flutter app ──ws/REST──► core ──HTTP──► env-hub ◄──ws 
   profile `postgres`). Data from the earlier JSON files is imported once.
 * env-hub is the only component with the Docker socket.
 * Sandboxes join the `agent-sandbox` network and cannot reach core.
-* Secrets inside a sandbox are readable by the agent by design. Browser
-  credentials (planned vault) are the only secrets kept from the agent.
+* Secrets inside a sandbox are readable by the agent by design. Secrets in
+  the vault (logins, API tokens, OAuth tokens) are kept from the agent.
+* The vault (`crates/vault`) seals every value with AES-256-GCM under a master
+  key only it holds, and sits on the internal `secrets` network that only core
+  joins. Its API returns ids and metadata, never values; it opens a secret
+  only to act with it (`POST /proxy` sends a request to the secret's own
+  origin, never following redirects). `scripts/vault-check.sh` verifies this.
 
 ## Environments
 

@@ -10,9 +10,9 @@ COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p agent-core -p env-hub -p envd \
+    cargo build --release --locked -p agent-core -p env-hub -p envd -p vault \
  && mkdir -p /out \
- && cp target/release/agent-core target/release/env-hub target/release/envd /out/
+ && cp target/release/agent-core target/release/env-hub target/release/envd target/release/agent-vault /out/
 
 # ---------------------------------------------------------------------------
 # Flutter web client (same app as mobile/desktop)
@@ -53,6 +53,14 @@ RUN mkdir -p /data && chown 65532:65532 /data
 USER 65532:65532
 VOLUME /data
 ENTRYPOINT ["agent-core"]
+
+FROM runtime-base AS vault
+COPY --from=builder /out/agent-vault /usr/local/bin/agent-vault
+ENV VAULT_DATA_DIR=/data
+RUN mkdir -p /data && chown 65532:65532 /data
+USER 65532:65532
+VOLUME /data
+ENTRYPOINT ["agent-vault"]
 
 FROM runtime-base AS env-hub
 COPY --from=builder /out/env-hub /usr/local/bin/env-hub

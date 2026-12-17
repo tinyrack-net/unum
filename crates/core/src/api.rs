@@ -9,6 +9,7 @@ use agent_proto::{
         SetupRequest,
     },
     hub::{CreateEnvRequest, ProviderKind, RepairRequest},
+    vault::{PutSecret, SecretInfo},
 };
 use axum::{
     Json, Router,
@@ -51,6 +52,8 @@ pub fn router(app: AppState) -> Router {
         .route("/sessions/{id}", delete(delete_session))
         .route("/conversations", get(list_conversations))
         .route("/conversations/{id}", delete(delete_conversation))
+        .route("/vault/secrets", get(list_secrets).post(create_secret))
+        .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
         .route("/settings/llm", get(get_llm).put(put_llm))
         .route("/runtimes", get(list_runtimes))
         .route("/envs", get(list_envs).post(create_env))
@@ -492,6 +495,46 @@ fn follow(
             }
         }
     })
+}
+
+// ---------------------------------------------------------------------------
+// Vault (metadata only; values go in and never come back)
+
+async fn list_secrets(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<SecretInfo>> {
+    Ok(Json(app.vault.list().await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e:#}")))?))
+}
+
+async fn create_secret(
+    State(app): State<AppState>,
+    _: Authed,
+    Json(req): Json<PutSecret>,
+) -> ApiResult<SecretInfo> {
+    Ok(Json(
+        app.vault.create(&req).await.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}")))?,
+    ))
+}
+
+async fn replace_secret(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    Json(req): Json<PutSecret>,
+) -> ApiResult<SecretInfo> {
+    Ok(Json(
+        app.vault
+            .replace(id, &req)
+            .await
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}")))?,
+    ))
+}
+
+async fn delete_secret(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    app.vault.delete(id).await.map_err(|e| ApiError::new(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------
