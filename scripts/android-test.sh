@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Runs the phone integration test on the dedicated Windows emulator
+# (agent_test), natively on the Windows host (WSL2 only). The Windows checkout
+# is moved to this commit (push first).
+#
+#   scripts/test.sh android
+set -euo pipefail
+BASE=$1   # as WSL sees it, e.g. http://127.0.0.1:17010
+port=${BASE##*:}
+ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+head=$(git rev-parse HEAD)
+cd /mnt/c
+"$ps" -NoProfile -NonInteractive -Command "
+  \$ErrorActionPreference = 'Continue'
+  function Need(\$what) { if (\$LASTEXITCODE -ne 0) { Write-Output \"FAIL \$what\"; exit 1 } }
+  \$sdk = \"\$env:LOCALAPPDATA\\Android\\Sdk\"
+  \$adb = \"\$sdk\\platform-tools\\adb.exe\"
+  # The dedicated emulator; started once and left running between runs.
+  \$running = & \$adb devices | Select-String 'emulator-' 
+  if (-not \$running) {
+    Start-Process \"\$sdk\\emulator\\emulator.exe\" -ArgumentList '-avd','agent_test','-no-snapshot-save','-no-boot-anim','-gpu','auto' -WindowStyle Minimized
+    & \$adb wait-for-device
+    for (\$i = 0; \$i -lt 120; \$i++) { if ((& \$adb shell getprop sys.boot_completed 2>\$null) -match '1') { break }; Start-Sleep 1 }
+  }
+  & \$adb shell settings put secure location_mode 3 | Out-Null
+  & \$adb emu geo fix 126.978 37.5665 | Out-Null
+  cd \$env:USERPROFILE\\Workspaces\\tinyrack\\agent
+  git fetch -q origin 2>&1 | Out-Null
+  git checkout -q --detach $head 2>&1 | Out-Null
+  if ((git rev-parse HEAD) -ne '$head') { Write-Output 'FAIL windows checkout is not at $head (push first)'; exit 1 }
+  cd app
+  flutter pub get 2>&1 | Out-Null
+  # The emulator reaches this host at 10.0.2.2; Windows forwards it to WSL.
+  # Location permission is granted up front (no system dialog to tap).
+  cmd /c 'flutter build apk --debug -t integration_test/android_test.dart --dart-define=AGENT_TEST_BASE=http://10.0.2.2:$port 2>&1' | Select -Last 1 | Out-Null; Need 'apk build'
+  & \$adb install -r -g build\\app\\outputs\\flutter-apk\\app-debug.apk | Out-Null; Need 'install'
+  & \$adb shell pm grant net.tinyrack.agent_app android.permission.ACCESS_FINE_LOCATION | Out-Null
+  & \$adb shell pm grant net.tinyrack.agent_app android.permission.ACCESS_COARSE_LOCATION | Out-Null
+  & \$adb logcat -c
+  & \$adb shell am start -W -n net.tinyrack.agent_app/.MainActivity | Out-Null
+  # Keep the fix fresh while the test asks for it.
+  for (\$i = 0; \$i -lt 90; \$i++) {
+    & \$adb emu geo fix 126.978 37.5665 | Out-Null
+    \$log = & \$adb logcat -d -s flutter:I
+    if (\$log -match 'All tests passed|Some tests failed|tests failed') { break }
+    Start-Sleep 1
+  }
+  \$log | Select-String -Pattern 'All tests passed|Some tests failed|Expected|Actual|reason|Exception' | % { \$_.Line }
+  & \$adb shell am force-stop net.tinyrack.agent_app | Out-Null
+  if (\$log -match 'All tests passed') { 'ok   android test'; exit 0 } else { 'FAIL android test'; exit 1 }
+"

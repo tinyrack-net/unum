@@ -41,6 +41,7 @@ declare -A SUITES=(
   [ui-mcp]='uv run -q scripts/ui/mcp.py "$BASE" "$OUT"'
   [ui-browser]='uv run -q scripts/ui/browser.py "$BASE" "$OUT"'
   [ui-tour]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --chat --part setup'
+  [android]='scripts/android-test.sh "$BASE"'
   [desktop-windows]='scripts/desktop-windows.sh "$BASE"'
   [desktop-linux]='AGENT_TEST_BASE="$BASE" AGENT_TEST_ROOT="$OUT/root" xvfb-run -a dbus-run-session -- app/build/linux/x64/debug/bundle/agent'
   [ui-tour-settings]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --part settings'

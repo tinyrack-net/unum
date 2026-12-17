@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:launch_at_startup/launch_at_startup.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/widgets.dart' show IconData, WidgetsBinding;
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:tray_manager/tray_manager.dart';
@@ -67,9 +66,7 @@ class TrayFeature extends PlatformFeature {
       return;
     }
     _hooked = true;
-    debugPrint('tray: close hook on window ${window.id}');
     window.addListener((event) {
-      debugPrint('tray: window event ${event.runtimeType}');
       if (event is wm.WindowCloseRequestedEvent && _enabled) {
         event.request.cancel();
         window.hide();
