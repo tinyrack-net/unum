@@ -76,6 +76,9 @@ class SettingsCategoryList extends StatelessWidget {
           leading: Icon(c.icon),
           label: Text(c.label),
           description: compact ? Text(c.description) : null,
+          // A chevron promises a deeper page: true on phones, where the
+          // category is pushed; beside the content it switches in place.
+          disclosure: compact,
           selected: c == selected,
           // `go`, not `push`: /settings/<category> is a child route, so the
           // router stacks it over the list (with the push transition) and the
