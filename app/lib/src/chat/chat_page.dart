@@ -7,7 +7,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import 'chat_markdown.dart';
-import 'composer.dart';
 
 /// Reading width of the transcript. Wider lines are hard to read.
 const double _maxContentWidth = 760;
@@ -229,11 +228,19 @@ class _ChatPageState extends State<ChatPage> {
               TRSpacing.large,
               TRSpacing.large,
             ),
-            child: Composer(
+            child: TRChatComposer(
               controller: _input,
               focusNode: _inputFocus,
-              busy: _busy,
+              running: _busy,
               enabled: _link == _Link.online,
+              placeholder: 'Message AGENT',
+              // The keyboard hint costs a line the transcript needs on
+              // narrow screens and means nothing without a hardware keyboard.
+              hint:
+                  trChatComposerEnterSends(Theme.of(context).platform) &&
+                      MediaQuery.sizeOf(context).width >= 600
+                  ? 'Enter to send, Shift+Enter for a new line'
+                  : null,
               onSend: _send,
             ),
           ),
