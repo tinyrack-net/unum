@@ -22,6 +22,8 @@ if [[ -z "${TEST_ROOT:-}" ]]; then
 fi
 cd "$TEST_ROOT"
 # One run at a time: stacks t1.. are shared names.
+# The lock is held by this shell only: children close fd 9 (see run_suite),
+# so a stray child cannot keep it after the run.
 exec 9>/tmp/agent-test.lock
 flock -n 9 || { echo "another scripts/test.sh is running"; exit 2; }
 export PATH="$HOME/.cargo/bin:$PATH" PYTHONUNBUFFERED=1
@@ -64,7 +66,7 @@ failed=()
 # 1. Checks and builds in parallel.
 step "checks and builds"
 pids=()
-run_bg() { local name=$1; shift; ( "$@" ) >"$OUT/$name.log" 2>&1 & pids+=("$!:$name"); }
+run_bg() { local name=$1; shift; ( exec 9>&-; "$@" ) >"$OUT/$name.log" 2>&1 & pids+=("$!:$name"); }
 run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build -p envd && cargo build --release -p envd'
 run_bg flutter bash -c 'cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && flutter test'
 run_bg images docker compose -f deploy/compose.yaml --profile build build
@@ -171,6 +173,7 @@ for suite in "${ORDER[@]}"; do
   while (($(jobs -rp | wc -l) >= jobs_max)); do wait -n 2>/dev/null || true; done
   id=$suite; [[ " ${ORDER[*]} " =~ " $suite ".*" $suite " ]] && id=$suite-$n
   (
+    exec 9>&-
     t0=$(date +%s)
     run_suite "$n" "$suite" "$id"
     report "$id" $? $(($(date +%s) - t0))
