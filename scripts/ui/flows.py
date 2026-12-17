@@ -121,6 +121,14 @@ async def desktop(page: Page):
     await ready(page)
     check(path(page) == "/settings", f"unknown category falls back to /settings ({path(page)})")
 
+    # Skills: list -> editor -> back, with addresses.
+    await button(page, "Skills")
+    check(path(page) == "/settings/skills", f"skills page ({path(page)})")
+    await button(page, "New skill")
+    check(path(page) == "/settings/skills/new" and await has(page, "New skill"), f"new skill editor ({path(page)})")
+    await button(page, "Back to skills")
+    check(path(page) == "/settings/skills", f"editor Back returns to the list ({path(page)})")
+
     # Chat: stream, stop, sidebar entry, reload, delete.
     await button(page, "New chat")
     check(path(page) == "/", f"new chat is / ({path(page)})")

@@ -22,6 +22,8 @@ abstract final class Routes {
   static String conversation(String id) => '/c/$id';
   static const settings = '/settings';
   static String settingsCategory(SettingsCategory c) => '/settings/${c.name}';
+  static const skills = '/settings/skills';
+  static String skill(String id) => '/settings/skills/$id';
   static const connect = '/connect';
   static const setup = '/setup';
   static const login = '/login';
@@ -151,6 +153,15 @@ GoRouter buildRouter(AppSession session) {
                   child: SettingsIndexPage(session: session),
                 ),
                 routes: [
+                  // Before ':category', so 'skills/<id>' is not read as a
+                  // category.
+                  GoRoute(
+                    path: 'skills/:id',
+                    pageBuilder: (context, state) => MaterialPage(
+                      key: ValueKey('skill-${state.pathParameters['id']}'),
+                      child: SkillEditorPage(session: session, id: state.pathParameters['id']!),
+                    ),
+                  ),
                   GoRoute(
                     path: ':category',
                     redirect: (context, state) =>

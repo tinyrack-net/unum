@@ -60,8 +60,10 @@ done. Do not drive the UI with desktop automation (CUA).
 * `tinyrack_ui` is consumed as a git dependency pinned to a commit of
   tinyrack-net/design, not a pub.dev release. Design-system defects and
   missing components are fixed in `~/Workspaces/tinyrack/design`, committed
-  and pushed straight to its `main` (no PR, no release), then pinned here with
-  `scripts/bump-tinyrack-ui.sh`. Never work around a design-system problem in
+  and pushed straight to its `main` (no PR, no release), then pinned here.
+  Use `scripts/design-push.sh "<commit message>"`: it runs the design
+  system's checks, commits and pushes only when they pass, and pins the new
+  commit (`scripts/bump-tinyrack-ui.sh` pins an existing one). Never work around a design-system problem in
   this app. Keep new entries under `## Unreleased` in the package changelog.
 * Spacing, alignment and sizing are design-system contracts. When a control
   looks off (placeholder not centered, uneven insets, wrong height), fix it

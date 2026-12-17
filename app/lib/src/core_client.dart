@@ -155,6 +155,51 @@ class SecretInfo {
   final DateTime? lastUsedAt;
 }
 
+/// Mirrors `proto::skills`.
+class SkillSummary {
+  SkillSummary.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String,
+      name = j['name'] as String,
+      description = j['description'] as String,
+      enabled = j['enabled'] as bool,
+      source = j['source'] as String,
+      files = [
+        for (final f in j['files'] as List) f is String ? f : (f as Map<String, dynamic>)['path'] as String,
+      ],
+      updatedAt = DateTime.fromMillisecondsSinceEpoch((j['updated_at'] as int) * 1000);
+
+  final String id;
+  final String name;
+  final String description;
+  final bool enabled;
+
+  /// `user` or `agent`.
+  final String source;
+  final List<String> files;
+  final DateTime updatedAt;
+}
+
+class SkillFileData {
+  SkillFileData({required this.path, required this.content});
+  SkillFileData.fromJson(Map<String, dynamic> j)
+    : path = j['path'] as String,
+      content = j['content'] as String;
+  String path;
+  String content;
+  Map<String, Object?> toJson() => {'path': path, 'content': content};
+}
+
+class SkillDetail {
+  SkillDetail.fromJson(Map<String, dynamic> j)
+    : summary = SkillSummary.fromJson(j),
+      body = j['body'] as String,
+      files = [for (final f in j['files'] as List) SkillFileData.fromJson(f as Map<String, dynamic>)];
+
+  final SkillSummary summary;
+  final String body;
+  final List<SkillFileData> files;
+}
+
 /// Tool policy (mirrors `core::policy::Policy`).
 class ToolPolicy {
   ToolPolicy({required this.rules, required this.defaultDecision});
@@ -306,6 +351,76 @@ class CoreApi {
 
   Future<void> deleteSecret(String id) =>
       _json(_http.delete(config.http('/api/vault/secrets/$id'), headers: _headers));
+
+  // Skills ---------------------------------------------------------------------
+
+  Future<List<SkillSummary>> skills() async {
+    final body = await _json(_http.get(config.http('/api/skills'), headers: _headers));
+    return (body as List).map((e) => SkillSummary.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<SkillDetail> skill(String id) async => SkillDetail.fromJson(
+    await _json(_http.get(config.http('/api/skills/$id'), headers: _headers)) as Map<String, dynamic>,
+  );
+
+  Future<SkillDetail> saveSkill({
+    String? id,
+    required String name,
+    required String description,
+    required String body,
+    required bool enabled,
+    required List<SkillFileData> files,
+  }) async {
+    final payload = jsonEncode({
+      'name': name,
+      'description': description,
+      'body': body,
+      'enabled': enabled,
+      'files': [for (final f in files) f.toJson()],
+    });
+    final req = id == null
+        ? _http.post(config.http('/api/skills'), headers: _headers, body: payload)
+        : _http.put(config.http('/api/skills/$id'), headers: _headers, body: payload);
+    return SkillDetail.fromJson(await _json(req) as Map<String, dynamic>);
+  }
+
+  Future<void> setSkillEnabled(String id, bool enabled) => _json(
+    _http.put(
+      config.http('/api/skills/$id/enabled'),
+      headers: _headers,
+      body: jsonEncode({'enabled': enabled}),
+    ),
+  );
+
+  Future<void> deleteSkill(String id) =>
+      _json(_http.delete(config.http('/api/skills/$id'), headers: _headers));
+
+  Future<SkillDetail> importSkill(List<int> zip) async => SkillDetail.fromJson(
+    await _json(
+      _http.post(
+        config.http('/api/skills/import'),
+        headers: {..._headers, 'content-type': 'application/zip'},
+        body: zip,
+      ),
+    ) as Map<String, dynamic>,
+  );
+
+  /// The zip bytes of a skill.
+  Future<List<int>> exportSkill(String id) async {
+    final resp = await _http.get(config.http('/api/skills/$id/export'), headers: _headers);
+    if (resp.statusCode >= 400) throw ApiException(resp.statusCode, 'Export failed');
+    return resp.bodyBytes;
+  }
+
+  /// `read` or `read_write`.
+  Future<String> skillAccess() async =>
+      ((await _json(_http.get(config.http('/api/settings/skills'), headers: _headers)))
+              as Map<String, dynamic>)['access']
+          as String;
+
+  Future<void> setSkillAccess(String access) => _json(
+    _http.put(config.http('/api/settings/skills'), headers: _headers, body: jsonEncode({'access': access})),
+  );
 
   // Policy ---------------------------------------------------------------------
 

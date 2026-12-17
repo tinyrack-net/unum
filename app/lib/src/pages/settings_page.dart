@@ -11,11 +11,13 @@ import 'environments_page.dart';
 import 'home_shell.dart';
 import 'llm_fields.dart';
 import 'policy_page.dart';
+import 'skills_page.dart';
 import 'vault_page.dart';
 
 enum SettingsCategory {
   model(LucideIcons.sparkles, 'Language model', 'Provider, API key and model'),
   environments(LucideIcons.server, 'Environments', 'Sandboxes and connected computers'),
+  skills(LucideIcons.bookOpenText, 'Skills', 'Procedures the assistant follows'),
   vault(LucideIcons.lockKeyhole, 'Vault', 'Sign-ins and tokens the assistant uses'),
   policy(LucideIcons.shieldCheck, 'Policy', 'What the assistant may do on its own'),
   devices(LucideIcons.monitorSmartphone, 'Signed-in devices', 'Apps and browsers signed in'),
@@ -113,6 +115,26 @@ class SettingsIndexPage extends StatelessWidget {
   }
 }
 
+/// `/settings/skills/<id>`: the skill editor, with Back to the list.
+class SkillEditorPage extends StatelessWidget {
+  const SkillEditorPage({required this.session, required this.id, super.key});
+
+  final AppSession session;
+  final String id;
+
+  @override
+  Widget build(BuildContext context) => SkillEditor(
+    session: session,
+    id: id,
+    leading: TRIconButton(
+      appearance: TRAppearance.ghost,
+      label: 'Back to skills',
+      icon: const Icon(LucideIcons.arrowLeft),
+      onPressed: () => context.go(Routes.skills),
+    ),
+  );
+}
+
 /// `/settings/<category>`.
 class SettingsCategoryPage extends StatelessWidget {
   const SettingsCategoryPage({required this.session, required this.category, super.key});
@@ -140,6 +162,7 @@ class SettingsCategoryPage extends StatelessWidget {
         onUnauthorized: session.unauthorized,
         leading: leading,
       ),
+      SettingsCategory.skills => SkillsSettings(session: session, leading: leading),
       SettingsCategory.vault => VaultSettings(session: session, leading: leading),
       SettingsCategory.policy => PolicySettings(session: session, leading: leading),
       SettingsCategory.devices => DeviceSettings(session: session, leading: leading),

@@ -7,6 +7,7 @@ environment:
   sdk: ^3.14.0
 
 dependencies:
+  file_selector: ^1.1.0
   flutter:
     sdk: flutter
   flutter_markdown_plus: ^1.1.0
@@ -23,7 +24,7 @@ dependencies:
   tinyrack_ui:
     git:
       url: https://github.com/tinyrack-net/design.git
-      ref: ae0e8cf2e1e9cb095f4b316e734b149f90baa2c6
+      ref: 9817db922d25eecb99102887a8fe58f1c888f110
       path: packages/ui_flutter
   url_launcher: ^6.3.3
   web_socket_channel: ^3.0.3
