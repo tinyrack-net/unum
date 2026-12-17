@@ -35,10 +35,7 @@ impl Conn {
             Ok(Err(_)) => bail!("environment disconnected while running the operation"),
             Err(_) => {
                 self.pending.lock().unwrap().remove(&id);
-                bail!(
-                    "no response from the environment within {}s",
-                    timeout.as_secs()
-                )
+                bail!("no response from the environment within {}s", timeout.as_secs())
             }
         }
     }
@@ -77,14 +74,8 @@ impl Conns {
             tx,
             pending: Mutex::new(HashMap::new()),
         });
-        self.conns
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), conn.clone());
-        self.health
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), Health::default());
+        self.conns.lock().unwrap().insert(name.to_string(), conn.clone());
+        self.health.lock().unwrap().insert(name.to_string(), Health::default());
         conn
     }
 
@@ -108,11 +99,7 @@ impl Conns {
     }
 
     pub fn ever_connected(&self, name: &str) -> bool {
-        self.health
-            .lock()
-            .unwrap()
-            .get(name)
-            .is_some_and(|h| h.attempts > 0 || h.down_since.is_some())
+        self.health.lock().unwrap().get(name).is_some_and(|h| h.attempts > 0 || h.down_since.is_some())
             && self.get(name).is_none()
     }
 

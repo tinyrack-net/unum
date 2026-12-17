@@ -43,22 +43,39 @@ Recovery ladder (`POST /envs/{name}/repair`): `kill_processes` → `restart` →
 `/workspace`). The env-hub watchdog walks restart → rollback → rebuild
 automatically when a Docker environment stays down for 30 s.
 
-## Run locally (WSL2 / Linux, Docker Engine)
+## Install
+
+1. Deploy the server with Docker Compose:
+
+   ```bash
+   cp deploy/.env.example deploy/.env   # set HUB_API_TOKEN; LLM_* are optional defaults
+   docker compose -f deploy/compose.yaml --profile build build
+   docker compose -f deploy/compose.yaml up -d
+   docker compose -f deploy/compose.yaml logs core | grep "setup code"
+   ```
+
+2. Open `http://<host>:7000` in a browser. core serves the Flutter web
+   client. The setup wizard asks for the setup code from the logs, an admin
+   password and the LLM (any OpenAI-compatible API), and can create the first
+   sandbox.
+
+3. Install the mobile or desktop app (the same Flutter app), enter the same
+   server address on first launch and sign in with the admin password. Each
+   device gets its own session, revocable in Settings → Devices.
+
+Server state (admin password hash, LLM settings, device sessions) lives in the
+`core-data` volume. The LLM API key is never returned by the API.
+
+When the LLM endpoint is a Bifrost gateway, core asks Bifrost not to inject its
+own MCP tools; AGENT only uses its `env_*` tools.
+
+## Tests
 
 ```bash
-cp deploy/.env.example deploy/.env      # set tokens and LLM_* values
-docker compose -f deploy/compose.yaml --profile build build
-docker compose -f deploy/compose.yaml up -d
-
-# smoke test (no LLM needed)
-cargo build -p envd
-HUB_API_TOKEN=<HUB_API_TOKEN> scripts/smoke.sh
-
-# client
-cd app && flutter run -d linux          # or macos, windows, android, ios
+cargo build -p envd && HUB_API_TOKEN=<token> scripts/smoke.sh   # environments, no LLM
+uv run scripts/e2e.py http://127.0.0.1:7000 <setup-code>         # fresh server: setup, auth, agent
+cd app && flutter analyze && flutter test
 ```
-
-Connect the app to `http://127.0.0.1:7000` with `CORE_TOKEN`.
 
 ### gVisor
 

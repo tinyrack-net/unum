@@ -5,16 +5,17 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 
 class EnvironmentsPage extends StatefulWidget {
-  const EnvironmentsPage({required this.config, super.key});
+  const EnvironmentsPage({required this.config, required this.onUnauthorized, super.key});
 
   final CoreConfig config;
+  final VoidCallback onUnauthorized;
 
   @override
   State<EnvironmentsPage> createState() => _EnvironmentsPageState();
 }
 
 class _EnvironmentsPageState extends State<EnvironmentsPage> {
-  late final EnvApi _api = EnvApi(widget.config);
+  late final CoreApi _api = CoreApi(widget.config);
   List<EnvInfo>? _envs;
   String? _error;
   String? _notice;
@@ -27,22 +28,28 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
 
   Future<void> _refresh() async {
     try {
-      final envs = await _api.list();
+      final envs = await _api.envs();
       setState(() {
         _envs = envs;
         _error = null;
       });
-    } catch (e) {
-      setState(() => _error = '$e');
+    } on ApiException catch (e) {
+      if (e.unauthorized) return widget.onUnauthorized();
+      setState(() => _error = e.message);
     }
   }
 
   Future<void> _run(Future<String?> Function() action) async {
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
     try {
       final notice = await action();
       setState(() => _notice = notice);
-    } catch (e) {
-      setState(() => _error = '$e');
+    } on ApiException catch (e) {
+      if (e.unauthorized) return widget.onUnauthorized();
+      setState(() => _error = e.message);
     }
     await _refresh();
   }
@@ -56,7 +63,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     );
     if (result == null) return;
     await _run(() async {
-      final created = await _api.create(
+      final created = await _api.createEnv(
         name: result.name,
         provider: result.provider,
         runtime: result.runtime,
@@ -65,7 +72,11 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
       if (token != null && mounted) {
         await showTRDialog<void>(
           context: context,
-          builder: (_) => _PairingDialog(env: result.name, token: token),
+          builder: (_) => _PairingDialog(
+            env: result.name,
+            token: token,
+            host: Uri.parse(CoreConfig.normalize(widget.config.baseUrl)).host,
+          ),
         );
       }
       return 'Created ${result.name}';
@@ -80,20 +91,10 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
       children: [
         TRPaneHeader(
           title: const Text('Environments'),
-          description: const Text(
-            'Sandboxes and computers the agent can work in.',
-          ),
+          description: const Text('Sandboxes and computers the agent can work in.'),
           actions: [
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: _refresh,
-              child: const Text('Refresh'),
-            ),
-            TRButton(
-              intent: TRIntent.primary,
-              onPressed: _create,
-              child: const Text('Add'),
-            ),
+            TRButton(appearance: TRAppearance.ghost, onPressed: _refresh, child: const Text('Refresh')),
+            TRButton(intent: TRIntent.primary, onPressed: _create, child: const Text('Add')),
           ],
         ),
         Expanded(
@@ -112,30 +113,21 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
               if (_notice != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: TRAlert(
-                    variant: TRStatusVariant.success,
-                    title: Text(_notice!),
-                  ),
+                  child: TRAlert(variant: TRStatusVariant.success, title: Text(_notice!)),
                 ),
               if (envs == null)
                 const Center(child: TRSpinner())
               else if (envs.isEmpty)
-                const Center(
-                  child: TRText(
-                    'No environments yet.',
-                    color: TRTextColor.muted,
-                  ),
-                )
+                const Center(child: TRText('No environments yet.', color: TRTextColor.muted))
               else
                 for (final env in envs)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: _EnvCard(
                       env: env,
-                      onRepair: (level) =>
-                          _run(() => _api.repair(env.name, level)),
+                      onRepair: (level) => _run(() => _api.repairEnv(env.name, level)),
                       onDelete: () => _run(() async {
-                        await _api.delete(env.name);
+                        await _api.deleteEnv(env.name);
                         return 'Deleted ${env.name}';
                       }),
                     ),
@@ -149,11 +141,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
 }
 
 class _EnvCard extends StatelessWidget {
-  const _EnvCard({
-    required this.env,
-    required this.onRepair,
-    required this.onDelete,
-  });
+  const _EnvCard({required this.env, required this.onRepair, required this.onDelete});
 
   final EnvInfo env;
   final ValueChanged<String> onRepair;
@@ -177,30 +165,20 @@ class _EnvCard extends StatelessWidget {
                 child: Row(
                   spacing: 8,
                   children: [
-                    Icon(
-                      isNode ? Icons.computer : Icons.inventory_2_outlined,
-                      size: 18,
-                    ),
+                    Icon(isNode ? Icons.computer : Icons.inventory_2_outlined, size: 18),
                     Text(env.name),
                     TRBadge(variant: stateVariant, child: Text(env.state)),
-                    TRBadge(
-                      child: Text(
-                        env.mode == 'read_only' ? 'read-only' : 'read-write',
-                      ),
-                    ),
+                    TRBadge(child: Text(env.mode == 'read_only' ? 'read-only' : 'read-write')),
                   ],
                 ),
               ),
               TRCardDescription(
                 child: Text(
                   [
-                    isNode
-                        ? 'My computer'
-                        : 'Sandbox (${env.runtime ?? 'docker'})',
+                    isNode ? 'My computer' : 'Sandbox (${env.runtime ?? 'docker'})',
                     if (env.hostname != null) env.hostname!,
                     if (env.roots.isNotEmpty) 'roots: ${env.roots.join(', ')}',
-                    if (env.snapshots.isNotEmpty)
-                      'snapshots: ${env.snapshots.join(', ')}',
+                    if (env.snapshots.isNotEmpty) 'snapshots: ${env.snapshots.join(', ')}',
                   ].join(' · '),
                 ),
               ),
@@ -265,11 +243,7 @@ class _CreateDialogState extends State<_CreateDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 12,
         children: [
-          TRTextField(
-            label: 'Name',
-            controller: _name,
-            placeholder: 'sandbox-1',
-          ),
+          TRTextField(label: 'Name', controller: _name, placeholder: 'sandbox-1'),
           TRSelect<String>(
             label: 'Type',
             defaultValue: _provider,
@@ -283,9 +257,7 @@ class _CreateDialogState extends State<_CreateDialog> {
             TRSelect<String>(
               label: 'Runtime',
               placeholder: 'Default',
-              items: [
-                for (final r in runtimes) TRSelectItem(value: r, label: r),
-              ],
+              items: [for (final r in runtimes) TRSelectItem(value: r, label: r)],
               onValueChange: (v) => setState(() => _runtime = v),
             ),
         ],
@@ -303,11 +275,7 @@ class _CreateDialogState extends State<_CreateDialog> {
             intent: TRIntent.primary,
             onPressed: () => Navigator.pop(
               context,
-              _NewEnv(
-                _name.text.trim(),
-                _provider,
-                _provider == 'docker' ? _runtime : null,
-              ),
+              _NewEnv(_name.text.trim(), _provider, _provider == 'docker' ? _runtime : null),
             ),
             child: const Text('Create'),
           ),
@@ -318,7 +286,9 @@ class _CreateDialogState extends State<_CreateDialog> {
 }
 
 class _PairingDialog extends StatelessWidget {
-  const _PairingDialog({required this.env, required this.token});
+  const _PairingDialog({required this.env, required this.token, required this.host});
+
+  final String host;
 
   final String env;
   final String token;
@@ -326,7 +296,7 @@ class _PairingDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final command =
-        'ENVD_HUB_URL=ws://<hub-host>:7100 ENVD_NAME=$env ENVD_TOKEN=$token \\\n'
+        'ENVD_HUB_URL=ws://$host:7100 ENVD_NAME=$env ENVD_TOKEN=$token \\\n'
         '  envd --mode read-only --root ~/Documents';
     return TRDialog(
       title: const Text('Connect your computer'),

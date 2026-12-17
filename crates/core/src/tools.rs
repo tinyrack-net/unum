@@ -74,14 +74,7 @@ pub fn specs() -> Vec<ToolSpec> {
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
-    ToolSpec {
-        kind: "function",
-        function: FunctionSpec {
-            name,
-            description,
-            parameters,
-        },
-    }
+    ToolSpec { kind: "function", function: FunctionSpec { name, description, parameters } }
 }
 
 #[derive(Deserialize)]
@@ -90,164 +83,144 @@ struct EnvArg {
 }
 
 pub async fn call(hub: &HubClient, name: &str, args: &Value) -> Result<String> {
-    let out = match name {
-        "env_list" => serde_json::to_string_pretty(&hub.list().await?)?,
-        "env_exec" => {
-            #[derive(Deserialize)]
-            struct A {
-                env: String,
-                cmd: String,
-                cwd: Option<String>,
-                stdin: Option<String>,
-                timeout_sec: Option<u64>,
-            }
-            let a: A = parse(args)?;
-            let op = Op::Exec(ExecRequest {
-                cmd: a.cmd,
-                cwd: a.cwd,
-                env: vec![],
-                stdin: a.stdin,
-                timeout_sec: a.timeout_sec,
-            });
-            match unwrap(hub.op(&a.env, &op).await?)? {
-                OpValue::Exec(r) => {
-                    let mut s = match (r.exit_code, r.timed_out) {
-                        (_, true) => "timed out (process group killed)\n".to_string(),
-                        (Some(c), _) => format!("exit code {c}\n"),
-                        (None, _) => "killed\n".to_string(),
-                    };
-                    if !r.stdout.is_empty() {
-                        s += &format!("--- stdout ---\n{}\n", r.stdout);
-                    }
-                    if !r.stderr.is_empty() {
-                        s += &format!("--- stderr ---\n{}\n", r.stderr);
-                    }
-                    if r.truncated {
-                        s += "(output truncated)\n";
-                    }
-                    s
+    let out =
+        match name {
+            "env_list" => serde_json::to_string_pretty(&hub.list().await?)?,
+            "env_exec" => {
+                #[derive(Deserialize)]
+                struct A {
+                    env: String,
+                    cmd: String,
+                    cwd: Option<String>,
+                    stdin: Option<String>,
+                    timeout_sec: Option<u64>,
                 }
-                other => bail!("unexpected response {other:?}"),
-            }
-        }
-        "env_read_file" => {
-            #[derive(Deserialize)]
-            struct A {
-                env: String,
-                path: String,
-            }
-            let a: A = parse(args)?;
-            match unwrap(
-                hub.op(
-                    &a.env,
-                    &Op::ReadFile {
-                        path: a.path,
-                        max_bytes: None,
-                    },
-                )
-                .await?,
-            )? {
-                OpValue::File { content, truncated } => {
-                    if truncated {
-                        content + "\n(file truncated)"
-                    } else {
-                        content
-                    }
-                }
-                other => bail!("unexpected response {other:?}"),
-            }
-        }
-        "env_write_file" => {
-            #[derive(Deserialize)]
-            struct A {
-                env: String,
-                path: String,
-                content: String,
-            }
-            let a: A = parse(args)?;
-            let len = a.content.len();
-            unwrap(
-                hub.op(
-                    &a.env,
-                    &Op::WriteFile {
-                        path: a.path.clone(),
-                        content: a.content,
-                    },
-                )
-                .await?,
-            )?;
-            format!("wrote {len} bytes to {}", a.path)
-        }
-        "env_list_dir" => {
-            #[derive(Deserialize)]
-            struct A {
-                env: String,
-                path: String,
-            }
-            let a: A = parse(args)?;
-            match unwrap(hub.op(&a.env, &Op::ListDir { path: a.path }).await?)? {
-                OpValue::Dir { entries } => entries
-                    .iter()
-                    .map(|e| {
-                        if e.is_dir {
-                            format!("{}/", e.name)
-                        } else {
-                            format!("{} ({} B)", e.name, e.size)
+                let a: A = parse(args)?;
+                let op = Op::Exec(ExecRequest {
+                    cmd: a.cmd,
+                    cwd: a.cwd,
+                    env: vec![],
+                    stdin: a.stdin,
+                    timeout_sec: a.timeout_sec,
+                });
+                match unwrap(hub.op(&a.env, &op).await?)? {
+                    OpValue::Exec(r) => {
+                        let mut s = match (r.exit_code, r.timed_out) {
+                            (_, true) => "timed out (process group killed)\n".to_string(),
+                            (Some(c), _) => format!("exit code {c}\n"),
+                            (None, _) => "killed\n".to_string(),
+                        };
+                        if !r.stdout.is_empty() {
+                            s += &format!("--- stdout ---\n{}\n", r.stdout);
                         }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                other => bail!("unexpected response {other:?}"),
+                        if !r.stderr.is_empty() {
+                            s += &format!("--- stderr ---\n{}\n", r.stderr);
+                        }
+                        if r.truncated {
+                            s += "(output truncated)\n";
+                        }
+                        s
+                    }
+                    other => bail!("unexpected response {other:?}"),
+                }
             }
-        }
-        "env_status" => {
-            let a: EnvArg = parse(args)?;
-            let info = hub.get(&a.env).await?;
-            let status = match hub.op(&a.env, &Op::Status).await {
-                Ok(r) => match unwrap(r) {
-                    Ok(OpValue::Status(s)) => serde_json::to_value(s)?,
-                    Ok(_) => Value::Null,
+            "env_read_file" => {
+                #[derive(Deserialize)]
+                struct A {
+                    env: String,
+                    path: String,
+                }
+                let a: A = parse(args)?;
+                match unwrap(hub.op(&a.env, &Op::ReadFile { path: a.path, max_bytes: None }).await?)? {
+                    OpValue::File { content, truncated } => {
+                        if truncated {
+                            content + "\n(file truncated)"
+                        } else {
+                            content
+                        }
+                    }
+                    other => bail!("unexpected response {other:?}"),
+                }
+            }
+            "env_write_file" => {
+                #[derive(Deserialize)]
+                struct A {
+                    env: String,
+                    path: String,
+                    content: String,
+                }
+                let a: A = parse(args)?;
+                let len = a.content.len();
+                unwrap(hub.op(&a.env, &Op::WriteFile { path: a.path.clone(), content: a.content }).await?)?;
+                format!("wrote {len} bytes to {}", a.path)
+            }
+            "env_list_dir" => {
+                #[derive(Deserialize)]
+                struct A {
+                    env: String,
+                    path: String,
+                }
+                let a: A = parse(args)?;
+                match unwrap(hub.op(&a.env, &Op::ListDir { path: a.path }).await?)? {
+                    OpValue::Dir { entries } => entries
+                        .iter()
+                        .map(|e| {
+                            if e.is_dir {
+                                format!("{}/", e.name)
+                            } else {
+                                format!("{} ({} B)", e.name, e.size)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    other => bail!("unexpected response {other:?}"),
+                }
+            }
+            "env_status" => {
+                let a: EnvArg = parse(args)?;
+                let info = hub.get(&a.env).await?;
+                let status = match hub.op(&a.env, &Op::Status).await {
+                    Ok(r) => match unwrap(r) {
+                        Ok(OpValue::Status(s)) => serde_json::to_value(s)?,
+                        Ok(_) => Value::Null,
+                        Err(e) => json!({"error": e.to_string()}),
+                    },
                     Err(e) => json!({"error": e.to_string()}),
-                },
-                Err(e) => json!({"error": e.to_string()}),
-            };
-            serde_json::to_string_pretty(&json!({"env": info, "status": status}))?
-        }
-        "env_snapshot" => {
-            #[derive(Deserialize)]
-            struct A {
-                env: String,
-                label: String,
+                };
+                serde_json::to_string_pretty(&json!({"env": info, "status": status}))?
             }
-            let a: A = parse(args)?;
-            let info = hub.snapshot(&a.env, &a.label).await?;
-            format!(
-                "snapshot {} saved; snapshots: {}",
-                a.label,
-                info.snapshots.join(", ")
-            )
-        }
-        "env_repair" => {
-            #[derive(Deserialize)]
-            struct A {
-                env: String,
-                level: String,
-                snapshot: Option<String>,
+            "env_snapshot" => {
+                #[derive(Deserialize)]
+                struct A {
+                    env: String,
+                    label: String,
+                }
+                let a: A = parse(args)?;
+                let info = hub.snapshot(&a.env, &a.label).await?;
+                format!("snapshot {} saved; snapshots: {}", a.label, info.snapshots.join(", "))
             }
-            let a: A = parse(args)?;
-            let level = match a.level.as_str() {
-                "kill_processes" => RepairLevel::KillProcesses,
-                "restart" => RepairLevel::Restart,
-                "rollback" => RepairLevel::Rollback {
-                    snapshot: a.snapshot,
-                },
-                "rebuild" => RepairLevel::Rebuild,
-                other => bail!("unknown repair level {other}"),
-            };
-            hub.repair(&a.env, &RepairRequest { level }).await?.summary
-        }
-        other => bail!("unknown tool {other}"),
-    };
+            "env_repair" => {
+                #[derive(Deserialize)]
+                struct A {
+                    env: String,
+                    level: String,
+                    snapshot: Option<String>,
+                }
+                let a: A = parse(args)?;
+                let level = match a.level.as_str() {
+                    "kill_processes" => RepairLevel::KillProcesses,
+                    "restart" => RepairLevel::Restart,
+                    "rollback" => RepairLevel::Rollback { snapshot: a.snapshot },
+                    "rebuild" => RepairLevel::Rebuild,
+                    other => bail!("unknown repair level {other}"),
+                };
+                hub.repair(&a.env, &RepairRequest { level }).await?.summary
+            }
+            other => bail!(
+                "unknown tool {other}. Only these tools exist: {}",
+                specs().iter().map(|s| s.function.name).collect::<Vec<_>>().join(", ")
+            ),
+        };
     Ok(truncate(out))
 }
 

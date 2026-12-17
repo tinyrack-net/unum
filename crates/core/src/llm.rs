@@ -1,5 +1,7 @@
 //! Minimal OpenAI-compatible Chat Completions client with tool calling.
-//! Works with OpenAI, OpenRouter, vLLM, Ollama, LiteLLM and similar servers.
+//! Works with OpenAI, OpenRouter, Bifrost, vLLM, Ollama, LiteLLM and similar.
+
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -22,32 +24,30 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Some providers (DeepSeek) require the reasoning of earlier assistant
+    /// turns to be sent back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
 }
 
 impl Message {
-    pub fn system(text: impl Into<String>) -> Self {
+    fn new(role: &str, content: String) -> Self {
         Self {
-            role: "system".into(),
-            content: Some(text.into()),
+            role: role.into(),
+            content: Some(content),
             tool_calls: vec![],
             tool_call_id: None,
+            reasoning_content: None,
         }
+    }
+    pub fn system(text: impl Into<String>) -> Self {
+        Self::new("system", text.into())
     }
     pub fn user(text: impl Into<String>) -> Self {
-        Self {
-            role: "user".into(),
-            content: Some(text.into()),
-            tool_calls: vec![],
-            tool_call_id: None,
-        }
+        Self::new("user", text.into())
     }
     pub fn tool(id: impl Into<String>, text: impl Into<String>) -> Self {
-        Self {
-            role: "tool".into(),
-            content: Some(text.into()),
-            tool_calls: vec![],
-            tool_call_id: Some(id.into()),
-        }
+        Self { tool_call_id: Some(id.into()), ..Self::new("tool", text.into()) }
     }
 }
 
@@ -101,42 +101,63 @@ struct Choice {
     message: Message,
 }
 
+#[derive(Deserialize)]
+struct ModelsResponse {
+    data: Vec<ModelEntry>,
+}
+
+#[derive(Deserialize)]
+struct ModelEntry {
+    id: String,
+}
+
 impl LlmClient {
     pub fn new(base_url: String, api_key: Option<String>, model: String) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder().timeout(Duration::from_secs(300)).build().expect("http client"),
             base_url: base_url.trim_end_matches('/').to_string(),
-            api_key,
+            api_key: api_key.filter(|k| !k.is_empty()),
             model,
         }
     }
 
-    pub async fn chat(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<Message> {
-        let mut req = self
-            .http
-            .post(format!("{}/chat/completions", self.base_url))
-            .json(&ChatRequest {
-                model: &self.model,
-                messages,
-                tools,
-            });
-        if let Some(key) = &self.api_key {
-            req = req.bearer_auth(key);
+    fn request(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        // Gateways such as Bifrost can inject their own MCP tools into every
+        // request. AGENT owns its tool set, so ask for an empty MCP selection.
+        let req = req.header("x-bf-mcp-include-clients", "").header("x-bf-mcp-include-tools", "");
+        match &self.api_key {
+            Some(key) => req.bearer_auth(key),
+            None => req,
         }
-        let resp = req.send().await.context("LLM request failed")?;
+    }
+
+    pub async fn chat(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<Message> {
+        let req = self.http.post(format!("{}/chat/completions", self.base_url)).json(&ChatRequest {
+            model: &self.model,
+            messages,
+            tools,
+        });
+        let resp = self.request(req).send().await.context("LLM request failed")?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            bail!(
-                "LLM returned {status}: {}",
-                body.chars().take(500).collect::<String>()
-            );
+            bail!("LLM returned {status}: {}", body.chars().take(500).collect::<String>());
         }
         let body: ChatResponse = resp.json().await.context("invalid LLM response")?;
-        body.choices
-            .into_iter()
-            .next()
-            .map(|c| c.message)
-            .context("LLM returned no choices")
+        body.choices.into_iter().next().map(|c| c.message).context("LLM returned no choices")
+    }
+
+    pub async fn models(&self) -> Result<Vec<String>> {
+        let req = self.http.get(format!("{}/models", self.base_url));
+        let resp = self.request(req).send().await.context("request failed")?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            bail!("{status}: {}", body.chars().take(300).collect::<String>());
+        }
+        let body: ModelsResponse = resp.json().await.context("invalid response")?;
+        let mut ids: Vec<String> = body.data.into_iter().map(|m| m.id).collect();
+        ids.sort();
+        Ok(ids)
     }
 }

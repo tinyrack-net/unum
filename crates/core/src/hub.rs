@@ -2,9 +2,7 @@
 
 use agent_proto::{
     envd::{Op, OpResult},
-    hub::{
-        CreateEnvRequest, CreateEnvResponse, EnvInfo, ErrorBody, RepairRequest, SnapshotRequest,
-    },
+    hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, ErrorBody, RepairRequest, SnapshotRequest},
 };
 use anyhow::{Result, bail};
 use serde::{Serialize, de::DeserializeOwned};
@@ -24,11 +22,7 @@ pub struct RepairResponse {
 
 impl HubClient {
     pub fn new(base: String, token: String) -> Self {
-        Self {
-            http: reqwest::Client::new(),
-            base: base.trim_end_matches('/').to_string(),
-            token,
-        }
+        Self { http: reqwest::Client::new(), base: base.trim_end_matches('/').to_string(), token }
     }
 
     pub async fn list(&self) -> Result<Vec<EnvInfo>> {
@@ -36,8 +30,7 @@ impl HubClient {
     }
 
     pub async fn get(&self, name: &str) -> Result<EnvInfo> {
-        self.send(self.http.get(self.url(&format!("/envs/{name}"))))
-            .await
+        self.send(self.http.get(self.url(&format!("/envs/{name}")))).await
     }
 
     pub async fn create(&self, req: &CreateEnvRequest) -> Result<CreateEnvResponse> {
@@ -45,12 +38,8 @@ impl HubClient {
     }
 
     pub async fn delete(&self, name: &str) -> Result<()> {
-        let resp = self
-            .http
-            .delete(self.url(&format!("/envs/{name}")))
-            .bearer_auth(&self.token)
-            .send()
-            .await?;
+        let resp =
+            self.http.delete(self.url(&format!("/envs/{name}"))).bearer_auth(&self.token).send().await?;
         if !resp.status().is_success() {
             bail!("{}", error_text(resp).await);
         }
@@ -58,33 +47,16 @@ impl HubClient {
     }
 
     pub async fn op(&self, name: &str, op: &Op) -> Result<OpResult> {
-        self.send(
-            self.http
-                .post(self.url(&format!("/envs/{name}/ops")))
-                .json(op),
-        )
-        .await
+        self.send(self.http.post(self.url(&format!("/envs/{name}/ops"))).json(op)).await
     }
 
     pub async fn snapshot(&self, name: &str, label: &str) -> Result<EnvInfo> {
-        let req = SnapshotRequest {
-            label: label.to_string(),
-        };
-        self.send(
-            self.http
-                .post(self.url(&format!("/envs/{name}/snapshots")))
-                .json(&req),
-        )
-        .await
+        let req = SnapshotRequest { label: label.to_string() };
+        self.send(self.http.post(self.url(&format!("/envs/{name}/snapshots"))).json(&req)).await
     }
 
     pub async fn repair(&self, name: &str, req: &RepairRequest) -> Result<RepairResponse> {
-        self.send(
-            self.http
-                .post(self.url(&format!("/envs/{name}/repair")))
-                .json(req),
-        )
-        .await
+        self.send(self.http.post(self.url(&format!("/envs/{name}/repair"))).json(req)).await
     }
 
     pub async fn runtimes(&self) -> Result<Vec<String>> {

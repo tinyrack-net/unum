@@ -9,10 +9,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_markdown_plus: ^1.1.0
   http: ^1.7.0
   material_ui: ^1.1.0
   shared_preferences: ^2.5.6
   tinyrack_ui: ^0.74.0
+  url_launcher: ^6.3.3
   web_socket_channel: ^3.0.3
 
 dev_dependencies:

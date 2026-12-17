@@ -17,8 +17,8 @@ use bollard::{
         VolumeCreateRequest,
     },
     query_parameters::{
-        CommitContainerOptions, CreateContainerOptionsBuilder, RemoveContainerOptions,
-        RemoveImageOptions, RemoveVolumeOptions, RestartContainerOptions,
+        CommitContainerOptions, CreateContainerOptionsBuilder, RemoveContainerOptions, RemoveImageOptions,
+        RemoveVolumeOptions, RestartContainerOptions,
     },
 };
 use tracing::info;
@@ -72,11 +72,7 @@ pub struct DockerProvider {
 
 impl DockerProvider {
     pub fn new(docker: Docker, network: String, envd_url: String) -> Self {
-        Self {
-            docker,
-            network,
-            envd_url,
-        }
+        Self { docker, network, envd_url }
     }
 
     pub async fn runtimes(&self) -> Result<Vec<String>> {
@@ -135,31 +131,16 @@ impl DockerProvider {
             }),
             ..Default::default()
         };
-        let opts = CreateContainerOptionsBuilder::new()
-            .name(&Self::container(&rec.name))
-            .build();
-        self.docker
-            .create_container(Some(opts), body)
-            .await
-            .context("create container")?;
-        self.docker
-            .start_container(&Self::container(&rec.name), None)
-            .await
-            .context("start container")?;
+        let opts = CreateContainerOptionsBuilder::new().name(&Self::container(&rec.name)).build();
+        self.docker.create_container(Some(opts), body).await.context("create container")?;
+        self.docker.start_container(&Self::container(&rec.name), None).await.context("start container")?;
         info!(env = %rec.name, %image, runtime = ?rec.runtime, "container started");
         Ok(())
     }
 
     async fn remove_container(&self, name: &str) -> Result<()> {
-        let opts = RemoveContainerOptions {
-            force: true,
-            ..Default::default()
-        };
-        match self
-            .docker
-            .remove_container(&Self::container(name), Some(opts))
-            .await
-        {
+        let opts = RemoveContainerOptions { force: true, ..Default::default() };
+        match self.docker.remove_container(&Self::container(name), Some(opts)).await {
             Ok(()) => Ok(()),
             Err(e) if is_not_found(&e) => Ok(()),
             Err(e) => Err(e).context("remove container"),
@@ -174,15 +155,8 @@ impl Provider for DockerProvider {
     }
 
     async fn ensure_running(&self, rec: &EnvRecord) -> Result<()> {
-        let image = rec
-            .current_image
-            .as_deref()
-            .context("docker env without image")?;
-        match self
-            .docker
-            .inspect_container(&Self::container(&rec.name), None)
-            .await
-        {
+        let image = rec.current_image.as_deref().context("docker env without image")?;
+        match self.docker.inspect_container(&Self::container(&rec.name), None).await {
             Ok(c) => {
                 let running = c.state.and_then(|s| s.running).unwrap_or(false);
                 if !running {
@@ -199,15 +173,8 @@ impl Provider for DockerProvider {
     }
 
     async fn restart(&self, rec: &EnvRecord) -> Result<()> {
-        let opts = RestartContainerOptions {
-            t: Some(5),
-            ..Default::default()
-        };
-        match self
-            .docker
-            .restart_container(&Self::container(&rec.name), Some(opts))
-            .await
-        {
+        let opts = RestartContainerOptions { t: Some(5), ..Default::default() };
+        match self.docker.restart_container(&Self::container(&rec.name), Some(opts)).await {
             Ok(()) => Ok(()),
             Err(e) if is_not_found(&e) => self.ensure_running(rec).await,
             Err(e) => Err(e).context("restart container"),
@@ -242,21 +209,14 @@ impl Provider for DockerProvider {
         self.remove_container(&rec.name).await?;
         for label in &rec.snapshots {
             let image = format!("{}:{label}", Self::snapshot_repo(&rec.name));
-            let opts = RemoveImageOptions {
-                force: true,
-                ..Default::default()
-            };
+            let opts = RemoveImageOptions { force: true, ..Default::default() };
             if let Err(e) = self.docker.remove_image(&image, Some(opts), None).await
                 && !is_not_found(&e)
             {
                 return Err(e).context("remove snapshot image");
             }
         }
-        match self
-            .docker
-            .remove_volume(&Self::volume(&rec.name), None::<RemoveVolumeOptions>)
-            .await
-        {
+        match self.docker.remove_volume(&Self::volume(&rec.name), None::<RemoveVolumeOptions>).await {
             Ok(()) => Ok(()),
             Err(e) if is_not_found(&e) => Ok(()),
             Err(e) => Err(e).context("remove workspace volume"),
@@ -265,13 +225,7 @@ impl Provider for DockerProvider {
 }
 
 fn is_not_found(e: &DockerError) -> bool {
-    matches!(
-        e,
-        DockerError::DockerResponseServerError {
-            status_code: 404,
-            ..
-        }
-    )
+    matches!(e, DockerError::DockerResponseServerError { status_code: 404, .. })
 }
 
 /// Image reference of a snapshot label.

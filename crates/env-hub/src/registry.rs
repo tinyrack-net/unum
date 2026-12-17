@@ -32,15 +32,13 @@ pub struct Registry {
 impl Registry {
     pub async fn load(path: PathBuf) -> Result<Self> {
         let envs = match tokio::fs::read(&path).await {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .with_context(|| format!("parse {}", path.display()))?,
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
         };
-        Ok(Self {
-            path,
-            envs: Mutex::new(envs),
-        })
+        Ok(Self { path, envs: Mutex::new(envs) })
     }
 
     pub async fn get(&self, name: &str) -> Option<EnvRecord> {
@@ -62,9 +60,7 @@ impl Registry {
 
     pub async fn update(&self, name: &str, f: impl FnOnce(&mut EnvRecord)) -> Result<EnvRecord> {
         let mut envs = self.envs.lock().await;
-        let rec = envs
-            .get_mut(name)
-            .with_context(|| format!("environment {name} not found"))?;
+        let rec = envs.get_mut(name).with_context(|| format!("environment {name} not found"))?;
         f(rec);
         let rec = rec.clone();
         self.save(&envs).await?;
@@ -91,9 +87,7 @@ pub fn validate_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 40
         && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !ok {
         bail!("invalid name {name:?}: use 1-40 lowercase letters, digits and '-'");
     }
@@ -105,9 +99,7 @@ pub fn validate_label(label: &str) -> Result<()> {
     let ok = !label.is_empty()
         && label.len() <= 64
         && label.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        && label.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !ok {
         bail!("invalid snapshot label {label:?}: use letters, digits, '-', '_' and '.'");
     }
@@ -115,9 +107,5 @@ pub fn validate_label(label: &str) -> Result<()> {
 }
 
 pub fn new_token() -> String {
-    format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    )
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }

@@ -1,8 +1,12 @@
-# Local development stack.
+# AGENT server.
 #
-#   cp deploy/.env.example deploy/.env   # then fill in the values
+#   cp deploy/.env.example deploy/.env
 #   docker compose -f deploy/compose.yaml --profile build build
 #   docker compose -f deploy/compose.yaml up -d
+#   docker compose -f deploy/compose.yaml logs core | grep "setup code"
+#
+# Then open http://<host>:7000 and finish setup in the browser. Mobile and
+# desktop apps connect to the same address.
 #
 # Networks:
 #   control   core <-> env-hub. Internal only.
@@ -21,7 +25,9 @@ services:
     environment:
       HUB_URL: http://env-hub:7100
     ports:
-      - "127.0.0.1:7000:7000"
+      - "${AGENT_BIND:-0.0.0.0}:${AGENT_PORT:-7000}:7000"
+    volumes:
+      - core-data:/data
     networks: [control, egress]
     depends_on: [env-hub]
 
@@ -35,8 +41,8 @@ services:
       HUB_SANDBOX_NETWORK: agent-sandbox
       HUB_ENVD_URL: ws://env-hub:7100
     ports:
-      # For "My Computer" envd running on this host.
-      - "127.0.0.1:7100:7100"
+      # For "My Computer" envd connecting from other machines.
+      - "${AGENT_BIND:-0.0.0.0}:${HUB_PORT:-7100}:7100"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - env-hub-data:/data
@@ -50,6 +56,7 @@ services:
     profiles: [build]
 
 volumes:
+  core-data:
   env-hub-data:
 
 networks:

@@ -7,6 +7,9 @@ Read `README.md` for the architecture. Keep these invariants:
 * env-hub is the only component with the Docker socket.
 * envd enforces access mode and roots locally. Never add a remote path that
   raises a "My Computer" environment's mode or roots.
+* The Flutter app is one codebase for web, mobile and desktop. The web build
+  is served by core; native apps ask for the server URL on first launch.
+* Never return the LLM API key or session tokens other than at creation.
 * Wire types live only in `crates/proto`. When they change, update the Dart
   mirrors in `app/lib/src/core_client.dart`.
 * Sandbox secrets are readable by the agent by design. Only browser

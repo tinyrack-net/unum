@@ -24,8 +24,8 @@ use agent_proto::{
     AccessMode, Capability,
     envd::{EnvdToHub, ExecRequest, Op, OpResult},
     hub::{
-        CreateEnvRequest, CreateEnvResponse, EnvInfo, EnvState, ErrorBody, ProviderKind,
-        RepairLevel, RepairRequest, SnapshotRequest,
+        CreateEnvRequest, CreateEnvResponse, EnvInfo, EnvState, ErrorBody, ProviderKind, RepairLevel,
+        RepairRequest, SnapshotRequest,
     },
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -89,11 +89,9 @@ type AppState = Arc<App>;
 impl App {
     fn provider(&self, kind: ProviderKind) -> Result<&dyn Provider> {
         match kind {
-            ProviderKind::Docker => self
-                .docker
-                .as_ref()
-                .map(|d| d as &dyn Provider)
-                .context("docker provider is not available"),
+            ProviderKind::Docker => {
+                self.docker.as_ref().map(|d| d as &dyn Provider).context("docker provider is not available")
+            }
             ProviderKind::Node => Ok(&self.node),
         }
     }
@@ -109,10 +107,7 @@ impl App {
         } else {
             EnvState::Starting
         };
-        let mut capabilities = conn
-            .as_ref()
-            .map(|c| c.hello.capabilities.clone())
-            .unwrap_or_default();
+        let mut capabilities = conn.as_ref().map(|c| c.hello.capabilities.clone()).unwrap_or_default();
         if let Ok(p) = self.provider(rec.provider) {
             capabilities.extend(p.extra_capabilities());
         }
@@ -121,15 +116,9 @@ impl App {
             provider: rec.provider,
             runtime: rec.runtime.clone(),
             state,
-            mode: conn
-                .as_ref()
-                .map(|c| c.hello.mode)
-                .unwrap_or(AccessMode::ReadWrite),
+            mode: conn.as_ref().map(|c| c.hello.mode).unwrap_or(AccessMode::ReadWrite),
             capabilities,
-            roots: conn
-                .as_ref()
-                .map(|c| c.hello.roots.clone())
-                .unwrap_or_default(),
+            roots: conn.as_ref().map(|c| c.hello.roots.clone()).unwrap_or_default(),
             snapshots: rec.snapshots.clone(),
             os: conn.as_ref().map(|c| c.hello.os.clone()),
             hostname: conn.as_ref().map(|c| c.hello.hostname.clone()),
@@ -152,10 +141,7 @@ impl App {
         let old_generation = self.conns.get(&rec.name).map(|c| c.generation);
         let summary = match level {
             RepairLevel::KillProcesses => {
-                let conn = self
-                    .conns
-                    .get(&rec.name)
-                    .context("environment is not connected")?;
+                let conn = self.conns.get(&rec.name).context("environment is not connected")?;
                 expect_ok(conn.call(Op::KillAll, Duration::from_secs(10)).await?)?;
                 return Ok("killed every process started by the agent".into());
             }
@@ -166,39 +152,24 @@ impl App {
             RepairLevel::Rollback { snapshot } => {
                 let label = match snapshot {
                     Some(l) => l.clone(),
-                    None => rec
-                        .snapshots
-                        .last()
-                        .cloned()
-                        .context("no snapshot to roll back to")?,
+                    None => rec.snapshots.last().cloned().context("no snapshot to roll back to")?,
                 };
                 if !rec.snapshots.contains(&label) {
                     bail!("snapshot {label} does not exist");
                 }
                 let image = provider::snapshot_image(&rec.name, &label);
                 provider.recreate(rec, &image).await?;
-                self.registry
-                    .update(&rec.name, |r| r.current_image = Some(image.clone()))
-                    .await?;
+                self.registry.update(&rec.name, |r| r.current_image = Some(image.clone())).await?;
                 format!("rolled back the system to snapshot {label}; /workspace was kept")
             }
             RepairLevel::Rebuild => {
-                let image = rec
-                    .base_image
-                    .clone()
-                    .context("environment has no base image")?;
+                let image = rec.base_image.clone().context("environment has no base image")?;
                 provider.recreate(rec, &image).await?;
-                self.registry
-                    .update(&rec.name, |r| r.current_image = Some(image.clone()))
-                    .await?;
+                self.registry.update(&rec.name, |r| r.current_image = Some(image.clone())).await?;
                 format!("rebuilt the system from {image}; /workspace was kept")
             }
         };
-        match self
-            .conns
-            .wait_reconnected(&rec.name, old_generation, Duration::from_secs(60))
-            .await
-        {
+        match self.conns.wait_reconnected(&rec.name, old_generation, Duration::from_secs(60)).await {
             Some(_) => Ok(summary),
             None => bail!("{summary}, but envd did not reconnect within 60s"),
         }
@@ -215,10 +186,7 @@ impl<'a> RepairGuard<'a> {
         if !app.repairing.lock().unwrap().insert(name.to_string()) {
             bail!("a repair of {name} is already running");
         }
-        Ok(Self {
-            app,
-            name: name.to_string(),
-        })
+        Ok(Self { app, name: name.to_string() })
     }
 }
 
@@ -239,8 +207,7 @@ fn expect_ok(r: OpResult) -> Result<()> {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "env_hub=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "env_hub=info".into()),
         )
         .init();
     let args = Args::parse();
@@ -392,26 +359,13 @@ async fn list_runtimes(
     headers: HeaderMap,
 ) -> Result<Json<Vec<String>>, ApiError> {
     authorize(&app, &headers)?;
-    let docker = app
-        .docker
-        .as_ref()
-        .context("docker provider is not available")?;
+    let docker = app.docker.as_ref().context("docker provider is not available")?;
     Ok(Json(docker.runtimes().await?))
 }
 
-async fn list_envs(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<EnvInfo>>, ApiError> {
+async fn list_envs(State(app): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<EnvInfo>>, ApiError> {
     authorize(&app, &headers)?;
-    Ok(Json(
-        app.registry
-            .list()
-            .await
-            .iter()
-            .map(|r| app.info(r))
-            .collect(),
-    ))
+    Ok(Json(app.registry.list().await.iter().map(|r| app.info(r)).collect()))
 }
 
 async fn get_env(
@@ -434,13 +388,8 @@ async fn create_env(
     let token = registry::new_token();
     let rec = match req.provider {
         ProviderKind::Docker => {
-            let docker = app
-                .docker
-                .as_ref()
-                .context("docker provider is not available")?;
-            let runtime = req
-                .runtime
-                .unwrap_or_else(|| app.args.default_runtime.clone());
+            let docker = app.docker.as_ref().context("docker provider is not available")?;
+            let runtime = req.runtime.unwrap_or_else(|| app.args.default_runtime.clone());
             let available = docker.runtimes().await?;
             if !available.contains(&runtime) {
                 return Err(ApiError::bad_request(format!(
@@ -469,10 +418,7 @@ async fn create_env(
             snapshots: Vec::new(),
         },
     };
-    app.registry
-        .insert(rec.clone())
-        .await
-        .map_err(ApiError::bad_request)?;
+    app.registry.insert(rec.clone()).await.map_err(ApiError::bad_request)?;
     let provider = app.provider(rec.provider)?;
     if let Err(e) = provider.ensure_running(&rec).await {
         let _ = provider.destroy(&rec).await;
@@ -480,9 +426,7 @@ async fn create_env(
         return Err(e.into());
     }
     if rec.provider == ProviderKind::Docker {
-        app.conns
-            .wait_connected(&rec.name, Duration::from_secs(30))
-            .await;
+        app.conns.wait_connected(&rec.name, Duration::from_secs(30)).await;
     }
     Ok(Json(CreateEnvResponse {
         env: app.info(&rec),
@@ -513,16 +457,12 @@ async fn run_op(
     let rec = app.record(&name).await?;
     let conn = match app.conns.get(&name) {
         Some(c) => c,
-        None => app
-            .conns
-            .wait_connected(&name, Duration::from_secs(15))
-            .await
-            .ok_or_else(|| {
-                ApiError(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    format!("environment {name} is not connected; check its status or repair it"),
-                )
-            })?,
+        None => app.conns.wait_connected(&name, Duration::from_secs(15)).await.ok_or_else(|| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("environment {name} is not connected; check its status or repair it"),
+            )
+        })?,
     };
     let required = match &op {
         Op::Exec(_) | Op::KillAll => Some(Capability::Exec),
@@ -535,18 +475,12 @@ async fn run_op(
     {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            format!(
-                "environment {} does not allow {cap:?} (mode {:?})",
-                rec.name, conn.hello.mode
-            ),
+            format!("environment {} does not allow {cap:?} (mode {:?})", rec.name, conn.hello.mode),
         ));
     }
     let timeout = match &op {
         Op::Exec(e) => {
-            e.timeout_sec
-                .unwrap_or(ExecRequest::DEFAULT_TIMEOUT_SEC)
-                .min(ExecRequest::MAX_TIMEOUT_SEC)
-                + 15
+            e.timeout_sec.unwrap_or(ExecRequest::DEFAULT_TIMEOUT_SEC).min(ExecRequest::MAX_TIMEOUT_SEC) + 15
         }
         _ => 30,
     };
@@ -563,18 +497,10 @@ async fn create_snapshot(
     registry::validate_label(&req.label).map_err(ApiError::bad_request)?;
     let rec = app.record(&name).await?;
     if rec.snapshots.contains(&req.label) {
-        return Err(ApiError::bad_request(format!(
-            "snapshot {} already exists",
-            req.label
-        )));
+        return Err(ApiError::bad_request(format!("snapshot {} already exists", req.label)));
     }
-    app.provider(rec.provider)?
-        .snapshot(&rec, &req.label)
-        .await?;
-    let rec = app
-        .registry
-        .update(&name, |r| r.snapshots.push(req.label.clone()))
-        .await?;
+    app.provider(rec.provider)?.snapshot(&rec, &req.label).await?;
+    let rec = app.registry.update(&name, |r| r.snapshots.push(req.label.clone())).await?;
     Ok(Json(app.info(&rec)))
 }
 
@@ -594,10 +520,7 @@ async fn repair_env(
     let rec = app.record(&name).await?;
     let summary = app.repair(&rec, &req.level).await?;
     let rec = app.record(&name).await?;
-    Ok(Json(RepairResponse {
-        summary,
-        env: app.info(&rec),
-    }))
+    Ok(Json(RepairResponse { summary, env: app.info(&rec) }))
 }
 
 // ---------------------------------------------------------------------------
@@ -617,10 +540,7 @@ async fn envd_connect(
     let rec = app.record(&q.name).await?;
     let expected = format!("Bearer {}", rec.token);
     if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
-        return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "invalid environment token".into(),
-        ));
+        return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid environment token".into()));
     }
     Ok(ws.on_upgrade(move |socket| async move {
         if let Err(e) = envd_session(app, rec, socket).await {
@@ -639,11 +559,7 @@ async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Resul
         _ => bail!("connection closed before hello"),
     };
     if hello.env_name != rec.name {
-        bail!(
-            "envd announced {} but authenticated as {}",
-            hello.env_name,
-            rec.name
-        );
+        bail!("envd announced {} but authenticated as {}", hello.env_name, rec.name);
     }
     info!(env = %rec.name, mode = ?hello.mode, os = %hello.os, "envd connected");
 

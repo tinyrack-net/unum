@@ -7,8 +7,10 @@ import Foundation
 
 import shared_preferences_foundation
 import tinyrack_ui
+import url_launcher_macos
 
 func RegisterGeneratedPlugins(registry: FlutterPluginRegistry) {
   SharedPreferencesPlugin.register(with: registry.registrar(forPlugin: "SharedPreferencesPlugin"))
   TinyrackUiPlugin.register(with: registry.registrar(forPlugin: "TinyrackUiPlugin"))
+  UrlLauncherPlugin.register(with: registry.registrar(forPlugin: "UrlLauncherPlugin"))
 }

@@ -28,20 +28,13 @@ pub struct State {
 
 impl State {
     pub fn new(mode: AccessMode, roots: Vec<PathBuf>) -> Self {
-        Self {
-            mode,
-            roots,
-            started: Instant::now(),
-            pgids: Mutex::new(HashSet::new()),
-        }
+        Self { mode, roots, started: Instant::now(), pgids: Mutex::new(HashSet::new()) }
     }
 
     pub async fn handle(&self, op: Op) -> OpResult {
         match self.dispatch(op).await {
             Ok(value) => OpResult::Ok { value },
-            Err(e) => OpResult::Err {
-                message: format!("{e:#}"),
-            },
+            Err(e) => OpResult::Err { message: format!("{e:#}") },
         }
     }
 
@@ -65,10 +58,7 @@ impl State {
                 file.take(limit + 1).read_to_end(&mut buf).await?;
                 let truncated = buf.len() as u64 > limit;
                 buf.truncate(limit as usize);
-                Ok(OpValue::File {
-                    content: String::from_utf8_lossy(&buf).into_owned(),
-                    truncated,
-                })
+                Ok(OpValue::File { content: String::from_utf8_lossy(&buf).into_owned(), truncated })
             }
             Op::WriteFile { path, content } => {
                 self.require_write("write_file")?;
@@ -97,11 +87,7 @@ impl State {
             Op::Stat { path } => {
                 let resolved = self.resolve(&path, false)?;
                 let meta = tokio::fs::metadata(&resolved).await?;
-                Ok(OpValue::Stat(DirEntry {
-                    name: path,
-                    is_dir: meta.is_dir(),
-                    size: meta.len(),
-                }))
+                Ok(OpValue::Stat(DirEntry { name: path, is_dir: meta.is_dir(), size: meta.len() }))
             }
             Op::KillAll => {
                 self.kill_all();
@@ -125,13 +111,8 @@ impl State {
         let resolved = match std::fs::canonicalize(p) {
             Ok(r) => r,
             Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => {
-                let parent = p
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(Path::new("."));
-                let name = p
-                    .file_name()
-                    .ok_or_else(|| anyhow::anyhow!("invalid path {path}"))?;
+                let parent = p.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+                let name = p.file_name().ok_or_else(|| anyhow::anyhow!("invalid path {path}"))?;
                 let parent = std::fs::canonicalize(parent).or_else(|_| nearest_existing(parent))?;
                 parent.join(name)
             }
@@ -146,20 +127,14 @@ impl State {
 
     async fn exec(&self, req: ExecRequest) -> Result<ExecResult> {
         let timeout = Duration::from_secs(
-            req.timeout_sec
-                .unwrap_or(ExecRequest::DEFAULT_TIMEOUT_SEC)
-                .min(ExecRequest::MAX_TIMEOUT_SEC),
+            req.timeout_sec.unwrap_or(ExecRequest::DEFAULT_TIMEOUT_SEC).min(ExecRequest::MAX_TIMEOUT_SEC),
         );
         let mut cmd = shell_command(&req.cmd);
         if let Some(cwd) = &req.cwd {
             cmd.current_dir(cwd);
         }
         cmd.envs(req.env.iter().map(|(k, v)| (k, v)))
-            .stdin(if req.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(if req.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -223,12 +198,7 @@ impl State {
                 .ok()
                 .and_then(|s| s.split_whitespace().next()?.parse().ok()),
             mem_available_kb: std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| {
-                s.lines()
-                    .find(|l| l.starts_with("MemAvailable:"))?
-                    .split_whitespace()
-                    .nth(1)?
-                    .parse()
-                    .ok()
+                s.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse().ok()
             }),
             disk_free_kb: disk_free_kb(),
         }
@@ -240,10 +210,7 @@ fn nearest_existing(p: &Path) -> std::io::Result<PathBuf> {
     let mut rest = Vec::new();
     loop {
         if let Ok(c) = std::fs::canonicalize(&cur) {
-            return Ok(rest
-                .into_iter()
-                .rev()
-                .fold(c, |acc: PathBuf, n| acc.join(n)));
+            return Ok(rest.into_iter().rev().fold(c, |acc: PathBuf, n| acc.join(n)));
         }
         match (cur.file_name().map(|n| n.to_owned()), cur.parent()) {
             (Some(n), Some(parent)) => {
@@ -251,10 +218,7 @@ fn nearest_existing(p: &Path) -> std::io::Result<PathBuf> {
                 cur = parent.to_path_buf();
             }
             _ => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "no existing ancestor",
-                ));
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no existing ancestor"));
             }
         }
     }

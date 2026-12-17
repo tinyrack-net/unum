@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
@@ -146,10 +148,7 @@ class _ChatPageState extends State<ChatPage> {
             separatorBuilder: (_, _) => const SizedBox(height: 12),
             itemBuilder: (context, i) {
               if (i == _items.length) {
-                return const TRChatStatusRow(
-                  label: 'Working…',
-                  status: TRChatToolStatus.running,
-                );
+                return const TRChatStatusRow(label: 'Working…', status: TRChatToolStatus.running);
               }
               return _buildItem(_items[i]);
             },
@@ -165,8 +164,7 @@ class _ChatPageState extends State<ChatPage> {
                 child: TRTextField(
                   controller: _input,
                   placeholder: 'Ask AGENT…',
-                  minLines: 1,
-                  maxLines: 6,
+                  textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _send(),
                 ),
               ),
@@ -191,7 +189,14 @@ class _ChatPageState extends State<ChatPage> {
     _AssistantItem(:final text) => TRChatMessageRow(
       icon: Icons.auto_awesome,
       tone: TRChatMessageTone.defaultTone,
-      child: SelectableText(text),
+      child: MarkdownBody(
+        data: text,
+        selectable: true,
+        onTapLink: (_, href, _) {
+          final uri = href == null ? null : Uri.tryParse(href);
+          if (uri != null) launchUrl(uri);
+        },
+      ),
     ),
     _ErrorItem(:final message) => TRChatMessageRow(
       icon: Icons.error_outline,

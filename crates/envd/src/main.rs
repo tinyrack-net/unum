@@ -48,8 +48,7 @@ struct Args {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "envd=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "envd=info".into()),
         )
         .init();
 
@@ -80,20 +79,10 @@ async fn main() -> Result<()> {
 }
 
 async fn run_session(args: &Args, state: &Arc<ops::State>) -> Result<()> {
-    let url = format!(
-        "{}{}?name={}",
-        args.hub_url.trim_end_matches('/'),
-        ENVD_PATH,
-        args.name
-    );
+    let url = format!("{}{}?name={}", args.hub_url.trim_end_matches('/'), ENVD_PATH, args.name);
     let mut request = url.into_client_request()?;
-    request.headers_mut().insert(
-        "authorization",
-        HeaderValue::from_str(&format!("Bearer {}", args.token))?,
-    );
-    let (ws, _) = tokio_tungstenite::connect_async(request)
-        .await
-        .context("connect to env-hub")?;
+    request.headers_mut().insert("authorization", HeaderValue::from_str(&format!("Bearer {}", args.token))?);
+    let (ws, _) = tokio_tungstenite::connect_async(request).await.context("connect to env-hub")?;
     info!(hub = %args.hub_url, "connected");
     let (mut sink, mut stream) = ws.split();
 
@@ -102,16 +91,11 @@ async fn run_session(args: &Args, state: &Arc<ops::State>) -> Result<()> {
         envd_version: env!("CARGO_PKG_VERSION").into(),
         mode: state.mode,
         capabilities: state.mode.capabilities(),
-        roots: state
-            .roots
-            .iter()
-            .map(|r| r.display().to_string())
-            .collect(),
+        roots: state.roots.iter().map(|r| r.display().to_string()).collect(),
         os: std::env::consts::OS.into(),
         hostname: hostname(),
     });
-    sink.send(Message::text(serde_json::to_string(&hello)?))
-        .await?;
+    sink.send(Message::text(serde_json::to_string(&hello)?)).await?;
 
     let (tx, mut rx) = mpsc::channel::<EnvdToHub>(64);
     let writer = tokio::spawn(async move {

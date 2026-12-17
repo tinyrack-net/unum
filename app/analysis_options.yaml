@@ -8,3 +8,7 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    - web/**
+
+formatter:
+  page_width: 110

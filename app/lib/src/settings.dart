@@ -1,8 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core_client.dart';
 
-/// Persists the core connection settings.
+/// Persists the server address and the session token.
 ///
 /// The token is stored in shared preferences for now. Move it to the
 /// platform keychain together with the vault work.
@@ -13,15 +14,19 @@ class SettingsStore {
   Future<CoreConfig?> load() async {
     final prefs = await SharedPreferences.getInstance();
     final url = prefs.getString(_urlKey);
-    final token = prefs.getString(_tokenKey);
-    if (url == null || token == null) return null;
-    return CoreConfig(baseUrl: url, token: token);
+    if (url == null) return null;
+    return CoreConfig(baseUrl: url, token: prefs.getString(_tokenKey));
   }
 
   Future<void> save(CoreConfig config) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_urlKey, config.baseUrl);
-    await prefs.setString(_tokenKey, config.token);
+    final token = config.token;
+    if (token == null) {
+      await prefs.remove(_tokenKey);
+    } else {
+      await prefs.setString(_tokenKey, token);
+    }
   }
 
   Future<void> clear() async {
@@ -29,4 +34,20 @@ class SettingsStore {
     await prefs.remove(_urlKey);
     await prefs.remove(_tokenKey);
   }
+}
+
+/// On the web the client is served by the server itself, so its origin is
+/// the server address.
+String? webOrigin() => kIsWeb ? Uri.base.origin : null;
+
+String defaultDeviceName() {
+  if (kIsWeb) return 'Web browser';
+  return switch (defaultTargetPlatform) {
+    TargetPlatform.android => 'Android',
+    TargetPlatform.iOS => 'iPhone',
+    TargetPlatform.macOS => 'Mac',
+    TargetPlatform.windows => 'Windows PC',
+    TargetPlatform.linux => 'Linux PC',
+    TargetPlatform.fuchsia => 'Device',
+  };
 }

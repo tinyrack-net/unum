@@ -1,0 +1,410 @@
+//! HTTP API, chat WebSocket and the static web client.
+
+use std::{sync::Arc, time::Duration};
+
+use agent_proto::{
+    client::{
+        AuthResponse, ChangePasswordRequest, ClientToCore, CoreToClient, LlmDefaults, LlmModelsRequest,
+        LlmSettingsInput, LlmSettingsView, LoginRequest, ServerStatus, SessionView, SetupRequest,
+    },
+    hub::{CreateEnvRequest, ProviderKind, RepairRequest},
+};
+use axum::{
+    Json, Router,
+    extract::{
+        FromRequestParts, Path, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{StatusCode, request::Parts},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
+};
+use futures::{SinkExt, StreamExt};
+use tokio::sync::mpsc;
+use tower_http::{
+    cors::CorsLayer,
+    services::{ServeDir, ServeFile},
+};
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use crate::{
+    App,
+    agent::Agent,
+    llm::LlmClient,
+    store::{LlmSettings, Session},
+};
+
+type AppState = Arc<App>;
+
+pub fn router(app: AppState) -> Router {
+    let web = ServeDir::new(&app.args.web_dir).fallback(ServeFile::new(app.args.web_dir.join("index.html")));
+    let api = Router::new()
+        .route("/status", get(status))
+        .route("/setup", post(setup))
+        .route("/llm/models", post(llm_models))
+        .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout))
+        .route("/auth/password", post(change_password))
+        .route("/sessions", get(list_sessions))
+        .route("/sessions/{id}", delete(delete_session))
+        .route("/settings/llm", get(get_llm).put(put_llm))
+        .route("/runtimes", get(list_runtimes))
+        .route("/envs", get(list_envs).post(create_env))
+        .route("/envs/{name}", delete(delete_env))
+        .route("/envs/{name}/repair", post(repair_env));
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/ws", get(ws_handler))
+        .nest("/api", api)
+        .fallback_service(web)
+        // Native and web clients may be served from another origin. Auth is
+        // bearer-token based, so permissive CORS does not expose cookies.
+        .layer(CorsLayer::very_permissive())
+        .with_state(app)
+}
+
+// ---------------------------------------------------------------------------
+// Errors and auth
+
+pub struct ApiError(StatusCode, String);
+
+impl ApiError {
+    fn new(status: StatusCode, msg: impl ToString) -> Self {
+        Self(status, msg.to_string())
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        Self(StatusCode::BAD_GATEWAY, format!("{e:#}"))
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+    }
+}
+
+type ApiResult<T> = Result<Json<T>, ApiError>;
+
+/// An authenticated device session.
+pub struct Authed(Session);
+
+impl FromRequestParts<AppState> for Authed {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, ApiError> {
+        let token =
+            bearer(parts).ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))?;
+        app.store
+            .authenticate(&token)
+            .await
+            .map(Authed)
+            .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "session expired; sign in again"))
+    }
+}
+
+impl axum::extract::OptionalFromRequestParts<AppState> for Authed {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Option<Self>, ApiError> {
+        match bearer(parts) {
+            Some(token) => Ok(app.store.authenticate(&token).await.map(Authed)),
+            None => Ok(None),
+        }
+    }
+}
+
+fn bearer(parts: &Parts) -> Option<String> {
+    let header = parts
+        .headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_string);
+    header.or_else(|| parts.uri.query().and_then(|q| url_param(q, "token")))
+}
+
+fn url_param(query: &str, key: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == key).then(|| v.to_string())
+    })
+}
+
+fn session_view(s: &Session, current: Uuid) -> SessionView {
+    SessionView {
+        id: s.id,
+        name: s.name.clone(),
+        created_at: s.created_at,
+        last_seen: s.last_seen,
+        current: s.id == current,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Setup and auth
+
+async fn status(State(app): State<AppState>) -> Json<ServerStatus> {
+    Json(ServerStatus {
+        name: app.args.server_name.clone(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        configured: app.store.is_configured().await,
+        llm_defaults: LlmDefaults {
+            base_url: app.args.llm_base_url.clone(),
+            model: app.args.llm_model.clone(),
+            has_key: app.args.llm_api_key.as_deref().is_some_and(|k| !k.is_empty()),
+        },
+    })
+}
+
+fn check_setup_code(app: &App, code: &str) -> Result<(), ApiError> {
+    let normalize = |s: &str| s.trim().to_uppercase().replace(['-', ' '], "");
+    if normalize(code) != normalize(&app.setup_code) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "wrong setup code; find it in the agent-core logs (docker compose logs core)",
+        ));
+    }
+    Ok(())
+}
+
+fn llm_settings(input: LlmSettingsInput, current: Option<&LlmSettings>) -> LlmSettings {
+    let api_key = match input.api_key.filter(|k| !k.trim().is_empty()) {
+        Some(k) => Some(k.trim().to_string()),
+        None => current.and_then(|c| c.api_key.clone()),
+    };
+    LlmSettings {
+        base_url: input.base_url.trim().to_string(),
+        api_key,
+        model: input.model.trim().to_string(),
+    }
+}
+
+/// LLM client for the stored settings, falling back to the server
+/// environment key when no key was saved.
+pub fn llm_client(app: &App, s: &LlmSettings) -> LlmClient {
+    let key = s.api_key.clone().or_else(|| app.args.llm_api_key.clone());
+    LlmClient::new(s.base_url.clone(), key, s.model.clone())
+}
+
+async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> ApiResult<AuthResponse> {
+    if app.store.is_configured().await {
+        return Err(ApiError::new(StatusCode::CONFLICT, "this server is already set up"));
+    }
+    check_setup_code(&app, &req.setup_code)?;
+    if req.llm.model.trim().is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "choose a model"));
+    }
+    let llm = llm_settings(req.llm, None);
+    app.store.setup(&req.password, llm).await.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let (session, token) = app.store.create_session(&req.device_name).await?;
+    info!(device = %session.name, "first-run setup completed");
+    if req.create_sandbox {
+        let hub = app.hub.clone();
+        tokio::spawn(async move {
+            let req = CreateEnvRequest {
+                name: "sandbox-1".into(),
+                provider: ProviderKind::Docker,
+                runtime: None,
+                image: None,
+            };
+            if let Err(e) = hub.create(&req).await {
+                warn!("could not create the default sandbox: {e:#}");
+            }
+        });
+    }
+    let view = session_view(&session, session.id);
+    Ok(Json(AuthResponse { token, session: view }))
+}
+
+async fn llm_models(
+    State(app): State<AppState>,
+    authed: Option<Authed>,
+    Json(req): Json<LlmModelsRequest>,
+) -> ApiResult<Vec<String>> {
+    if authed.is_none() {
+        if app.store.is_configured().await {
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"));
+        }
+        check_setup_code(&app, req.setup_code.as_deref().unwrap_or_default())?;
+    }
+    let stored = app.store.llm().await;
+    let key = req
+        .api_key
+        .filter(|k| !k.trim().is_empty())
+        .or_else(|| stored.and_then(|s| s.api_key))
+        .or_else(|| app.args.llm_api_key.clone());
+    let client = LlmClient::new(req.base_url, key, String::new());
+    let models = tokio::time::timeout(Duration::from_secs(20), client.models())
+        .await
+        .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("could not list models: {e:#}")))?;
+    Ok(Json(models))
+}
+
+async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<AuthResponse> {
+    if !app.store.is_configured().await {
+        return Err(ApiError::new(StatusCode::CONFLICT, "this server is not set up yet"));
+    }
+    if !app.store.verify_password(&req.password).await {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "wrong password"));
+    }
+    let (session, token) = app.store.create_session(&req.device_name).await?;
+    info!(device = %session.name, "signed in");
+    let view = session_view(&session, session.id);
+    Ok(Json(AuthResponse { token, session: view }))
+}
+
+async fn logout(State(app): State<AppState>, Authed(s): Authed) -> Result<StatusCode, ApiError> {
+    app.store.delete_session(s.id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn change_password(
+    State(app): State<AppState>,
+    _: Authed,
+    Json(req): Json<ChangePasswordRequest>,
+) -> Result<StatusCode, ApiError> {
+    if !app.store.verify_password(&req.current_password).await {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "current password is wrong"));
+    }
+    app.store
+        .change_password(&req.new_password)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_sessions(State(app): State<AppState>, Authed(s): Authed) -> ApiResult<Vec<SessionView>> {
+    Ok(Json(app.store.sessions().await.iter().map(|x| session_view(x, s.id)).collect()))
+}
+
+async fn delete_session(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    if app.store.delete_session(id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+
+fn llm_view(app: &App, s: &LlmSettings) -> LlmSettingsView {
+    let key_source = if s.api_key.is_some() {
+        "custom"
+    } else if app.args.llm_api_key.as_deref().is_some_and(|k| !k.is_empty()) {
+        "server"
+    } else {
+        "none"
+    };
+    LlmSettingsView { base_url: s.base_url.clone(), model: s.model.clone(), key_source: key_source.into() }
+}
+
+async fn get_llm(State(app): State<AppState>, _: Authed) -> ApiResult<LlmSettingsView> {
+    let s = app.store.llm().await.ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "not set up"))?;
+    Ok(Json(llm_view(&app, &s)))
+}
+
+async fn put_llm(
+    State(app): State<AppState>,
+    _: Authed,
+    Json(input): Json<LlmSettingsInput>,
+) -> ApiResult<LlmSettingsView> {
+    let current = app.store.llm().await;
+    let s = llm_settings(input, current.as_ref());
+    app.store.set_llm(s.clone()).await?;
+    Ok(Json(llm_view(&app, &s)))
+}
+
+// ---------------------------------------------------------------------------
+// Environments (proxied to env-hub)
+
+async fn list_runtimes(State(app): State<AppState>, _: Authed) -> Result<Response, ApiError> {
+    Ok(Json(app.hub.runtimes().await?).into_response())
+}
+
+async fn list_envs(State(app): State<AppState>, _: Authed) -> Result<Response, ApiError> {
+    Ok(Json(app.hub.list().await?).into_response())
+}
+
+async fn create_env(
+    State(app): State<AppState>,
+    _: Authed,
+    Json(req): Json<CreateEnvRequest>,
+) -> Result<Response, ApiError> {
+    Ok(Json(app.hub.create(&req).await?).into_response())
+}
+
+async fn delete_env(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    app.hub.delete(&name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn repair_env(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+    Json(req): Json<RepairRequest>,
+) -> Result<Response, ApiError> {
+    Ok(Json(app.hub.repair(&name, &req).await?).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Chat WebSocket
+
+/// Browsers cannot set headers on WebSocket requests, so the token may also
+/// come from the `token` query parameter (see [`bearer`]).
+async fn ws_handler(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| chat_session(app, socket))
+}
+
+async fn chat_session(app: AppState, socket: WebSocket) {
+    let (mut sink, mut stream) = socket.split();
+    let (out_tx, mut out_rx) = mpsc::channel::<CoreToClient>(64);
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            let Ok(text) = serde_json::to_string(&msg) else { continue };
+            if sink.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut agent = Agent::new(app.hub.clone());
+    while let Some(Ok(msg)) = stream.next().await {
+        let Message::Text(text) = msg else { continue };
+        match serde_json::from_str::<ClientToCore>(&text) {
+            Ok(ClientToCore::UserMessage { text }) => {
+                // Read settings per turn so changes apply without reconnecting.
+                let result = match app.store.llm().await {
+                    Some(s) => agent.turn(&llm_client(&app, &s), text, &out_tx).await,
+                    None => Err(anyhow::anyhow!("the server is not set up")),
+                };
+                if let Err(e) = result {
+                    warn!("turn failed: {e:#}");
+                    let _ = out_tx.send(CoreToClient::Error { message: format!("{e:#}") }).await;
+                }
+                let _ = out_tx.send(CoreToClient::TurnDone).await;
+            }
+            Ok(ClientToCore::Reset) => agent.reset(),
+            Err(e) => {
+                let _ = out_tx.send(CoreToClient::Error { message: format!("bad message: {e}") }).await;
+            }
+        }
+    }
+    drop(out_tx);
+    let _ = writer.await;
+}
