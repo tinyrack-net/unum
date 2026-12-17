@@ -36,7 +36,7 @@ $ps -NoProfile -NonInteractive -Command "
   flutter pub get 2>&1 | Out-Null
   # The emulator reaches this host at 10.0.2.2; Windows forwards it to WSL.
   # Location permission is granted up front (no system dialog to tap).
-  cmd /c 'flutter build apk --debug -t integration_test/android_test.dart --dart-define=AGENT_TEST_BASE=http://10.0.2.2:$port 2>&1' | Select -Last 1 | Out-Null; Need 'apk build'
+  cmd /c 'flutter build apk --debug --target-platform android-x64 -t integration_test/android_test.dart --dart-define=AGENT_TEST_BASE=http://10.0.2.2:$port 2>&1' | Select -Last 1 | Out-Null; Need 'apk build'
   & \$adb install -r -g build\\app\\outputs\\flutter-apk\\app-debug.apk | Out-Null; Need 'install'
   & \$adb shell pm grant net.tinyrack.agent_app android.permission.ACCESS_FINE_LOCATION | Out-Null
   & \$adb shell pm grant net.tinyrack.agent_app android.permission.ACCESS_COARSE_LOCATION | Out-Null
