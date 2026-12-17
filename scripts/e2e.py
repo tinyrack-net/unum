@@ -144,6 +144,101 @@ async def conversations_checks(c: httpx.Client, token: str, h: dict):
         check(first["type"] == "error", "opening a deleted conversation reports an error")
 
 
+async def request_checks(c: httpx.Client, token: str, h: dict):
+    """Approval, choice and credential requests in a live turn."""
+    secret_value = "pw-never-in-chat-5513"
+
+    async def turn(ws, text, on_request):
+        """Sends a message and answers each request with on_request(event)."""
+        await ws.send(json.dumps({"type": "user_message", "text": text}))
+        events = []
+        while True:
+            ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
+            events.append(ev)
+            log(ev)
+            if ev["type"] == "request":
+                await ws.send(json.dumps({"type": "respond", "request": ev["id"], "response": on_request(ev)}))
+            if ev["type"] == "turn_done":
+                return events
+
+    # Approval: env_repair asks by default. Deny, then approve.
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": None}))
+        json.loads(await ws.recv())
+        events = await turn(ws, f"Run env_repair on {ENV} with level kill_processes. Do it now, no questions.",
+                            lambda ev: {"type": "deny"})
+        reqs = [e for e in events if e["type"] == "request"]
+        check(reqs and reqs[0]["request"]["kind"] == "approval" and reqs[0]["request"]["tool"] == "env_repair",
+              "ask policy shows an approval request")
+        check(any(e["type"] == "request_updated" and e["state"]["state"] == "denied" for e in events),
+              "denial is recorded")
+        results = [e for e in events if e["type"] == "tool_result" and "denied" in e["output"]]
+        check(bool(results), "a denied call does not run")
+
+        events = await turn(ws, "I changed my mind, run it now.", lambda ev: {"type": "approve"})
+        check(any(e["type"] == "request_updated" and e["state"]["state"] == "approved" for e in events),
+              "approval is recorded")
+        check(any(e["type"] == "tool_result" and e["ok"] and "denied" not in e["output"] for e in events),
+              "an approved call runs")
+
+    # Choice and credential in a new conversation.
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": None}))
+        json.loads(await ws.recv())
+
+        def answer(ev):
+            r = ev["request"]
+            if r["kind"] == "choice":
+                return {"type": "choose", "option": 1}
+            if r["kind"] == "credential":
+                return {"type": "credential", "fields": {f["name"]: (secret_value if f["secret"] else "e2e-user")
+                                                          for f in r["fields"] if not f.get("optional")}}
+            return {"type": "dismiss"}
+
+        events = await turn(ws, "Use ask_user to ask me whether I prefer tea or coffee, then call request_credential "
+                                "for an api_token for https://api.example.com named Example. Then tell me what I chose "
+                                "and the secret id you received.", answer)
+        cid = next(e["conversation"]["id"] for e in events if e["type"] == "created")
+        kinds = [e["request"]["kind"] for e in events if e["type"] == "request"]
+        check("choice" in kinds and "credential" in kinds, f"choice and credential requests shown ({kinds})")
+        stored = [e for e in events if e["type"] == "request_updated" and e["state"]["state"] == "stored"]
+        check(bool(stored), "credential stored in the vault")
+        everything = json.dumps(events)
+        check(secret_value not in everything, "the credential value is in no chat event")
+        if stored:
+            sid = stored[0]["state"]["secret"]
+            check(sid in answer_text(events), "the agent received only the secret id")
+            secrets = c.get(f"{BASE}/api/vault/secrets", headers=h).json()
+            check(any(s["id"] == sid and s["origin"] == "https://api.example.com" for s in secrets),
+                  "the vault lists the stored credential")
+            c.delete(f"{BASE}/api/vault/secrets/{sid}", headers=h)
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": cid}))
+        opened = await ws.recv()
+        check(secret_value not in opened, "the credential value is not in the stored transcript")
+        check('"state": "stored"' in opened.replace('":"', '": "') or '"stored"' in opened,
+              "the stored request survives a reopen")
+
+    # A request left unanswered is cancelled when the turn is stopped.
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": None}))
+        json.loads(await ws.recv())
+        await ws.send(json.dumps({"type": "user_message", "text": "Use ask_user: red or blue?"}))
+        while True:
+            ev = json.loads(await asyncio.wait_for(ws.recv(), 120))
+            if ev["type"] == "request":
+                await ws.send(json.dumps({"type": "stop"}))
+            if ev["type"] == "request_updated":
+                check(ev["state"]["state"] == "cancelled", "stopping cancels a pending request")
+            if ev["type"] == "turn_done":
+                check(ev.get("stopped") is True, "the turn ends as stopped")
+                break
+
+
+def answer_text(events: list[dict]) -> str:
+    return answer(events) + " ".join(e.get("output", "") for e in events if e["type"] == "tool_result")
+
+
 def vault_checks(c: httpx.Client, h: dict):
     secret_value = "s3cr3t-e2e-value-zz9"
     body = {"kind": "api_token", "name": "Echo", "origin": "https://postman-echo.com",
@@ -210,6 +305,7 @@ async def main():
         check("Linux" in answers, "agent answered with the command output")
         r = c.post(f"{BASE}/api/envs/{ENV}/repair", headers=h, json={"level": "kill_processes"})
         check(r.status_code == 200, "repair through core works")
+        await request_checks(c, token, h)
     finally:
         c.delete(f"{BASE}/api/envs/{ENV}", headers=h)
 

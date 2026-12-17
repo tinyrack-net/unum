@@ -22,6 +22,7 @@ use crate::db::Db;
 
 const ADMIN_PASSWORD: &str = "admin_password_hash";
 const LLM: &str = "llm";
+const POLICY: &str = "policy";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmSettings {
@@ -116,6 +117,14 @@ impl Store {
 
     pub async fn set_llm(&self, llm: LlmSettings) -> Result<()> {
         self.put(LLM, &llm).await
+    }
+
+    pub async fn policy(&self) -> crate::policy::Policy {
+        self.get(POLICY).await.ok().flatten().unwrap_or_default()
+    }
+
+    pub async fn set_policy(&self, policy: &crate::policy::Policy) -> Result<()> {
+        self.put(POLICY, policy).await
     }
 
     /// Completes first-run setup. Fails if setup already happened.

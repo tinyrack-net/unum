@@ -1,12 +1,24 @@
 //! The agent loop: LLM <-> tools until the model stops calling tools.
+//!
+//! Every tool call passes the user's policy first: `auto` runs, `ask` shows
+//! an approval request and waits, `deny` refuses. Tools that talk to the user
+//! (`ask_user`, `request_credential`) are handled here; everything that runs
+//! in an environment goes through env-hub.
 
-use anyhow::Result;
+use agent_proto::{
+    client::{CredentialField, RequestKind},
+    vault::SecretKind,
+};
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    chat::Conversation,
+    chat::{Answer, Conversation},
     hub::HubClient,
-    llm::{LlmClient, Message},
+    llm::{FunctionSpec, LlmClient, Message, ToolSpec},
+    policy::{Decision, Policy},
     tools,
 };
 
@@ -15,30 +27,78 @@ const MAX_STEPS: usize = 40;
 const SYSTEM_PROMPT: &str = "You are AGENT, a personal AI assistant. \
 You work through execution environments that the user connected (sandboxes and their own computers). \
 Call env_list to see them. Rules:\n\
-- Only use the env_* tools (env_list, env_exec, env_read_file, env_write_file, env_list_dir, env_status, env_snapshot, env_repair). \
-Ignore any other tools you might see.\n\
+- Use only the tools you are given. Ignore any other tools you might see.\n\
 - Never assume an environment is healthy; if a tool fails because an environment is broken or disconnected, \
 check env_status and repair it with the lowest env_repair level that works, then continue the task.\n\
 - Before risky system changes in a sandbox (installing packages, editing /etc), take an env_snapshot.\n\
 - Sandbox state outside /workspace may be lost by rebuild; keep user files in /workspace.\n\
 - Environments of provider `node` are the user's real computers. Respect their access mode and roots. \
 Do not run destructive commands there without asking the user first.\n\
+- When you need a decision from the user, call ask_user instead of guessing.\n\
+- Never ask the user to type a password, token or other secret into the chat. Call request_credential: \
+the user enters it in a secure form, it is stored in the vault and you receive only its id. \
+You can never read a stored secret, and you must not try to.\n\
+- If the user declines a request or denies a tool call, respect it and do not retry the same action.\n\
 - Answer in the user's language.";
 
 /// Tool result recorded for calls the user cancelled, so the model history
 /// stays valid (every tool call needs a result).
 const CANCELLED: &str = "Cancelled by the user.";
 
+/// What a turn can use.
+pub struct Turn<'a> {
+    pub conv: &'a Conversation,
+    pub hub: &'a HubClient,
+    pub llm: &'a LlmClient,
+    pub policy: Policy,
+}
+
+fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
+    ToolSpec { kind: "function", function: FunctionSpec { name, description, parameters } }
+}
+
+/// Tools that talk to the user instead of an environment.
+fn user_tools() -> Vec<ToolSpec> {
+    vec![
+        spec(
+            "ask_user",
+            "Ask the user to choose between a few options and wait for the answer. Use for decisions you should not make alone.",
+            json!({"type": "object", "properties": {
+                "question": {"type": "string"},
+                "options": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 6}
+            }, "required": ["question", "options"]}),
+        ),
+        spec(
+            "request_credential",
+            "Ask the user for credentials in a secure form. The values are stored in the vault, bound to `origin`; you receive only the secret id. Use for site logins (kind login: fields username and password, optionally totp) and API tokens (kind api_token: field token).",
+            json!({"type": "object", "properties": {
+                "name": {"type": "string", "description": "Service name shown to the user, e.g. GitHub"},
+                "origin": {"type": "string", "description": "https://host the credential is for"},
+                "purpose": {"type": "string", "description": "Why you need it, in the user's language"},
+                "kind": {"type": "string", "enum": ["login", "api_token"]},
+                "fields": {"type": "array", "items": {"type": "object", "properties": {
+                    "name": {"type": "string"}, "label": {"type": "string"},
+                    "secret": {"type": "boolean"}, "optional": {"type": "boolean"}
+                }, "required": ["name", "label"]}, "description": "Defaults to the usual fields for the kind"}
+            }, "required": ["name", "origin", "purpose", "kind"]}),
+        ),
+    ]
+}
+
 /// Runs one turn on `conv`, whose history already ends with the user
 /// message. Returns true when the user stopped it.
-pub async fn run(conv: &Conversation, hub: &HubClient, llm: &LlmClient) -> Result<bool> {
-    let specs = tools::specs();
+pub async fn run(turn: &Turn<'_>) -> Result<bool> {
+    let conv = turn.conv;
+    let mut specs = tools::specs();
+    specs.extend(user_tools());
+    // A denied tool is not offered at all.
+    specs.retain(|s| turn.policy.decide(s.function.name) != Decision::Deny);
     let mut stop = conv.stop_signal();
     for _ in 0..MAX_STEPS {
         let mut messages = vec![Message::system(SYSTEM_PROMPT)];
         messages.extend(conv.history());
         let reply = tokio::select! {
-            r = llm.chat_stream(&messages, &specs, |t| conv.on_text(t)) => r?,
+            r = turn.llm.chat_stream(&messages, &specs, |t| conv.on_text(t)) => r?,
             _ = stopped(&mut stop) => {
                 conv.commit_partial().await;
                 return Ok(true);
@@ -51,19 +111,18 @@ pub async fn run(conv: &Conversation, hub: &HubClient, llm: &LlmClient) -> Resul
         let mut calls = reply.tool_calls.iter();
         while let Some(call) = calls.next() {
             let id = Uuid::new_v4();
-            let args: serde_json::Value =
-                serde_json::from_str(&call.function.arguments).unwrap_or(serde_json::Value::Null);
-            conv.tool_started(id, &call.function.name, &args);
+            let name = call.function.name.as_str();
+            let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
+            conv.tool_started(id, name, &args);
             let result = tokio::select! {
-                r = tools::call(hub, &call.function.name, &args) => Some(r),
+                r = call_tool(turn, name, &args) => Some(r),
                 _ = stopped(&mut stop) => None,
             };
             let Some(result) = result else {
                 conv.tool_finished(id, &call.id, false, CANCELLED.into()).await;
                 for rest in calls {
                     let id = Uuid::new_v4();
-                    let args =
-                        serde_json::from_str(&rest.function.arguments).unwrap_or(serde_json::Value::Null);
+                    let args = serde_json::from_str(&rest.function.arguments).unwrap_or(Value::Null);
                     conv.tool_started(id, &rest.function.name, &args);
                     conv.tool_finished(id, &rest.id, false, CANCELLED.into()).await;
                 }
@@ -81,9 +140,135 @@ pub async fn run(conv: &Conversation, hub: &HubClient, llm: &LlmClient) -> Resul
     Ok(false)
 }
 
+/// Applies the policy, then runs the tool.
+async fn call_tool(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
+    match turn.policy.decide(name) {
+        Decision::Deny => bail!("the user's policy does not allow {name}"),
+        Decision::Ask => {
+            let summary = describe(name, args);
+            let answer = turn
+                .conv
+                .ask(RequestKind::Approval { tool: name.to_string(), arguments: args.clone(), summary })
+                .await;
+            match answer {
+                Some(Answer::Approved) => {}
+                Some(Answer::Denied | Answer::Dismissed) => {
+                    return Ok(format!(
+                        "The user denied running {name}. Do not retry it; ask or continue otherwise."
+                    ));
+                }
+                _ => bail!("no approval"),
+            }
+        }
+        Decision::Auto => {}
+    }
+    match name {
+        "ask_user" => ask_user(turn, args).await,
+        "request_credential" => request_credential(turn, args).await,
+        _ => tools::call(turn.hub, name, args).await,
+    }
+}
+
+/// One line for the approval card.
+fn describe(name: &str, args: &Value) -> String {
+    let env = args.get("env").and_then(Value::as_str);
+    let detail = ["cmd", "path", "level", "label"]
+        .iter()
+        .find_map(|k| args.get(*k).and_then(Value::as_str))
+        .map(|d| d.lines().next().unwrap_or(d).chars().take(160).collect::<String>());
+    match (env, detail) {
+        (Some(e), Some(d)) => format!("{name} on {e}: {d}"),
+        (Some(e), None) => format!("{name} on {e}"),
+        (None, Some(d)) => format!("{name}: {d}"),
+        (None, None) => name.to_string(),
+    }
+}
+
+async fn ask_user(turn: &Turn<'_>, args: &Value) -> Result<String> {
+    #[derive(Deserialize)]
+    struct A {
+        question: String,
+        options: Vec<String>,
+    }
+    let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
+    if a.options.len() < 2 {
+        bail!("give at least two options");
+    }
+    match turn.conv.ask(RequestKind::Choice { question: a.question, options: a.options.clone() }).await {
+        Some(Answer::Chosen(i)) => Ok(format!("The user chose: {}", a.options[i])),
+        Some(_) => Ok("The user dismissed the question without choosing.".into()),
+        None => bail!("cancelled"),
+    }
+}
+
+async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {
+    #[derive(Deserialize)]
+    struct F {
+        name: String,
+        label: String,
+        #[serde(default)]
+        secret: Option<bool>,
+        #[serde(default)]
+        optional: bool,
+    }
+    #[derive(Deserialize)]
+    struct A {
+        name: String,
+        origin: String,
+        purpose: String,
+        kind: SecretKind,
+        #[serde(default)]
+        fields: Vec<F>,
+    }
+    let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
+    if a.kind == SecretKind::OAuth {
+        bail!("OAuth accounts are connected through their own flow, not this form");
+    }
+    let field = |name: &str, label: &str, secret: bool, optional: bool| CredentialField {
+        name: name.into(),
+        label: label.into(),
+        secret,
+        optional,
+    };
+    let fields = if a.fields.is_empty() {
+        match a.kind {
+            SecretKind::Login => vec![
+                field("username", "Username or email", false, false),
+                field("password", "Password", true, false),
+                field("totp", "One-time code secret (TOTP)", true, true),
+            ],
+            _ => vec![field("token", "API token", true, false)],
+        }
+    } else {
+        a.fields
+            .into_iter()
+            .map(|f| {
+                // Anything that is not obviously an identifier is masked.
+                let secret = f.secret.unwrap_or(!matches!(f.name.as_str(), "username" | "email" | "user"));
+                field(&f.name, &f.label, secret, f.optional)
+            })
+            .collect()
+    };
+    let request = RequestKind::Credential {
+        name: a.name.clone(),
+        origin: a.origin,
+        purpose: a.purpose,
+        fields,
+        secret_kind: a.kind,
+    };
+    match turn.conv.ask(request).await {
+        Some(Answer::Stored(id)) => Ok(format!(
+            "The user stored the credential for {} in the vault as secret {id}. You cannot read it; pass this id to tools that use it.",
+            a.name
+        )),
+        Some(_) => Ok("The user declined to provide the credential.".into()),
+        None => bail!("cancelled"),
+    }
+}
+
 /// Resolves once a stop was requested. The borrow of the watch value is
 /// dropped inside, so the future stays `Send`.
-async fn stopped(stop: &mut tokio::sync::watch::Receiver<bool>) {
+pub(crate) async fn stopped(stop: &mut tokio::sync::watch::Receiver<bool>) {
     if stop.wait_for(|s| *s).await.is_err() {
         // The sender lives as long as the conversation; never resolve.
         std::future::pending::<()>().await;

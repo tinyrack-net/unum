@@ -29,6 +29,96 @@ pub enum ClientToCore {
     },
     /// Cancels the running turn. Text streamed so far is kept.
     Stop,
+    /// Answers a pending [`UserRequest`] of the open conversation.
+    Respond {
+        request: Uuid,
+        response: RequestResponse,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Requests from the agent to the user
+//
+// The agent pauses a turn to ask the user something: approve a tool call,
+// pick an option, enter a credential, or connect an account. The request is a
+// transcript item, so it survives reloads and shows on every device; the turn
+// waits until one device answers.
+//
+// Secret field values entered in a credential request go straight to the
+// vault. The transcript, the model and the events only ever carry the
+// resulting secret id.
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RequestKind {
+    /// Allow or deny one tool call.
+    Approval {
+        tool: String,
+        arguments: serde_json::Value,
+        /// Why the agent wants to run it, in the user's language.
+        summary: String,
+    },
+    /// Pick one of a few options.
+    Choice { question: String, options: Vec<String> },
+    /// Enter credentials for a site or service. Stored in the vault.
+    Credential {
+        /// Human name, e.g. "GitHub".
+        name: String,
+        /// Origin the credential is bound to, e.g. `https://github.com`.
+        origin: String,
+        /// What the credential is for, shown to the user.
+        purpose: String,
+        fields: Vec<CredentialField>,
+        /// `login` (site sign-in) or `api_token`.
+        secret_kind: crate::vault::SecretKind,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CredentialField {
+    /// Key stored in the vault, e.g. `username`, `password`, `token`.
+    pub name: String,
+    pub label: String,
+    /// Masked input; never echoed anywhere.
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RequestResponse {
+    Approve,
+    Deny,
+    Choose {
+        option: usize,
+    },
+    /// Field name -> value. Consumed by core and sent to the vault.
+    Credential {
+        fields: std::collections::BTreeMap<String, String>,
+    },
+    /// The user declined (closes any request kind).
+    Dismiss,
+}
+
+/// What became of a request, as stored in the transcript.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RequestState {
+    Pending,
+    Approved,
+    Denied,
+    Chosen {
+        option: usize,
+    },
+    /// Credential stored in the vault under this id.
+    Stored {
+        secret: Uuid,
+    },
+    Dismissed,
+    /// The turn ended (stop, error) before an answer.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +150,16 @@ pub enum CoreToClient {
         id: Uuid,
         ok: bool,
         output: String,
+    },
+    /// The agent asks the user something and waits.
+    Request {
+        id: Uuid,
+        request: RequestKind,
+    },
+    /// A request was answered (on this or another device) or cancelled.
+    RequestUpdated {
+        id: Uuid,
+        state: RequestState,
     },
     /// The agent finished handling the last user message.
     TurnDone {
@@ -93,6 +193,11 @@ pub enum TranscriptItem {
     },
     Error {
         message: String,
+    },
+    Request {
+        id: Uuid,
+        request: RequestKind,
+        state: RequestState,
     },
 }
 

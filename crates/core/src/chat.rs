@@ -13,15 +13,29 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use agent_proto::client::{ConversationSummary, CoreToClient, TranscriptItem};
+use agent_proto::{
+    client::{ConversationSummary, CoreToClient, RequestKind, RequestResponse, RequestState, TranscriptItem},
+    vault::PutSecret,
+};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
-use tokio::sync::{RwLock, broadcast, watch};
+use tokio::sync::{RwLock, broadcast, oneshot, watch};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::{db::Db, hub::HubClient, llm::LlmClient, llm::Message};
+use crate::{db::Db, hub::HubClient, llm::LlmClient, llm::Message, vault::VaultClient};
+
+/// How a request was answered, as the agent loop sees it. Credential values
+/// never appear here: they went to the vault and only the id comes back.
+#[derive(Debug, Clone)]
+pub enum Answer {
+    Approved,
+    Denied,
+    Chosen(usize),
+    Stored(Uuid),
+    Dismissed,
+}
 
 /// Events buffered per conversation for slow listeners.
 const EVENT_BUFFER: usize = 4096;
@@ -38,6 +52,8 @@ struct Stored {
 struct State {
     stored: Stored,
     running: bool,
+    /// Requests the running turn is waiting on.
+    waiting: HashMap<Uuid, oneshot::Sender<Answer>>,
     /// Assistant text streamed in the current step, not yet committed.
     partial: Option<String>,
     deleted: bool,
@@ -201,7 +217,13 @@ impl Conversation {
         Self {
             id: stored.summary.id,
             db,
-            state: Mutex::new(State { stored, running: false, partial: None, deleted: false }),
+            state: Mutex::new(State {
+                stored,
+                running: false,
+                waiting: HashMap::new(),
+                partial: None,
+                deleted: false,
+            }),
             events,
             stop,
             save: tokio::sync::Mutex::new(()),
@@ -354,6 +376,117 @@ impl Conversation {
         self.persist_logged().await;
     }
 
+    fn set_request_state(st: &mut State, id: Uuid, new: RequestState) -> bool {
+        for item in st.stored.items.iter_mut().rev() {
+            if let TranscriptItem::Request { id: rid, state, .. } = item
+                && *rid == id
+            {
+                if !matches!(state, RequestState::Pending) {
+                    return false;
+                }
+                *state = new;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Marks every pending request cancelled (the turn ended without an
+    /// answer). The waiting agent loop is gone by then.
+    fn cancel_requests(&self) {
+        self.with(|st| {
+            let ids: Vec<Uuid> = st.waiting.drain().map(|(id, _)| id).collect();
+            for id in ids {
+                if Self::set_request_state(st, id, RequestState::Cancelled) {
+                    self.emit_locked(st, CoreToClient::RequestUpdated { id, state: RequestState::Cancelled });
+                }
+            }
+        });
+    }
+
+    /// Shows a request to the user and waits for the answer. Returns `None`
+    /// when the turn is stopped first.
+    pub(crate) async fn ask(&self, request: RequestKind) -> Option<Answer> {
+        let id = Uuid::new_v4();
+        let (tx, rx) = oneshot::channel();
+        self.with(|st| {
+            st.waiting.insert(id, tx);
+            st.stored.items.push(TranscriptItem::Request {
+                id,
+                request: request.clone(),
+                state: RequestState::Pending,
+            });
+            self.emit_locked(st, CoreToClient::Request { id, request });
+        });
+        self.persist_logged().await;
+        let mut stop = self.stop_signal();
+        tokio::select! {
+            answer = rx => answer.ok(),
+            _ = crate::agent::stopped(&mut stop) => None,
+        }
+    }
+
+    /// Answers a pending request. Credential values go to the vault here and
+    /// are dropped; only the new secret id is kept.
+    pub async fn respond(&self, vault: &VaultClient, id: Uuid, response: RequestResponse) -> Result<()> {
+        let request = self.with(|st| {
+            st.stored.items.iter().rev().find_map(|item| match item {
+                TranscriptItem::Request { id: rid, request, state: RequestState::Pending } if *rid == id => {
+                    Some(request.clone())
+                }
+                _ => None,
+            })
+        });
+        let Some(request) = request else { bail!("this request was already answered") };
+        let (state, answer) = match (&request, response) {
+            (_, RequestResponse::Dismiss) => (RequestState::Dismissed, Answer::Dismissed),
+            (RequestKind::Approval { .. }, RequestResponse::Approve) => {
+                (RequestState::Approved, Answer::Approved)
+            }
+            (RequestKind::Approval { .. }, RequestResponse::Deny) => (RequestState::Denied, Answer::Denied),
+            (RequestKind::Choice { options, .. }, RequestResponse::Choose { option })
+                if option < options.len() =>
+            {
+                (RequestState::Chosen { option }, Answer::Chosen(option))
+            }
+            (
+                RequestKind::Credential { name, origin, fields: spec, secret_kind, .. },
+                RequestResponse::Credential { mut fields },
+            ) => {
+                for f in spec {
+                    if !f.optional && fields.get(&f.name).is_none_or(|v| v.is_empty()) {
+                        bail!("{} is required", f.label);
+                    }
+                }
+                // Only the fields the request asked for are stored.
+                fields.retain(|k, v| spec.iter().any(|f| &f.name == k) && !v.is_empty());
+                let info = vault
+                    .create(&PutSecret {
+                        kind: *secret_kind,
+                        name: name.clone(),
+                        origin: origin.clone(),
+                        fields,
+                    })
+                    .await
+                    .context("could not store the credential")?;
+                (RequestState::Stored { secret: info.id }, Answer::Stored(info.id))
+            }
+            _ => bail!("this answer does not fit the request"),
+        };
+        let waiter = self.with(|st| {
+            if !Self::set_request_state(st, id, state.clone()) {
+                return None;
+            }
+            self.emit_locked(st, CoreToClient::RequestUpdated { id, state: state.clone() });
+            st.waiting.remove(&id)
+        });
+        self.persist_logged().await;
+        if let Some(tx) = waiter {
+            let _ = tx.send(answer);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn error(&self, message: String) {
         self.with(|st| {
             st.stored.items.push(TranscriptItem::Error { message: message.clone() });
@@ -363,6 +496,7 @@ impl Conversation {
     }
 
     async fn finish(&self, stopped: bool) {
+        self.cancel_requests();
         self.with(|st| {
             st.running = false;
             st.partial = None;
@@ -374,7 +508,13 @@ impl Conversation {
 }
 
 /// Starts a turn in the background. Fails when one is already running.
-pub async fn start_turn(conv: Arc<Conversation>, hub: HubClient, llm: LlmClient, text: String) -> Result<()> {
+pub async fn start_turn(
+    conv: Arc<Conversation>,
+    hub: HubClient,
+    llm: LlmClient,
+    policy: crate::policy::Policy,
+    text: String,
+) -> Result<()> {
     conv.with(|st| {
         if st.running {
             bail!("a reply is still in progress");
@@ -389,7 +529,8 @@ pub async fn start_turn(conv: Arc<Conversation>, hub: HubClient, llm: LlmClient,
     conv.stop.send_replace(false);
     conv.persist_logged().await;
     tokio::spawn(async move {
-        let stopped = match crate::agent::run(&conv, &hub, &llm).await {
+        let turn = crate::agent::Turn { conv: &conv, hub: &hub, llm: &llm, policy };
+        let stopped = match crate::agent::run(&turn).await {
             Ok(stopped) => stopped,
             Err(e) => {
                 warn!(id = %conv.id, "turn failed: {e:#}");

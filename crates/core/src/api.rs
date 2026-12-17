@@ -55,6 +55,7 @@ pub fn router(app: AppState) -> Router {
         .route("/vault/secrets", get(list_secrets).post(create_secret))
         .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
         .route("/settings/llm", get(get_llm).put(put_llm))
+        .route("/settings/policy", get(get_policy).put(put_policy))
         .route("/runtimes", get(list_runtimes))
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", delete(delete_env))
@@ -447,8 +448,9 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                         }
                     },
                 };
+                let policy = app.store.policy().await;
                 if let Err(e) =
-                    chat::start_turn(conv, app.hub.clone(), llm_client(&app, &settings), text).await
+                    chat::start_turn(conv, app.hub.clone(), llm_client(&app, &settings), policy, text).await
                 {
                     send_error(format!("{e:#}")).await;
                 }
@@ -456,6 +458,17 @@ async fn chat_session(app: AppState, socket: WebSocket) {
             Ok(ClientToCore::Stop) => {
                 if let Some(c) = &current {
                     c.stop();
+                }
+            }
+            Ok(ClientToCore::Respond { request, response }) => {
+                let Some(c) = &current else {
+                    send_error("No conversation is open.".into()).await;
+                    continue;
+                };
+                // The answer (including credential values) is handled by the
+                // conversation and never echoed back.
+                if let Err(e) = c.respond(&app.vault, request, response).await {
+                    send_error(format!("{e:#}")).await;
                 }
             }
             Err(e) => send_error(format!("bad message: {e}")).await,
@@ -495,6 +508,22 @@ fn follow(
             }
         }
     })
+}
+
+// ---------------------------------------------------------------------------
+// Policy
+
+async fn get_policy(State(app): State<AppState>, _: Authed) -> ApiResult<crate::policy::Policy> {
+    Ok(Json(app.store.policy().await))
+}
+
+async fn put_policy(
+    State(app): State<AppState>,
+    _: Authed,
+    Json(policy): Json<crate::policy::Policy>,
+) -> ApiResult<crate::policy::Policy> {
+    app.store.set_policy(&policy).await?;
+    Ok(Json(policy))
 }
 
 // ---------------------------------------------------------------------------

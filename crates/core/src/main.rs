@@ -10,6 +10,7 @@ mod chat;
 mod db;
 mod hub;
 mod llm;
+mod policy;
 mod store;
 mod tools;
 mod vault;
