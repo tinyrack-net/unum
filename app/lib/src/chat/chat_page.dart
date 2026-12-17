@@ -5,7 +5,12 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import 'package:go_router/go_router.dart';
+
 import '../core_client.dart';
+import '../pages/home_shell.dart';
+import '../router.dart';
+import '../session.dart';
 import 'chat_markdown.dart';
 
 /// Reading width of the transcript. Wider lines are hard to read.
@@ -20,11 +25,11 @@ class _UserItem extends _Item {
 
 class _AssistantItem extends _Item {
   _AssistantItem(this.text);
-  final String text;
+  String text;
 }
 
 class _ToolItem extends _Item {
-  _ToolItem(this.id, this.name, this.arguments);
+  _ToolItem(this.id, this.name, this.arguments, {this.ok, this.output});
   final String id;
   final String name;
   final Object? arguments;
@@ -37,15 +42,23 @@ class _ErrorItem extends _Item {
   final String message;
 }
 
+class _NoticeItem extends _Item {
+  _NoticeItem(this.message);
+  final String message;
+}
+
 enum _Link { connecting, online, offline }
 
+/// One conversation (or a new chat when [conversationId] is null).
+///
+/// The page owns one socket for its lifetime. Switching conversations sends
+/// `open` on the same socket; the server replays the transcript and, when a
+/// turn is still running, keeps streaming it.
 class ChatPage extends StatefulWidget {
-  const ChatPage({required this.config, this.leading, super.key});
+  const ChatPage({required this.session, required this.conversationId, super.key});
 
-  final CoreConfig config;
-
-  /// Widget shown before the title, e.g. the mobile navigation trigger.
-  final Widget? leading;
+  final AppSession session;
+  final String? conversationId;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -58,16 +71,29 @@ class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
   final _scroll = ScrollController();
-  bool _busy = false;
+  bool _running = false;
+  bool _loading = false;
   bool _followBottom = true;
   _Link _link = _Link.connecting;
   Timer? _retry;
+
+  /// The conversation the socket follows. Differs from the route right after
+  /// the first message of a new chat, until the router catches up.
+  String? _open;
 
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    _open = widget.conversationId;
     _connect();
+  }
+
+  @override
+  void didUpdateWidget(ChatPage old) {
+    super.didUpdateWidget(old);
+    final id = widget.conversationId;
+    if (id != _open) _switchTo(id);
   }
 
   @override
@@ -85,31 +111,41 @@ class _ChatPageState extends State<ChatPage> {
     _retry?.cancel();
     await _sub?.cancel();
     await _conn?.close();
-    final conn = ChatConnection(widget.config);
+    final conn = ChatConnection(widget.session.config!);
     _conn = conn;
     setState(() => _link = _Link.connecting);
     _sub = conn.events.listen(_onEvent);
     try {
       await conn.connect();
-      if (mounted && identical(conn, _conn)) setState(() => _link = _Link.online);
+      if (!mounted || !identical(conn, _conn)) return;
+      setState(() => _link = _Link.online);
+      _switchTo(_open);
     } catch (_) {
       _lost();
     }
   }
 
-  /// The server keeps no conversation yet, so a dropped connection ends the
-  /// running turn. Reconnect in the background.
+  /// A reconnect reopens the conversation, which also picks up a turn that
+  /// kept running on the server.
   void _lost() {
     if (!mounted) return;
-    setState(() {
-      _link = _Link.offline;
-      if (_busy) {
-        _busy = false;
-        _items.add(_ErrorItem('Connection lost. The reply was interrupted.'));
-      }
-    });
+    setState(() => _link = _Link.offline);
     _retry?.cancel();
     _retry = Timer(const Duration(seconds: 3), _connect);
+  }
+
+  /// Follows [id] on the socket. Focus is left alone: re-requesting it while
+  /// the user is already typing restarts the text input connection on the web
+  /// and drops the keystroke in flight.
+  void _switchTo(String? id) {
+    _open = id;
+    setState(() {
+      _items.clear();
+      _running = false;
+      _loading = id != null;
+      _followBottom = true;
+    });
+    if (_link == _Link.online) _conn?.open(id);
   }
 
   void _onScroll() {
@@ -130,15 +166,52 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
+  static _Item _fromTranscript(TranscriptItem i) => switch (i) {
+    UserItem(:final text) => _UserItem(text),
+    AssistantItem(:final text) => _AssistantItem(text),
+    ToolItem(:final id, :final name, :final arguments, :final ok, :final output) => _ToolItem(
+      id,
+      name,
+      arguments,
+      ok: ok,
+      output: output,
+    ),
+    ErrorItem(:final message) => _ErrorItem(message),
+  };
+
   void _onEvent(CoreEvent e) {
     if (e is CoreError && e.message == ChatConnection.disconnected) {
       _lost();
       return;
     }
+    var jump = false;
     setState(() {
       switch (e) {
-        case AssistantMessage(:final text):
-          _items.add(_AssistantItem(text));
+        case Opened(:final id, :final items, :final running):
+          // Replies to an older `open` are dropped.
+          if (id != _open) return;
+          _items
+            ..clear()
+            ..addAll(items.map(_fromTranscript));
+          _running = running;
+          _loading = false;
+          jump = true;
+        case Created(:final conversation):
+          _open = conversation.id;
+          widget.session.addConversation(conversation);
+          // Give the new chat its address without rebuilding the page.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && widget.conversationId == null) context.go(Routes.conversation(conversation.id));
+          });
+        case AssistantStart():
+          _items.add(_AssistantItem(''));
+        case AssistantDelta(:final text):
+          final last = _items.lastOrNull;
+          if (last is _AssistantItem) {
+            last.text += text;
+          } else {
+            _items.add(_AssistantItem(text));
+          }
         case ToolCallEvent(:final id, :final name, :final arguments):
           _items.add(_ToolItem(id, name, arguments));
         case ToolResultEvent(:final id, :final ok, :final output):
@@ -148,58 +221,60 @@ class _ChatPageState extends State<ChatPage> {
               item.output = output;
             }
           }
-        case TurnDone():
-          _busy = false;
+        case TurnDone(:final stopped):
+          _running = false;
+          _items.removeWhere((i) => i is _AssistantItem && i.text.trim().isEmpty);
+          if (stopped) _items.add(_NoticeItem('Stopped'));
+          final id = _open;
+          if (id != null) widget.session.touchConversation(id);
         case CoreError(:final message):
           _items.add(_ErrorItem(message));
+          _loading = false;
       }
     });
-    if (_followBottom) _scrollToBottom();
+    if (jump) {
+      _scrollToBottom(animate: false);
+    } else if (_followBottom) {
+      _scrollToBottom();
+    }
   }
 
   void _send(String text) {
-    if (_busy || _link != _Link.online) return;
+    if (_running || _link != _Link.online) return;
     setState(() {
       _items.add(_UserItem(text));
-      _busy = true;
+      _running = true;
       _followBottom = true;
     });
     _conn?.send(text);
     _scrollToBottom();
   }
 
-  void _newChat() {
-    _conn?.reset();
-    setState(_items.clear);
-    _inputFocus.requestFocus();
-  }
+  void _stop() => _conn?.stop();
 
   @override
   Widget build(BuildContext context) {
-    final empty = _items.isEmpty;
+    final empty = _items.isEmpty && !_loading;
+    final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TRPaneHeader(
-          leading: widget.leading,
-          title: const Text('Chat'),
-          actions: [
-            if (_link != _Link.online) _LinkBadge(link: _link, onRetry: _connect),
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: empty || _busy ? null : _newChat,
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: TRSpacing.small,
-                children: [Icon(LucideIcons.squarePen, size: 16), Text('New chat')],
-              ),
-            ),
-          ],
+          leading: HomeShell.menuButton,
+          title: Text(title ?? 'New chat', maxLines: 1, overflow: TextOverflow.ellipsis),
+          // Only a lost connection is worth a badge; the first connect takes
+          // milliseconds and a badge flashing in would shift the header.
+          actions: [if (_link == _Link.offline) _LinkBadge(link: _link)],
         ),
         Expanded(
           child: Stack(
             children: [
-              empty ? _EmptyState(onPick: _pickSuggestion) : _transcript(),
+              if (_loading)
+                const Center(child: TRSpinner())
+              else if (empty)
+                _EmptyState(onPick: _pickSuggestion)
+              else
+                _transcript(),
               if (!_followBottom && !empty)
                 Positioned(
                   bottom: TRSpacing.medium,
@@ -231,8 +306,10 @@ class _ChatPageState extends State<ChatPage> {
             child: TRChatComposer(
               controller: _input,
               focusNode: _inputFocus,
-              running: _busy,
-              enabled: _link == _Link.online,
+              running: _running,
+              onStop: _stop,
+              // The draft stays editable while the socket reconnects.
+              sendEnabled: _link == _Link.online,
               placeholder: 'Message AGENT',
               // The keyboard hint costs a line the transcript needs on
               // narrow screens and means nothing without a hardware keyboard.
@@ -272,12 +349,15 @@ class _ChatPageState extends State<ChatPage> {
       // Copy sits under the last assistant message of a turn only, so a turn
       // with interleaved tool calls does not show a copy button per step.
       final next = i + 1 < _items.length ? _items[i + 1] : null;
-      final endsTurn = next == null ? !_busy : next is _UserItem;
+      final endsTurn = next == null ? !_running : next is _UserItem;
       children.add(
         item is _AssistantItem ? _AssistantMessage(text: item.text, showActions: endsTurn) : _buildItem(item),
       );
     }
-    if (_busy) {
+    // Waiting for the model: nothing is streaming and no tool is running.
+    final last = _items.lastOrNull;
+    final streaming = last is _AssistantItem || (last is _ToolItem && last.ok == null);
+    if (_running && !streaming) {
       children.add(const SizedBox(height: TRSpacing.medium));
       children.add(const _Thinking());
     }
@@ -310,6 +390,11 @@ class _ChatPageState extends State<ChatPage> {
       description: Text(message),
     ),
     final _ToolItem t => _ToolCall(item: t),
+    _NoticeItem(:final message) => TRChatStatusRow(
+      label: message,
+      status: TRChatToolStatus.denied,
+      icon: LucideIcons.circleStop,
+    ),
   };
 }
 
@@ -441,10 +526,9 @@ class _ToolCall extends StatelessWidget {
 }
 
 class _LinkBadge extends StatelessWidget {
-  const _LinkBadge({required this.link, required this.onRetry});
+  const _LinkBadge({required this.link});
 
   final _Link link;
-  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {

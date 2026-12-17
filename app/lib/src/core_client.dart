@@ -217,6 +217,16 @@ class CoreApi {
   Future<void> revokeSession(String id) =>
       _json(_http.delete(config.http('/api/sessions/$id'), headers: _headers));
 
+  // Conversations --------------------------------------------------------------
+
+  Future<List<ConversationSummary>> conversations() async {
+    final body = await _json(_http.get(config.http('/api/conversations'), headers: _headers));
+    return (body as List).map((e) => ConversationSummary.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<void> deleteConversation(String id) =>
+      _json(_http.delete(config.http('/api/conversations/$id'), headers: _headers));
+
   // Settings -------------------------------------------------------------------
 
   Future<LlmSettings> llmSettings() async => LlmSettings.fromJson(
@@ -301,23 +311,99 @@ class CoreApi {
 }
 
 // ---------------------------------------------------------------------------
-// Chat
+// Chat (mirrors proto::client::{CoreToClient, TranscriptItem, ConversationSummary})
 
-/// Events streamed by core during a turn. Mirrors `proto::client::CoreToClient`.
+class ConversationSummary {
+  ConversationSummary.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String,
+      title = j['title'] as String,
+      createdAt = DateTime.fromMillisecondsSinceEpoch((j['created_at'] as int) * 1000),
+      updatedAt = DateTime.fromMillisecondsSinceEpoch((j['updated_at'] as int) * 1000);
+
+  final String id;
+  final String title;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+}
+
+/// One stored transcript entry.
+sealed class TranscriptItem {
+  const TranscriptItem();
+
+  static TranscriptItem fromJson(Map<String, dynamic> j) => switch (j['type']) {
+    'user' => UserItem(j['text'] as String),
+    'assistant' => AssistantItem(j['text'] as String),
+    'tool' => ToolItem(
+      j['id'] as String,
+      j['name'] as String,
+      j['arguments'],
+      ok: j['ok'] as bool?,
+      output: j['output'] as String?,
+    ),
+    _ => ErrorItem(j['message'] as String? ?? 'unknown item ${j['type']}'),
+  };
+}
+
+class UserItem extends TranscriptItem {
+  const UserItem(this.text);
+  final String text;
+}
+
+class AssistantItem extends TranscriptItem {
+  const AssistantItem(this.text);
+  final String text;
+}
+
+class ToolItem extends TranscriptItem {
+  const ToolItem(this.id, this.name, this.arguments, {this.ok, this.output});
+  final String id;
+  final String name;
+  final Object? arguments;
+  final bool? ok;
+  final String? output;
+}
+
+class ErrorItem extends TranscriptItem {
+  const ErrorItem(this.message);
+  final String message;
+}
+
+/// Events sent by core on the chat socket.
 sealed class CoreEvent {
   const CoreEvent();
 
   static CoreEvent fromJson(Map<String, dynamic> j) => switch (j['type']) {
-    'assistant_message' => AssistantMessage(j['text'] as String),
+    'opened' => Opened(j['id'] as String?, [
+      for (final i in j['items'] as List) TranscriptItem.fromJson(i as Map<String, dynamic>),
+    ], running: j['running'] as bool),
+    'created' => Created(ConversationSummary.fromJson(j['conversation'] as Map<String, dynamic>)),
+    'assistant_start' => const AssistantStart(),
+    'assistant_delta' => AssistantDelta(j['text'] as String),
     'tool_call' => ToolCallEvent(j['id'] as String, j['name'] as String, j['arguments']),
     'tool_result' => ToolResultEvent(j['id'] as String, j['ok'] as bool, j['output'] as String),
-    'turn_done' => const TurnDone(),
+    'turn_done' => TurnDone(stopped: j['stopped'] as bool? ?? false),
     _ => CoreError(j['message'] as String? ?? 'unknown event ${j['type']}'),
   };
 }
 
-class AssistantMessage extends CoreEvent {
-  const AssistantMessage(this.text);
+class Opened extends CoreEvent {
+  const Opened(this.id, this.items, {required this.running});
+  final String? id;
+  final List<TranscriptItem> items;
+  final bool running;
+}
+
+class Created extends CoreEvent {
+  const Created(this.conversation);
+  final ConversationSummary conversation;
+}
+
+class AssistantStart extends CoreEvent {
+  const AssistantStart();
+}
+
+class AssistantDelta extends CoreEvent {
+  const AssistantDelta(this.text);
   final String text;
 }
 
@@ -336,7 +422,8 @@ class ToolResultEvent extends CoreEvent {
 }
 
 class TurnDone extends CoreEvent {
-  const TurnDone();
+  const TurnDone({this.stopped = false});
+  final bool stopped;
 }
 
 class CoreError extends CoreEvent {
@@ -371,9 +458,12 @@ class ChatConnection {
     );
   }
 
+  /// Switches to a conversation; null starts a new one.
+  void open(String? id) => _channel?.sink.add(jsonEncode({'type': 'open', 'id': id}));
+
   void send(String text) => _channel?.sink.add(jsonEncode({'type': 'user_message', 'text': text}));
 
-  void reset() => _channel?.sink.add(jsonEncode({'type': 'reset'}));
+  void stop() => _channel?.sink.add(jsonEncode({'type': 'stop'}));
 
   Future<void> close() async {
     await _events.close();

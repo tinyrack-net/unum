@@ -161,7 +161,7 @@ packages:
     source: sdk
     version: "0.0.0"
   flutter_web_plugins:
-    dependency: transitive
+    dependency: "direct main"
     description: flutter
     source: sdk
     version: "0.0.0"
@@ -173,6 +173,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.2.0"
+  go_router:
+    dependency: "direct main"
+    description:
+      name: go_router
+      sha256: e6a22be350fee0b36b17cbb9f786fec804d314b9187149353877a575ef25ef2c
+      url: "https://pub.dev"
+    source: hosted
+    version: "18.2.1"
   hooks:
     dependency: transitive
     description:
@@ -518,8 +526,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/ui_flutter"
-      ref: c888d85c49ae67e02979aa1e3d7ddea475546cbd
-      resolved-ref: c888d85c49ae67e02979aa1e3d7ddea475546cbd
+      ref: "2a52513113a17b5aaaa565222c607a5b5af4c2ec"
+      resolved-ref: "2a52513113a17b5aaaa565222c607a5b5af4c2ec"
       url: "https://github.com/tinyrack-net/design.git"
     source: git
     version: "0.74.0"

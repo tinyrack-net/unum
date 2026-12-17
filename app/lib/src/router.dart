@@ -1,0 +1,197 @@
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+
+import 'chat/chat_page.dart';
+import 'pages/connect_page.dart';
+import 'pages/home_shell.dart';
+import 'pages/login_page.dart';
+import 'pages/settings_page.dart';
+import 'pages/setup_page.dart';
+import 'session.dart';
+
+/// URL scheme. Every screen has an address, so the browser history, reload
+/// and deep links work on the web, and Android Back follows the same stack.
+///
+/// * `/` new chat, `/c/<id>` a conversation
+/// * `/settings` category list (phones) or the first category (wide)
+/// * `/settings/<category>`
+/// * `/connect`, `/setup`, `/login` before sign-in
+abstract final class Routes {
+  static const chat = '/';
+  static String conversation(String id) => '/c/$id';
+  static const settings = '/settings';
+  static String settingsCategory(SettingsCategory c) => '/settings/${c.name}';
+  static const connect = '/connect';
+  static const setup = '/setup';
+  static const login = '/login';
+  static const loading = '/loading';
+}
+
+GoRouter buildRouter(AppSession session) {
+  final shellKey = GlobalKey<NavigatorState>(debugLabel: 'shell');
+  final settingsKey = GlobalKey<NavigatorState>(debugLabel: 'settings');
+  return GoRouter(
+    refreshListenable: session,
+    initialLocation: Routes.chat,
+    redirect: (context, state) {
+      final uri = state.uri;
+      final path = uri.path;
+      const boot = {Routes.loading, Routes.connect, Routes.setup, Routes.login};
+      final target = switch (session.stage) {
+        AppStage.loading => Routes.loading,
+        AppStage.connect || AppStage.unreachable => Routes.connect,
+        AppStage.setup => Routes.setup,
+        AppStage.login => Routes.login,
+        AppStage.ready => null,
+      };
+      if (target != null) {
+        if (path == target) return null;
+        // Remember where the user was going (a deep link, a reload) and keep
+        // the query (?setup_code=...) for the boot screen.
+        final from = boot.contains(path) ? uri.queryParameters['from'] : uri.toString();
+        return uri
+            .replace(
+              path: target,
+              queryParameters: {
+                ...Map.of(uri.queryParameters)..remove('from'),
+                if (from != null && from != Routes.chat) 'from': from,
+              },
+            )
+            .toString();
+      }
+      // Signed in: the one-time setup parameters have done their job; drop
+      // them so they do not linger in the address bar or the history.
+      const oneTime = {'setup_code', 'password'};
+      if (!boot.contains(path)) {
+        if (!uri.queryParameters.keys.any(oneTime.contains)) return null;
+        final rest = Map.of(uri.queryParameters)..removeWhere((k, _) => oneTime.contains(k));
+        return Uri(path: path, queryParameters: rest.isEmpty ? null : rest).toString();
+      }
+      final from = uri.queryParameters['from'];
+      return from != null && from.startsWith('/') && !boot.contains(Uri.parse(from).path)
+          ? from
+          : Routes.chat;
+    },
+    routes: [
+      GoRoute(
+        path: Routes.loading,
+        pageBuilder: (context, state) => const NoTransitionPage(
+          child: Scaffold(body: Center(child: TRSpinner())),
+        ),
+      ),
+      GoRoute(
+        path: Routes.connect,
+        pageBuilder: (context, state) => NoTransitionPage(
+          child: session.stage == AppStage.unreachable
+              ? _Unreachable(session: session)
+              : ConnectPage(
+                  initialUrl: session.config?.baseUrl,
+                  error: session.error,
+                  onConnect: session.connect,
+                ),
+        ),
+      ),
+      GoRoute(
+        path: Routes.setup,
+        pageBuilder: (context, state) => NoTransitionPage(
+          child: SetupPage(
+            config: session.config!,
+            status: session.status!,
+            onDone: session.signedIn,
+            onChangeServer: session.canChangeServer ? session.changeServer : null,
+          ),
+        ),
+      ),
+      GoRoute(
+        path: Routes.login,
+        pageBuilder: (context, state) => NoTransitionPage(
+          child: LoginPage(
+            config: session.config!,
+            status: session.status!,
+            onSignedIn: session.signedIn,
+            onChangeServer: session.canChangeServer ? session.changeServer : null,
+          ),
+        ),
+      ),
+      ShellRoute(
+        navigatorKey: shellKey,
+        // The main sidebar stays put; only the content changes.
+        pageBuilder: (context, state, child) => NoTransitionPage(
+          child: HomeShell(session: session, location: state.uri.path, child: child),
+        ),
+        routes: [
+          GoRoute(
+            path: Routes.chat,
+            pageBuilder: (context, state) => NoTransitionPage(
+              key: const ValueKey('chat'),
+              child: ChatPage(session: session, conversationId: null),
+            ),
+          ),
+          GoRoute(
+            path: '/c/:id',
+            pageBuilder: (context, state) => NoTransitionPage(
+              // One chat page for every conversation: switching reuses the
+              // socket and keeps the composer draft.
+              key: const ValueKey('chat'),
+              child: ChatPage(session: session, conversationId: state.pathParameters['id']),
+            ),
+          ),
+          ShellRoute(
+            navigatorKey: settingsKey,
+            pageBuilder: (context, state, child) => NoTransitionPage(
+              key: const ValueKey('settings'),
+              child: SettingsShell(session: session, location: state.uri.path, child: child),
+            ),
+            routes: [
+              GoRoute(
+                path: Routes.settings,
+                pageBuilder: (context, state) => MaterialPage(
+                  key: const ValueKey('settings-index'),
+                  child: SettingsIndexPage(session: session),
+                ),
+                routes: [
+                  GoRoute(
+                    path: ':category',
+                    redirect: (context, state) =>
+                        SettingsCategory.parse(state.pathParameters['category']) == null
+                        ? Routes.settings
+                        : null,
+                    pageBuilder: (context, state) {
+                      final category = SettingsCategory.parse(state.pathParameters['category'])!;
+                      return MaterialPage(
+                        key: ValueKey('settings-${category.name}'),
+                        child: SettingsCategoryPage(session: session, category: category),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
+class _Unreachable extends StatelessWidget {
+  const _Unreachable({required this.session});
+
+  final AppSession session;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(TRSpacing.extraLarge),
+        child: TRAlert(
+          variant: TRStatusVariant.danger,
+          title: const Text('Cannot reach the server'),
+          description: Text(session.error ?? ''),
+          actions: [TRButton(onPressed: () => session.open(session.config!), child: const Text('Retry'))],
+        ),
+      ),
+    ),
+  );
+}

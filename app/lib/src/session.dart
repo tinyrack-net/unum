@@ -1,0 +1,145 @@
+import 'package:flutter/foundation.dart';
+
+import 'core_client.dart';
+import 'settings.dart';
+
+/// Where the boot flow stands. The router redirects on it.
+enum AppStage { loading, connect, unreachable, setup, login, ready }
+
+/// App-wide state: server, sign-in and the conversation list.
+///
+/// The router listens to it, so signing in or out moves to the right route
+/// without pages calling each other.
+class AppSession extends ChangeNotifier {
+  AppSession({SettingsStore? store}) : _store = store ?? SettingsStore();
+
+  final SettingsStore _store;
+
+  AppStage stage = AppStage.loading;
+  CoreConfig? config;
+  ServerStatus? status;
+  String? error;
+
+  List<ConversationSummary>? conversations;
+
+  CoreApi get api => CoreApi(config!);
+
+  /// Picks the server (stored, the page origin on the web, or ask) and
+  /// checks what it needs.
+  Future<void> boot() async {
+    final stored = await _store.load();
+    final origin = webOrigin();
+    final c = stored ?? (origin != null ? CoreConfig(baseUrl: origin) : null);
+    if (c == null) {
+      _set(AppStage.connect);
+      return;
+    }
+    await open(c);
+  }
+
+  Future<void> open(CoreConfig c) async {
+    config = c;
+    error = null;
+    _set(AppStage.loading);
+    try {
+      final s = await CoreApi(c).status();
+      status = s;
+      if (!s.configured) return _set(AppStage.setup);
+      if (c.token == null) return _set(AppStage.login);
+      try {
+        conversations = await CoreApi(c).conversations();
+      } on ApiException catch (e) {
+        if (e.unauthorized) {
+          await _store.save(c.withToken(null));
+          config = c.withToken(null);
+          return _set(AppStage.login);
+        }
+        // Other failures must not block the app; the list retries later.
+      }
+      _set(AppStage.ready);
+    } on ApiException catch (e) {
+      error = e.message;
+      _set(webOrigin() != null && c.baseUrl == webOrigin() ? AppStage.unreachable : AppStage.connect);
+    }
+  }
+
+  Future<void> connect(String url) async {
+    final c = CoreConfig(baseUrl: CoreConfig.normalize(url));
+    await _store.save(c);
+    await open(c);
+  }
+
+  Future<void> signedIn(String token) async {
+    final c = config!.withToken(token);
+    await _store.save(c);
+    config = c;
+    conversations = null;
+    _set(AppStage.ready);
+    await refreshConversations();
+  }
+
+  Future<void> signOut() async {
+    final c = config!;
+    try {
+      await CoreApi(c).logout();
+    } catch (_) {}
+    await _store.save(c.withToken(null));
+    conversations = null;
+    await open(c.withToken(null));
+  }
+
+  /// A request was rejected: the session ended elsewhere.
+  Future<void> unauthorized() async {
+    final c = config;
+    if (c == null) return;
+    await _store.save(c.withToken(null));
+    conversations = null;
+    await open(c.withToken(null));
+  }
+
+  Future<void> changeServer() async {
+    await _store.clear();
+    config = null;
+    conversations = null;
+    _set(AppStage.connect);
+  }
+
+  bool get canChangeServer => webOrigin() == null;
+
+  Future<void> refreshConversations() async {
+    if (config?.token == null) return;
+    try {
+      conversations = await api.conversations();
+      notifyListeners();
+    } on ApiException catch (e) {
+      if (e.unauthorized) await unauthorized();
+    }
+  }
+
+  /// Adds a conversation created by the chat socket without a round trip.
+  void addConversation(ConversationSummary c) {
+    conversations = [c, ...?conversations?.where((x) => x.id != c.id)];
+    notifyListeners();
+  }
+
+  /// Moves a conversation to the top after a new message.
+  void touchConversation(String id) {
+    final list = conversations;
+    if (list == null) return;
+    final i = list.indexWhere((c) => c.id == id);
+    if (i <= 0) return;
+    conversations = [list[i], ...list.where((c) => c.id != id)];
+    notifyListeners();
+  }
+
+  Future<void> deleteConversation(String id) async {
+    await api.deleteConversation(id);
+    conversations = conversations?.where((c) => c.id != id).toList();
+    notifyListeners();
+  }
+
+  void _set(AppStage s) {
+    stage = s;
+    notifyListeners();
+  }
+}

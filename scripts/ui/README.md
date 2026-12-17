@@ -22,3 +22,23 @@ dark background (invisible text).
 
 Widget-level behavior (keyboard handling, IME composition) is covered by
 `flutter test` in `app/test`.
+
+## Navigation and chat flows
+
+Against a freshly deployed live preview (`scripts/dev-deploy.sh`):
+
+```bash
+uv run scripts/ui/flows.py http://localhost:7000          # setup, routes, history, chat, phone
+uv run scripts/ui/motion.py http://localhost:7000 <token> # phone push/pop transitions animate
+```
+
+`flows.py` exits with the number of failed checks. It covers deep links,
+reload, browser back/forward, the in-app Back button, settings categories on
+desktop and phone, streaming, stop, conversation addresses, restore after a
+reload and delete. `motion.py` records video, because a 180 ms page
+transition is faster than screenshots, and fails when a navigation cuts
+instead of animating.
+
+Typing right after a click: Flutter web attaches its text input a few
+milliseconds after focus, so keys sent in the same instant are lost. A person
+cannot hit that window; scripts wait 200 ms after focusing a field.

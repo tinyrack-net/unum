@@ -55,7 +55,9 @@ pub fn router(app: AppState) -> Router {
         .route("/runtimes", get(list_runtimes))
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", delete(delete_env))
-        .route("/envs/{name}/repair", post(repair_env));
+        .route("/envs/{name}/repair", post(repair_env))
+        // An unknown API path is an error, not the web client.
+        .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") });
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/ws", get(ws_handler))

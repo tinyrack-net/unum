@@ -1,0 +1,213 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["playwright"]
+# ///
+"""Navigation, history and chat flows against a fresh live preview.
+
+    scripts/dev-deploy.sh
+    uv run scripts/ui/flows.py http://localhost:7000 [DEV-SETUP] [00000000]
+
+Checks, on desktop (1280x800) and phone (390x844):
+* setup -> chat, deep links and reload keep the address
+* browser back/forward and the in-app Back button move through settings
+* phone: settings list -> category push, Back returns to the list
+* chat: streamed reply, stop, conversation in the sidebar with its own URL,
+  reload restores it, delete removes it
+Every failure is listed at the end; the exit code is the number of failures.
+"""
+
+import asyncio
+import re
+import sys
+
+from playwright.async_api import Page, async_playwright
+
+BASE = sys.argv[1].rstrip("/")
+CODE = sys.argv[2] if len(sys.argv) > 2 else "DEV-SETUP"
+PASSWORD = sys.argv[3] if len(sys.argv) > 3 else "00000000"
+fails: list[str] = []
+
+
+def check(cond, msg):
+    print(("ok   " if cond else "FAIL ") + msg)
+    if not cond:
+        fails.append(msg)
+
+
+def sem(page: Page):
+    return page.locator("flt-semantics-host")
+
+
+async def ready(page: Page):
+    await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
+    await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+    await page.wait_for_timeout(1500)
+
+
+async def has(page: Page, text: str, exact=True) -> bool:
+    """Visible text or an accessible name. Flutter merges small widgets into
+    one labelled node, so plain text matching misses text inside groups."""
+    if await sem(page).get_by_text(text, exact=exact).count() > 0:
+        return True
+    return await sem(page).get_by_label(text, exact=exact).count() > 0
+
+
+async def button(page: Page, name: str, exact=True):
+    """Clicks a button by its accessible name. A navigation row with a
+    description is named "<label> <description>", so a label also matches
+    the start of a name."""
+    loc = sem(page).get_by_role("button", name=name, exact=exact)
+    if exact and await loc.count() == 0:
+        loc = sem(page).get_by_role("button", name=re.compile("^" + re.escape(name) + r"\b"))
+    await loc.first.click()
+    await page.wait_for_timeout(900)
+
+
+async def type_into(page: Page, text: str):
+    """Focus the composer and type. Flutter web attaches its text input a few
+    milliseconds after focus; keys sent before that are overwritten, which a
+    person cannot hit but Playwright can. Wait like a person would."""
+    await sem(page).get_by_role("textbox").last.click()
+    await page.wait_for_timeout(200)
+    await page.keyboard.type(text)
+
+
+async def phone_list(page: Page) -> bool:
+    """The phone category list: rows named "<label> <description>"."""
+    return await sem(page).get_by_role("button", name="Environments Sandboxes and connected computers").count() == 1
+
+
+async def wait_text(page: Page, text: str, timeout=60, exact=False) -> bool:
+    for _ in range(timeout * 2):
+        if await has(page, text, exact=exact):
+            return True
+        await page.wait_for_timeout(500)
+    return False
+
+
+def path(page: Page) -> str:
+    return page.url.removeprefix(BASE).split("?")[0]
+
+
+async def setup(page: Page):
+    await page.goto(f"{BASE}/?setup_code={CODE}&password={PASSWORD}")
+    await ready(page)
+    for name in ["Continue", "Continue", "Continue", "Finish setup"]:
+        await button(page, name)
+    await page.wait_for_timeout(2000)
+    check(path(page) == "/", f"setup lands on the chat ({path(page)})")
+
+
+async def desktop(page: Page):
+    # Settings: two-level navigation, history and deep links.
+    await button(page, "Settings")
+    check(path(page) == "/settings", f"settings opens /settings ({path(page)})")
+    check(await has(page, "Language model") and await has(page, "Devices"), "settings shows its category list")
+    await button(page, "Devices")
+    check(path(page) == "/settings/devices", f"category has its own address ({path(page)})")
+    check(await wait_text(page, "Signed-in devices", 10, exact=False), "devices page content")
+    await button(page, "Environments")
+    check(path(page) == "/settings/environments", f"switch category ({path(page)})")
+    await page.go_back()
+    await page.wait_for_timeout(1200)
+    check(path(page) == "/settings/devices" and await wait_text(page, "Signed-in devices", 10, exact=False), f"browser back returns to the previous category ({path(page)})")
+    await page.go_forward()
+    await page.wait_for_timeout(1200)
+    check(path(page) == "/settings/environments", f"browser forward ({path(page)})")
+    await page.reload()
+    await ready(page)
+    check(path(page) == "/settings/environments" and await has(page, "Environments"), f"reload keeps the page ({path(page)})")
+    await page.goto(f"{BASE}/settings/nope")
+    await ready(page)
+    check(path(page) == "/settings", f"unknown category falls back to /settings ({path(page)})")
+
+    # Chat: stream, stop, sidebar entry, reload, delete.
+    await button(page, "New chat")
+    check(path(page) == "/", f"new chat is / ({path(page)})")
+    await type_into(page, "Write a long essay about the history of computing, at least 1500 words.")
+    await page.keyboard.press("Enter")
+    check(await wait_text(page, "Stop", 30), "send turns the button into Stop")
+    for _ in range(60):
+        if "/c/" in path(page):
+            break
+        await page.wait_for_timeout(500)
+    conv = path(page)
+    check(conv.startswith("/c/"), f"the new conversation gets an address ({conv})")
+    await page.wait_for_timeout(4000)
+    await button(page, "Stop")
+    check(await wait_text(page, "Stopped", 30, exact=True), "stop ends the reply")
+    title = "Write a long essay about the history of computing, at least 1500 words."[:60].rstrip() + "…"
+    check(await sem(page).get_by_role("button", name=f"Options for {title}", exact=True).count() == 1, "conversation listed in the sidebar")
+
+    await page.reload()
+    await ready(page)
+    check(path(page) == conv, f"reload keeps the conversation address ({path(page)})")
+    check(await wait_text(page, "Stopped", 15, exact=True) or await wait_text(page, "computing", 5), "reload restores the transcript")
+
+    await type_into(page, "Reply with the single word PONG.")
+    await page.keyboard.press("Enter")
+    check(await wait_text(page, "PONG", 90), "the restored conversation continues")
+
+    await button(page, "New chat")
+    check(path(page) == "/" and await has(page, "How can I help?"), "new chat starts empty")
+    await page.go_back()
+    await page.wait_for_timeout(1500)
+    check(path(page) == conv and await wait_text(page, "PONG", 10), f"back returns to the conversation ({path(page)})")
+
+    await sem(page).get_by_role("button", name=f"Options for {title}", exact=True).click()
+    await page.wait_for_timeout(500)
+    await sem(page).get_by_role("button", name="Delete", exact=True).last.click()
+    await page.wait_for_timeout(600)
+    check(await has(page, "Delete this conversation?"), "delete asks for confirmation")
+    await sem(page).get_by_role("button", name="Delete", exact=True).last.click()
+    await page.wait_for_timeout(1000)
+    check(path(page) == "/", f"deleting the open conversation goes to a new chat ({path(page)})")
+    check(await sem(page).get_by_role("button", name=f"Options for {title}", exact=True).count() == 0, "deleted conversation leaves the sidebar")
+
+
+async def phone(page: Page):
+    await page.goto(f"{BASE}/settings")
+    await ready(page)
+    check(await phone_list(page), "phone /settings is the category list")
+    await button(page, "Devices")
+    check(path(page) == "/settings/devices" and await wait_text(page, "Signed-in devices", 10, exact=False), f"phone pushes the category ({path(page)})")
+    check(not await phone_list(page), "phone category hides the list")
+    await page.go_back()
+    await page.wait_for_timeout(1200)
+    check(path(page) == "/settings" and await phone_list(page), f"phone browser back shows the list ({path(page)})")
+    await button(page, "Account")
+    await button(page, "Back to settings")
+    check(path(page) == "/settings" and await phone_list(page), f"phone in-app Back shows the list ({path(page)})")
+    # Deep link, then Back with no history inside the app.
+    await page.goto(f"{BASE}/settings/account")
+    await ready(page)
+    check(await has(page, "Change password"), "phone deep link opens the category")
+    await button(page, "Back to settings")
+    check(path(page) == "/settings", f"phone Back from a deep link reaches the list ({path(page)})")
+    # Drawer navigation.
+    await button(page, "Open navigation")
+    check(await has(page, "New chat"), "phone drawer opens")
+    await button(page, "New chat")
+    check(path(page) == "/", f"drawer navigates ({path(page)})")
+
+
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch()
+        ctx = await b.new_context(viewport={"width": 1280, "height": 800})
+        page = await ctx.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        await setup(page)
+        await desktop(page)
+        await page.set_viewport_size({"width": 390, "height": 844})
+        await phone(page)
+        check(not errors, f"no page errors {errors[:3]}")
+        await b.close()
+    print(f"\n{len(fails)} failure(s)")
+    for f in fails:
+        print("  -", f)
+    sys.exit(len(fails))
+
+
+asyncio.run(main())

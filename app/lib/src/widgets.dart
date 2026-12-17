@@ -241,3 +241,7 @@ class IconLabel extends StatelessWidget {
     children: [Icon(icon, size: 16), Text(label)],
   );
 }
+
+/// Shows a short confirmation at the bottom of the screen.
+void snack(BuildContext context, String message) =>
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));

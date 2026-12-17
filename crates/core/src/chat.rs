@@ -63,11 +63,13 @@ pub fn now() -> u64 {
 /// First line of the first message, shortened.
 fn title_from(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("New chat").trim();
-    let mut title: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 {
-        title.push('…');
+    if line.chars().count() <= 60 {
+        return line.to_string();
     }
-    title
+    // Cut at 60 characters without leaving a trailing space before the
+    // ellipsis.
+    let cut: String = line.chars().take(60).collect();
+    format!("{}…", cut.trim_end())
 }
 
 impl Conversations {
