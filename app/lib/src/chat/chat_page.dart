@@ -12,6 +12,7 @@ import '../pages/home_shell.dart';
 import '../router.dart';
 import '../session.dart';
 import 'chat_markdown.dart';
+import 'request_card.dart';
 
 /// Reading width of the transcript. Wider lines are hard to read.
 const double _maxContentWidth = 760;
@@ -42,6 +43,13 @@ class _ErrorItem extends _Item {
   final String message;
 }
 
+class _RequestItem extends _Item {
+  _RequestItem(this.id, this.request, this.state);
+  final String id;
+  final AgentRequest request;
+  RequestState state;
+}
+
 class _NoticeItem extends _Item {
   _NoticeItem(this.message);
   final String message;
@@ -64,7 +72,7 @@ class ChatPage extends StatefulWidget {
   State<ChatPage> createState() => _ChatPageState();
 }
 
-class _ChatPageState extends State<ChatPage> {
+class _ChatPageState extends State<ChatPage> implements RequestResponder {
   ChatConnection? _conn;
   StreamSubscription<CoreEvent>? _sub;
   final _items = <_Item>[];
@@ -177,6 +185,7 @@ class _ChatPageState extends State<ChatPage> {
       output: output,
     ),
     ErrorItem(:final message) => _ErrorItem(message),
+    RequestItem(:final id, :final request, :final state) => _RequestItem(id, request, state),
   };
 
   void _onEvent(CoreEvent e) {
@@ -221,6 +230,12 @@ class _ChatPageState extends State<ChatPage> {
               item.output = output;
             }
           }
+        case RequestEvent(:final id, :final request):
+          _items.add(_RequestItem(id, request, const RequestPending()));
+        case RequestUpdated(:final id, :final state):
+          for (final item in _items.whereType<_RequestItem>()) {
+            if (item.id == id) item.state = state;
+          }
         case TurnDone(:final stopped):
           _running = false;
           _items.removeWhere((i) => i is _AssistantItem && i.text.trim().isEmpty);
@@ -251,6 +266,20 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _stop() => _conn?.stop();
+
+  // RequestResponder: answers go out on the socket; the server's
+  // request_updated event updates the card on every device.
+  @override
+  void approve(String request) => _conn?.approve(request);
+  @override
+  void deny(String request) => _conn?.deny(request);
+  @override
+  void choose(String request, int option) => _conn?.choose(request, option);
+  @override
+  void dismiss(String request) => _conn?.dismiss(request);
+  @override
+  void submitCredential(String request, Map<String, String> fields) =>
+      _conn?.submitCredential(request, fields);
 
   @override
   Widget build(BuildContext context) {
@@ -334,9 +363,13 @@ class _ChatPageState extends State<ChatPage> {
 
   Widget _transcript() {
     final children = <Widget>[];
-    for (var i = 0; i < _items.length; i++) {
-      final item = _items[i];
-      final prev = i > 0 ? _items[i - 1] : null;
+    // Tools that only exist to ask the user are shown as their request card.
+    final items = _items
+        .where((i) => !(i is _ToolItem && const {'ask_user', 'request_credential'}.contains(i.name)))
+        .toList();
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      final prev = i > 0 ? items[i - 1] : null;
       // Space between turns is larger than space inside a turn.
       final gap = prev == null
           ? 0.0
@@ -348,7 +381,7 @@ class _ChatPageState extends State<ChatPage> {
       children.add(SizedBox(height: gap));
       // Copy sits under the last assistant message of a turn only, so a turn
       // with interleaved tool calls does not show a copy button per step.
-      final next = i + 1 < _items.length ? _items[i + 1] : null;
+      final next = i + 1 < items.length ? items[i + 1] : null;
       final endsTurn = next == null ? !_running : next is _UserItem;
       children.add(
         item is _AssistantItem ? _AssistantMessage(text: item.text, showActions: endsTurn) : _buildItem(item),
@@ -356,7 +389,10 @@ class _ChatPageState extends State<ChatPage> {
     }
     // Waiting for the model: nothing is streaming and no tool is running.
     final last = _items.lastOrNull;
-    final streaming = last is _AssistantItem || (last is _ToolItem && last.ok == null);
+    // The tool call that raised a request stays running while the request
+    // waits; the card is what the user should look at, not a spinner.
+    final waitingOnUser = _items.any((i) => i is _RequestItem && i.state is RequestPending);
+    final streaming = last is _AssistantItem || (last is _ToolItem && last.ok == null) || waitingOnUser;
     if (_running && !streaming) {
       children.add(const SizedBox(height: TRSpacing.medium));
       children.add(const _Thinking());
@@ -390,6 +426,13 @@ class _ChatPageState extends State<ChatPage> {
       description: Text(message),
     ),
     final _ToolItem t => _ToolCall(item: t),
+    final _RequestItem r => RequestCard(
+      key: ValueKey(r.id),
+      id: r.id,
+      request: r.request,
+      state: r.state,
+      responder: this,
+    ),
     _NoticeItem(:final message) => TRChatStatusRow(
       label: message,
       status: TRChatToolStatus.denied,
@@ -446,10 +489,10 @@ class _Thinking extends StatelessWidget {
   final env = a['env'] as String?;
   String where(String s) => env == null ? s : '$s · $env';
   return switch (name) {
-    'env_list' => (icon: LucideIcons.server, label: 'Listed environments', detail: null),
+    'env_list' => (icon: LucideIcons.server, label: 'List environments', detail: null),
     'env_exec' => (
       icon: LucideIcons.squareTerminal,
-      label: where('Ran a command'),
+      label: where('Run a command'),
       detail: a['cmd'] as String?,
     ),
     'env_read_file' => (
@@ -459,23 +502,23 @@ class _Thinking extends StatelessWidget {
     ),
     'env_write_file' => (
       icon: LucideIcons.filePen,
-      label: where('Wrote a file'),
+      label: where('Write a file'),
       detail: a['path'] as String?,
     ),
     'env_list_dir' => (
       icon: LucideIcons.folderOpen,
-      label: where('Listed a folder'),
+      label: where('List a folder'),
       detail: a['path'] as String?,
     ),
-    'env_status' => (icon: LucideIcons.activity, label: where('Checked status'), detail: null),
+    'env_status' => (icon: LucideIcons.activity, label: where('Check status'), detail: null),
     'env_snapshot' => (
       icon: LucideIcons.camera,
-      label: where('Saved a snapshot'),
+      label: where('Save a snapshot'),
       detail: a['label'] as String?,
     ),
     'env_repair' => (
       icon: LucideIcons.wrench,
-      label: where('Repaired the environment'),
+      label: where('Repair the environment'),
       detail: a['level'] as String?,
     ),
     _ => (icon: LucideIcons.wrench, label: name, detail: null),
@@ -490,8 +533,14 @@ class _ToolCall extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final d = _describe(item.name, item.arguments);
+    final output = item.output ?? '';
+    // A call the user denied or cancelled did not happen; it must not read
+    // as done.
+    final denied = output.startsWith('The user denied') || output.startsWith("error: the user's policy");
+    final cancelled = output == 'Cancelled by the user.';
     final status = switch (item.ok) {
       null => TRChatToolStatus.running,
+      _ when denied || cancelled => TRChatToolStatus.denied,
       true => TRChatToolStatus.succeeded,
       false => TRChatToolStatus.failed,
     };
@@ -503,6 +552,7 @@ class _ToolCall extends StatelessWidget {
       statusLabel: switch (status) {
         TRChatToolStatus.running => 'Running',
         TRChatToolStatus.failed => 'Failed',
+        TRChatToolStatus.denied => cancelled ? 'Cancelled' : 'Not allowed',
         _ => 'Done',
       },
       details: Column(

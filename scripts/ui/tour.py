@@ -149,7 +149,7 @@ async def main():
             await page.wait_for_timeout(1000)
             await shot(page, "08-chat-done")
             # Expand the first tool call.
-            tool = sem(page).get_by_role("button", name="Ran a command").first
+            tool = sem(page).get_by_role("button", name="Run a command").first
             if await tool.count():
                 await tool.click()
                 await page.wait_for_timeout(600)

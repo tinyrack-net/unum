@@ -1,0 +1,165 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["playwright", "httpx"]
+# ///
+"""Request cards in the browser: approval, choice and the credential form.
+
+    scripts/dev-deploy.sh
+    uv run scripts/ui/requests.py http://localhost:7000 <out-dir>
+
+Sets the server up through the API, then drives the chat: denies and allows
+an approval, answers a choice, fills the credential form and checks the value
+never shows in the page, the transcript or the vault listing. Saves
+screenshots of each card at desktop and phone width, dark and light.
+"""
+
+import asyncio
+import pathlib
+import re
+import sys
+
+import httpx
+from playwright.async_api import Page, async_playwright
+
+BASE = sys.argv[1].rstrip("/")
+OUT = pathlib.Path(sys.argv[2])
+OUT.mkdir(parents=True, exist_ok=True)
+SECRET = "Pw-In-Form-Only-8842"
+fails: list[str] = []
+
+
+def check(cond, msg):
+    print(("ok   " if cond else "FAIL ") + msg)
+    if not cond:
+        fails.append(msg)
+
+
+def sem(page: Page):
+    return page.locator("flt-semantics-host")
+
+
+async def resolved(page: Page, text: str) -> bool:
+    """A collapsed request card: its accessible name ends with the outcome."""
+    labels = await page.evaluate(
+        "[...document.querySelectorAll('flt-semantics')].map(e => e.getAttribute('aria-label') || e.innerText || '')"
+    )
+    return any(l.strip().endswith(text) for l in labels)
+
+
+async def wait(page: Page, pred, timeout=120):
+    for _ in range(timeout * 2):
+        if await pred():
+            return True
+        await page.wait_for_timeout(500)
+    return False
+
+
+async def send(page: Page, text: str):
+    await sem(page).get_by_role("textbox", name="Message AGENT").click()
+    await page.wait_for_timeout(200)
+    await page.keyboard.type(text)
+    await page.keyboard.press("Enter")
+
+
+async def shots(page: Page, name: str):
+    for size, (w, h) in {"desktop": (1280, 800), "mobile": (390, 844)}.items():
+        await page.set_viewport_size({"width": w, "height": h})
+        for scheme in ("dark", "light"):
+            await page.emulate_media(color_scheme=scheme)
+            await page.wait_for_timeout(400)
+            await page.screenshot(path=OUT / f"{name}-{size}-{scheme}.png")
+    await page.set_viewport_size({"width": 1280, "height": 800})
+    await page.emulate_media(color_scheme="dark")
+
+
+async def main():
+    c = httpx.Client(timeout=60)
+    st = c.get(f"{BASE}/api/status").json()
+    r = c.post(f"{BASE}/api/setup", json={
+        "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "requests",
+        "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
+        "create_sandbox": True,
+    })
+    token = r.json()["token"]
+    h = {"authorization": f"Bearer {token}"}
+
+    async with async_playwright() as p:
+        b = await p.chromium.launch()
+        page = await b.new_page(viewport={"width": 1280, "height": 800}, color_scheme="dark")
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        await page.goto(BASE + "/")
+        await page.evaluate(
+            f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+            f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));"
+        )
+        await page.goto(BASE + "/")
+        await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
+        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+        await page.wait_for_timeout(1500)
+
+        # Approval: env_repair asks by default.
+        await send(page, "Run env_repair on sandbox-1 with level kill_processes now. No questions.")
+        allow = sem(page).get_by_role("button", name="Allow", exact=True)
+        check(await wait(page, lambda: allow.count()), "approval card shows Allow")
+        await shots(page, "01-approval")
+        await sem(page).get_by_role("button", name="Deny", exact=True).click()
+        check(await wait(page, lambda: resolved(page, "Denied"), 30),
+              "denied card collapses to one line")
+        await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
+
+        # Choice.
+        await send(page, "Use ask_user to ask whether I prefer tea or coffee. Then say which one I picked.")
+        coffee = sem(page).get_by_role("button", name=re.compile("^[Cc]offee"))
+        check(await wait(page, lambda: coffee.count()), "choice card shows the options")
+        await shots(page, "02-choice")
+        await coffee.first.click()
+        check(await wait(page, lambda: resolved(page, "Coffee"), 30),
+              "chosen card shows the answer")
+        await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
+
+        # Credential.
+        await send(page, "Call request_credential for a login to https://example.com named Example, then tell me "
+                         "the secret id you got.")
+        save = sem(page).get_by_role("button", name="Save to vault")
+        check(await wait(page, lambda: save.count()), "credential card shows the form")
+        await shots(page, "03-credential")
+        boxes = sem(page).get_by_role("textbox")
+        n = await boxes.count()
+        # Field order: username, password, (optional totp), then the composer.
+        await boxes.nth(0).click()
+        await page.wait_for_timeout(200)
+        await page.keyboard.type("me@example.com")
+        await boxes.nth(1).click()
+        await page.wait_for_timeout(200)
+        await page.keyboard.type(SECRET)
+        await page.wait_for_timeout(300)
+        html = await page.content()
+        check(SECRET not in await sem(page).inner_text(), "the password is not in the accessibility tree")
+        await save.click()
+        check(await wait(page, lambda: resolved(page, "Saved to the vault"), 30),
+              "stored card collapses to 'Saved to the vault'")
+        await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
+        await shots(page, "04-after")
+        check(SECRET not in await sem(page).inner_text(), "the password is nowhere on the page after saving")
+        check(n >= 3, f"form fields found ({n})")
+
+        # Reload: the transcript comes back from the server without the value.
+        await page.reload()
+        await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
+        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+        await page.wait_for_timeout(2500)
+        check(await resolved(page, "Saved to the vault") > 0, "stored card survives reload")
+        check(SECRET not in await page.content(), "the password is not in the reloaded page")
+        vault = c.get(f"{BASE}/api/vault/secrets", headers=h)
+        check(SECRET not in vault.text and any(s["origin"] == "https://example.com" for s in vault.json()),
+              "the vault lists the login without its value")
+        check(not errors, f"no page errors {errors[:2]}")
+        await b.close()
+    print(f"\n{len(fails)} failure(s)")
+    for f in fails:
+        print("  -", f)
+    sys.exit(len(fails))
+
+
+asyncio.run(main())

@@ -340,6 +340,11 @@ sealed class TranscriptItem {
       ok: j['ok'] as bool?,
       output: j['output'] as String?,
     ),
+    'request' => RequestItem(
+      j['id'] as String,
+      AgentRequest.fromJson(j['request'] as Map<String, dynamic>),
+      RequestState.fromJson(j['state'] as Map<String, dynamic>),
+    ),
     _ => ErrorItem(j['message'] as String? ?? 'unknown item ${j['type']}'),
   };
 }
@@ -368,6 +373,140 @@ class ErrorItem extends TranscriptItem {
   final String message;
 }
 
+/// A request from the agent that waits for the user (mirrors
+/// `proto::client::{RequestKind, RequestState}`).
+class RequestItem extends TranscriptItem {
+  const RequestItem(this.id, this.request, this.state);
+  final String id;
+  final AgentRequest request;
+  final RequestState state;
+}
+
+sealed class AgentRequest {
+  const AgentRequest();
+
+  static AgentRequest fromJson(Map<String, dynamic> j) => switch (j['kind']) {
+    'approval' => ApprovalRequest(
+      tool: j['tool'] as String,
+      arguments: j['arguments'],
+      summary: j['summary'] as String,
+    ),
+    'choice' => ChoiceRequest(
+      question: j['question'] as String,
+      options: (j['options'] as List).cast<String>(),
+    ),
+    'credential' => CredentialRequest(
+      name: j['name'] as String,
+      origin: j['origin'] as String,
+      purpose: j['purpose'] as String,
+      secretKind: j['secret_kind'] as String,
+      fields: [
+        for (final f in j['fields'] as List)
+          CredentialField(
+            name: (f as Map<String, dynamic>)['name'] as String,
+            label: f['label'] as String,
+            secret: f['secret'] as bool? ?? false,
+            optional: f['optional'] as bool? ?? false,
+          ),
+      ],
+    ),
+    final kind => UnknownRequest(kind as String? ?? '?'),
+  };
+}
+
+class ApprovalRequest extends AgentRequest {
+  const ApprovalRequest({required this.tool, required this.arguments, required this.summary});
+  final String tool;
+  final Object? arguments;
+  final String summary;
+}
+
+class ChoiceRequest extends AgentRequest {
+  const ChoiceRequest({required this.question, required this.options});
+  final String question;
+  final List<String> options;
+}
+
+class CredentialField {
+  const CredentialField({
+    required this.name,
+    required this.label,
+    required this.secret,
+    required this.optional,
+  });
+  final String name;
+  final String label;
+  final bool secret;
+  final bool optional;
+}
+
+class CredentialRequest extends AgentRequest {
+  const CredentialRequest({
+    required this.name,
+    required this.origin,
+    required this.purpose,
+    required this.secretKind,
+    required this.fields,
+  });
+  final String name;
+  final String origin;
+  final String purpose;
+
+  /// `login` or `api_token`.
+  final String secretKind;
+  final List<CredentialField> fields;
+}
+
+/// A request kind this client does not know yet; shown as text.
+class UnknownRequest extends AgentRequest {
+  const UnknownRequest(this.kind);
+  final String kind;
+}
+
+sealed class RequestState {
+  const RequestState();
+
+  static RequestState fromJson(Map<String, dynamic> j) => switch (j['state']) {
+    'pending' => const RequestPending(),
+    'approved' => const RequestApproved(),
+    'denied' => const RequestDenied(),
+    'chosen' => RequestChosen(j['option'] as int),
+    'stored' => RequestStored(j['secret'] as String),
+    'dismissed' => const RequestDismissed(),
+    _ => const RequestCancelled(),
+  };
+}
+
+class RequestPending extends RequestState {
+  const RequestPending();
+}
+
+class RequestApproved extends RequestState {
+  const RequestApproved();
+}
+
+class RequestDenied extends RequestState {
+  const RequestDenied();
+}
+
+class RequestChosen extends RequestState {
+  const RequestChosen(this.option);
+  final int option;
+}
+
+class RequestStored extends RequestState {
+  const RequestStored(this.secret);
+  final String secret;
+}
+
+class RequestDismissed extends RequestState {
+  const RequestDismissed();
+}
+
+class RequestCancelled extends RequestState {
+  const RequestCancelled();
+}
+
 /// Events sent by core on the chat socket.
 sealed class CoreEvent {
   const CoreEvent();
@@ -381,6 +520,11 @@ sealed class CoreEvent {
     'assistant_delta' => AssistantDelta(j['text'] as String),
     'tool_call' => ToolCallEvent(j['id'] as String, j['name'] as String, j['arguments']),
     'tool_result' => ToolResultEvent(j['id'] as String, j['ok'] as bool, j['output'] as String),
+    'request' => RequestEvent(j['id'] as String, AgentRequest.fromJson(j['request'] as Map<String, dynamic>)),
+    'request_updated' => RequestUpdated(
+      j['id'] as String,
+      RequestState.fromJson(j['state'] as Map<String, dynamic>),
+    ),
     'turn_done' => TurnDone(stopped: j['stopped'] as bool? ?? false),
     _ => CoreError(j['message'] as String? ?? 'unknown event ${j['type']}'),
   };
@@ -419,6 +563,18 @@ class ToolResultEvent extends CoreEvent {
   final String id;
   final bool ok;
   final String output;
+}
+
+class RequestEvent extends CoreEvent {
+  const RequestEvent(this.id, this.request);
+  final String id;
+  final AgentRequest request;
+}
+
+class RequestUpdated extends CoreEvent {
+  const RequestUpdated(this.id, this.state);
+  final String id;
+  final RequestState state;
 }
 
 class TurnDone extends CoreEvent {
@@ -464,6 +620,19 @@ class ChatConnection {
   void send(String text) => _channel?.sink.add(jsonEncode({'type': 'user_message', 'text': text}));
 
   void stop() => _channel?.sink.add(jsonEncode({'type': 'stop'}));
+
+  void approve(String request) => _respond(request, {'type': 'approve'});
+  void deny(String request) => _respond(request, {'type': 'deny'});
+  void choose(String request, int option) => _respond(request, {'type': 'choose', 'option': option});
+  void dismiss(String request) => _respond(request, {'type': 'dismiss'});
+
+  /// Sends credential values. They go to the vault on the server and are
+  /// never sent back; the caller should clear its fields after this.
+  void submitCredential(String request, Map<String, String> fields) =>
+      _respond(request, {'type': 'credential', 'fields': fields});
+
+  void _respond(String request, Map<String, Object?> response) =>
+      _channel?.sink.add(jsonEncode({'type': 'respond', 'request': request, 'response': response}));
 
   Future<void> close() async {
     await _events.close();
