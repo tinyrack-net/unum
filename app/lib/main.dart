@@ -40,6 +40,9 @@ class _AgentAppState extends State<AgentApp> {
       theme: TinyrackTheme.light(),
       darkTheme: TinyrackTheme.dark(),
       routerConfig: _router,
+      // One step above the design system's default: every field, select and
+      // button is lg (40 px), so rows of mixed controls keep one height.
+      builder: (context, child) => TRUiDensityScope(controlSize: TRUiSize.lg, child: child!),
     );
   }
 }

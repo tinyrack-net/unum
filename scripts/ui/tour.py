@@ -20,6 +20,7 @@ text on the dark theme shows up, and it fails the run.
 
 import asyncio
 import pathlib
+import re
 import sys
 
 from PIL import Image
@@ -46,11 +47,17 @@ async def enable_semantics(page: Page):
 
 async def type_into(page: Page, index: int, text: str):
     await sem(page).get_by_role("textbox").nth(index).click()
+    # Flutter web attaches its text input a few ms after focus.
+    await page.wait_for_timeout(200)
     await page.keyboard.type(text)
 
 
 async def click(page: Page, name: str, role: str = "button", exact: bool = False):
-    target = sem(page).get_by_role(role, name=name, exact=exact).first
+    # Navigation rows with a description are named "<label> <description>".
+    if exact:
+        target = sem(page).get_by_role(role, name=name, exact=True).first
+    else:
+        target = sem(page).get_by_role(role, name=re.compile("^" + re.escape(name) + r"\b")).first
     try:
         await target.click(timeout=5000)
     except Exception:
@@ -105,15 +112,13 @@ async def main():
             and "401" not in m.text
             and problems.append(f"console: {m.text[:200]}"),
         )
-        await page.goto(f"{BASE}/?setup_code={CODE}")
+        await page.goto(f"{BASE}/?setup_code={CODE}&password={PASSWORD}")
         await enable_semantics(page)
 
         await shot(page, "01-setup-code")
         await click(page, "Continue")
         await page.wait_for_timeout(1500)
         await shot(page, "02-setup-password")
-        await type_into(page, 0, PASSWORD)
-        await type_into(page, 1, PASSWORD)
         await click(page, "Continue")
         await page.wait_for_timeout(800)
         await shot(page, "03-setup-llm")
@@ -126,6 +131,7 @@ async def main():
         if CHAT:
             box = sem(page).get_by_role("textbox").last
             await box.click()
+            await page.wait_for_timeout(200)
             await page.keyboard.type(
                 "sandbox-1에서 uname -a 를 실행하고 결과를 표로 정리해줘. "
                 "실행한 명령은 bash 코드 블록으로 보여주고, 중요한 부분은 **굵게** 표시해줘."
@@ -149,16 +155,43 @@ async def main():
                 await page.wait_for_timeout(600)
                 await shot(page, "09-chat-tool-open")
 
-        await click(page, "Environments")
+        await click(page, "Settings", exact=True)
         await page.wait_for_timeout(1500)
-        await shot(page, "10-environments")
-        await click(page, "Add", exact=True)
-        await shot(page, "11-env-add")
+        await shot(page, "10-settings-model")
+        # The model picker is the select showing the current model.
+        await sem(page).get_by_role("button", name=re.compile(r"deepseek|gpt|claude")).first.click()
+        await page.wait_for_timeout(800)
+        await shot(page, "10b-settings-model-picker")
         await page.keyboard.press("Escape")
         await page.wait_for_timeout(500)
-        await click(page, "Settings")
+        await click(page, "Environments")
         await page.wait_for_timeout(1500)
-        await shot(page, "12-settings")
+        await shot(page, "11-settings-environments")
+        await click(page, "Add", exact=True)
+        await shot(page, "11b-env-add")
+        await page.keyboard.press("Escape")
+        await page.wait_for_timeout(500)
+        await click(page, "Devices")
+        await page.wait_for_timeout(1200)
+        await shot(page, "12-settings-devices")
+        await click(page, "Account")
+        await page.wait_for_timeout(800)
+        await shot(page, "12b-settings-account")
+
+        # Phone: settings list, then a category pushed over it.
+        await page.set_viewport_size({"width": 390, "height": 844})
+        await page.goto(f"{BASE}/settings")
+        await enable_semantics(page)
+        await page.wait_for_timeout(1200)
+        for scheme in ("dark", "light"):
+            await page.emulate_media(color_scheme=scheme)
+            await page.wait_for_timeout(300)
+            await page.screenshot(path=OUT / f"12c-settings-list-mobile-{scheme}.png")
+        await page.emulate_media(color_scheme="dark")
+        await page.set_viewport_size({"width": 1280, "height": 800})
+        await page.goto(f"{BASE}/")
+        await enable_semantics(page)
+        await page.wait_for_timeout(1200)
 
         # Mobile navigation drawer.
         await page.set_viewport_size({"width": 390, "height": 844})
@@ -174,7 +207,10 @@ async def main():
         await page.wait_for_timeout(500)
         await page.set_viewport_size({"width": 1280, "height": 800})
 
-        await click(page, "Sign out")
+        await page.goto(f"{BASE}/settings/account")
+        await enable_semantics(page)
+        await page.wait_for_timeout(1200)
+        await click(page, "Sign out", exact=True)
         await page.wait_for_timeout(1500)
         await shot(page, "14-login")
         await browser.close()

@@ -146,7 +146,8 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
           TRButton(
             intent: TRIntent.primary,
             onPressed: _create,
-            child: const IconLabel(LucideIcons.plus, 'Add'),
+            leading: const Icon(LucideIcons.plus),
+            child: const Text('Add'),
           ),
         ],
       ),
@@ -201,7 +202,11 @@ class _Empty extends StatelessWidget {
             color: TRTextColor.muted,
             align: TRTextAlign.center,
           ),
-          TRButton(onPressed: onAdd, child: const IconLabel(LucideIcons.plus, 'Add environment')),
+          TRButton(
+            onPressed: onAdd,
+            leading: const Icon(LucideIcons.plus),
+            child: const Text('Add environment'),
+          ),
         ],
       ),
     );
@@ -567,7 +572,8 @@ class _PairingDialog extends StatelessWidget {
           TRButton(
             appearance: TRAppearance.outline,
             onPressed: () => Clipboard.setData(ClipboardData(text: command)),
-            child: const IconLabel(LucideIcons.copy, 'Copy'),
+            leading: const Icon(LucideIcons.copy),
+            child: const Text('Copy'),
           ),
           TRButton(
             intent: TRIntent.primary,

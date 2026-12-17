@@ -227,21 +227,6 @@ class Section extends StatelessWidget {
   }
 }
 
-/// Button label with a leading icon.
-class IconLabel extends StatelessWidget {
-  const IconLabel(this.icon, this.label, {super.key});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    spacing: TRSpacing.small,
-    children: [Icon(icon, size: 16), Text(label)],
-  );
-}
-
 /// Shows a short confirmation at the bottom of the screen.
 void snack(BuildContext context, String message) =>
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
