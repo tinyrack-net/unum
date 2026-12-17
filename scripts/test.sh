@@ -48,7 +48,9 @@ declare -A SUITES=(
   [desktop-linux]='AGENT_TEST_BASE="$BASE" AGENT_TEST_ROOT="$OUT/root" xvfb-run -a dbus-run-session -- app/build/linux/x64/debug/bundle/agent'
   [ui-tour-settings]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --part settings'
 )
-ORDER=(desktop-linux ui-flows ui-tour ui-tour-settings e2e ui-flows-phone ui-requests ui-mcp ui-browser browser vault mcp-refresh)
+# android and desktop-windows run on the Windows host (WSL2 with Windows
+# interop only); on other hosts they are skipped.
+ORDER=(android desktop-windows desktop-linux ui-flows ui-tour ui-tour-settings e2e ui-flows-phone ui-requests ui-mcp ui-browser browser vault mcp-refresh)
 if (($#)); then
   # `suite*N` runs a suite N times side by side (to find flaky checks).
   ORDER=()
@@ -58,6 +60,10 @@ if (($#)); then
   done
 fi
 for s in "${ORDER[@]}"; do [[ -n "${SUITES[$s]:-}" ]] || { echo "unknown suite $s (${!SUITES[*]})"; exit 2; }; done
+if ((! $#)) && [[ ! -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ]]; then
+  ORDER=("${ORDER[@]/android/}"); ORDER=("${ORDER[@]/desktop-windows/}")
+  mapfile -t ORDER < <(printf '%s\n' "${ORDER[@]}" | grep -v '^$')
+fi
 
 step() { printf '\033[1;34m== %s\033[0m\n' "$*"; }
 failed=()
