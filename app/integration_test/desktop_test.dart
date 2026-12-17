@@ -1,0 +1,155 @@
+// Desktop app against a real stack: This device settings, the bundled envd
+// as "this computer", the tray feature and the device connection.
+//
+//   scripts/test.sh desktop-linux      (Linux, under Xvfb)
+//   scripts/desktop-windows.ps1        (Windows)
+//
+// The server must be fresh; AGENT_TEST_BASE and AGENT_TEST_ROOT come from the
+// runner (--dart-define).
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:agent_app/main.dart';
+import 'package:agent_app/src/device/this_computer.dart';
+import 'package:agent_app/src/session.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:integration_test/integration_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+// From --dart-define (flutter test) or the environment (the prebuilt bundle
+// run by scripts/test.sh, so stacks share one build).
+final base = const String.fromEnvironment('AGENT_TEST_BASE').isNotEmpty
+    ? const String.fromEnvironment('AGENT_TEST_BASE')
+    : Platform.environment['AGENT_TEST_BASE'] ?? '';
+final root = const String.fromEnvironment('AGENT_TEST_ROOT').isNotEmpty
+    ? const String.fromEnvironment('AGENT_TEST_ROOT')
+    : Platform.environment['AGENT_TEST_ROOT'] ?? '${Directory.systemTemp.path}/agent-desktop-test';
+
+Future<Map<String, dynamic>> _post(String path, Object body, {String? token}) async {
+  final r = await http.post(
+    Uri.parse('$base$path'),
+    headers: {'content-type': 'application/json', 'authorization': ?(token == null ? null : 'Bearer $token')},
+    body: jsonEncode(body),
+  );
+  return r.body.isEmpty ? {} : jsonDecode(r.body) as Map<String, dynamic>;
+}
+
+Future<Object?> _get(String path, String token) async {
+  final r = await http.get(Uri.parse('$base$path'), headers: {'authorization': 'Bearer $token'});
+  return jsonDecode(r.body);
+}
+
+Future<void> _until(WidgetTester t, bool Function() ok, {int seconds = 20}) async {
+  for (var i = 0; i < seconds * 10; i++) {
+    if (ok()) return;
+    await t.pump(const Duration(milliseconds: 100));
+    await Future<void>.delayed(const Duration(milliseconds: 0));
+  }
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Run as a plain bundle (no flutter tool attached): exit with the result.
+  final binding = IntegrationTestWidgetsFlutterBinding.instance;
+  if (Platform.environment['AGENT_TEST_BASE'] != null) {
+    tearDownAll(() async {
+      // Failures recorded by the binding (an expect that threw).
+      final failed = binding.failureMethodsDetails.isNotEmpty;
+      stdout.writeln(failed ? 'FAIL desktop test' : 'ok   desktop test');
+      await stdout.flush();
+      Future<void>.delayed(const Duration(milliseconds: 200), () => exit(failed ? 1 : 0));
+    });
+  }
+
+  testWidgets('this device: this computer runs envd, the agent reads a file', (t) async {
+    expect(base, isNotEmpty, reason: 'AGENT_TEST_BASE is required');
+    final status = jsonDecode((await http.get(Uri.parse('$base/api/status'))).body) as Map<String, dynamic>;
+    final defaults = status['llm_defaults'] as Map<String, dynamic>;
+    final token =
+        (await _post('/api/setup', {
+              'setup_code': 'DEV-SETUP',
+              'password': '00000000',
+              'device_name': 'Test PC',
+              'llm': {'base_url': defaults['base_url'], 'model': defaults['model']},
+            }))['token']
+            as String;
+    SharedPreferences.setMockInitialValues({'core.url': base, 'core.token': token});
+    Directory(root).createSync(recursive: true);
+    File('$root/note.txt').writeAsStringSync('desktop-marker-42\n');
+
+    final session = AppSession();
+    await t.pumpWidget(AgentApp(session: session..boot()));
+    await _until(t, () => session.stage == AppStage.ready);
+    expect(session.stage, AppStage.ready);
+
+    // The device connection comes up with the tray feature on by default
+    // (no capabilities are tools on desktop yet).
+    await _until(t, () => session.device.link.online);
+    expect(session.device.link.online, isTrue, reason: 'device socket online');
+    final online = await _get('/api/devices', token) as List;
+    expect(online.map((d) => (d as Map)['name']), contains('Test PC'));
+
+    // Settings → This device.
+    session.device.computer!.log.clear();
+    await t.tap(find.text('Settings'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('This device').first);
+    await t.pumpAndSettle();
+    expect(find.text('Keep running in the tray'), findsOneWidget);
+    expect(find.text('Start when I sign in'), findsOneWidget);
+    expect(find.text('Use this computer'), findsWidgets);
+    expect(
+      ThisComputer.bundled,
+      isTrue,
+      reason: 'envd is bundled next to the app (${ThisComputer.envdPath})',
+    );
+
+    // Register (the folder picker is the OS dialog; set up through the model).
+    final computer = session.device.computer!;
+    await computer.register(name: 'test-pc', readWrite: false, roots: [root]);
+    final feature = session.device.link.features.firstWhere((f) => f.id == 'this_computer');
+    await session.device.link.set(feature, true);
+    await _until(t, () => computer.state == EnvdState.running, seconds: 30);
+    expect(computer.state, EnvdState.running, reason: computer.log.join('\n'));
+
+    final envs = await _get('/api/envs', token) as List;
+    final env = envs.cast<Map>().firstWhere((e) => e['name'] == 'test-pc');
+    expect(env['state'], 'connected');
+    expect(env['mode'], 'read_only');
+
+    // The agent reads the file through the mock LLM.
+    final ws = await WebSocket.connect('${base.replaceFirst('http', 'ws')}/ws?token=$token');
+    ws.add(jsonEncode({'type': 'open', 'id': null}));
+    ws.add(
+      jsonEncode({
+        'type': 'user_message',
+        'text': '@call env_read_file {"env": "test-pc", "path": "$root/note.txt"} @say {{last}}',
+      }),
+    );
+    final text = StringBuffer();
+    await for (final m in ws) {
+      final ev = jsonDecode(m as String) as Map<String, dynamic>;
+      if (ev['type'] == 'assistant_delta') text.write(ev['text']);
+      if (ev['type'] == 'turn_done') break;
+    }
+    await ws.close();
+    expect(text.toString(), contains('desktop-marker-42'));
+
+    // Read-write: the mode is changed here only, and envd restarts with it.
+    await computer.update(readWrite: true);
+    await _until(t, () => computer.state == EnvdState.running, seconds: 30);
+    final env2 = (await _get('/api/envs', token) as List).cast<Map>().firstWhere(
+      (e) => e['name'] == 'test-pc',
+    );
+    expect(env2['mode'], 'read_write');
+
+    // Turning it off disconnects; removing deletes it on the server.
+    await session.device.link.set(feature, false);
+    await _until(t, () => computer.state == EnvdState.off);
+    await computer.unregister();
+    final envs3 = await _get('/api/envs', token) as List;
+    expect(envs3.cast<Map>().where((e) => e['name'] == 'test-pc'), isEmpty);
+    await t.pumpAndSettle();
+  });
+}

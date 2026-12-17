@@ -10,6 +10,7 @@
 
 pub mod browser;
 pub mod client;
+pub mod device;
 pub mod envd;
 pub mod hub;
 pub mod mcp;

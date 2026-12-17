@@ -62,6 +62,7 @@ pub struct Turn<'a> {
     pub mcp_access: agent_proto::mcp::McpAccess,
     pub browsers: &'a crate::browser::Browsers,
     pub vault: &'a crate::vault::VaultClient,
+    pub devices: &'a crate::devices::Devices,
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
@@ -106,12 +107,17 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
     if turn.browsers.configured() {
         specs.extend(crate::browser::specs());
     }
+    // Device tools are read once per turn: a device that goes offline
+    // mid-turn makes its calls fail with a clear message.
+    let devices = turn.devices.prepare();
+    specs.extend(devices.specs);
     // Skills and MCP servers are read once per turn, so one added mid-turn
     // shows from the next message on.
     let mcp = mcp_tools::prepare(turn.mcp, turn.mcp_access).await;
     specs.extend(mcp.specs.iter().cloned());
     let system = format!(
-        "{SYSTEM_PROMPT}{}{}{}",
+        "{SYSTEM_PROMPT}{}{}{}{}",
+        devices.prompt,
         if turn.browsers.configured() { crate::browser::PROMPT } else { "" },
         skill_tools::prompt_section(turn.skills, turn.skill_access).await,
         mcp_tools::prompt_section(&mcp)
@@ -203,6 +209,7 @@ async fn call_tool(turn: &Turn<'_>, mcp: &mcp_tools::McpTurn, name: &str, args: 
         n if n == "mcp_add" || mcp.routes.contains_key(n) => {
             mcp_tools::call(turn.mcp, turn.conv, mcp, n, args).await
         }
+        n if crate::devices::Devices::is_device_tool(n) => turn.devices.call(n, args).await,
         n if crate::browser::is_browser_tool(n) => {
             crate::browser::call(turn.browsers, turn.vault, turn.conv, n, args).await
         }

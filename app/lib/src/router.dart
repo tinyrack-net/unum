@@ -21,7 +21,7 @@ abstract final class Routes {
   static const chat = '/';
   static String conversation(String id) => '/c/$id';
   static const settings = '/settings';
-  static String settingsCategory(SettingsCategory c) => '/settings/${c.name}';
+  static String settingsCategory(SettingsCategory c) => '/settings/${c.slug}';
   static const skills = '/settings/skills';
   static String skill(String id) => '/settings/skills/$id';
   static const connect = '/connect';

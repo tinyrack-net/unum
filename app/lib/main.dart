@@ -1,17 +1,29 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
+import 'package:marionette_flutter/marionette_flutter.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import 'src/device/desktop.dart';
 import 'src/router.dart';
 import 'src/session.dart';
 
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
+void main(List<String> args) {
+  // Debug builds can be driven by tools over the VM service (Marionette);
+  // release builds never include the binding.
+  if (kDebugMode && !kIsWeb) {
+    MarionetteBinding.ensureInitialized();
+  } else {
+    WidgetsFlutterBinding.ensureInitialized();
+  }
   // Real paths (/settings/devices) instead of #/ fragments. The server
   // answers every unknown path with index.html.
   usePathUrlStrategy();
-  runApp(AgentApp(session: AppSession()..boot()));
+  final session = AppSession();
+  runApp(AgentApp(session: session..boot()));
+  // Started at sign-in: stay in the tray until opened.
+  if (args.contains(LaunchAtLoginFeature.hiddenArg)) hideWindowAtStart();
 }
 
 class AgentApp extends StatefulWidget {

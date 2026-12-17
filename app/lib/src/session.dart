@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'core_client.dart';
+import 'device/features.dart';
 import 'settings.dart';
 
 /// Where the boot flow stands. The router redirects on it.
@@ -11,9 +12,14 @@ enum AppStage { loading, connect, unreachable, setup, login, ready }
 /// The router listens to it, so signing in or out moves to the right route
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
-  AppSession({SettingsStore? store}) : _store = store ?? SettingsStore();
+  AppSession({SettingsStore? store}) : _store = store ?? SettingsStore() {
+    device = DeviceFeatures.create(config: () => config, quit: () => DeviceFeatures.quitApp(device));
+  }
 
   final SettingsStore _store;
+
+  /// This device's features and its connection to the server.
+  late final DeviceFeatures device;
 
   AppStage stage = AppStage.loading;
   CoreConfig? config;
@@ -27,6 +33,7 @@ class AppSession extends ChangeNotifier {
   /// Picks the server (stored, the page origin on the web, or ask) and
   /// checks what it needs.
   Future<void> boot() async {
+    await device.init();
     final stored = await _store.load();
     final origin = webOrigin();
     final c = stored ?? (origin != null ? CoreConfig(baseUrl: origin) : null);
@@ -149,6 +156,8 @@ class AppSession extends ChangeNotifier {
 
   void _set(AppStage s) {
     stage = s;
+    // The device connection follows the signed-in session.
+    device.link.connectTo(s == AppStage.ready ? config : null);
     notifyListeners();
   }
 }

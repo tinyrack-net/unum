@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "net.tinyrack" "\0"
-            VALUE "FileDescription", "agent_app" "\0"
+            VALUE "FileDescription", "AGENT" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "agent_app" "\0"
+            VALUE "InternalName", "agent" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 net.tinyrack. All rights reserved." "\0"
-            VALUE "OriginalFilename", "agent_app.exe" "\0"
-            VALUE "ProductName", "agent_app" "\0"
+            VALUE "OriginalFilename", "agent.exe" "\0"
+            VALUE "ProductName", "AGENT" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

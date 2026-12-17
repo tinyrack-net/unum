@@ -57,6 +57,9 @@ impl Default for Policy {
             // Browsing and signing in from the vault run on their own; the
             // first sign-in to a site asks for the credential anyway.
             ("browser_*", Decision::Auto),
+            // The device itself decides what it offers (Settings → This
+            // device); asking again for every call adds nothing.
+            ("device_*", Decision::Auto),
         ];
         Self { rules: rules.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), default: Decision::Ask }
     }

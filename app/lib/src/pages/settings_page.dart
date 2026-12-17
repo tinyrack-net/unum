@@ -13,6 +13,7 @@ import 'llm_fields.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
 import 'skills_page.dart';
+import 'this_device_page.dart';
 import 'vault_page.dart';
 
 enum SettingsCategory {
@@ -22,6 +23,7 @@ enum SettingsCategory {
   mcp(LucideIcons.plug, 'MCP', 'Services the assistant can use'),
   vault(LucideIcons.lockKeyhole, 'Vault', 'Sign-ins and tokens the assistant uses'),
   policy(LucideIcons.shieldCheck, 'Policy', 'What the assistant may do on its own'),
+  thisDevice(LucideIcons.smartphone, 'This device', 'What the assistant may use here'),
   devices(LucideIcons.monitorSmartphone, 'Signed-in devices', 'Apps and browsers signed in'),
   account(LucideIcons.userRound, 'Account', 'Password and sign out');
 
@@ -31,7 +33,10 @@ enum SettingsCategory {
   final String label;
   final String description;
 
-  static SettingsCategory? parse(String? name) => values.where((c) => c.name == name).firstOrNull;
+  /// Path segment: `this-device` for [thisDevice].
+  String get slug => name.replaceAllMapped(RegExp('[A-Z]'), (m) => '-${m[0]!.toLowerCase()}');
+
+  static SettingsCategory? parse(String? slug) => values.where((c) => c.slug == slug).firstOrNull;
 }
 
 /// Settings with its own category navigation, around the router's nested
@@ -168,6 +173,7 @@ class SettingsCategoryPage extends StatelessWidget {
       SettingsCategory.mcp => McpSettings(session: session, leading: leading),
       SettingsCategory.vault => VaultSettings(session: session, leading: leading),
       SettingsCategory.policy => PolicySettings(session: session, leading: leading),
+      SettingsCategory.thisDevice => ThisDeviceSettings(session: session, leading: leading),
       SettingsCategory.devices => DeviceSettings(session: session, leading: leading),
       SettingsCategory.account => AccountSettings(session: session, leading: leading),
     };

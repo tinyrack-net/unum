@@ -4,7 +4,7 @@ project(runner LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "agent_app")
+set(BINARY_NAME "agent")
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
 set(APPLICATION_ID "net.tinyrack.agent_app")
@@ -125,4 +125,16 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
+endif()
+
+# envd, so the app can offer this computer as an environment (Settings →
+# This device). Built by `cargo build -p envd` (scripts/desktop-build.*);
+# AGENT_ENVD overrides the path. Without it the feature says it is missing.
+if(DEFINED ENV{AGENT_ENVD})
+  set(AGENT_ENVD_BIN "$ENV{AGENT_ENVD}")
+else()
+  set(AGENT_ENVD_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/envd")
+endif()
+if(EXISTS "${AGENT_ENVD_BIN}")
+  install(PROGRAMS "${AGENT_ENVD_BIN}" DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
 endif()

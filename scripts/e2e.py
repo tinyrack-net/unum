@@ -397,6 +397,117 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("login" in kinds and "browser_state" in kinds, f"the vault holds the sign-in and the saved state ({kinds})")
 
 
+async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
+    """A device offers a capability over its own socket; the agent sees it
+    only while the device is online and the tool is on."""
+    r = await c.post(f"{BASE}/api/auth/login", json={"password": PASSWORD, "device_name": "Test Phone"})
+    phone = r.json()["token"]
+    url = BASE.replace("http", "ws", 1) + f"/devices/ws?token={phone}"
+    loc = {"name": "location", "description": "Current location of the device",
+           "parameters": {"type": "object", "properties": {"accuracy": {"type": "string"}}}}
+    _, ev = await chat(token, "@say {{tools}}")
+    check("device_location" not in answer(ev), "no device tool while no device is online")
+    async with websockets.connect(url) as dev:
+        await dev.send(json.dumps({"type": "hello", "platform": "android", "app_version": "e2e", "tools": [loc]}))
+        await asyncio.sleep(0.2)
+        online = (await c.get(f"{BASE}/api/devices", headers=h)).json()
+        check([(d["name"], d["tools"]) for d in online] == [("Test Phone", ["location"])],
+              f"device listed ({[(d['name'], d['tools']) for d in online]})")
+
+        async def serve():
+            msg = json.loads(await dev.recv())
+            check(msg["type"] == "call" and msg["tool"] == "location" and msg["arguments"] == {"accuracy": "high"},
+                  f"the device gets the call without the device argument ({msg})")
+            await dev.send(json.dumps({"type": "result", "id": msg["id"], "ok": True,
+                                       "output": '{"lat": 37.5665, "lon": 126.978}'}))
+
+        server = asyncio.create_task(serve())
+        _, ev = await chat(token, script(
+            "@say {{system}}") )
+        check("Test Phone (android): location" in answer(ev), "the system prompt lists the device")
+        _, ev = await chat(token, script(
+            call("device_location", {"device": "Test Phone", "accuracy": "high"}), "@say {{last}}"))
+        await server
+        check("37.5665" in answer(ev) and not any(e["type"] == "request" for e in ev),
+              f"the agent got the location ({answer(ev)[:80]!r})")
+
+        # The user turns it off on the device.
+        await dev.send(json.dumps({"type": "tools", "tools": []}))
+        await asyncio.sleep(0.2)
+        _, ev = await chat(token, "@say {{tools}}")
+        check("device_location" not in answer(ev), "a capability turned off disappears")
+        _, ev = await chat(token, script(call("device_location", {"device": "Test Phone"}), "@say {{last}}"))
+        check("turned it off" in answer(ev) or "unknown" in answer(ev).lower() or "not" in answer(ev),
+              f"calling it anyway fails ({answer(ev)[:80]!r})")
+        await dev.send(json.dumps({"type": "tools", "tools": [loc]}))
+        await asyncio.sleep(0.2)
+
+        # Revoking the session drops the device connection.
+        sid = next(s["id"] for s in (await c.get(f"{BASE}/api/sessions", headers=h)).json()
+                   if s["name"] == "Test Phone")
+        await c.delete(f"{BASE}/api/sessions/{sid}", headers=h)
+        try:
+            await asyncio.wait_for(dev.recv(), 5)
+            closed = False
+        except websockets.ConnectionClosed:
+            closed = True
+        check(closed, "revoking the session closes the device socket")
+    await asyncio.sleep(0.2)
+    check((await c.get(f"{BASE}/api/devices", headers=h)).json() == [], "an offline device is gone")
+    _, ev = await chat(token, "@say {{tools}}")
+    check("device_location" not in answer(ev), "an offline device's tools are gone")
+    try:
+        async with websockets.connect(url) as dev:
+            rejected = False
+    except websockets.InvalidStatus as e:
+        rejected = e.response.status_code == 401
+    check(rejected, "a revoked token cannot connect a device")
+
+
+async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
+    """A "My Computer" environment: envd (built for this host) dials the
+    server address through core's relay, as the desktop app does."""
+    import pathlib, subprocess, tempfile
+    envd = pathlib.Path(os.environ.get("ENVD_BIN", "target/debug/envd"))
+    if not envd.exists():
+        check(False, f"envd binary missing ({envd})")
+        return
+    r = await c.post(f"{BASE}/api/envs", headers=h, json={"name": "e2e-pc", "provider": "node"})
+    pairing = r.json().get("pairing_token")
+    check(r.status_code == 200 and pairing, "a node environment gives a pairing token")
+    root = tempfile.mkdtemp(prefix="agent-e2e-")
+    pathlib.Path(root, "note.txt").write_text("node-marker-77\n")
+    proc = subprocess.Popen([str(envd), "--hub-url", BASE.replace("http", "ws", 1), "--name", "e2e-pc",
+                             "--token", pairing, "--mode", "read-only", "--root", root],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        state = None
+        for _ in range(40):
+            envs = (await c.get(f"{BASE}/api/envs", headers=h)).json()
+            state = next((e for e in envs if e["name"] == "e2e-pc"), {}).get("state")
+            if state == "connected":
+                break
+            await asyncio.sleep(0.25)
+        check(state == "connected", f"envd connects through the server address ({state})")
+        _, ev = await chat(token, script(call("env_read_file", {"env": "e2e-pc", "path": f"{root}/note.txt"}),
+                                         call("env_exec", {"env": "e2e-pc", "cmd": "echo hi"}),
+                                         "@say {{out:0}} | {{out:1}}"))
+        check("node-marker-77" in answer(ev), "the agent reads a file on the computer")
+        check("read" in answer(ev).split("|")[1].lower() or "not allowed" in answer(ev).lower()
+              or "error" in answer(ev).lower(), f"read-only refuses exec ({answer(ev)[-80:]!r})")
+    finally:
+        proc.terminate()
+        proc.wait(5)
+        await c.delete(f"{BASE}/api/envs/e2e-pc", headers=h)
+    try:
+        async with websockets.connect(BASE.replace("http", "ws", 1) + "/envd/connect?name=e2e-pc",
+                                      additional_headers={"authorization": "Bearer wrong"}):
+            refused = False
+    except websockets.InvalidStatus as e:
+        refused = e.response.status_code in (401, 404)
+    check(refused, "the relay refuses a wrong environment token")
+
+
 async def vault_checks(c: httpx.AsyncClient, h: dict):
     secret_value = "s3cr3t-e2e-value-zz9"
     body = {"kind": "api_token", "name": "Echo", "origin": "https://postman-echo.com", "fields": {"token": secret_value}}
@@ -503,6 +614,7 @@ async def main():
         check(r.status_code == 200, "second device signs in")
         phone = r.json()["token"]
         check(len((await c.get(f"{BASE}/api/sessions", headers=h)).json()) == 2, "two device sessions listed")
+
         llm = (await c.get(f"{BASE}/api/settings/llm", headers=h)).json()
         check(llm["key_source"] == "server" and "api_key" not in llm, "LLM settings never return the key")
         check((await c.get(f"{BASE}/api/envs")).status_code == 401, "API requires a session")
@@ -511,7 +623,8 @@ async def main():
         # Sections that need no sandbox start while it boots.
         independent = asyncio.gather(
             conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
-            browser_checks(c, token, h), return_exceptions=True)
+            browser_checks(c, token, h), device_checks(c, token, h), node_checks(c, token, h),
+            return_exceptions=True)
         r = await sandbox
         check(r.status_code == 200 and r.json()["env"]["state"] == "connected", "sandbox created through core")
         dependent = asyncio.gather(environment_checks(c, token, h), request_checks(c, token, h),
@@ -521,7 +634,8 @@ async def main():
                 check(False, f"section crashed: {type(res).__name__}: {res}")
         await c.delete(f"{BASE}/api/envs/{ENV}", headers=h)
 
-        sid = next(s["id"] for s in (await c.get(f"{BASE}/api/sessions", headers=h)).json() if not s["current"])
+        sid = next(s["id"] for s in (await c.get(f"{BASE}/api/sessions", headers=h)).json()
+                   if s["name"] == "e2e phone")
         check((await c.delete(f"{BASE}/api/sessions/{sid}", headers=h)).status_code == 204, "revoked the phone session")
         check((await c.get(f"{BASE}/api/envs", headers={"authorization": f"Bearer {phone}"})).status_code == 401,
               "revoked token no longer works")

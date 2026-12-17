@@ -71,6 +71,7 @@ pub fn router(app: AppState) -> Router {
         .route("/skills/{id}", get(get_skill).put(update_skill).delete(delete_skill))
         .route("/skills/{id}/enabled", axum::routing::put(set_skill_enabled))
         .route("/skills/{id}/export", get(export_skill))
+        .route("/devices", get(list_devices))
         .route("/runtimes", get(list_runtimes))
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", delete(delete_env))
@@ -81,6 +82,11 @@ pub fn router(app: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/oauth/callback", get(oauth_callback))
         .route("/ws", get(ws_handler))
+        .route(agent_proto::device::DEVICE_PATH, get(device_ws))
+        // envd of a "My Computer" environment may dial the server address the
+        // app already knows; core relays the socket to env-hub unchanged
+        // (env-hub checks the environment token).
+        .route(agent_proto::envd::ENVD_PATH, get(envd_relay))
         .nest("/api", api)
         .fallback_service(web)
         // Native and web clients may be served from another origin. Auth is
@@ -286,6 +292,7 @@ async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> Ap
 
 async fn logout(State(app): State<AppState>, Authed(s): Authed) -> Result<StatusCode, ApiError> {
     app.store.delete_session(s.id).await?;
+    app.devices.drop_session(s.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -314,6 +321,7 @@ async fn delete_session(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if app.store.delete_session(id).await? {
+        app.devices.drop_session(id);
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"))
@@ -474,6 +482,7 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     mcp_access: app.store.mcp_access().await,
                     browsers: app.browsers.clone(),
                     vault: app.vault.clone(),
+                    devices: app.devices.clone(),
                 };
                 if let Err(e) = chat::start_turn(conv, deps, text).await {
                     send_error(format!("{e:#}")).await;
@@ -503,6 +512,130 @@ async fn chat_session(app: AppState, socket: WebSocket) {
     }
     drop(out_tx);
     let _ = writer.await;
+}
+
+// ---------------------------------------------------------------------------
+// Device capabilities
+
+async fn list_devices(
+    State(app): State<AppState>,
+    _: Authed,
+) -> Json<Vec<agent_proto::device::OnlineDevice>> {
+    Json(app.devices.online())
+}
+
+async fn device_ws(State(app): State<AppState>, Authed(session): Authed, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| device_session(app, session, socket))
+}
+
+/// One app connection offering device capabilities. The first message must
+/// be `hello`; the connection is dropped when the session is revoked.
+async fn device_session(app: AppState, session: Session, socket: WebSocket) {
+    use agent_proto::device::{CoreToDevice, DeviceToCore};
+    let (mut sink, mut stream) = socket.split();
+    let hello = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await;
+    let Ok(Some(Ok(Message::Text(text)))) = hello else { return };
+    let Ok(DeviceToCore::Hello { platform, tools, .. }) = serde_json::from_str::<DeviceToCore>(&text) else {
+        return;
+    };
+    let (tx, mut rx) = mpsc::channel::<CoreToDevice>(32);
+    let id = app.devices.connect(session.id, &session.name, &platform, tools, tx);
+    info!(device = %session.name, %platform, "device online");
+    // The writer ends when the registry drops this connection (session
+    // revoked, signed out); that ends the socket too.
+    let mut writer = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            let Ok(text) = serde_json::to_string(&msg) else { continue };
+            if sink.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    loop {
+        let msg = tokio::select! {
+            m = stream.next() => m,
+            _ = &mut writer => break,
+        };
+        let Some(Ok(msg)) = msg else { break };
+        let Message::Text(text) = msg else { continue };
+        match serde_json::from_str::<DeviceToCore>(&text) {
+            Ok(DeviceToCore::Tools { tools }) => app.devices.set_tools(id, tools),
+            Ok(DeviceToCore::Result { id: call, ok, output }) => app.devices.result(id, call, ok, output),
+            Ok(DeviceToCore::Hello { .. }) => {}
+            Err(e) => warn!("bad device message: {e}"),
+        }
+    }
+    app.devices.disconnect(id);
+    writer.abort();
+    info!(device = %session.name, "device offline");
+}
+
+// ---------------------------------------------------------------------------
+// envd relay
+
+async fn envd_relay(
+    State(app): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    use tokio_tungstenite::tungstenite::{self as tg, client::IntoClientRequest};
+    let auth = headers
+        .get("authorization")
+        .cloned()
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "environment token required"))?;
+    let base = app.args.hub_url.replacen("http", "ws", 1);
+    let url = format!(
+        "{}{}?{}",
+        base.trim_end_matches('/'),
+        agent_proto::envd::ENVD_PATH,
+        query.unwrap_or_default()
+    );
+    let mut req = url.into_client_request().map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    req.headers_mut().insert("authorization", auth);
+    // Connect first, so a wrong token is a 401 here too.
+    let (hub, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| match e {
+        tg::Error::Http(r) if r.status().is_client_error() => ApiError::new(
+            StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::UNAUTHORIZED),
+            "invalid environment or token",
+        ),
+        e => ApiError::new(StatusCode::BAD_GATEWAY, format!("env-hub: {e}")),
+    })?;
+    Ok(ws.on_upgrade(move |socket| async move {
+        let (mut c_sink, mut c_stream) = socket.split();
+        let (mut h_sink, mut h_stream) = hub.split();
+        let up = async {
+            while let Some(Ok(m)) = c_stream.next().await {
+                let m = match m {
+                    Message::Text(t) => tg::Message::text(t.as_str()),
+                    Message::Binary(b) => tg::Message::binary(b),
+                    Message::Ping(p) => tg::Message::Ping(p),
+                    Message::Pong(p) => tg::Message::Pong(p),
+                    Message::Close(_) => break,
+                };
+                if h_sink.send(m).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let down = async {
+            while let Some(Ok(m)) = h_stream.next().await {
+                let m = match m {
+                    tg::Message::Text(t) => Message::Text(t.as_str().into()),
+                    tg::Message::Binary(b) => Message::Binary(b),
+                    tg::Message::Ping(p) => Message::Ping(p),
+                    tg::Message::Pong(p) => Message::Pong(p),
+                    tg::Message::Close(_) => break,
+                    tg::Message::Frame(_) => continue,
+                };
+                if c_sink.send(m).await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! { _ = up => {}, _ = down => {} }
+    }))
 }
 
 /// Forwards a conversation's live events to one socket.

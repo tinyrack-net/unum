@@ -4,7 +4,7 @@ project(agent_app LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "agent_app")
+set(BINARY_NAME "agent")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -106,3 +106,15 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# envd, so the app can offer this computer as an environment (Settings →
+# This device). Built by `cargo build -p envd` (scripts/desktop-build.*);
+# AGENT_ENVD overrides the path. Without it the feature says it is missing.
+if(DEFINED ENV{AGENT_ENVD})
+  set(AGENT_ENVD_BIN "$ENV{AGENT_ENVD}")
+else()
+  set(AGENT_ENVD_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/envd.exe")
+endif()
+if(EXISTS "${AGENT_ENVD_BIN}")
+  install(PROGRAMS "${AGENT_ENVD_BIN}" DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
+endif()

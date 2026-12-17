@@ -9,6 +9,7 @@ mod api;
 mod browser;
 mod chat;
 mod db;
+mod devices;
 mod hub;
 mod llm;
 mod mcp;
@@ -81,6 +82,7 @@ pub struct App {
     pub hub: HubClient,
     pub vault: vault::VaultClient,
     pub browsers: browser::Browsers,
+    pub devices: devices::Devices,
     /// One-time code required to run first-run setup. Printed to the logs.
     pub setup_code: String,
 }
@@ -124,6 +126,7 @@ async fn main() -> Result<()> {
             db.clone(),
             vault::VaultClient::new(args.vault_url.clone(), args.vault_token.clone()),
         ),
+        devices: devices::Devices::default(),
         browsers: browser::Browsers::new(args.browser_hub_url.clone(), args.browser_hub_token.clone()),
         setup_code,
         args,

@@ -38,9 +38,10 @@ declare -A SUITES=(
   [ui-mcp]='uv run -q scripts/ui/mcp.py "$BASE" "$OUT"'
   [ui-browser]='uv run -q scripts/ui/browser.py "$BASE" "$OUT"'
   [ui-tour]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --chat --part setup'
+  [desktop-linux]='AGENT_TEST_BASE="$BASE" AGENT_TEST_ROOT="$OUT/root" xvfb-run -a dbus-run-session -- app/build/linux/x64/debug/bundle/agent'
   [ui-tour-settings]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --part settings'
 )
-ORDER=(ui-flows ui-tour ui-tour-settings e2e ui-flows-phone ui-requests ui-mcp ui-browser browser vault mcp-refresh)
+ORDER=(desktop-linux ui-flows ui-tour ui-tour-settings e2e ui-flows-phone ui-requests ui-mcp ui-browser browser vault mcp-refresh)
 if (($#)); then
   # `suite*N` runs a suite N times side by side (to find flaky checks).
   ORDER=()
@@ -59,9 +60,14 @@ failed=()
 step "checks and builds"
 pids=()
 run_bg() { local name=$1; shift; ( "$@" ) >"$OUT/$name.log" 2>&1 & pids+=("$!:$name"); }
-run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace'
+run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build -p envd && cargo build --release -p envd'
 run_bg flutter bash -c 'cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && flutter test'
 run_bg images docker compose -f deploy/compose.yaml --profile build build
+# The desktop integration test app, built while the images build. Linux
+# only here; Windows runs on the Windows host (scripts/desktop-windows.ps1).
+if [[ " ${ORDER[*]} " == *" desktop-linux "* ]]; then
+  run_bg desktop-build bash -c 'cargo build --release -p envd && cd app && flutter build linux --debug -t integration_test/desktop_test.dart'
+fi
 for p in "${pids[@]}"; do
   if wait "${p%%:*}"; then echo "ok   ${p#*:}"; else echo "FAIL ${p#*:} (see $OUT/${p#*:}.log)"; failed+=("${p#*:}"); fi
 done
@@ -115,7 +121,7 @@ run_suite() {
   export TEST_SITE_URL="http://host.docker.internal:$TEST_SITE_PORT" TEST_SITE_LOCAL="http://127.0.0.1:$TEST_SITE_PORT"
   local OUT=$OUT/$id.out
   mkdir -p "$OUT"
-  export OUT
+  export OUT ENVD_BIN="$PWD/target/debug/envd"
   local status=0
   {
     echo "stack $STACK on $BASE"
@@ -141,7 +147,7 @@ jobs_max=${JOBS:-${#ORDER[@]}}
 report() {
   local id=$1 status=$2 secs=$3
   if ((status == 0)); then
-    echo "ok   $id ($(grep -cE '^(ok|ok:|captured) ' "$OUT/$id.log") checks, ${secs}s)"
+    echo "ok   $id ($(grep -cE '^(ok|ok:|captured) |: \+[0-9]+: .* \[E\]|^[0-9:]+ \+[0-9]+:' "$OUT/$id.log") checks, ${secs}s)"
   else
     echo "FAIL $id (${secs}s, see $OUT/$id.log)"
     grep -E '^(FAIL|Traceback|\S*Error)' "$OUT/$id.log" | head -5 | sed 's/^/       /'

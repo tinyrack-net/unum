@@ -547,6 +547,7 @@ pub struct TurnDeps {
     pub mcp_access: agent_proto::mcp::McpAccess,
     pub browsers: crate::browser::Browsers,
     pub vault: crate::vault::VaultClient,
+    pub devices: crate::devices::Devices,
 }
 
 pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -> Result<()> {
@@ -575,6 +576,7 @@ pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -
             mcp_access: deps.mcp_access,
             browsers: &deps.browsers,
             vault: &deps.vault,
+            devices: &deps.devices,
         };
         let stopped = match crate::agent::run(&turn).await {
             Ok(stopped) => stopped,
