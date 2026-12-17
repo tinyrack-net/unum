@@ -11,6 +11,8 @@ dependencies:
     sdk: flutter
   flutter_markdown_plus: ^1.1.0
   http: ^1.7.0
+  lucide_flutter: ^1.93.0
+  markdown: ^7.4.0
   material_ui: ^1.1.0
   shared_preferences: ^2.5.6
   tinyrack_ui: ^0.74.0

@@ -1,5 +1,9 @@
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+
+/// Max width of form-like pages (settings, environments).
+const double pageMaxWidth = 720;
 
 /// Centered card used by the connect, setup and login screens.
 class AuthScaffold extends StatelessWidget {
@@ -8,7 +12,7 @@ class AuthScaffold extends StatelessWidget {
     required this.description,
     required this.fields,
     required this.actions,
-    this.footer,
+    this.step,
     this.maxWidth = 440,
     super.key,
   });
@@ -17,47 +21,56 @@ class AuthScaffold extends StatelessWidget {
   final String description;
   final List<Widget> fields;
   final List<Widget> actions;
-  final Widget? footer;
+
+  /// (current, total) for multi-step flows.
+  final (int, int)? step;
   final double maxWidth;
 
   @override
   Widget build(BuildContext context) {
+    final step = this.step;
     return Scaffold(
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(
+              horizontal: TRSpacing.large,
+              vertical: TRSpacing.twoExtraLarge,
+            ),
             child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: maxWidth),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 16,
-                children: [
-                  const _Brand(),
-                  TRCard(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        TRCardHeader(
-                          children: [
-                            TRCardTitle(child: Text(title)),
-                            TRCardDescription(child: Text(description)),
-                          ],
-                        ),
-                        TRCardContent(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            spacing: 14,
-                            children: fields,
-                          ),
-                        ),
-                        TRCardFooter(children: actions),
+              constraints: BoxConstraints(minHeight: constraints.maxHeight - TRSpacing.twoExtraLarge * 2),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxWidth),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Center(child: Brand()),
+                      const SizedBox(height: TRSpacing.twoExtraLarge),
+                      if (step != null) ...[
+                        StepDots(current: step.$1, total: step.$2),
+                        const SizedBox(height: TRSpacing.large),
                       ],
-                    ),
+                      TRText(title, variant: TRTextVariant.headingLg),
+                      const SizedBox(height: TRSpacing.small),
+                      TRText(description, color: TRTextColor.muted),
+                      const SizedBox(height: TRSpacing.extraLarge),
+                      ...[
+                        for (final (i, f) in fields.indexed) ...[
+                          if (i > 0) const SizedBox(height: TRSpacing.large),
+                          f,
+                        ],
+                      ],
+                      const SizedBox(height: TRSpacing.extraLarge),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        spacing: TRSpacing.small,
+                        children: actions,
+                      ),
+                    ],
                   ),
-                  ?footer,
-                ],
+                ),
               ),
             ),
           ),
@@ -67,18 +80,61 @@ class AuthScaffold extends StatelessWidget {
   }
 }
 
-class _Brand extends StatelessWidget {
-  const _Brand();
+class Brand extends StatelessWidget {
+  const Brand({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.tinyrackTheme;
     return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      spacing: 10,
+      mainAxisSize: MainAxisSize.min,
+      spacing: TRSpacing.small,
       children: [
-        Icon(Icons.auto_awesome, color: Theme.of(context).colorScheme.primary),
+        Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: colors.primary,
+            borderRadius: const BorderRadius.all(TRRadii.large),
+          ),
+          child: Icon(LucideIcons.sparkles, size: 18, color: colors.onPrimary),
+        ),
         const TRText('AGENT', variant: TRTextVariant.headingMd),
       ],
+    );
+  }
+}
+
+/// Segmented progress for wizards: one bar per step.
+class StepDots extends StatelessWidget {
+  const StepDots({required this.current, required this.total, super.key});
+
+  /// Zero-based.
+  final int current;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.tinyrackTheme;
+    return Semantics(
+      label: 'Step ${current + 1} of $total',
+      excludeSemantics: true,
+      child: Row(
+        spacing: TRSpacing.extraSmall,
+        children: [
+          for (var i = 0; i < total; i++)
+            Expanded(
+              child: AnimatedContainer(
+                duration: TRMotion.normal,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: i <= current ? colors.primary : colors.surfaceMuted,
+                  borderRadius: const BorderRadius.all(TRRadii.full),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -91,6 +147,97 @@ class ErrorAlert extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TRAlert(variant: TRStatusVariant.danger, title: Text(title), description: Text(message));
+    return TRAlert(
+      variant: TRStatusVariant.danger,
+      icon: const Icon(LucideIcons.circleAlert),
+      title: Text(title),
+      description: Text(message),
+    );
   }
+}
+
+/// Standard page body: header, then a scrollable column of sections with a
+/// readable max width.
+class PageBody extends StatelessWidget {
+  const PageBody({required this.header, required this.children, super.key});
+
+  final Widget header;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        header,
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: TRSpacing.large, vertical: TRSpacing.extraLarge),
+            children: [
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: pageMaxWidth),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: TRSpacing.large,
+                    children: children,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Titled settings section: heading and description outside, content in a
+/// card.
+class Section extends StatelessWidget {
+  const Section({required this.title, this.description, required this.child, this.footer, super.key});
+
+  final String title;
+  final String? description;
+  final Widget child;
+  final List<Widget>? footer;
+
+  @override
+  Widget build(BuildContext context) {
+    final footer = this.footer;
+    return TRCard(
+      padding: TRCardPadding.lg,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TRText(title, variant: TRTextVariant.headingSm),
+          if (description != null) ...[
+            const SizedBox(height: TRSpacing.extraSmall),
+            TRText(description!, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+          ],
+          const SizedBox(height: TRSpacing.large),
+          child,
+          if (footer != null) ...[
+            const SizedBox(height: TRSpacing.large),
+            Row(mainAxisAlignment: MainAxisAlignment.end, spacing: TRSpacing.small, children: footer),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Button label with a leading icon.
+class IconLabel extends StatelessWidget {
+  const IconLabel(this.icon, this.label, {super.key});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    spacing: TRSpacing.small,
+    children: [Icon(icon, size: 16), Text(label)],
+  );
 }

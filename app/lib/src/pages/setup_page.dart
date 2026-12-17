@@ -4,7 +4,38 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../settings.dart';
 import '../widgets.dart';
+import '../chat/chat_markdown.dart';
 import 'llm_fields.dart';
+
+class _Summary extends StatelessWidget {
+  const _Summary({required this.rows});
+
+  final List<(String, String)> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    return TRCard(
+      padding: TRCardPadding.md,
+      child: Column(
+        spacing: TRSpacing.small,
+        children: [
+          for (final (k, v) in rows)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: TRSpacing.medium,
+              children: [
+                SizedBox(
+                  width: 64,
+                  child: TRText(k, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+                ),
+                Expanded(child: TRText(v, variant: TRTextVariant.bodySm)),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
 
 /// First-run setup: setup code -> admin password -> LLM -> first sandbox.
 class SetupPage extends StatefulWidget {
@@ -41,7 +72,7 @@ class _SetupPageState extends State<SetupPage> {
 
   late final CoreApi _api = CoreApi(widget.config);
 
-  static const _titles = ['Welcome', 'Admin password', 'Language model', 'Finish'];
+  static const _titles = ['Welcome to AGENT', 'Create a password', 'Connect a language model', 'Ready to go'];
 
   @override
   void dispose() {
@@ -120,13 +151,10 @@ class _SetupPageState extends State<SetupPage> {
   Widget build(BuildContext context) {
     return AuthScaffold(
       maxWidth: 520,
-      title: 'Set up ${widget.status.name}',
-      description: 'Step ${_step + 1} of ${_titles.length}: ${_titles[_step]}',
-      fields: [
-        TRProgress(value: (_step + 1) / _titles.length),
-        ..._body(),
-        if (_error != null) ErrorAlert(_error!),
-      ],
+      step: (_step, _titles.length),
+      title: _titles[_step],
+      description: _descriptions[_step],
+      fields: [..._body(), if (_error != null) ErrorAlert(_error!)],
       actions: [
         if (_step == 0 && widget.onChangeServer != null)
           TRButton(
@@ -155,13 +183,16 @@ class _SetupPageState extends State<SetupPage> {
     );
   }
 
+  static const _descriptions = [
+    'This server is not set up yet. To prove you own it, enter the setup code printed in the server logs.',
+    'This password protects the server. Every app and browser signs in with it.',
+    'AGENT works with any OpenAI-compatible API: OpenAI, OpenRouter, Bifrost, vLLM, Ollama and more.',
+    'Review and finish. You can change all of this later in Settings.',
+  ];
+
   List<Widget> _body() => switch (_step) {
     0 => [
-      const TRText(
-        'This server has not been set up yet. To prove you own it, enter the setup code '
-        'printed in the server logs:',
-      ),
-      const TRCodeBlock(code: 'docker compose logs core | grep "setup code"'),
+      const CodeBlock(text: 'docker compose logs core | grep "setup code"', language: 'bash'),
       TRTextField(
         label: 'Setup code',
         placeholder: 'ABCD-EFGH',
@@ -171,8 +202,13 @@ class _SetupPageState extends State<SetupPage> {
       ),
     ],
     1 => [
-      const TRText('This password protects the server. Every app and browser signs in with it.'),
-      TRTextField(label: 'Password', controller: _password, obscureText: true, autofocus: true),
+      TRTextField(
+        label: 'Password',
+        helperText: 'At least 8 characters.',
+        controller: _password,
+        obscureText: true,
+        autofocus: true,
+      ),
       TRTextField(
         label: 'Confirm password',
         controller: _confirm,
@@ -180,26 +216,36 @@ class _SetupPageState extends State<SetupPage> {
         onSubmitted: (_) => _next(),
       ),
     ],
-    2 => [
-      const TRText(
-        'AGENT works with any OpenAI-compatible API (OpenAI, OpenRouter, Bifrost, vLLM, Ollama…).',
-      ),
-      LlmFields(controller: _llm, api: _api, setupCode: _code.text),
-    ],
+    2 => [LlmFields(controller: _llm, api: _api, setupCode: _code.text)],
     _ => [
-      const TRText('Almost done. AGENT runs code in sandboxes, isolated from the agent itself.'),
-      Row(
-        spacing: 12,
-        children: [
-          TRSwitch(
-            checked: _createSandbox,
-            onCheckedChange: (v) => setState(() => _createSandbox = v),
-            semanticLabel: 'Create a sandbox',
-          ),
-          const Expanded(child: TRText('Create a sandbox named sandbox-1 now')),
-        ],
+      _Summary(rows: [('Model', _llm.model.text), ('API', _llm.baseUrl.text)]),
+      TRCard(
+        padding: TRCardPadding.md,
+        child: Row(
+          spacing: TRSpacing.medium,
+          children: [
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: TRSpacing.extraSmall,
+                children: [
+                  TRText('Create sandbox-1', weight: TRTextWeight.medium),
+                  TRText(
+                    'An isolated container where the agent can run code right away.',
+                    variant: TRTextVariant.bodySm,
+                    color: TRTextColor.muted,
+                  ),
+                ],
+              ),
+            ),
+            TRSwitch(
+              checked: _createSandbox,
+              onCheckedChange: (v) => setState(() => _createSandbox = v),
+              semanticLabel: 'Create sandbox-1',
+            ),
+          ],
+        ),
       ),
-      TRText('Model: ${_llm.model.text}\nAPI: ${_llm.baseUrl.text}', color: TRTextColor.muted),
     ],
   };
 }

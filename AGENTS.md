@@ -29,7 +29,16 @@ cargo build -p envd && HUB_API_TOKEN=<token> scripts/smoke.sh
 cd app && dart format lib test && flutter analyze && flutter test
 ```
 
+UI changes: check them in a real browser with `scripts/ui` (Playwright over
+Flutter's semantics tree, see `scripts/ui/README.md`). Look at the desktop and
+mobile screenshots in both dark and light mode before calling a UI change
+done. Do not drive the UI with desktop automation (CUA).
+
 ## Client
+
+* `~/Workspaces/tinyrack/tinest` is an abandoned, unfinished project. It may
+  be read for ideas, but never copy from it or treat it as a correct
+  reference; verify against the package source, docs and actual behavior.
 
 * Use the published `tinyrack_ui` release from pub.dev. If it cannot do
   something reusable, fix it upstream in tinyrack-net/design instead of

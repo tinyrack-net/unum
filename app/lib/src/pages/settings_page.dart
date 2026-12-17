@@ -1,3 +1,4 @@
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -10,12 +11,14 @@ class SettingsPage extends StatefulWidget {
     required this.config,
     required this.onSignOut,
     required this.onUnauthorized,
+    this.leading,
     super.key,
   });
 
   final CoreConfig config;
   final VoidCallback onSignOut;
   final VoidCallback onUnauthorized;
+  final Widget? leading;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -27,7 +30,6 @@ class _SettingsPageState extends State<SettingsPage> {
   LlmSettings? _saved;
   List<SessionInfo>? _sessions;
   String? _error;
-  String? _notice;
   bool _saving = false;
 
   @override
@@ -41,6 +43,9 @@ class _SettingsPageState extends State<SettingsPage> {
     _llm?.dispose();
     super.dispose();
   }
+
+  void _snack(String message) =>
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
 
   Future<void> _guard(Future<void> Function() f) async {
     try {
@@ -57,6 +62,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _load() => _guard(() async {
     final llm = await _api.llmSettings();
     final sessions = await _api.sessions();
+    if (!mounted) return;
     setState(() {
       _saved = llm;
       _llm?.dispose();
@@ -74,7 +80,6 @@ class _SettingsPageState extends State<SettingsPage> {
     setState(() {
       _saving = true;
       _error = null;
-      _notice = null;
     });
     await _guard(() async {
       final saved = await _api.saveLlmSettings(
@@ -83,10 +88,8 @@ class _SettingsPageState extends State<SettingsPage> {
         model: llm.model.text.trim(),
       );
       llm.apiKey.clear();
-      setState(() {
-        _saved = saved;
-        _notice = 'Saved. New messages use ${saved.model}.';
-      });
+      setState(() => _saved = saved);
+      _snack('Saved. New messages use ${saved.model}.');
     });
     if (mounted) setState(() => _saving = false);
   }
@@ -98,6 +101,7 @@ class _SettingsPageState extends State<SettingsPage> {
       return;
     }
     await _load();
+    _snack('Signed out ${s.name}.');
   });
 
   Future<void> _changePassword() async {
@@ -105,128 +109,65 @@ class _SettingsPageState extends State<SettingsPage> {
       context: context,
       builder: (_) => _PasswordDialog(api: _api),
     );
-    if (changed == true && mounted) setState(() => _notice = 'Password changed.');
+    if (changed == true && mounted) _snack('Password changed.');
   }
 
   @override
   Widget build(BuildContext context) {
     final llm = _llm;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final sessions = _sessions;
+    return PageBody(
+      header: TRPaneHeader(leading: widget.leading, title: const Text('Settings')),
       children: [
-        TRPaneHeader(
-          title: const Text('Settings'),
-          description: Text(CoreConfig.normalize(widget.config.baseUrl)),
-          actions: [
+        if (_error != null) ErrorAlert(_error!),
+        Section(
+          title: 'Language model',
+          description: switch (_saved?.keySource) {
+            'custom' => 'Any OpenAI-compatible API. Using the key saved here.',
+            'server' => 'Any OpenAI-compatible API. Using the key from the server environment.',
+            null => null,
+            _ => 'Any OpenAI-compatible API. No API key is configured.',
+          },
+          footer: [
             TRButton(
-              appearance: TRAppearance.outline,
-              onPressed: widget.onSignOut,
-              child: const Text('Sign out'),
+              intent: TRIntent.primary,
+              loading: _saving,
+              onPressed: llm == null || _saving ? null : _saveLlm,
+              child: const Text('Save'),
             ),
           ],
+          child: llm == null ? const Center(child: TRSpinner()) : LlmFields(controller: llm, api: _api),
         ),
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 720),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 16,
-                    children: [
-                      if (_error != null) ErrorAlert(_error!),
-                      if (_notice != null) TRAlert(variant: TRStatusVariant.success, title: Text(_notice!)),
-                      TRCard(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            TRCardHeader(
-                              children: [
-                                const TRCardTitle(child: Text('Language model')),
-                                TRCardDescription(
-                                  child: Text(switch (_saved?.keySource) {
-                                    'custom' => 'Using the API key saved in settings.',
-                                    'server' => 'Using the API key from the server environment.',
-                                    _ => 'No API key configured.',
-                                  }),
-                                ),
-                              ],
-                            ),
-                            TRCardContent(
-                              child: llm == null
-                                  ? const Center(child: TRSpinner())
-                                  : LlmFields(controller: llm, api: _api),
-                            ),
-                            TRCardFooter(
-                              children: [
-                                TRButton(
-                                  intent: TRIntent.primary,
-                                  loading: _saving,
-                                  onPressed: llm == null || _saving ? null : _saveLlm,
-                                  child: const Text('Save'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                      TRCard(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            const TRCardHeader(
-                              children: [
-                                TRCardTitle(child: Text('Devices')),
-                                TRCardDescription(child: Text('Apps and browsers signed in to this server.')),
-                              ],
-                            ),
-                            TRCardContent(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  for (final s in _sessions ?? const <SessionInfo>[])
-                                    ListTile(
-                                      contentPadding: EdgeInsets.zero,
-                                      leading: const Icon(Icons.devices_other),
-                                      title: Row(
-                                        spacing: 8,
-                                        children: [
-                                          Flexible(child: Text(s.name)),
-                                          if (s.current)
-                                            const TRBadge(
-                                              variant: TRStatusVariant.info,
-                                              child: Text('This device'),
-                                            ),
-                                        ],
-                                      ),
-                                      subtitle: Text('Last active ${_ago(s.lastSeen)}'),
-                                      trailing: TRButton(
-                                        appearance: TRAppearance.ghost,
-                                        intent: TRIntent.danger,
-                                        onPressed: () => _revoke(s),
-                                        child: Text(s.current ? 'Sign out' : 'Revoke'),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            TRCardFooter(
-                              children: [
-                                TRButton(
-                                  appearance: TRAppearance.outline,
-                                  onPressed: _changePassword,
-                                  child: const Text('Change password'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
+        Section(
+          title: 'Devices',
+          description: 'Apps and browsers signed in to this server.',
+          child: sessions == null
+              ? const Center(child: TRSpinner())
+              : Column(
+                  children: [
+                    for (final (i, s) in sessions.indexed) ...[
+                      if (i > 0) const TRSeparator(),
+                      _DeviceRow(session: s, onRevoke: () => _revoke(s)),
                     ],
-                  ),
+                  ],
                 ),
+        ),
+        Section(
+          title: 'Account',
+          description: 'One password protects this server.',
+          child: Wrap(
+            spacing: TRSpacing.small,
+            runSpacing: TRSpacing.small,
+            children: [
+              TRButton(
+                appearance: TRAppearance.outline,
+                onPressed: _changePassword,
+                child: const IconLabel(LucideIcons.keyRound, 'Change password'),
+              ),
+              TRButton(
+                appearance: TRAppearance.outline,
+                onPressed: widget.onSignOut,
+                child: const IconLabel(LucideIcons.logOut, 'Sign out'),
               ),
             ],
           ),
@@ -234,8 +175,63 @@ class _SettingsPageState extends State<SettingsPage> {
       ],
     );
   }
+}
 
-  String _ago(DateTime t) {
+class _DeviceRow extends StatelessWidget {
+  const _DeviceRow({required this.session, required this.onRevoke});
+
+  final SessionInfo session;
+  final VoidCallback onRevoke;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.tinyrackTheme;
+    final s = session;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
+      child: Row(
+        spacing: TRSpacing.medium,
+        children: [
+          Icon(_icon(s.name), size: 18, color: colors.textMuted),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: TRSpacing.extraSmall,
+              children: [
+                Row(
+                  spacing: TRSpacing.small,
+                  children: [
+                    Flexible(child: TRText(s.name, truncate: true)),
+                    if (s.current) const TRBadge(variant: TRStatusVariant.info, child: Text('This device')),
+                  ],
+                ),
+                TRText(
+                  'Active ${_ago(s.lastSeen)} · signed in ${_ago(s.createdAt)}',
+                  variant: TRTextVariant.bodySm,
+                  color: TRTextColor.muted,
+                ),
+              ],
+            ),
+          ),
+          TRButton(
+            appearance: TRAppearance.ghost,
+            intent: TRIntent.danger,
+            onPressed: onRevoke,
+            child: Text(s.current ? 'Sign out' : 'Revoke'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static IconData _icon(String name) {
+    final n = name.toLowerCase();
+    if (n.contains('browser') || n.contains('web')) return LucideIcons.globe;
+    if (n.contains('android') || n.contains('iphone') || n.contains('phone')) return LucideIcons.smartphone;
+    return LucideIcons.monitor;
+  }
+
+  static String _ago(DateTime t) {
     final d = DateTime.now().difference(t);
     if (d.inMinutes < 1) return 'just now';
     if (d.inHours < 1) return '${d.inMinutes} min ago';
@@ -281,16 +277,22 @@ class _PasswordDialogState extends State<_PasswordDialog> {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
+        spacing: TRSpacing.large,
         children: [
-          TRTextField(label: 'Current password', controller: _current, obscureText: true),
-          TRTextField(label: 'New password', controller: _next, obscureText: true),
+          TRTextField(label: 'Current password', controller: _current, obscureText: true, autofocus: true),
+          TRTextField(
+            label: 'New password',
+            helperText: 'At least 8 characters.',
+            controller: _next,
+            obscureText: true,
+            onSubmitted: (_) => _submit(),
+          ),
           if (_error != null) ErrorAlert(_error!),
         ],
       ),
       actions: Row(
         mainAxisAlignment: MainAxisAlignment.end,
-        spacing: 8,
+        spacing: TRSpacing.small,
         children: [
           TRButton(
             appearance: TRAppearance.ghost,

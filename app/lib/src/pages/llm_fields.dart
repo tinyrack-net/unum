@@ -1,3 +1,4 @@
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -87,10 +88,13 @@ class _LlmFieldsState extends State<LlmFields> {
 
   @override
   Widget build(BuildContext context) {
-    final filtered = c.models.where((m) => m.toLowerCase().contains(_filter.toLowerCase())).toList();
+    final current = c.model.text;
+    final filtered = c.models.where((m) => m.toLowerCase().contains(_filter.toLowerCase())).toList()
+      // The selected model first, so it is visible without scrolling.
+      ..sort((a, b) => (b == current ? 1 : 0) - (a == current ? 1 : 0));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 14,
+      spacing: TRSpacing.large,
       children: [
         TRTextField(label: 'API base URL', controller: c.baseUrl, keyboardType: TextInputType.url),
         TRTextField(
@@ -102,7 +106,7 @@ class _LlmFieldsState extends State<LlmFields> {
         ),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
-          spacing: 8,
+          spacing: TRSpacing.small,
           children: [
             Expanded(
               child: TRTextField(
@@ -127,32 +131,106 @@ class _LlmFieldsState extends State<LlmFields> {
             description: Text(c.error!),
           ),
         if (c.models.isNotEmpty)
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 220),
-            child: TRCard(
-              variant: TRCardVariant.outlined,
-              padding: TRCardPadding.none,
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: filtered.length,
-                itemBuilder: (context, i) {
-                  final m = filtered[i];
-                  final selected = m == c.model.text;
-                  return ListTile(
-                    dense: true,
-                    selected: selected,
-                    title: Text(m),
-                    trailing: selected ? const Icon(Icons.check, size: 18) : null,
-                    onTap: () => setState(() {
-                      c.model.text = m;
-                      _filter = '';
-                    }),
-                  );
-                },
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: TRSpacing.small,
+            children: [
+              TRText(
+                _filter.isEmpty
+                    ? '${c.models.length} models available. Type to filter.'
+                    : '${filtered.length} of ${c.models.length} models match.',
+                variant: TRTextVariant.caption,
+                color: TRTextColor.muted,
               ),
-            ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: TRCard(
+                  variant: TRCardVariant.outlined,
+                  padding: TRCardPadding.none,
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.all(TRSpacing.extraSmall),
+                    itemCount: filtered.length,
+                    itemBuilder: (context, i) {
+                      final m = filtered[i];
+                      return _ModelRow(
+                        name: m,
+                        selected: m == current,
+                        onTap: () => setState(() {
+                          c.model.text = m;
+                          _filter = '';
+                        }),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ],
           ),
       ],
+    );
+  }
+}
+
+/// One selectable model in the list. A navigation row draws a disclosure
+/// chevron, which reads as "go somewhere"; this is a choice, so it shows a
+/// check on the selected row instead.
+class _ModelRow extends StatefulWidget {
+  const _ModelRow({required this.name, required this.selected, required this.onTap});
+
+  final String name;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_ModelRow> createState() => _ModelRowState();
+}
+
+class _ModelRowState extends State<_ModelRow> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.tinyrackTheme;
+    return Semantics(
+      button: true,
+      selected: widget.selected,
+      label: widget.name,
+      excludeSemantics: true,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium, vertical: TRSpacing.small),
+            decoration: BoxDecoration(
+              color: widget.selected
+                  ? colors.surfaceSelected
+                  : _hover
+                  ? colors.surfaceHover
+                  : null,
+              borderRadius: const BorderRadius.all(TRRadii.medium),
+            ),
+            child: Row(
+              spacing: TRSpacing.small,
+              children: [
+                Expanded(
+                  child: TRText(
+                    widget.name,
+                    variant: TRTextVariant.bodySm,
+                    color: widget.selected ? TRTextColor.defaultColor : TRTextColor.muted,
+                    weight: widget.selected ? TRTextWeight.medium : null,
+                    truncate: true,
+                  ),
+                ),
+                if (widget.selected) Icon(LucideIcons.check, size: 16, color: colors.primaryForeground),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
