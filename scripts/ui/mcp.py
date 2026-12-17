@@ -1,0 +1,161 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["playwright", "httpx"]
+# ///
+"""Settings → MCP and the chat connect card in the browser.
+
+    python3 scripts/mcp_test_server.py --port 8800 &
+    scripts/dev-deploy.sh
+    uv run scripts/ui/mcp.py http://localhost:7000 <out-dir>
+
+Adds a token server and an OAuth server through the UI (the sign-in opens in
+a popup that the test authorization server approves at once), then lets the
+agent add a server and connects it from the chat card.
+"""
+
+import asyncio
+import pathlib
+import re
+import sys
+import time
+
+import httpx
+from playwright.async_api import Page, async_playwright
+
+BASE = sys.argv[1].rstrip("/")
+OUT = pathlib.Path(sys.argv[2])
+OUT.mkdir(parents=True, exist_ok=True)
+HOST = "http://host.docker.internal:8800"
+fails: list[str] = []
+
+
+def check(cond, msg):
+    print(("ok   " if cond else "FAIL ") + msg)
+    if not cond:
+        fails.append(msg)
+
+
+def sem(page: Page):
+    return page.locator("flt-semantics-host")
+
+
+async def labels(page: Page) -> list[str]:
+    return await page.evaluate(
+        "[...document.querySelectorAll('flt-semantics')].map(e => e.getAttribute('aria-label') || e.innerText || '')"
+    )
+
+
+async def has(page: Page, pattern: str) -> bool:
+    rx = re.compile(pattern)
+    return any(rx.search(l) for l in await labels(page))
+
+
+async def wait(page: Page, pattern: str, timeout=60) -> bool:
+    for _ in range(timeout * 2):
+        if await has(page, pattern):
+            return True
+        await page.wait_for_timeout(500)
+    return False
+
+
+async def fill(page: Page, index: int, text: str):
+    await sem(page).get_by_role("textbox").nth(index).click()
+    await page.wait_for_timeout(200)
+    await page.keyboard.type(text)
+
+
+async def shot(page: Page, name: str):
+    await page.screenshot(path=OUT / f"{name}-{int(time.time())}.png")
+
+
+async def main():
+    c = httpx.Client(timeout=60)
+    st = c.get(f"{BASE}/api/status").json()
+    token = c.post(f"{BASE}/api/setup", json={
+        "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "mcp-ui",
+        "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
+    }).json()["token"]
+    h = {"authorization": f"Bearer {token}"}
+
+    async with async_playwright() as p:
+        b = await p.chromium.launch()
+        ctx = await b.new_context(viewport={"width": 1280, "height": 900}, color_scheme="dark")
+        # The test authorization server lives at host.docker.internal for the
+        # containers; the browser reaches it on 127.0.0.1.
+        await ctx.route("http://host.docker.internal:8800/**",
+                        lambda route: route.continue_(url=route.request.url.replace(HOST, "http://127.0.0.1:8800")))
+        page = await ctx.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        await page.goto(BASE + "/")
+        await page.evaluate(
+            f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+            f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));"
+        )
+        await page.goto(BASE + "/settings/mcp")
+        await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
+        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+        await page.wait_for_timeout(2000)
+        check(await has(page, "No servers yet"), "empty MCP page")
+
+        # Token server.
+        await sem(page).get_by_role("button", name="Add server").click()
+        await page.wait_for_timeout(800)
+        await fill(page, 0, "Tokens")
+        await fill(page, 1, f"{HOST}/token/mcp")
+        await sem(page).get_by_role("button", name=re.compile("Sign in with an account")).last.click()
+        await page.wait_for_timeout(600)
+        await sem(page).get_by_role("button", name=re.compile("^Access token")).last.click()
+        await page.wait_for_timeout(600)
+        await fill(page, 2, "test-token-123")
+        await shot(page, "01-add-token")
+        await sem(page).get_by_role("button", name="Add", exact=True).click()
+        check(await wait(page, r"4 tools"), "token server connected with 4 tools")
+
+        # OAuth server: sign-in opens in a popup.
+        await sem(page).get_by_role("button", name="Add server").click()
+        await page.wait_for_timeout(800)
+        await fill(page, 0, "Accounts")
+        await fill(page, 1, f"{HOST}/oauth/mcp")
+        async with ctx.expect_page() as popup_info:
+            await sem(page).get_by_role("button", name="Add", exact=True).click()
+        popup = await popup_info.value
+        await popup.wait_for_load_state()
+        check("is connected" in await popup.content() or popup.is_closed(), "the sign-in popup finishes")
+        check(await wait(page, r"Accounts", 5) and await wait(page, r"4 tools.*4 tools|4 tools", 30), "oauth server connected")
+        await page.wait_for_timeout(1500)
+        await shot(page, "02-servers")
+        servers = c.get(f"{BASE}/api/mcp", headers=h).json()
+        check(sorted(s["status"] for s in servers) == ["connected", "connected"], f"both servers connected ({[s['status'] for s in servers]})")
+
+        # The agent adds a server and the chat card connects it.
+        c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "manage"})
+        await page.goto(BASE + "/")
+        await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
+        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+        await page.wait_for_timeout(1500)
+        await sem(page).get_by_role("textbox", name="Message AGENT").click()
+        await page.wait_for_timeout(200)
+        await page.keyboard.type(f"Add the MCP server {HOST}/token/mcp with token auth titled Echo, "
+                                 "then use its echo tool with the text card-ok.")
+        await page.keyboard.press("Enter")
+        check(await wait(page, r"Connect Echo", 120), "connect card shown")
+        await shot(page, "03-connect-card")
+        boxes = sem(page).get_by_role("textbox")
+        await boxes.nth(0).click()
+        await page.wait_for_timeout(200)
+        await page.keyboard.type("test-token-123")
+        await sem(page).get_by_role("button", name="Connect", exact=True).click()
+        check(await wait(page, r"Connect Echo.*Connected$", 30), "card collapses to Connected")
+        check(await wait(page, r"card-ok", 120), "the agent used the new server")
+        await shot(page, "04-after")
+        check("test-token-123" not in await page.content(), "the token is not on the page")
+        check(not errors, f"no page errors {errors[:2]}")
+        await b.close()
+    print(f"\n{len(fails)} failure(s)")
+    for f in fails:
+        print("  -", f)
+    sys.exit(len(fails))
+
+
+asyncio.run(main())

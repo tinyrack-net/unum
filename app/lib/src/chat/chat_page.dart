@@ -278,6 +278,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   void dismiss(String request) => _conn?.dismiss(request);
   @override
+  void connected(String request) {
+    _conn?.connected(request);
+    widget.session.notifyMcpChanged();
+  }
+
+  @override
+  CoreApi get api => widget.session.api;
+  @override
   void submitCredential(String request, Map<String, String> fields) =>
       _conn?.submitCredential(request, fields);
 
@@ -521,8 +529,24 @@ class _Thinking extends StatelessWidget {
       label: where('Repair the environment'),
       detail: a['level'] as String?,
     ),
+    'mcp_add' => (icon: LucideIcons.plug, label: 'Add a service', detail: a['title'] as String?),
+    'skill_read' => (icon: LucideIcons.bookOpenText, label: 'Read a skill', detail: a['name'] as String?),
+    'skill_install' => (
+      icon: LucideIcons.bookOpenText,
+      label: where('Install a skill'),
+      detail: a['name'] as String?,
+    ),
+    'skill_write' => (icon: LucideIcons.bookOpenText, label: 'Save a skill', detail: a['name'] as String?),
+    'skill_delete' => (icon: LucideIcons.bookOpenText, label: 'Delete a skill', detail: a['name'] as String?),
+    _ when name.startsWith('mcp__') => (icon: LucideIcons.plug, label: _mcpLabel(name), detail: null),
     _ => (icon: LucideIcons.wrench, label: name, detail: null),
   };
+}
+
+/// `mcp__github__list_issues` -> `github · list_issues`.
+String _mcpLabel(String name) {
+  final parts = name.substring(5).split('__');
+  return parts.length < 2 ? name : '${parts[0]} · ${parts.sublist(1).join('__')}';
 }
 
 class _ToolCall extends StatelessWidget {

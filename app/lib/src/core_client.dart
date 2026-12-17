@@ -200,6 +200,46 @@ class SkillDetail {
   final List<SkillFileData> files;
 }
 
+/// Mirrors `proto::mcp::McpServer`.
+class McpServerInfo {
+  McpServerInfo.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String,
+      name = j['name'] as String,
+      title = j['title'] as String,
+      url = j['url'] as String,
+      auth = j['auth'] as String,
+      enabled = j['enabled'] as bool,
+      source = j['source'] as String,
+      status = j['status'] as String,
+      tools = [for (final t in j['tools'] as List) McpToolInfo.fromJson(t as Map<String, dynamic>)],
+      lastError = j['last_error'] as String?;
+
+  final String id;
+  final String name;
+  final String title;
+  final String url;
+
+  /// `none`, `token` or `oauth`.
+  final String auth;
+  final bool enabled;
+  final String source;
+
+  /// `connected`, `needs_auth`, `error` or `disabled`.
+  final String status;
+  final List<McpToolInfo> tools;
+  final String? lastError;
+}
+
+class McpToolInfo {
+  McpToolInfo.fromJson(Map<String, dynamic> j)
+    : name = j['name'] as String,
+      description = j['description'] as String? ?? '',
+      readOnly = j['read_only'] as bool? ?? false;
+  final String name;
+  final String description;
+  final bool readOnly;
+}
+
 /// Tool policy (mirrors `core::policy::Policy`).
 class ToolPolicy {
   ToolPolicy({required this.rules, required this.defaultDecision});
@@ -422,6 +462,80 @@ class CoreApi {
     _http.put(config.http('/api/settings/skills'), headers: _headers, body: jsonEncode({'access': access})),
   );
 
+  // MCP ------------------------------------------------------------------------
+
+  Future<List<McpServerInfo>> mcpServers() async {
+    final body = await _json(_http.get(config.http('/api/mcp'), headers: _headers));
+    return (body as List).map((e) => McpServerInfo.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<McpServerInfo> mcpServer(String id) async => McpServerInfo.fromJson(
+    await _json(_http.get(config.http('/api/mcp/$id'), headers: _headers)) as Map<String, dynamic>,
+  );
+
+  /// [token] goes to the vault on the server and is never returned.
+  Future<McpServerInfo> addMcpServer({
+    required String title,
+    required String url,
+    required String auth,
+    String? token,
+    String? header,
+    String? scheme,
+  }) async => McpServerInfo.fromJson(
+    await _json(
+      _http.post(
+        config.http('/api/mcp'),
+        headers: _headers,
+        body: jsonEncode({
+          'title': title,
+          'url': url,
+          'auth': auth,
+          'token': ?token,
+          'auth_header': ?header,
+          'auth_scheme': ?scheme,
+        }),
+      ),
+    ) as Map<String, dynamic>,
+  );
+
+  Future<McpServerInfo> setMcpToken(String id, String token) async => McpServerInfo.fromJson(
+    await _json(
+      _http.put(config.http('/api/mcp/$id/token'), headers: _headers, body: jsonEncode({'token': token})),
+    ) as Map<String, dynamic>,
+  );
+
+  Future<McpServerInfo> setMcpEnabled(String id, bool enabled) async => McpServerInfo.fromJson(
+    await _json(
+      _http.put(
+        config.http('/api/mcp/$id/enabled'),
+        headers: _headers,
+        body: jsonEncode({'enabled': enabled}),
+      ),
+    ) as Map<String, dynamic>,
+  );
+
+  Future<McpServerInfo> refreshMcp(String id) async => McpServerInfo.fromJson(
+    await _json(_http.post(config.http('/api/mcp/$id/refresh'), headers: _headers)) as Map<String, dynamic>,
+  );
+
+  Future<void> deleteMcp(String id) => _json(_http.delete(config.http('/api/mcp/$id'), headers: _headers));
+
+  /// The sign-in URL to open in a browser.
+  Future<String> connectMcp(String id) async =>
+      ((await _json(_http.post(config.http('/api/mcp/$id/connect'), headers: _headers)))
+              as Map<String, dynamic>)['authorize_url']
+          as String;
+
+  /// `use` or `manage`.
+  Future<String> mcpAccess() async =>
+      ((await _json(_http.get(config.http('/api/settings/mcp'), headers: _headers)))
+              as Map<String, dynamic>)['access']
+          as String;
+
+  Future<void> setMcpAccess(String access) => _json(
+    _http.put(config.http('/api/settings/mcp'), headers: _headers, body: jsonEncode({'access': access})),
+  );
+
   // Policy ---------------------------------------------------------------------
 
   Future<ToolPolicy> policy() async => ToolPolicy.fromJson(
@@ -582,6 +696,13 @@ sealed class AgentRequest {
       question: j['question'] as String,
       options: (j['options'] as List).cast<String>(),
     ),
+    'mcp_connect' => McpConnectRequest(
+      server: j['server'] as String,
+      title: j['title'] as String,
+      url: j['url'] as String,
+      auth: j['auth'] as String,
+      purpose: j['purpose'] as String,
+    ),
     'credential' => CredentialRequest(
       name: j['name'] as String,
       origin: j['origin'] as String,
@@ -606,6 +727,23 @@ class ApprovalRequest extends AgentRequest {
   final String tool;
   final Object? arguments;
   final String summary;
+}
+
+class McpConnectRequest extends AgentRequest {
+  const McpConnectRequest({
+    required this.server,
+    required this.title,
+    required this.url,
+    required this.auth,
+    required this.purpose,
+  });
+  final String server;
+  final String title;
+  final String url;
+
+  /// `none`, `token` or `oauth`.
+  final String auth;
+  final String purpose;
 }
 
 class ChoiceRequest extends AgentRequest {
@@ -659,6 +797,7 @@ sealed class RequestState {
     'denied' => const RequestDenied(),
     'chosen' => RequestChosen(j['option'] as int),
     'stored' => RequestStored(j['secret'] as String),
+    'connected' => const RequestConnected(),
     'dismissed' => const RequestDismissed(),
     _ => const RequestCancelled(),
   };
@@ -684,6 +823,10 @@ class RequestChosen extends RequestState {
 class RequestStored extends RequestState {
   const RequestStored(this.secret);
   final String secret;
+}
+
+class RequestConnected extends RequestState {
+  const RequestConnected();
 }
 
 class RequestDismissed extends RequestState {
@@ -812,6 +955,7 @@ class ChatConnection {
   void deny(String request) => _respond(request, {'type': 'deny'});
   void choose(String request, int option) => _respond(request, {'type': 'choose', 'option': option});
   void dismiss(String request) => _respond(request, {'type': 'dismiss'});
+  void connected(String request) => _respond(request, {'type': 'connected'});
 
   /// Sends credential values. They go to the vault on the server and are
   /// never sent back; the caller should clear its fields after this.

@@ -138,6 +138,15 @@ class AppSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Bumped when MCP servers change outside Settings (e.g. connected from a
+  /// chat card), so an open Settings page reloads.
+  int mcpVersion = 0;
+
+  void notifyMcpChanged() {
+    mcpVersion++;
+    notifyListeners();
+  }
+
   void _set(AppStage s) {
     stage = s;
     notifyListeners();

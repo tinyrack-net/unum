@@ -5,11 +5,15 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../mcp_connect.dart';
 import 'chat_markdown.dart';
 
 /// Answers to a request, sent on the chat socket.
 abstract interface class RequestResponder {
+  /// For actions that call the REST API first (connecting an MCP server).
+  CoreApi get api;
   void approve(String request);
+  void connected(String request);
   void deny(String request);
   void choose(String request, int option);
   void dismiss(String request);
@@ -90,6 +94,7 @@ class RequestCard extends StatelessWidget {
         ],
       ),
       final CredentialRequest r => _CredentialCard(id: id, request: r, state: state, responder: responder),
+      final McpConnectRequest r => _McpConnectCard(id: id, request: r, state: state, responder: responder),
       UnknownRequest(:final kind) => TRChatRequestCard(
         icon: LucideIcons.circleHelp,
         title: 'The agent asked for something this app cannot show ($kind).',
@@ -119,6 +124,7 @@ String _resolved(RequestState state, {bool approvals = false}) => switch (state)
   RequestDenied() => 'Denied',
   RequestChosen() => 'Answered',
   RequestStored() => 'Saved to the vault',
+  RequestConnected() => 'Connected',
   RequestDismissed() => approvals ? 'Denied' : 'Skipped',
   RequestCancelled() => 'Cancelled',
   RequestPending() => '',
@@ -228,6 +234,115 @@ class _CredentialCardState extends State<_CredentialCard> {
           onPressed: _sent ? null : _submit,
           leading: const Icon(LucideIcons.lockKeyhole),
           child: const Text('Save to vault'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Connect a service the assistant added: sign in (OAuth) or enter a token.
+/// The credential goes to the server's MCP API (and on to the vault); the
+/// chat only learns that it is connected.
+class _McpConnectCard extends StatefulWidget {
+  const _McpConnectCard({
+    required this.id,
+    required this.request,
+    required this.state,
+    required this.responder,
+  });
+
+  final String id;
+  final McpConnectRequest request;
+  final RequestState state;
+  final RequestResponder responder;
+
+  @override
+  State<_McpConnectCard> createState() => _McpConnectCardState();
+}
+
+class _McpConnectCardState extends State<_McpConnectCard> {
+  final _token = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _token.clear();
+    _token.dispose();
+    super.dispose();
+  }
+
+  Future<void> _connect() async {
+    final r = widget.request;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final api = widget.responder.api;
+      switch (r.auth) {
+        case 'oauth':
+          await signInMcp(api, r.server);
+        case 'token':
+          final s = await api.setMcpToken(r.server, _token.text.trim());
+          _token.clear();
+          if (s.status != 'connected') throw ApiException(0, s.lastError ?? 'The token was not accepted.');
+        default:
+          final s = await api.refreshMcp(r.server);
+          if (s.status != 'connected') throw ApiException(0, s.lastError ?? 'The service did not answer.');
+      }
+      widget.responder.connected(widget.id);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.request;
+    final pending = widget.state is RequestPending;
+    final host = Uri.tryParse(r.url)?.host ?? r.url;
+    return TRChatRequestCard(
+      icon: LucideIcons.plug,
+      title: 'Connect ${r.title}',
+      description: '${r.purpose}\n$host',
+      resolvedLabel: pending ? null : _resolved(widget.state),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: TRSpacing.medium,
+        children: [
+          if (r.auth == 'token')
+            TRTextField(
+              label: 'Access token',
+              controller: _token,
+              obscureText: true,
+              maxLines: 1,
+              helperText: 'Saved in the vault. The assistant can use it but never read it.',
+              onSubmitted: (_) => _connect(),
+            )
+          else if (r.auth == 'oauth')
+            const TRText(
+              'Sign in opens in a new window. The account stays connected in Settings → MCP.',
+              variant: TRTextVariant.bodySm,
+              color: TRTextColor.muted,
+            ),
+          if (_error != null) TRText(_error!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
+        ],
+      ),
+      actions: [
+        TRButton(
+          appearance: TRAppearance.ghost,
+          onPressed: _busy ? null : () => widget.responder.dismiss(widget.id),
+          child: const Text('Not now'),
+        ),
+        TRButton(
+          intent: TRIntent.primary,
+          loading: _busy,
+          onPressed: _busy ? null : _connect,
+          leading: Icon(r.auth == 'oauth' ? LucideIcons.externalLink : LucideIcons.plug),
+          child: Text(r.auth == 'oauth' ? 'Sign in' : 'Connect'),
         ),
       ],
     );
