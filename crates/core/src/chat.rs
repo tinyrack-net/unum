@@ -34,6 +34,7 @@ pub enum Answer {
     Denied,
     Chosen(usize),
     Stored(Uuid),
+    Connected,
     Dismissed,
 }
 
@@ -471,6 +472,9 @@ impl Conversation {
                     .context("could not store the credential")?;
                 (RequestState::Stored { secret: info.id }, Answer::Stored(info.id))
             }
+            (RequestKind::McpConnect { .. }, RequestResponse::Connected) => {
+                (RequestState::Connected, Answer::Connected)
+            }
             _ => bail!("this answer does not fit the request"),
         };
         let waiter = self.with(|st| {
@@ -508,15 +512,18 @@ impl Conversation {
 }
 
 /// Starts a turn in the background. Fails when one is already running.
-pub async fn start_turn(
-    conv: Arc<Conversation>,
-    hub: HubClient,
-    llm: LlmClient,
-    policy: crate::policy::Policy,
-    skills: Arc<crate::skills::Skills>,
-    skill_access: agent_proto::skills::SkillAccess,
-    text: String,
-) -> Result<()> {
+/// Everything a turn uses besides its conversation and message.
+pub struct TurnDeps {
+    pub hub: HubClient,
+    pub llm: LlmClient,
+    pub policy: crate::policy::Policy,
+    pub skills: Arc<crate::skills::Skills>,
+    pub skill_access: agent_proto::skills::SkillAccess,
+    pub mcp: crate::mcp::Mcp,
+    pub mcp_access: agent_proto::mcp::McpAccess,
+}
+
+pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -> Result<()> {
     conv.with(|st| {
         if st.running {
             bail!("a reply is still in progress");
@@ -531,8 +538,16 @@ pub async fn start_turn(
     conv.stop.send_replace(false);
     conv.persist_logged().await;
     tokio::spawn(async move {
-        let turn =
-            crate::agent::Turn { conv: &conv, hub: &hub, llm: &llm, policy, skills: &skills, skill_access };
+        let turn = crate::agent::Turn {
+            conv: &conv,
+            hub: &deps.hub,
+            llm: &deps.llm,
+            policy: deps.policy,
+            skills: &deps.skills,
+            skill_access: deps.skill_access,
+            mcp: &deps.mcp,
+            mcp_access: deps.mcp_access,
+        };
         let stopped = match crate::agent::run(&turn).await {
             Ok(stopped) => stopped,
             Err(e) => {

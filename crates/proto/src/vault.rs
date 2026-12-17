@@ -81,3 +81,44 @@ pub struct ProxyResponse {
 pub struct VaultError {
     pub error: String,
 }
+
+/// `POST /oauth/start` (vault): begin an authorization code flow. The vault
+/// keeps the PKCE verifier; only the URL to open comes back.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthStart {
+    pub name: String,
+    pub resource: String,
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    pub redirect_uri: String,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub iss_required: bool,
+    #[serde(default)]
+    pub replace: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthStarted {
+    pub authorize_url: String,
+    pub state: String,
+}
+
+/// `POST /oauth/finish` (vault): the query of the authorization redirect.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthFinish {
+    pub state: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub iss: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub error_description: Option<String>,
+}

@@ -1,0 +1,946 @@
+//! Remote MCP servers over Streamable HTTP.
+//!
+//! * Modern servers (2026-07-28): every request is a self-describing POST with
+//!   `_meta` and mirrored headers; no handshake, no session.
+//! * Legacy servers (2025-11-25 and earlier): `initialize`, then requests with
+//!   `Mcp-Session-Id`. Detected per the spec: a modern request answered with a
+//!   4xx that is not a recognized modern error.
+//! * Servers that need credentials are always called through the vault's
+//!   proxy, so core never holds the token. OAuth discovery (protected resource
+//!   metadata, authorization server metadata, client registration) happens
+//!   here; the token exchange and refresh happen in the vault.
+//!
+//! core only sends HTTP requests to the server; it never runs server code.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use agent_proto::{
+    mcp::{McpAuth, McpServer, McpStatus, McpTool, PutMcpServer},
+    vault::{OAuthStart, ProxyRequest, PutSecret, SecretKind},
+};
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
+use sqlx::Row;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+use crate::{db::Db, vault::VaultClient};
+
+pub const MODERN: &str = "2026-07-28";
+const LEGACY: &str = "2025-11-25";
+const CLIENT_NAME: &str = "AGENT";
+
+/// A response from an MCP endpoint, whichever way it was fetched.
+struct HttpReply {
+    status: u16,
+    headers: BTreeMap<String, String>,
+    body: String,
+}
+
+#[derive(Clone)]
+pub struct Mcp {
+    db: Db,
+    vault: VaultClient,
+    http: reqwest::Client,
+    /// Legacy session ids by server id.
+    sessions: Arc<Mutex<HashMap<Uuid, String>>>,
+    /// Public base URL of this server (for OAuth redirects).
+    public_url: Arc<std::sync::RwLock<Option<String>>>,
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// `mcp__<name>__<tool>`; names keep to what model APIs accept.
+pub fn tool_name(server: &str, tool: &str) -> String {
+    let clean: String = tool
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    format!("mcp__{server}__{clean}")
+}
+
+/// A server name from a title: lowercase, `_` for anything else.
+pub fn slug(title: &str) -> String {
+    let mut s: String = title
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    while s.contains("__") {
+        s = s.replace("__", "_");
+    }
+    let s = s.trim_matches('_').chars().take(32).collect::<String>();
+    if s.is_empty() { "server".into() } else { s }
+}
+
+fn validate_url(url: &str) -> Result<reqwest::Url> {
+    let u = reqwest::Url::parse(url.trim()).context("the server address is not a URL")?;
+    match u.scheme() {
+        "https" => {}
+        "http" => {} // allowed for local and test servers
+        _ => bail!("the server address must start with https://"),
+    }
+    if u.host_str().is_none() || u.fragment().is_some() {
+        bail!("the server address needs a host and no #fragment");
+    }
+    Ok(u)
+}
+
+fn origin(u: &reqwest::Url) -> String {
+    u.origin().ascii_serialization()
+}
+
+impl Mcp {
+    pub fn new(db: Db, vault: VaultClient) -> Self {
+        Self {
+            db,
+            vault,
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(120))
+                .redirect(reqwest::redirect::Policy::limited(3))
+                .build()
+                .expect("http client"),
+            sessions: Arc::default(),
+            public_url: Arc::default(),
+        }
+    }
+
+    /// Remembers this server's public URL from an incoming request, for OAuth
+    /// redirect URIs.
+    pub fn set_public_url(&self, url: &str) {
+        let mut cur = self.public_url.write().unwrap();
+        if cur.as_deref() != Some(url) {
+            *cur = Some(url.trim_end_matches('/').to_string());
+        }
+    }
+
+    pub fn redirect_uri(&self) -> Result<String> {
+        let base = self.public_url.read().unwrap().clone().context("open AGENT in a browser once first")?;
+        Ok(format!("{base}/oauth/callback"))
+    }
+
+    // -----------------------------------------------------------------------
+    // Storage
+
+    fn from_row(row: &sqlx::any::AnyRow) -> Result<McpServer> {
+        let auth = match row.get::<String, _>("auth").as_str() {
+            "token" => McpAuth::Token,
+            "oauth" => McpAuth::Oauth,
+            _ => McpAuth::None,
+        };
+        let enabled = row.get::<i32, _>("enabled") != 0;
+        let tools: Vec<McpTool> = row
+            .get::<Option<String>, _>("tools")
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let last_error: Option<String> = row.get("last_error");
+        let secret_id: Option<Uuid> = row.get::<Option<String>, _>("secret_id").and_then(|s| s.parse().ok());
+        let status = if !enabled {
+            McpStatus::Disabled
+        } else if auth != McpAuth::None && secret_id.is_none() {
+            McpStatus::NeedsAuth
+        } else if let Some(e) = &last_error {
+            if e.starts_with("auth:") { McpStatus::NeedsAuth } else { McpStatus::Error }
+        } else if row.get::<Option<i64>, _>("tools_at").is_some() {
+            McpStatus::Connected
+        } else {
+            McpStatus::Error
+        };
+        Ok(McpServer {
+            id: row.get::<String, _>("id").parse()?,
+            name: row.get("name"),
+            title: row.get("title"),
+            url: row.get("url"),
+            auth,
+            secret_id,
+            enabled,
+            source: row.get("source"),
+            status,
+            tools,
+            last_error: last_error.map(|e| e.trim_start_matches("auth:").trim().to_string()),
+        })
+    }
+
+    pub async fn list(&self) -> Result<Vec<McpServer>> {
+        let rows = sqlx::query("SELECT * FROM mcp_servers ORDER BY title").fetch_all(&self.db.pool).await?;
+        rows.iter().map(Self::from_row).collect()
+    }
+
+    pub async fn get(&self, id: Uuid) -> Result<Option<McpServer>> {
+        let row = sqlx::query("SELECT * FROM mcp_servers WHERE id = $1")
+            .bind(id.to_string())
+            .fetch_optional(&self.db.pool)
+            .await?;
+        row.as_ref().map(Self::from_row).transpose()
+    }
+
+    async fn header_of(&self, id: Uuid) -> Result<(String, String)> {
+        let row = sqlx::query("SELECT auth_header, auth_scheme FROM mcp_servers WHERE id = $1")
+            .bind(id.to_string())
+            .fetch_one(&self.db.pool)
+            .await?;
+        Ok((
+            row.get::<Option<String>, _>("auth_header").unwrap_or_else(|| "Authorization".into()),
+            row.get::<Option<String>, _>("auth_scheme").unwrap_or_else(|| "Bearer {token}".into()),
+        ))
+    }
+
+    async fn set_state(&self, id: Uuid, tools: Option<&[McpTool]>, era: Option<&str>, error: Option<String>) {
+        let tools_json = tools.map(|t| serde_json::to_string(t).unwrap_or_default());
+        let _ = sqlx::query(
+            "UPDATE mcp_servers SET tools = COALESCE($2, tools), tools_at = CASE WHEN $2 IS NULL THEN tools_at ELSE $3 END, \
+             era = COALESCE($4, era), last_error = $5, updated_at = $3 WHERE id = $1",
+        )
+        .bind(id.to_string())
+        .bind(tools_json)
+        .bind(now())
+        .bind(era)
+        .bind(error)
+        .execute(&self.db.pool)
+        .await;
+    }
+
+    /// Adds a server. A token goes to the vault first; only its id is kept.
+    pub async fn create(&self, req: PutMcpServer, source: &str) -> Result<McpServer> {
+        let url = validate_url(&req.url)?;
+        let title = req.title.trim();
+        if title.is_empty() {
+            bail!("give the server a name");
+        }
+        let mut name = slug(req.name.as_deref().unwrap_or(title));
+        // Unique names: add a number when taken.
+        let taken: Vec<String> = sqlx::query("SELECT name FROM mcp_servers")
+            .fetch_all(&self.db.pool)
+            .await?
+            .iter()
+            .map(|r| r.get("name"))
+            .collect();
+        if taken.contains(&name) {
+            name = (2..).map(|n| format!("{name}_{n}")).find(|n| !taken.contains(n)).unwrap();
+        }
+        let id = Uuid::new_v4();
+        let secret = match (req.auth, req.token.as_deref().filter(|t| !t.is_empty())) {
+            (McpAuth::Token, Some(token)) => Some(
+                self.vault
+                    .create(&PutSecret {
+                        kind: SecretKind::ApiToken,
+                        name: title.to_string(),
+                        origin: origin(&url),
+                        fields: BTreeMap::from([("token".to_string(), token.to_string())]),
+                    })
+                    .await?
+                    .id,
+            ),
+            _ => None,
+        };
+        let auth = match req.auth {
+            McpAuth::None => "none",
+            McpAuth::Token => "token",
+            McpAuth::Oauth => "oauth",
+        };
+        sqlx::query(
+            "INSERT INTO mcp_servers (id, name, title, url, auth, secret_id, auth_header, auth_scheme, enabled, source, \
+             created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)",
+        )
+        .bind(id.to_string())
+        .bind(&name)
+        .bind(title)
+        .bind(url.as_str().trim_end_matches('/'))
+        .bind(auth)
+        .bind(secret.map(|s| s.to_string()))
+        .bind(req.auth_header.filter(|h| !h.trim().is_empty()))
+        .bind(req.auth_scheme.filter(|h| !h.trim().is_empty()))
+        .bind(req.enabled as i32)
+        .bind(source)
+        .bind(now())
+        .execute(&self.db.pool)
+        .await?;
+        self.refresh_tools(id).await;
+        self.get(id).await?.context("server vanished")
+    }
+
+    pub async fn set_enabled(&self, id: Uuid, enabled: bool) -> Result<bool> {
+        let n = sqlx::query("UPDATE mcp_servers SET enabled = $2, updated_at = $3 WHERE id = $1")
+            .bind(id.to_string())
+            .bind(enabled as i32)
+            .bind(now())
+            .execute(&self.db.pool)
+            .await?
+            .rows_affected();
+        if enabled {
+            self.refresh_tools(id).await;
+        }
+        Ok(n > 0)
+    }
+
+    /// Stores a new token for a token server.
+    pub async fn set_token(&self, id: Uuid, token: &str) -> Result<()> {
+        let s = self.get(id).await?.context("no such server")?;
+        let url = validate_url(&s.url)?;
+        let put = PutSecret {
+            kind: SecretKind::ApiToken,
+            name: s.title.clone(),
+            origin: origin(&url),
+            fields: BTreeMap::from([("token".to_string(), token.to_string())]),
+        };
+        let secret = match s.secret_id {
+            Some(sid) => self.vault.replace(sid, &put).await?.id,
+            None => self.vault.create(&put).await?.id,
+        };
+        self.attach_secret(id, secret).await?;
+        self.refresh_tools(id).await;
+        Ok(())
+    }
+
+    pub async fn attach_secret(&self, id: Uuid, secret: Uuid) -> Result<()> {
+        sqlx::query(
+            "UPDATE mcp_servers SET secret_id = $2, last_error = NULL, updated_at = $3 WHERE id = $1",
+        )
+        .bind(id.to_string())
+        .bind(secret.to_string())
+        .bind(now())
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Deletes a server and the credential it used.
+    pub async fn delete(&self, id: Uuid) -> Result<bool> {
+        let Some(s) = self.get(id).await? else { return Ok(false) };
+        if let Some(secret) = s.secret_id {
+            let _ = self.vault.delete(secret).await;
+        }
+        sqlx::query("DELETE FROM mcp_servers WHERE id = $1")
+            .bind(id.to_string())
+            .execute(&self.db.pool)
+            .await?;
+        self.sessions.lock().await.remove(&id);
+        Ok(true)
+    }
+
+    // -----------------------------------------------------------------------
+    // Transport
+
+    /// POSTs one JSON-RPC message, through the vault when the server needs a
+    /// credential.
+    async fn post(
+        &self,
+        s: &McpServer,
+        headers: BTreeMap<String, String>,
+        body: &Value,
+    ) -> Result<HttpReply> {
+        let mut headers = headers;
+        headers.insert("Content-Type".into(), "application/json".into());
+        headers.insert("Accept".into(), "application/json, text/event-stream".into());
+        match (s.auth, s.secret_id) {
+            (McpAuth::None, _) => {
+                let mut req = self.http.post(&s.url).body(body.to_string());
+                for (k, v) in &headers {
+                    req = req.header(k, v);
+                }
+                let resp = req.send().await.context("the server did not answer")?;
+                let status = resp.status().as_u16();
+                let headers = resp
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
+                    .collect();
+                Ok(HttpReply { status, headers, body: resp.text().await.unwrap_or_default() })
+            }
+            (_, None) => Err(anyhow!("auth: connect this server first")),
+            (auth, Some(secret)) => {
+                let mut secret_headers = BTreeMap::new();
+                if auth == McpAuth::Token {
+                    let (h, scheme) = self.header_of(s.id).await?;
+                    secret_headers.insert(h, scheme);
+                }
+                let r = self
+                    .vault
+                    .proxy(&ProxyRequest {
+                        secret,
+                        method: "POST".into(),
+                        url: s.url.clone(),
+                        headers,
+                        secret_headers,
+                        body: Some(body.to_string()),
+                    })
+                    .await
+                    .map_err(|e| {
+                        let m = format!("{e:#}");
+                        if m.contains("connect again") || m.contains("expired") {
+                            anyhow!("auth: {m}")
+                        } else {
+                            e
+                        }
+                    })?;
+                Ok(HttpReply {
+                    status: r.status,
+                    headers: r.headers.into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect(),
+                    body: r.body,
+                })
+            }
+        }
+    }
+
+    /// Parses a JSON or SSE reply into the JSON-RPC response for `id`.
+    fn parse_reply(r: &HttpReply, id: &Value) -> Result<Value> {
+        let ctype = r.headers.get("content-type").map(|s| s.to_lowercase()).unwrap_or_default();
+        if ctype.starts_with("text/event-stream") {
+            let mut data = String::new();
+            for line in r.body.lines() {
+                if let Some(d) = line.strip_prefix("data:") {
+                    data.push_str(d.trim_start());
+                    data.push('\n');
+                } else if line.trim().is_empty() && !data.is_empty() {
+                    if let Ok(v) = serde_json::from_str::<Value>(data.trim())
+                        && v.get("id") == Some(id)
+                    {
+                        return Ok(v);
+                    }
+                    data.clear();
+                }
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(data.trim())
+                && v.get("id") == Some(id)
+            {
+                return Ok(v);
+            }
+            bail!("the server's event stream ended without an answer");
+        }
+        serde_json::from_str(&r.body).with_context(|| {
+            format!("the server answered {} with {}", r.status, r.body.chars().take(200).collect::<String>())
+        })
+    }
+
+    async fn era(&self, id: Uuid) -> Option<String> {
+        sqlx::query("SELECT era FROM mcp_servers WHERE id = $1")
+            .bind(id.to_string())
+            .fetch_one(&self.db.pool)
+            .await
+            .ok()
+            .and_then(|r| r.get::<Option<String>, _>("era"))
+    }
+
+    /// One JSON-RPC request. Tries the modern protocol and falls back to the
+    /// legacy session protocol when the server turns out to be legacy.
+    async fn request(&self, s: &McpServer, method: &str, params: Value) -> Result<Value> {
+        if self.era(s.id).await.as_deref() != Some("legacy") {
+            match self.request_modern(s, method, params.clone()).await? {
+                Some(v) => {
+                    self.set_era(s.id, "modern").await;
+                    return Ok(v);
+                }
+                None => self.set_era(s.id, "legacy").await,
+            }
+        }
+        self.request_legacy(s, method, params).await
+    }
+
+    async fn set_era(&self, id: Uuid, era: &str) {
+        let _ = sqlx::query("UPDATE mcp_servers SET era = $2 WHERE id = $1")
+            .bind(id.to_string())
+            .bind(era)
+            .execute(&self.db.pool)
+            .await;
+    }
+
+    /// `Ok(None)` means: not a modern server.
+    async fn request_modern(&self, s: &McpServer, method: &str, mut params: Value) -> Result<Option<Value>> {
+        let id = json!(Uuid::new_v4().to_string());
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": MODERN,
+            "io.modelcontextprotocol/clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        let mut headers = BTreeMap::from([
+            ("MCP-Protocol-Version".to_string(), MODERN.to_string()),
+            ("Mcp-Method".to_string(), method.to_string()),
+        ]);
+        if let Some(name) = params.get("name").and_then(Value::as_str) {
+            headers.insert("Mcp-Name".into(), header_value(name));
+        }
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let r = self.post(s, headers, &body).await?;
+        if r.status == 401 || r.status == 403 {
+            bail!("auth: the server refused the credentials ({})", r.status);
+        }
+        if (400..500).contains(&r.status) {
+            // A recognized modern error identifies a modern server; anything
+            // else is a legacy server.
+            let parsed: Option<Value> = serde_json::from_str(&r.body).ok();
+            let code = parsed.as_ref().and_then(|v| v.pointer("/error/code")).and_then(Value::as_i64);
+            return match code {
+                Some(c) if (-32099..=-32020).contains(&c) || c == -32601 || c == -32602 => {
+                    Err(anyhow!("{}", jsonrpc_error(parsed.as_ref().unwrap())))
+                }
+                _ => Ok(None),
+            };
+        }
+        let v = Self::parse_reply(&r, &id)?;
+        if v.get("error").is_some() {
+            bail!("{}", jsonrpc_error(&v));
+        }
+        let result = v.get("result").cloned().context("the server sent no result")?;
+        if result.get("resultType").and_then(Value::as_str) == Some("input_required") {
+            bail!("the server asked for more input, which AGENT does not support yet");
+        }
+        Ok(Some(result))
+    }
+
+    async fn request_legacy(&self, s: &McpServer, method: &str, params: Value) -> Result<Value> {
+        for attempt in 0..2 {
+            let session = self.legacy_session(s).await?;
+            let id = json!(Uuid::new_v4().to_string());
+            let mut headers = BTreeMap::from([("MCP-Protocol-Version".to_string(), LEGACY.to_string())]);
+            if let Some(sid) = &session {
+                headers.insert("Mcp-Session-Id".into(), sid.clone());
+            }
+            let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            let r = self.post(s, headers, &body).await?;
+            if r.status == 401 || r.status == 403 {
+                bail!("auth: the server refused the credentials ({})", r.status);
+            }
+            // An expired session: start a new one once.
+            if r.status == 404 && attempt == 0 && session.is_some() {
+                self.sessions.lock().await.remove(&s.id);
+                continue;
+            }
+            let v = Self::parse_reply(&r, &id)?;
+            if v.get("error").is_some() {
+                bail!("{}", jsonrpc_error(&v));
+            }
+            return v.get("result").cloned().context("the server sent no result");
+        }
+        bail!("the server keeps dropping its session")
+    }
+
+    async fn legacy_session(&self, s: &McpServer) -> Result<Option<String>> {
+        if let Some(sid) = self.sessions.lock().await.get(&s.id) {
+            return Ok(Some(sid.clone()));
+        }
+        let id = json!(0);
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
+            "protocolVersion": LEGACY,
+            "capabilities": {},
+            "clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")},
+        }});
+        let r = self.post(s, BTreeMap::new(), &body).await?;
+        if r.status == 401 || r.status == 403 {
+            bail!("auth: the server refused the credentials ({})", r.status);
+        }
+        let v = Self::parse_reply(&r, &id)?;
+        if v.get("error").is_some() {
+            bail!("{}", jsonrpc_error(&v));
+        }
+        let sid = r.headers.get("mcp-session-id").cloned();
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        let mut h = BTreeMap::from([("MCP-Protocol-Version".to_string(), LEGACY.to_string())]);
+        if let Some(sid) = &sid {
+            h.insert("Mcp-Session-Id".into(), sid.clone());
+        }
+        let _ = self.post(s, h, &note).await;
+        if let Some(sid) = &sid {
+            self.sessions.lock().await.insert(s.id, sid.clone());
+        }
+        Ok(sid)
+    }
+
+    // -----------------------------------------------------------------------
+    // Tools
+
+    /// Lists the server's tools and stores them. Errors are stored too, so
+    /// Settings can show why a server is not usable.
+    pub async fn refresh_tools(&self, id: Uuid) {
+        let Ok(Some(s)) = self.get(id).await else { return };
+        if !s.enabled {
+            return;
+        }
+        match self.list_tools(&s).await {
+            Ok(tools) => self.set_state(id, Some(&tools), None, None).await,
+            Err(e) => self.set_state(id, None, None, Some(format!("{e:#}"))).await,
+        }
+    }
+
+    async fn list_tools(&self, s: &McpServer) -> Result<Vec<McpTool>> {
+        let mut tools = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..20 {
+            let params = match &cursor {
+                Some(c) => json!({"cursor": c}),
+                None => json!({}),
+            };
+            let r = self.request(s, "tools/list", params).await?;
+            for t in r.get("tools").and_then(Value::as_array).into_iter().flatten() {
+                tools.push((
+                    McpTool {
+                        name: t.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+                        description: t
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        read_only: t
+                            .pointer("/annotations/readOnlyHint")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    },
+                    t.get("inputSchema").cloned().unwrap_or(json!({"type": "object"})),
+                ));
+            }
+            cursor = r.get("nextCursor").and_then(Value::as_str).map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        // Schemas are kept in memory per process for the tool specs.
+        SCHEMAS
+            .lock()
+            .await
+            .insert(s.id, tools.iter().map(|(t, schema)| (t.name.clone(), schema.clone())).collect());
+        Ok(tools.into_iter().map(|(t, _)| t).filter(|t| !t.name.is_empty()).collect())
+    }
+
+    /// Input schemas of a server's tools, loading them when not cached.
+    pub async fn schemas(&self, s: &McpServer) -> HashMap<String, Value> {
+        if let Some(m) = SCHEMAS.lock().await.get(&s.id) {
+            return m.clone();
+        }
+        let _ = self.list_tools(s).await;
+        SCHEMAS.lock().await.get(&s.id).cloned().unwrap_or_default()
+    }
+
+    pub async fn call_tool(&self, s: &McpServer, tool: &str, args: Value) -> Result<String> {
+        let r = self.request(s, "tools/call", json!({"name": tool, "arguments": args})).await;
+        let r = match r {
+            Ok(r) => r,
+            Err(e) => {
+                let m = format!("{e:#}");
+                if m.starts_with("auth:") {
+                    self.set_state(s.id, None, None, Some(m.clone())).await;
+                }
+                return Err(e);
+            }
+        };
+        let mut out = String::new();
+        for c in r.get("content").and_then(Value::as_array).into_iter().flatten() {
+            match c.get("type").and_then(Value::as_str) {
+                Some("text") => out += c.get("text").and_then(Value::as_str).unwrap_or_default(),
+                Some(kind) => out += &format!("[{kind} content]"),
+                None => {}
+            }
+            out.push('\n');
+        }
+        if out.trim().is_empty()
+            && let Some(sc) = r.get("structuredContent")
+        {
+            out = serde_json::to_string_pretty(sc)?;
+        }
+        if r.get("isError").and_then(Value::as_bool) == Some(true) {
+            bail!("{}", out.trim());
+        }
+        Ok(out.trim_end().to_string())
+    }
+
+    // -----------------------------------------------------------------------
+    // OAuth
+
+    /// Discovers the authorization server, registers a client when needed and
+    /// starts a sign-in in the vault. Returns the URL the user opens.
+    pub async fn start_oauth(&self, id: Uuid) -> Result<String> {
+        let s = self.get(id).await?.context("no such server")?;
+        if s.auth != McpAuth::Oauth {
+            bail!("this server does not use sign-in");
+        }
+        let resource = s.url.trim_end_matches('/').to_string();
+        let (metadata_url, scope) = self.protected_resource_metadata_url(&s).await?;
+        let prm: Value = self.get_json(&metadata_url).await.context("the server's resource metadata")?;
+        let issuer = prm
+            .get("authorization_servers")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+            .context("the server names no authorization server")?
+            .trim_end_matches('/')
+            .to_string();
+        let scope = scope.or_else(|| {
+            prm.get("scopes_supported")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+                .filter(|s| !s.is_empty())
+        });
+        let asm = self.authorization_server_metadata(&issuer).await?;
+        let auth_ep = str_field(&asm, "authorization_endpoint")?;
+        let token_ep = str_field(&asm, "token_endpoint")?;
+        let redirect_uri = self.redirect_uri()?;
+        let (client_id, client_secret) = self.client_registration(&issuer, &asm, &redirect_uri).await?;
+        let started = self
+            .vault
+            .oauth_start(&OAuthStart {
+                name: s.title.clone(),
+                resource,
+                issuer,
+                authorization_endpoint: auth_ep,
+                token_endpoint: token_ep,
+                client_id,
+                client_secret,
+                redirect_uri,
+                scope,
+                iss_required: asm
+                    .get("authorization_response_iss_parameter_supported")
+                    .and_then(Value::as_bool)
+                    == Some(true),
+                replace: s.secret_id,
+            })
+            .await?;
+        PENDING.lock().await.insert(started.state.clone(), id);
+        Ok(started.authorize_url)
+    }
+
+    /// Finishes a sign-in from the browser redirect and loads the tools.
+    pub async fn finish_oauth(&self, query: agent_proto::vault::OAuthFinish) -> Result<McpServer> {
+        let id = PENDING.lock().await.remove(&query.state).context("this sign-in expired; start it again")?;
+        let info = self.vault.oauth_finish(&query).await?;
+        self.attach_secret(id, info.id).await?;
+        self.refresh_tools(id).await;
+        self.get(id).await?.context("server vanished")
+    }
+
+    /// The resource metadata URL and challenged scope: from a 401
+    /// `WWW-Authenticate`, else the well-known locations.
+    async fn protected_resource_metadata_url(&self, s: &McpServer) -> Result<(String, Option<String>)> {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": MODERN,
+            "io.modelcontextprotocol/clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }}});
+        let resp = self
+            .http
+            .post(&s.url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", MODERN)
+            .header("Mcp-Method", "tools/list")
+            .body(body.to_string())
+            .send()
+            .await
+            .context("the server did not answer")?;
+        if resp.status().as_u16() == 401
+            && let Some(h) = resp.headers().get("www-authenticate").and_then(|v| v.to_str().ok())
+        {
+            let params = parse_challenge(h);
+            if let Some(url) = params.get("resource_metadata") {
+                return Ok((url.clone(), params.get("scope").cloned()));
+            }
+        }
+        let u = validate_url(&s.url)?;
+        let path = u.path().trim_end_matches('/');
+        let base = origin(&u);
+        for candidate in [
+            format!("{base}/.well-known/oauth-protected-resource{path}"),
+            format!("{base}/.well-known/oauth-protected-resource"),
+        ] {
+            if self.get_json(&candidate).await.is_ok() {
+                return Ok((candidate, None));
+            }
+        }
+        bail!("the server does not publish OAuth metadata; it may need a token instead")
+    }
+
+    async fn authorization_server_metadata(&self, issuer: &str) -> Result<Value> {
+        let u = reqwest::Url::parse(issuer).context("bad issuer")?;
+        let base = origin(&u);
+        let path = u.path().trim_end_matches('/');
+        let candidates = if path.is_empty() {
+            vec![
+                format!("{base}/.well-known/oauth-authorization-server"),
+                format!("{base}/.well-known/openid-configuration"),
+            ]
+        } else {
+            vec![
+                format!("{base}/.well-known/oauth-authorization-server{path}"),
+                format!("{base}/.well-known/openid-configuration{path}"),
+                format!("{issuer}/.well-known/openid-configuration"),
+            ]
+        };
+        for c in candidates {
+            if let Ok(m) = self.get_json(&c).await {
+                // The document must name exactly the issuer it was fetched for.
+                if m.get("issuer").and_then(Value::as_str).map(|i| i.trim_end_matches('/')) == Some(issuer) {
+                    return Ok(m);
+                }
+                bail!("the authorization server's metadata names another issuer");
+            }
+        }
+        bail!("could not find the authorization server's metadata")
+    }
+
+    /// Dynamic client registration, cached per issuer (CIMD needs a public
+    /// HTTPS client document, which a personal server usually lacks).
+    async fn client_registration(
+        &self,
+        issuer: &str,
+        asm: &Value,
+        redirect_uri: &str,
+    ) -> Result<(String, Option<String>)> {
+        let key = format!("{issuer}|{redirect_uri}");
+        if let Some(c) = CLIENTS.lock().await.get(&key) {
+            return Ok(c.clone());
+        }
+        let ep = asm
+            .get("registration_endpoint")
+            .and_then(Value::as_str)
+            .context("the authorization server does not allow automatic registration")?;
+        let local = redirect_uri.contains("://localhost") || redirect_uri.contains("://127.0.0.1");
+        let resp = self
+            .http
+            .post(ep)
+            .json(&json!({
+                "client_name": CLIENT_NAME,
+                "redirect_uris": [redirect_uri],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+                "application_type": if local { "native" } else { "web" },
+            }))
+            .send()
+            .await
+            .context("client registration failed")?;
+        if !resp.status().is_success() {
+            bail!("client registration was refused ({})", resp.status());
+        }
+        let v: Value = resp.json().await?;
+        let c =
+            (str_field(&v, "client_id")?, v.get("client_secret").and_then(Value::as_str).map(str::to_string));
+        CLIENTS.lock().await.insert(key, c.clone());
+        Ok(c)
+    }
+
+    async fn get_json(&self, url: &str) -> Result<Value> {
+        let r = self.http.get(url).header("Accept", "application/json").send().await?;
+        if !r.status().is_success() {
+            bail!("{url}: {}", r.status());
+        }
+        Ok(r.json().await?)
+    }
+}
+
+static SCHEMAS: std::sync::LazyLock<Mutex<HashMap<Uuid, HashMap<String, Value>>>> =
+    std::sync::LazyLock::new(Mutex::default);
+/// OAuth state -> server id, for the callback.
+static PENDING: std::sync::LazyLock<Mutex<HashMap<String, Uuid>>> = std::sync::LazyLock::new(Mutex::default);
+/// Registered OAuth clients by issuer and redirect URI.
+/// client id and optional secret.
+type Client = (String, Option<String>);
+static CLIENTS: std::sync::LazyLock<Mutex<HashMap<String, Client>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+fn str_field(v: &Value, k: &str) -> Result<String> {
+    v.get(k).and_then(Value::as_str).map(str::to_string).with_context(|| format!("metadata has no {k}"))
+}
+
+fn jsonrpc_error(v: &Value) -> String {
+    let msg = v.pointer("/error/message").and_then(Value::as_str).unwrap_or("error");
+    match v.pointer("/error/data") {
+        Some(d) => format!("{msg} ({d})"),
+        None => msg.to_string(),
+    }
+}
+
+/// Header-safe value, or the spec's base64 sentinel form.
+fn header_value(s: &str) -> String {
+    let safe =
+        s.bytes().all(|b| (0x21..=0x7e).contains(&b)) && !(s.starts_with("=?base64?") && s.ends_with("?="));
+    if safe {
+        s.to_string()
+    } else {
+        use std::fmt::Write;
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let b = s.as_bytes();
+        let mut out = String::from("=?base64?");
+        for chunk in b.chunks(3) {
+            let n = (chunk[0] as u32) << 16
+                | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+                | *chunk.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    let _ = write!(out, "{}", A[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out + "?="
+    }
+}
+
+/// `Bearer key="v", key2=v2` -> map.
+fn parse_challenge(h: &str) -> HashMap<String, String> {
+    let rest = h.split_once(' ').map(|(_, r)| r).unwrap_or(h);
+    let mut map = HashMap::new();
+    let mut chars = rest.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| *c == ',' || c.is_whitespace()) {
+            chars.next();
+        }
+        let key: String = chars.by_ref().take_while(|c| *c != '=').collect::<String>().trim().to_string();
+        if key.is_empty() {
+            break;
+        }
+        let value = if chars.peek() == Some(&'"') {
+            chars.next();
+            let mut v = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => {
+                        if let Some(n) = chars.next() {
+                            v.push(n)
+                        }
+                    }
+                    '"' => break,
+                    c => v.push(c),
+                }
+            }
+            v
+        } else {
+            chars.by_ref().take_while(|c| *c != ',').collect::<String>().trim().to_string()
+        };
+        map.insert(key.to_lowercase(), value);
+    }
+    map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_www_authenticate() {
+        let m = parse_challenge(
+            r#"Bearer error="invalid_token", resource_metadata="https://x/.well-known/oauth-protected-resource/mcp", scope="a b""#,
+        );
+        assert_eq!(m["resource_metadata"], "https://x/.well-known/oauth-protected-resource/mcp");
+        assert_eq!(m["scope"], "a b");
+        assert_eq!(m["error"], "invalid_token");
+    }
+
+    #[test]
+    fn slugs_and_tool_names() {
+        assert_eq!(slug("GitHub MCP!"), "github_mcp");
+        assert_eq!(slug("  "), "server");
+        assert_eq!(tool_name("github", "list issues"), "mcp__github__list_issues");
+    }
+
+    #[test]
+    fn header_values_encode_unsafe_text() {
+        assert_eq!(header_value("echo"), "echo");
+        assert_eq!(header_value("café"), "=?base64?Y2Fmw6k=?=");
+        assert!(header_value("=?base64?x?=").starts_with("=?base64?"));
+    }
+}

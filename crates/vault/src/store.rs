@@ -29,6 +29,7 @@ pub struct Store {
 
 /// An opened secret. Values are wiped from memory on drop.
 pub struct Opened {
+    pub kind: SecretKind,
     pub origin: String,
     pub fields: BTreeMap<String, String>,
 }
@@ -177,6 +178,24 @@ impl Store {
         if n == 0 { Ok(None) } else { self.info(id).await }
     }
 
+    /// Re-seals new values (e.g. refreshed tokens) without touching metadata.
+    pub async fn update_fields(
+        &self,
+        id: Uuid,
+        kind: SecretKind,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let (names, sealed) = self.seal_fields(id, kind, fields)?;
+        sqlx::query("UPDATE secrets SET fields = $2, sealed = $3, updated_at = $4 WHERE id = $1")
+            .bind(id.to_string())
+            .bind(names)
+            .bind(sealed)
+            .bind(now() as i64)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
         let n = sqlx::query("DELETE FROM secrets WHERE id = $1")
             .bind(id.to_string())
@@ -201,7 +220,7 @@ impl Store {
         };
         let kind = kind_from(&row.get::<String, _>("kind"))?;
         let plain = self.sealer.open(&row.get::<Vec<u8>, _>("sealed"), &aad(id, kind))?;
-        Ok(Some(Opened { origin: row.get("origin"), fields: serde_json::from_slice(&plain)? }))
+        Ok(Some(Opened { kind, origin: row.get("origin"), fields: serde_json::from_slice(&plain)? }))
     }
 
     pub async fn record_use(&self, id: Uuid, purpose: &str, target: &str) -> Result<()> {

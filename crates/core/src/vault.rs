@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use agent_proto::vault::{ProxyRequest, ProxyResponse, PutSecret, SecretInfo, VaultError};
+use agent_proto::vault::{
+    OAuthFinish, OAuthStart, OAuthStarted, ProxyRequest, ProxyResponse, PutSecret, SecretInfo, VaultError,
+};
 use anyhow::{Context, Result, bail};
 use uuid::Uuid;
 
@@ -59,7 +61,14 @@ impl VaultClient {
         Ok(())
     }
 
-    #[allow(dead_code)] // used by MCP (next phase)
+    pub async fn oauth_start(&self, req: &OAuthStart) -> Result<OAuthStarted> {
+        self.send(self.http.post(format!("{}/oauth/start", self.base)).json(req)).await
+    }
+
+    pub async fn oauth_finish(&self, req: &OAuthFinish) -> Result<SecretInfo> {
+        self.send(self.http.post(format!("{}/oauth/finish", self.base)).json(req)).await
+    }
+
     pub async fn proxy(&self, req: &ProxyRequest) -> Result<ProxyResponse> {
         self.send(self.http.post(format!("{}/proxy", self.base)).json(req)).await
     }

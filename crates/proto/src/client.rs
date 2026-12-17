@@ -60,6 +60,16 @@ pub enum RequestKind {
     },
     /// Pick one of a few options.
     Choice { question: String, options: Vec<String> },
+    /// Connect an MCP server the agent added: sign in (OAuth) or enter a
+    /// token. The client calls the MCP REST API to do it and then answers.
+    McpConnect {
+        server: Uuid,
+        title: String,
+        url: String,
+        auth: crate::mcp::McpAuth,
+        /// Why the agent wants it, in the user's language.
+        purpose: String,
+    },
     /// Enter credentials for a site or service. Stored in the vault.
     Credential {
         /// Human name, e.g. "GitHub".
@@ -98,6 +108,9 @@ pub enum RequestResponse {
     Credential {
         fields: std::collections::BTreeMap<String, String>,
     },
+    /// An MCP connect request was completed (the client connected the
+    /// server through the REST API first).
+    Connected,
     /// The user declined (closes any request kind).
     Dismiss,
 }
@@ -116,6 +129,8 @@ pub enum RequestState {
     Stored {
         secret: Uuid,
     },
+    /// MCP server connected.
+    Connected,
     Dismissed,
     /// The turn ended (stop, error) before an answer.
     Cancelled,

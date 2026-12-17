@@ -5,10 +5,12 @@
 //! * [`client`]: Flutter client <-> core
 //! * [`vault`]: core <-> vault (sealed secrets)
 //! * [`skills`]: skills shared by core and the client
+//! * [`mcp`]: remote MCP servers
 
 pub mod client;
 pub mod envd;
 pub mod hub;
+pub mod mcp;
 pub mod skills;
 pub mod vault;
 

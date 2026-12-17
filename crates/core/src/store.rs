@@ -24,6 +24,7 @@ const ADMIN_PASSWORD: &str = "admin_password_hash";
 const LLM: &str = "llm";
 const POLICY: &str = "policy";
 const SKILL_ACCESS: &str = "skill_access";
+const MCP_ACCESS: &str = "mcp_access";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmSettings {
@@ -130,6 +131,14 @@ impl Store {
 
     pub async fn set_skill_access(&self, access: agent_proto::skills::SkillAccess) -> Result<()> {
         self.put(SKILL_ACCESS, &access).await
+    }
+
+    pub async fn mcp_access(&self) -> agent_proto::mcp::McpAccess {
+        self.get(MCP_ACCESS).await.ok().flatten().unwrap_or_default()
+    }
+
+    pub async fn set_mcp_access(&self, access: agent_proto::mcp::McpAccess) -> Result<()> {
+        self.put(MCP_ACCESS, &access).await
     }
 
     pub async fn set_policy(&self, policy: &crate::policy::Policy) -> Result<()> {

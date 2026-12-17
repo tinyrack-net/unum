@@ -53,12 +53,19 @@ impl Default for Policy {
             // still shows what it saves.
             ("skill_write", Decision::Auto),
             ("skill_delete", Decision::Ask),
+            ("mcp_add", Decision::Auto),
         ];
         Self { rules: rules.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), default: Decision::Ask }
     }
 }
 
 impl Policy {
+    /// Whether a rule (exact or prefix) covers `tool`.
+    pub fn has_rule_for(&self, tool: &str) -> bool {
+        self.rules.contains_key(tool)
+            || self.rules.keys().any(|p| p.strip_suffix('*').is_some_and(|p| tool.starts_with(p)))
+    }
+
     pub fn decide(&self, tool: &str) -> Decision {
         if let Some(d) = self.rules.get(tool) {
             return *d;

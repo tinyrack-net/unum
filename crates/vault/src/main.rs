@@ -10,12 +10,13 @@
 //!
 //! Runs on the internal network next to core; nothing else can reach it.
 
+mod oauth;
 mod seal;
 mod store;
 
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
-use agent_proto::vault::{ProxyRequest, ProxyResponse, PutSecret, SecretInfo, VaultError};
+use agent_proto::vault::{ProxyRequest, ProxyResponse, PutSecret, SecretInfo, SecretKind, VaultError};
 use anyhow::Result;
 use axum::{
     Json, Router,
@@ -54,6 +55,9 @@ struct App {
     store: Store,
     token: String,
     http: reqwest::Client,
+    flows: oauth::Flows,
+    /// Serializes refreshes so two requests do not spend one refresh token.
+    refreshing: tokio::sync::Mutex<()>,
 }
 
 type AppState = Arc<App>;
@@ -83,12 +87,16 @@ async fn main() -> Result<()> {
             // there; the caller follows redirects itself if it wants to.
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
+        flows: oauth::Flows::default(),
+        refreshing: tokio::sync::Mutex::new(()),
     });
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/secrets", get(list).post(create))
         .route("/secrets/{id}", get(info_one).put(replace).delete(remove))
         .route("/proxy", post(proxy))
+        .route("/oauth/start", post(oauth_start))
+        .route("/oauth/finish", post(oauth_finish))
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     info!(addr = %args.listen, "vault listening");
@@ -228,7 +236,7 @@ async fn proxy(
 ) -> Result<Json<ProxyResponse>, ApiError> {
     authorize(&app, &headers)?;
     let bad = |m: String| ApiError(StatusCode::BAD_REQUEST, m);
-    let Some(secret) = app.store.open(req.secret).await? else { return Err(not_found()) };
+    let Some(mut secret) = app.store.open(req.secret).await? else { return Err(not_found()) };
     // The secret only goes to the origin it was stored for.
     let target = origin_of(&req.url).ok_or_else(|| bad("url must be an http(s) URL".into()))?;
     if target != secret.origin {
@@ -237,12 +245,33 @@ async fn proxy(
             format!("this secret is bound to {} and cannot be sent to {target}", secret.origin),
         ));
     }
+    let mut secret_headers = req.secret_headers.clone();
+    if secret.kind == SecretKind::OAuth {
+        // Tokens are bound to the MCP server URL, not just its origin.
+        if secret.fields.get("resource").is_some_and(|r| !req.url.starts_with(r.trim_end_matches('/'))) {
+            return Err(ApiError(StatusCode::FORBIDDEN, "this token is for another server".into()));
+        }
+        if oauth::needs_refresh(&secret.fields) {
+            let _guard = app.refreshing.lock().await;
+            // Another request may have refreshed while this one waited.
+            if let Some(fresh) = app.store.open(req.secret).await? {
+                secret = fresh;
+            }
+            if oauth::needs_refresh(&secret.fields) {
+                oauth::refresh(&app.http, &mut secret.fields)
+                    .await
+                    .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, format!("{e:#}")))?;
+                app.store.update_fields(req.secret, secret.kind, &secret.fields).await?;
+            }
+        }
+        secret_headers.entry("Authorization".into()).or_insert_with(|| "Bearer {access_token}".into());
+    }
     let method = reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|_| bad("bad method".into()))?;
     let mut builder = app.http.request(method, &req.url);
     for (k, v) in &req.headers {
         builder = builder.header(k, v);
     }
-    for (k, template) in &req.secret_headers {
+    for (k, template) in &secret_headers {
         let value = render(template, &secret.fields).map_err(bad)?;
         builder = builder.header(k, value);
     }
@@ -262,6 +291,45 @@ async fn proxy(
         .collect();
     let body = resp.text().await.unwrap_or_default();
     Ok(Json(ProxyResponse { status, headers, body }))
+}
+
+// ---------------------------------------------------------------------------
+// OAuth
+
+async fn oauth_start(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<oauth::StartRequest>,
+) -> Result<Json<oauth::StartResponse>, ApiError> {
+    authorize(&app, &headers)?;
+    app.flows.start(req).map(Json).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))
+}
+
+/// Exchanges the code and seals the tokens. Returns the secret's metadata.
+async fn oauth_finish(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(f): Json<oauth::FinishRequest>,
+) -> Result<Json<SecretInfo>, ApiError> {
+    authorize(&app, &headers)?;
+    let flow = app.flows.take(&f.state).ok_or_else(|| {
+        ApiError(StatusCode::BAD_REQUEST, "this sign-in expired or was already used".into())
+    })?;
+    let fields = oauth::finish(&app.http, &flow, &f)
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let origin = origin_of(&flow.req.resource)
+        .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "bad resource".into()))?;
+    let info = match flow.req.replace {
+        Some(id) => app
+            .store
+            .replace(id, SecretKind::OAuth, &flow.req.name, &origin, &fields)
+            .await?
+            .ok_or_else(not_found)?,
+        None => app.store.create(SecretKind::OAuth, &flow.req.name, &origin, &fields).await?,
+    };
+    app.store.record_use(info.id, "oauth", &flow.req.resource).await?;
+    Ok(Json(info))
 }
 
 #[cfg(test)]

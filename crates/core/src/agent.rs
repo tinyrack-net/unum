@@ -20,6 +20,7 @@ use crate::{
     chat::{Answer, Conversation},
     hub::HubClient,
     llm::{FunctionSpec, LlmClient, Message, ToolSpec},
+    mcp_tools,
     policy::{Decision, Policy},
     skill_tools,
     skills::Skills,
@@ -57,6 +58,8 @@ pub struct Turn<'a> {
     pub policy: Policy,
     pub skills: &'a Skills,
     pub skill_access: SkillAccess,
+    pub mcp: &'a crate::mcp::Mcp,
+    pub mcp_access: agent_proto::mcp::McpAccess,
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
@@ -98,10 +101,25 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
     let mut specs = tools::specs();
     specs.extend(user_tools());
     specs.extend(skill_tools::specs(turn.skill_access));
-    // The skill list is read once per turn, so a skill saved mid-turn shows
-    // from the next message on.
-    let system =
-        format!("{SYSTEM_PROMPT}{}", skill_tools::prompt_section(turn.skills, turn.skill_access).await);
+    // Skills and MCP servers are read once per turn, so one added mid-turn
+    // shows from the next message on.
+    let mcp = mcp_tools::prepare(turn.mcp, turn.mcp_access).await;
+    specs.extend(mcp.specs.iter().cloned());
+    let system = format!(
+        "{SYSTEM_PROMPT}{}{}",
+        skill_tools::prompt_section(turn.skills, turn.skill_access).await,
+        mcp_tools::prompt_section(&mcp)
+    );
+    // MCP tools the server marks read-only run on their own unless the user
+    // set a rule; everything else from MCP falls to the policy default.
+    let mut policy = turn.policy.clone();
+    for name in &mcp.read_only {
+        if !policy.has_rule_for(name) {
+            policy.rules.insert(name.clone(), Decision::Auto);
+        }
+    }
+    let turn = &Turn { policy, ..*turn };
+    let mcp = &mcp;
     // A denied tool is not offered at all.
     specs.retain(|s| turn.policy.decide(s.function.name) != Decision::Deny);
     let mut stop = conv.stop_signal();
@@ -126,7 +144,7 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
             let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
             conv.tool_started(id, name, &args);
             let result = tokio::select! {
-                r = call_tool(turn, name, &args) => Some(r),
+                r = call_tool(turn, mcp, name, &args) => Some(r),
                 _ = stopped(&mut stop) => None,
             };
             let Some(result) = result else {
@@ -152,7 +170,7 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
 }
 
 /// Applies the policy, then runs the tool.
-async fn call_tool(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
+async fn call_tool(turn: &Turn<'_>, mcp: &mcp_tools::McpTurn, name: &str, args: &Value) -> Result<String> {
     match turn.policy.decide(name) {
         Decision::Deny => bail!("the user's policy does not allow {name}"),
         Decision::Ask => {
@@ -176,6 +194,9 @@ async fn call_tool(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> 
     match name {
         "ask_user" => ask_user(turn, args).await,
         "request_credential" => request_credential(turn, args).await,
+        n if n == "mcp_add" || mcp.routes.contains_key(n) => {
+            mcp_tools::call(turn.mcp, turn.conv, mcp, n, args).await
+        }
         n if skill_tools::is_skill_tool(n) => {
             skill_tools::call(turn.skills, turn.hub, turn.skill_access, n, args).await
         }

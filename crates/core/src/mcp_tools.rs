@@ -1,0 +1,176 @@
+//! MCP servers as agent tools.
+//!
+//! Every tool of an enabled, connected server becomes `mcp__<server>__<tool>`
+//! with the server's own schema. `mcp_add` lets the agent propose a server
+//! when Settings allows it; the user still connects it (sign-in or token) in
+//! a request card, so the agent never handles the credential.
+
+use std::collections::HashMap;
+
+use agent_proto::{
+    client::RequestKind,
+    mcp::{McpAccess, McpAuth, McpServer, McpStatus, PutMcpServer},
+};
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    chat::{Answer, Conversation},
+    llm::{FunctionSpec, ToolSpec},
+    mcp::{Mcp, tool_name},
+};
+
+/// What the agent loop needs for MCP in one turn.
+pub struct McpTurn {
+    pub access: McpAccess,
+    /// Tool name -> (server, remote tool name).
+    pub routes: HashMap<String, (McpServer, String)>,
+    pub specs: Vec<ToolSpec>,
+    /// Read-only MCP tools, for the default policy.
+    pub read_only: Vec<String>,
+}
+
+/// Leaks a string for the `&'static str` the spec types use. Tool specs live
+/// for one turn; the strings are small and per connected tool.
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
+    let mut routes = HashMap::new();
+    let mut specs = Vec::new();
+    let mut read_only = Vec::new();
+    for s in mcp.list().await.unwrap_or_default() {
+        if s.status != McpStatus::Connected {
+            continue;
+        }
+        let schemas = mcp.schemas(&s).await;
+        for t in &s.tools {
+            let name = tool_name(&s.name, &t.name);
+            let mut schema = schemas.get(&t.name).cloned().unwrap_or(json!({"type": "object"}));
+            if schema.get("type").is_none() {
+                schema["type"] = json!("object");
+            }
+            let description =
+                format!("[{}] {}", s.title, t.description.chars().take(1000).collect::<String>());
+            specs.push(ToolSpec {
+                kind: "function",
+                function: FunctionSpec {
+                    name: leak(name.clone()),
+                    description: leak(description),
+                    parameters: schema,
+                },
+            });
+            if t.read_only {
+                read_only.push(name.clone());
+            }
+            routes.insert(name, (s.clone(), t.name.clone()));
+        }
+    }
+    if access == McpAccess::Manage {
+        specs.push(ToolSpec {
+            kind: "function",
+            function: FunctionSpec {
+                name: "mcp_add",
+                description: "Add a remote MCP server (Streamable HTTP URL) so its tools become available. The user is shown a card to sign in or enter a token; you never see the credential. Its tools appear from your next message on.",
+                parameters: json!({"type": "object", "properties": {
+                    "title": {"type": "string", "description": "Name shown to the user, e.g. GitHub"},
+                    "url": {"type": "string", "description": "The server's MCP endpoint URL"},
+                    "auth": {"type": "string", "enum": ["none", "token", "oauth"], "description": "oauth when the service offers sign-in, token for API keys"},
+                    "purpose": {"type": "string", "description": "Why you need it, in the user's language"}
+                }, "required": ["title", "url", "auth", "purpose"]}),
+            },
+        });
+    }
+    McpTurn { access, routes, specs, read_only }
+}
+
+/// Lines for the system prompt.
+pub fn prompt_section(turn: &McpTurn) -> String {
+    let mut servers: Vec<&str> = turn.routes.values().map(|(s, _)| s.title.as_str()).collect();
+    servers.sort();
+    servers.dedup();
+    let mut s = String::new();
+    if !servers.is_empty() {
+        s += &format!(
+            "\n\nConnected services (MCP): {}. Their tools are named mcp__<service>__<tool>.\n",
+            servers.join(", ")
+        );
+    }
+    if turn.access == McpAccess::Manage {
+        s += "\nYou can add a remote MCP server with mcp_add when a task needs a service that offers one.\n";
+    }
+    s
+}
+
+pub async fn call(
+    mcp: &Mcp,
+    conv: &Conversation,
+    turn: &McpTurn,
+    name: &str,
+    args: &Value,
+) -> Result<String> {
+    if name == "mcp_add" {
+        if turn.access != McpAccess::Manage {
+            bail!("the user does not allow adding services");
+        }
+        #[derive(Deserialize)]
+        struct A {
+            title: String,
+            url: String,
+            auth: McpAuth,
+            purpose: String,
+        }
+        let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
+        let server = mcp
+            .create(
+                PutMcpServer {
+                    title: a.title.clone(),
+                    name: None,
+                    url: a.url.clone(),
+                    auth: a.auth,
+                    auth_header: None,
+                    auth_scheme: None,
+                    token: None,
+                    enabled: true,
+                },
+                "agent",
+            )
+            .await?;
+        if server.status == McpStatus::Connected {
+            return Ok(format!(
+                "Added {} with {} tools. They are available from your next message.",
+                a.title,
+                server.tools.len()
+            ));
+        }
+        let answer = conv
+            .ask(RequestKind::McpConnect {
+                server: server.id,
+                title: a.title.clone(),
+                url: server.url.clone(),
+                auth: server.auth,
+                purpose: a.purpose,
+            })
+            .await;
+        return match answer {
+            Some(Answer::Connected) => {
+                let s = mcp.get(server.id).await?.context("server vanished")?;
+                Ok(format!(
+                    "The user connected {}. Its {} tools are available from your next message: {}",
+                    a.title,
+                    s.tools.len(),
+                    s.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")
+                ))
+            }
+            Some(_) => Ok(format!(
+                "The user did not connect {}. It stays in Settings → MCP, not connected.",
+                a.title
+            )),
+            None => bail!("cancelled"),
+        };
+    }
+    let (server, tool) = turn.routes.get(name).with_context(|| format!("unknown tool {name}"))?;
+    mcp.call_tool(server, tool, args.clone()).await
+}

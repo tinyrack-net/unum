@@ -9,6 +9,7 @@ use agent_proto::{
         SetupRequest,
     },
     hub::{CreateEnvRequest, ProviderKind, RepairRequest},
+    mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
     skills::{PutSkill, Skill, SkillAccess, SkillSource, SkillSummary},
     vault::{PutSecret, SecretInfo},
 };
@@ -58,6 +59,13 @@ pub fn router(app: AppState) -> Router {
         .route("/settings/llm", get(get_llm).put(put_llm))
         .route("/settings/policy", get(get_policy).put(put_policy))
         .route("/settings/skills", get(get_skill_access).put(put_skill_access))
+        .route("/settings/mcp", get(get_mcp_access).put(put_mcp_access))
+        .route("/mcp", get(list_mcp).post(create_mcp))
+        .route("/mcp/{id}", get(get_mcp).delete(delete_mcp))
+        .route("/mcp/{id}/enabled", axum::routing::put(set_mcp_enabled))
+        .route("/mcp/{id}/token", axum::routing::put(set_mcp_token))
+        .route("/mcp/{id}/refresh", post(refresh_mcp))
+        .route("/mcp/{id}/connect", post(connect_mcp))
         .route("/skills", get(list_skills).post(create_skill))
         .route("/skills/import", post(import_skill))
         .route("/skills/{id}", get(get_skill).put(update_skill).delete(delete_skill))
@@ -71,6 +79,7 @@ pub fn router(app: AppState) -> Router {
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") });
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/oauth/callback", get(oauth_callback))
         .route("/ws", get(ws_handler))
         .nest("/api", api)
         .fallback_service(web)
@@ -455,19 +464,16 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                         }
                     },
                 };
-                let policy = app.store.policy().await;
-                let skill_access = app.store.skill_access().await;
-                if let Err(e) = chat::start_turn(
-                    conv,
-                    app.hub.clone(),
-                    llm_client(&app, &settings),
-                    policy,
-                    app.skills.clone(),
-                    skill_access,
-                    text,
-                )
-                .await
-                {
+                let deps = chat::TurnDeps {
+                    hub: app.hub.clone(),
+                    llm: llm_client(&app, &settings),
+                    policy: app.store.policy().await,
+                    skills: app.skills.clone(),
+                    skill_access: app.store.skill_access().await,
+                    mcp: app.mcp.clone(),
+                    mcp_access: app.store.mcp_access().await,
+                };
+                if let Err(e) = chat::start_turn(conv, deps, text).await {
                     send_error(format!("{e:#}")).await;
                 }
             }
@@ -629,6 +635,146 @@ async fn export_skill(
         bytes,
     )
         .into_response())
+}
+
+// ---------------------------------------------------------------------------
+// MCP
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct McpAccessBody {
+    access: McpAccess,
+}
+
+async fn get_mcp_access(State(app): State<AppState>, _: Authed) -> ApiResult<McpAccessBody> {
+    Ok(Json(McpAccessBody { access: app.store.mcp_access().await }))
+}
+
+async fn put_mcp_access(
+    State(app): State<AppState>,
+    _: Authed,
+    Json(b): Json<McpAccessBody>,
+) -> ApiResult<McpAccessBody> {
+    app.store.set_mcp_access(b.access).await?;
+    Ok(Json(b))
+}
+
+fn not_found_mcp() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "no such server")
+}
+
+async fn list_mcp(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<McpServer>> {
+    Ok(Json(app.mcp.list().await?))
+}
+
+async fn get_mcp(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<McpServer> {
+    app.mcp.get(id).await?.map(Json).ok_or_else(not_found_mcp)
+}
+
+async fn create_mcp(
+    State(app): State<AppState>,
+    _: Authed,
+    Json(req): Json<PutMcpServer>,
+) -> ApiResult<McpServer> {
+    Ok(Json(app.mcp.create(req, "user").await.map_err(bad_request)?))
+}
+
+async fn delete_mcp(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    if app.mcp.delete(id).await? { Ok(StatusCode::NO_CONTENT) } else { Err(not_found_mcp()) }
+}
+
+async fn set_mcp_enabled(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    Json(b): Json<EnabledBody>,
+) -> ApiResult<McpServer> {
+    if !app.mcp.set_enabled(id, b.enabled).await? {
+        return Err(not_found_mcp());
+    }
+    app.mcp.get(id).await?.map(Json).ok_or_else(not_found_mcp)
+}
+
+#[derive(serde::Deserialize)]
+struct TokenBody {
+    token: String,
+}
+
+/// The token goes to the vault; nothing comes back but the server.
+async fn set_mcp_token(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    Json(b): Json<TokenBody>,
+) -> ApiResult<McpServer> {
+    app.mcp.set_token(id, b.token.trim()).await.map_err(bad_request)?;
+    app.mcp.get(id).await?.map(Json).ok_or_else(not_found_mcp)
+}
+
+async fn refresh_mcp(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<McpServer> {
+    app.mcp.refresh_tools(id).await;
+    app.mcp.get(id).await?.map(Json).ok_or_else(not_found_mcp)
+}
+
+/// Starts an OAuth sign-in. The redirect URI is derived from the address the
+/// client used to reach this server.
+async fn connect_mcp(
+    State(app): State<AppState>,
+    _: Authed,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<Uuid>,
+) -> ApiResult<McpConnect> {
+    if let Some(base) = public_base(&headers) {
+        app.mcp.set_public_url(&base);
+    }
+    let url = app.mcp.start_oauth(id).await.map_err(bad_request)?;
+    Ok(Json(McpConnect { authorize_url: url }))
+}
+
+/// `scheme://host[:port]` the client used, from forwarding or Host headers.
+fn public_base(headers: &axum::http::HeaderMap) -> Option<String> {
+    let get = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+    if let Some(origin) = get("origin").filter(|o| o.starts_with("http")) {
+        return Some(origin);
+    }
+    let host = get("x-forwarded-host").or_else(|| get("host"))?;
+    let proto = get("x-forwarded-proto").unwrap_or_else(|| "http".into());
+    Some(format!("{proto}://{host}"))
+}
+
+/// Where the authorization server sends the browser back. Finishes the
+/// sign-in in the vault and shows a page that tells the app it is done.
+async fn oauth_callback(
+    State(app): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<agent_proto::vault::OAuthFinish>,
+) -> Response {
+    let (ok, message) = match app.mcp.finish_oauth(q).await {
+        Ok(s) => (true, format!("{} is connected.", s.title)),
+        Err(e) => (false, format!("{e:#}")),
+    };
+    let message = html_escape(&message);
+    let status = if ok { "connected" } else { "failed" };
+    // The page tells the opener (the app in another tab) and closes itself
+    // when it can; otherwise the user closes it.
+    axum::response::Html(format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>\
+         <title>AGENT</title><body style='font-family:system-ui;padding:2rem;background:#0b0b0b;color:#eee'>\
+         <p>{message}</p><p>You can close this window.</p>\
+         <script>try{{window.opener&&window.opener.postMessage({{type:'agent-oauth',status:'{status}'}},'*')}}catch(e){{}}\
+         setTimeout(function(){{window.close()}},800)</script>"
+    ))
+    .into_response()
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 // ---------------------------------------------------------------------------

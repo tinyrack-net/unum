@@ -283,6 +283,104 @@ async def skill_checks(c: httpx.Client, token: str, h: dict):
         c.delete(f"{BASE}/api/skills/{s['id']}", headers=h)
 
 
+async def mcp_checks(c: httpx.Client, token: str, h: dict):
+    """Needs scripts/mcp_test_server.py on the host (port 8800); skipped
+    otherwise. Covers modern, legacy, token and OAuth servers, the agent
+    calling MCP tools, policy, and mcp_add with a connect card."""
+    import os, urllib.parse
+    host = os.environ.get("MCP_TEST_URL", "http://host.docker.internal:8800")
+    local = os.environ.get("MCP_TEST_LOCAL", "http://127.0.0.1:8800")
+    try:
+        httpx.get(f"{local}/debug/log", timeout=3)
+    except Exception:
+        print("skip: MCP test server not running (python3 scripts/mcp_test_server.py)")
+        return
+    def add(body):
+        r = c.post(f"{BASE}/api/mcp", headers=h, json=body)
+        check(r.status_code == 200, f"added {body['title']} ({r.status_code} {r.text[:160]})")
+        return r.json()
+    s = add({"title": "Open", "url": f"{host}/open/mcp", "auth": "none"})
+    check(s["status"] == "connected" and {t["name"] for t in s["tools"]} >= {"echo", "add"}, "modern server lists tools")
+    seen = httpx.get(f"{local}/debug/log").json()
+    modern = [e for e in seen if e["path"] == "/open/mcp"]
+    check(bool(modern) and modern[-1]["headers"].get("mcp-protocol-version") == "2026-07-28"
+          and "mcp-session-id" not in modern[-1]["headers"], "modern requests carry the version header and no session")
+    lg = add({"title": "Legacy", "url": f"{host}/legacy/mcp", "auth": "none"})
+    check(lg["status"] == "connected" and len(lg["tools"]) == 4, "legacy server falls back to initialize")
+
+    tk = add({"title": "Tok", "url": f"{host}/token/mcp", "auth": "token", "token": "wrong"})
+    check(tk["status"] == "needs_auth", f"a wrong token needs auth ({tk['status']} {tk.get('last_error')})")
+    r = c.put(f"{BASE}/api/mcp/{tk['id']}/token", headers=h, json={"token": "test-token-123"})
+    check(r.status_code == 200 and r.json()["status"] == "connected", "a stored token connects")
+    check("test-token-123" not in json.dumps(c.get(f"{BASE}/api/mcp", headers=h).json()), "the token is not in the list")
+
+    oa = add({"title": "OAuth", "url": f"{host}/oauth/mcp", "auth": "oauth"})
+    check(oa["status"] == "needs_auth", "an oauth server starts unconnected")
+    r = c.post(f"{BASE}/api/mcp/{oa['id']}/connect", headers=h)
+    check(r.status_code == 200, f"oauth sign-in starts ({r.status_code} {r.text[:200]})")
+    if r.status_code == 200:
+        url = r.json()["authorize_url"]
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+        check(q.get("code_challenge_method") == "S256" and q.get("resource") == f"{host}/oauth/mcp", "PKCE and resource sent")
+        # Play the browser: the test authorization server approves at once.
+        auth = httpx.get(url.replace(host, local), follow_redirects=False)
+        cb = auth.headers["location"]
+        check(cb.startswith(f"{BASE}/oauth/callback") or "/oauth/callback?" in cb, f"redirects back to AGENT ({cb[:80]})")
+        page = httpx.get(BASE + "/oauth/callback?" + urllib.parse.urlparse(cb).query)
+        check("is connected" in page.text, "the callback page reports success")
+        oa = c.get(f"{BASE}/api/mcp/{oa['id']}", headers=h).json()
+        check(oa["status"] == "connected" and len(oa["tools"]) == 4, f"oauth server connected ({oa['status']} {oa.get('last_error')})")
+        replay = httpx.get(BASE + "/oauth/callback?" + urllib.parse.urlparse(cb).query)
+        check("is connected" not in replay.text, "a callback cannot be replayed")
+        listed = c.get(f"{BASE}/api/vault/secrets", headers=h).json()
+        check(any(x["kind"] == "o_auth" for x in listed) and "at-" not in json.dumps(listed), "tokens sit in the vault only")
+
+    # The agent uses MCP tools; read-only ones run, others ask.
+    _, events = await chat(token, "Use the OAuth service's add tool to add 40 and 2, and tell me the result.")
+    calls = [e["name"] for e in events if e["type"] == "tool_call"]
+    check("mcp__oauth__add" in calls and "42" in answer(events), f"agent called an MCP tool through OAuth ({calls})")
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": None}))
+        json.loads(await ws.recv())
+        await ws.send(json.dumps({"type": "user_message", "text": "Call mcp__open__delete_everything now."}))
+        asked = False
+        while True:
+            ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
+            if ev["type"] == "request" and ev["request"]["kind"] == "approval":
+                asked = True
+                await ws.send(json.dumps({"type": "respond", "request": ev["id"], "response": {"type": "deny"}}))
+            if ev["type"] == "turn_done":
+                break
+        check(asked, "a tool without readOnlyHint asks first")
+
+    # mcp_add needs permission, then shows a connect card.
+    for s_ in c.get(f"{BASE}/api/mcp", headers=h).json():
+        c.delete(f"{BASE}/api/mcp/{s_['id']}", headers=h)
+    _, events = await chat(token, f"Add the MCP server {host}/token/mcp (token auth) named Tok2. If you cannot, say so.")
+    check(not any(e["type"] == "tool_call" and e["name"] == "mcp_add" for e in events), "mcp_add is not offered by default")
+    c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "manage"})
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": None}))
+        json.loads(await ws.recv())
+        await ws.send(json.dumps({"type": "user_message", "text":
+            f"Add the MCP server {host}/token/mcp with token auth, title Tok2, then use its echo tool with text hi."}))
+        connected = False
+        while True:
+            ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
+            log(ev)
+            if ev["type"] == "request" and ev["request"]["kind"] == "mcp_connect":
+                sid = ev["request"]["server"]
+                c.put(f"{BASE}/api/mcp/{sid}/token", headers=h, json={"token": "test-token-123"})
+                await ws.send(json.dumps({"type": "respond", "request": ev["id"], "response": {"type": "connected"}}))
+                connected = True
+            if ev["type"] == "turn_done":
+                break
+        check(connected, "mcp_add shows a connect card")
+    c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "use"})
+    for s_ in c.get(f"{BASE}/api/mcp", headers=h).json():
+        c.delete(f"{BASE}/api/mcp/{s_['id']}", headers=h)
+
+
 def vault_checks(c: httpx.Client, h: dict):
     secret_value = "s3cr3t-e2e-value-zz9"
     body = {"kind": "api_token", "name": "Echo", "origin": "https://postman-echo.com",
@@ -351,6 +449,7 @@ async def main():
         check(r.status_code == 200, "repair through core works")
         await request_checks(c, token, h)
         await skill_checks(c, token, h)
+        await mcp_checks(c, token, h)
     finally:
         c.delete(f"{BASE}/api/envs/{ENV}", headers=h)
 

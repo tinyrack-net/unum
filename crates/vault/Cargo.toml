@@ -19,6 +19,7 @@ axum.workspace = true
 clap.workspace = true
 rand = "0.8"
 serde.workspace = true
+sha2 = "0.10"
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
