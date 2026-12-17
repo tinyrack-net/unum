@@ -1,13 +1,12 @@
 //! The agent loop: LLM <-> tools until the model stops calling tools.
 
-use agent_proto::client::CoreToClient;
 use anyhow::Result;
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::{
+    chat::Conversation,
     hub::HubClient,
-    llm::{LlmClient, Message, ToolSpec},
+    llm::{LlmClient, Message},
     tools,
 };
 
@@ -26,70 +25,67 @@ check env_status and repair it with the lowest env_repair level that works, then
 Do not run destructive commands there without asking the user first.\n\
 - Answer in the user's language.";
 
-pub struct Agent {
-    hub: HubClient,
-    tools: Vec<ToolSpec>,
-    history: Vec<Message>,
+/// Tool result recorded for calls the user cancelled, so the model history
+/// stays valid (every tool call needs a result).
+const CANCELLED: &str = "Cancelled by the user.";
+
+/// Runs one turn on `conv`, whose history already ends with the user
+/// message. Returns true when the user stopped it.
+pub async fn run(conv: &Conversation, hub: &HubClient, llm: &LlmClient) -> Result<bool> {
+    let specs = tools::specs();
+    let mut stop = conv.stop_signal();
+    for _ in 0..MAX_STEPS {
+        let mut messages = vec![Message::system(SYSTEM_PROMPT)];
+        messages.extend(conv.history());
+        let reply = tokio::select! {
+            r = llm.chat_stream(&messages, &specs, |t| conv.on_text(t)) => r?,
+            _ = stopped(&mut stop) => {
+                conv.commit_partial().await;
+                return Ok(true);
+            }
+        };
+        conv.commit_reply(&reply).await;
+        if reply.tool_calls.is_empty() {
+            return Ok(false);
+        }
+        let mut calls = reply.tool_calls.iter();
+        while let Some(call) = calls.next() {
+            let id = Uuid::new_v4();
+            let args: serde_json::Value =
+                serde_json::from_str(&call.function.arguments).unwrap_or(serde_json::Value::Null);
+            conv.tool_started(id, &call.function.name, &args);
+            let result = tokio::select! {
+                r = tools::call(hub, &call.function.name, &args) => Some(r),
+                _ = stopped(&mut stop) => None,
+            };
+            let Some(result) = result else {
+                conv.tool_finished(id, &call.id, false, CANCELLED.into()).await;
+                for rest in calls {
+                    let id = Uuid::new_v4();
+                    let args =
+                        serde_json::from_str(&rest.function.arguments).unwrap_or(serde_json::Value::Null);
+                    conv.tool_started(id, &rest.function.name, &args);
+                    conv.tool_finished(id, &rest.id, false, CANCELLED.into()).await;
+                }
+                return Ok(true);
+            };
+            let (ok, output) = match result {
+                Ok(o) => (true, o),
+                Err(e) => (false, format!("error: {e:#}")),
+            };
+            conv.tool_finished(id, &call.id, ok, output).await;
+        }
+    }
+    conv.on_text(&format!("Stopped after {MAX_STEPS} steps."));
+    conv.commit_partial().await;
+    Ok(false)
 }
 
-impl Agent {
-    pub fn new(hub: HubClient) -> Self {
-        Self { hub, tools: tools::specs(), history: vec![Message::system(SYSTEM_PROMPT)] }
-    }
-
-    pub fn reset(&mut self) {
-        self.history.truncate(1);
-    }
-
-    /// Handles one user message and streams events to the client.
-    pub async fn turn(
-        &mut self,
-        llm: &LlmClient,
-        text: String,
-        out: &mpsc::Sender<CoreToClient>,
-    ) -> Result<()> {
-        let start = self.history.len();
-        self.history.push(Message::user(text));
-        let result = self.run(llm, out).await;
-        if result.is_err() {
-            // Drop the failed turn so the history stays valid for the next one.
-            self.history.truncate(start);
-        }
-        result
-    }
-
-    async fn run(&mut self, llm: &LlmClient, out: &mpsc::Sender<CoreToClient>) -> Result<()> {
-        for _ in 0..MAX_STEPS {
-            let reply = llm.chat(&self.history, &self.tools).await?;
-            self.history.push(reply.clone());
-            if let Some(text) = reply.content.as_deref().filter(|t| !t.trim().is_empty()) {
-                let _ = out.send(CoreToClient::AssistantMessage { text: text.to_string() }).await;
-            }
-            if reply.tool_calls.is_empty() {
-                return Ok(());
-            }
-            for call in reply.tool_calls {
-                let id = Uuid::new_v4();
-                let args: serde_json::Value =
-                    serde_json::from_str(&call.function.arguments).unwrap_or(serde_json::Value::Null);
-                let _ = out
-                    .send(CoreToClient::ToolCall {
-                        id,
-                        name: call.function.name.clone(),
-                        arguments: args.clone(),
-                    })
-                    .await;
-                let (ok, output) = match tools::call(&self.hub, &call.function.name, &args).await {
-                    Ok(o) => (true, o),
-                    Err(e) => (false, format!("error: {e:#}")),
-                };
-                let _ = out.send(CoreToClient::ToolResult { id, ok, output: output.clone() }).await;
-                self.history.push(Message::tool(call.id, output));
-            }
-        }
-        let _ = out
-            .send(CoreToClient::AssistantMessage { text: format!("Stopped after {MAX_STEPS} steps.") })
-            .await;
-        Ok(())
+/// Resolves once a stop was requested. The borrow of the watch value is
+/// dropped inside, so the future stays `Send`.
+async fn stopped(stop: &mut tokio::sync::watch::Receiver<bool>) {
+    if stop.wait_for(|s| *s).await.is_err() {
+        // The sender lives as long as the conversation; never resolve.
+        std::future::pending::<()>().await;
     }
 }

@@ -28,25 +28,120 @@ def check(cond, msg):
         sys.exit(1)
 
 
-async def chat(token: str, text: str) -> list[dict]:
-    url = BASE.replace("http", "ws", 1) + f"/ws?token={token}"
+def ws_url(token: str) -> str:
+    return BASE.replace("http", "ws", 1) + f"/ws?token={token}"
+
+
+def log(ev: dict):
+    kind = ev["type"]
+    if kind == "tool_call":
+        print(f"      tool_call   {ev['name']} {json.dumps(ev['arguments'])[:120]}")
+    elif kind == "tool_result":
+        print(f"      tool_result ok={ev['ok']} {ev['output'][:120]!r}")
+    elif kind == "error":
+        print(f"      error       {ev['message'][:300]}")
+
+
+async def until_done(ws) -> list[dict]:
     events = []
-    async with websockets.connect(url, max_size=None) as ws:
+    while True:
+        ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
+        events.append(ev)
+        log(ev)
+        if ev["type"] == "turn_done":
+            return events
+
+
+def answer(events: list[dict]) -> str:
+    return "".join(e["text"] for e in events if e["type"] == "assistant_delta")
+
+
+async def chat(token: str, text: str, conversation: str | None = None) -> tuple[str, list[dict]]:
+    """Sends one message (to a new conversation unless given) and returns
+    the conversation id and the events of the turn."""
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": conversation}))
+        opened = json.loads(await ws.recv())
+        assert opened["type"] == "opened", opened
         await ws.send(json.dumps({"type": "user_message", "text": text}))
+        events = await until_done(ws)
+        cid = conversation or next(e["conversation"]["id"] for e in events if e["type"] == "created")
+        print(f"      assistant   {answer(events)[:300]!r}")
+        return cid, events
+
+
+async def conversations_checks(c: httpx.Client, token: str, h: dict):
+    # Streaming: text arrives in several deltas.
+    cid, events = await chat(token, "Count from 1 to 30, one number per line. No other text.")
+    deltas = [e for e in events if e["type"] == "assistant_delta"]
+    check(len(deltas) > 1, f"reply is streamed ({len(deltas)} deltas)")
+    check(any(e["type"] == "created" for e in events), "first message creates a conversation")
+    listed = c.get(f"{BASE}/api/conversations", headers=h).json()
+    check(any(x["id"] == cid and x["title"].startswith("Count from 1") for x in listed), "conversation listed with a title")
+
+    # Follow-up in the same conversation remembers context.
+    _, events = await chat(token, "What was the last number you wrote? Answer with the number only.", cid)
+    check("30" in answer(events), "follow-up keeps the conversation history")
+
+    # Reopen: transcript replay.
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": cid}))
+        opened = json.loads(await ws.recv())
+        kinds = [i["type"] for i in opened["items"]]
+        check(opened["type"] == "opened" and kinds.count("user") == 2 and kinds.count("assistant") >= 2,
+              f"reopen replays the transcript ({kinds})")
+        check(not opened["running"], "reopened conversation is idle")
+
+    # Stop: cancel a long reply, keep the partial text, conversation usable.
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": None}))
+        json.loads(await ws.recv())
+        await ws.send(json.dumps({"type": "user_message", "text": "Write a 2000 word essay about the history of computing."}))
+        got = []
         while True:
-            ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
-            events.append(ev)
-            kind = ev["type"]
-            if kind == "tool_call":
-                print(f"      tool_call   {ev['name']} {json.dumps(ev['arguments'])[:120]}")
-            elif kind == "tool_result":
-                print(f"      tool_result ok={ev['ok']} {ev['output'][:120]!r}")
-            elif kind == "assistant_message":
-                print(f"      assistant   {ev['text'][:300]!r}")
-            elif kind == "error":
-                print(f"      error       {ev['message'][:300]}")
-            if kind == "turn_done":
-                return events
+            ev = json.loads(await asyncio.wait_for(ws.recv(), 120))
+            got.append(ev)
+            if ev["type"] == "assistant_delta" and len(answer(got)) > 80:
+                break
+        await ws.send(json.dumps({"type": "stop"}))
+        rest = await until_done(ws)
+        done = rest[-1]
+        check(done.get("stopped") is True, "stop ends the turn as stopped")
+        stop_cid = next(e["conversation"]["id"] for e in got if e["type"] == "created")
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": stop_cid}))
+        opened = json.loads(await ws.recv())
+        partial = [i for i in opened["items"] if i["type"] == "assistant"]
+        check(partial and len(partial[-1]["text"]) > 40, "stopped reply keeps the streamed text")
+    _, events = await chat(token, "Reply with the single word OK.", stop_cid)
+    check("OK" in answer(events).upper(), "a stopped conversation can continue")
+
+    # Reattach: a turn keeps running when its socket closes; reopening shows it.
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": None}))
+        json.loads(await ws.recv())
+        await ws.send(json.dumps({"type": "user_message", "text": "Count from 1 to 60, one number per line. No other text."}))
+        while True:
+            ev = json.loads(await asyncio.wait_for(ws.recv(), 120))
+            if ev["type"] == "created":
+                live_cid = ev["conversation"]["id"]
+            if ev["type"] == "assistant_delta":
+                break
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": live_cid}))
+        opened = json.loads(await ws.recv())
+        rest = [] if not opened["running"] else await until_done(ws)
+        text = "".join(i["text"] for i in opened["items"] if i["type"] == "assistant") + answer(rest)
+        check("60" in text, f"reattached to a running turn (running={opened['running']})")
+
+    # Delete.
+    check(c.delete(f"{BASE}/api/conversations/{cid}", headers=h).status_code == 204, "conversation deleted")
+    check(all(x["id"] != cid for x in c.get(f"{BASE}/api/conversations", headers=h).json()), "deleted conversation is gone")
+    check(c.delete(f"{BASE}/api/conversations/{cid}", headers=h).status_code == 404, "deleting twice is 404")
+    async with websockets.connect(ws_url(token), max_size=None) as ws:
+        await ws.send(json.dumps({"type": "open", "id": cid}))
+        first = json.loads(await ws.recv())
+        check(first["type"] == "error", "opening a deleted conversation reports an error")
 
 
 async def main():
@@ -88,15 +183,17 @@ async def main():
     r = c.post(f"{BASE}/api/envs", headers=h, json={"name": ENV, "provider": "docker"})
     check(r.status_code == 200 and r.json()["env"]["state"] == "connected", "sandbox created through core")
     try:
-        events = await chat(token, f"In the environment {ENV}, run `uname -s` and write the output to /workspace/uname.txt. Then tell me the content of that file.")
+        _, events = await chat(token, f"In the environment {ENV}, run `uname -s` and write the output to /workspace/uname.txt. Then tell me the content of that file.")
         calls = [e for e in events if e["type"] == "tool_call"]
-        answers = " ".join(e["text"] for e in events if e["type"] == "assistant_message")
+        answers = answer(events)
         check(any(e["name"] == "env_exec" for e in calls), "agent used env_exec")
         check("Linux" in answers, "agent answered with the command output")
         r = c.post(f"{BASE}/api/envs/{ENV}/repair", headers=h, json={"level": "kill_processes"})
         check(r.status_code == 200, "repair through core works")
     finally:
         c.delete(f"{BASE}/api/envs/{ENV}", headers=h)
+
+    await conversations_checks(c, token, h)
 
     sid = next(s["id"] for s in c.get(f"{BASE}/api/sessions", headers=h).json() if not s["current"])
     check(c.delete(f"{BASE}/api/sessions/{sid}", headers=h).status_code == 204, "revoked the phone session")

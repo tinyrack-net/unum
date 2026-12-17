@@ -8,21 +8,47 @@ use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
 // Chat
+//
+// One WebSocket carries one conversation at a time. The client opens a
+// conversation (new or existing); the server replays its transcript, then
+// streams each turn. Conversations are stored on the server, so a reload or
+// another device can continue them.
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToCore {
+    /// Switches this connection to a conversation. `id: None` starts a new
+    /// one; it is created on the first message. The server answers with
+    /// `Opened` and, for an existing conversation, its transcript.
+    Open {
+        #[serde(default)]
+        id: Option<Uuid>,
+    },
     UserMessage {
         text: String,
     },
-    /// Clears the conversation of this connection.
-    Reset,
+    /// Cancels the running turn. Text streamed so far is kept.
+    Stop,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToClient {
-    AssistantMessage {
+    /// Answer to `Open`. `items` is the transcript so far; `running` is true
+    /// when a turn of this conversation is still in progress.
+    Opened {
+        #[serde(default)]
+        id: Option<Uuid>,
+        items: Vec<TranscriptItem>,
+        running: bool,
+    },
+    /// A conversation was created by the first message of a new chat.
+    Created {
+        conversation: ConversationSummary,
+    },
+    /// Start of an assistant message. Text follows as `AssistantDelta`.
+    AssistantStart,
+    AssistantDelta {
         text: String,
     },
     ToolCall {
@@ -36,10 +62,47 @@ pub enum CoreToClient {
         output: String,
     },
     /// The agent finished handling the last user message.
-    TurnDone,
+    TurnDone {
+        /// The turn was cancelled with `Stop`.
+        #[serde(default)]
+        stopped: bool,
+    },
     Error {
         message: String,
     },
+}
+
+/// One entry of a stored transcript, as the client renders it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TranscriptItem {
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+    },
+    Tool {
+        id: Uuid,
+        name: String,
+        arguments: serde_json::Value,
+        #[serde(default)]
+        ok: Option<bool>,
+        #[serde(default)]
+        output: Option<String>,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// `GET /api/conversations` (newest first).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationSummary {
+    pub id: Uuid,
+    pub title: String,
+    pub created_at: u64,
+    pub updated_at: u64,
 }
 
 // ---------------------------------------------------------------------------

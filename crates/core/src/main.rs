@@ -6,6 +6,7 @@
 
 mod agent;
 mod api;
+mod chat;
 mod hub;
 mod llm;
 mod store;
@@ -52,6 +53,7 @@ pub struct Args {
 pub struct App {
     pub args: Args,
     pub store: Store,
+    pub conversations: chat::Conversations,
     pub hub: HubClient,
     /// One-time code required to run first-run setup. Printed to the logs.
     pub setup_code: String,
@@ -77,9 +79,11 @@ async fn main() -> Result<()> {
     if !args.web_dir.join("index.html").exists() {
         warn!(dir = %args.web_dir.display(), "web client not found; only the API is served");
     }
+    let conversations = chat::Conversations::load(args.data_dir.join("conversations")).await?;
     let app = Arc::new(App {
         hub: HubClient::new(args.hub_url.clone(), args.hub_token.clone()),
         store,
+        conversations,
         setup_code,
         args,
     });

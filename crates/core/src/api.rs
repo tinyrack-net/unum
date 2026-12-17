@@ -4,8 +4,9 @@ use std::{sync::Arc, time::Duration};
 
 use agent_proto::{
     client::{
-        AuthResponse, ChangePasswordRequest, ClientToCore, CoreToClient, LlmDefaults, LlmModelsRequest,
-        LlmSettingsInput, LlmSettingsView, LoginRequest, ServerStatus, SessionView, SetupRequest,
+        AuthResponse, ChangePasswordRequest, ClientToCore, ConversationSummary, CoreToClient, LlmDefaults,
+        LlmModelsRequest, LlmSettingsInput, LlmSettingsView, LoginRequest, ServerStatus, SessionView,
+        SetupRequest,
     },
     hub::{CreateEnvRequest, ProviderKind, RepairRequest},
 };
@@ -30,7 +31,7 @@ use uuid::Uuid;
 
 use crate::{
     App,
-    agent::Agent,
+    chat::{self, Conversation},
     llm::LlmClient,
     store::{LlmSettings, Session},
 };
@@ -48,6 +49,8 @@ pub fn router(app: AppState) -> Router {
         .route("/auth/password", post(change_password))
         .route("/sessions", get(list_sessions))
         .route("/sessions/{id}", delete(delete_session))
+        .route("/conversations", get(list_conversations))
+        .route("/conversations/{id}", delete(delete_conversation))
         .route("/settings/llm", get(get_llm).put(put_llm))
         .route("/runtimes", get(list_runtimes))
         .route("/envs", get(list_envs).post(create_env))
@@ -371,9 +374,11 @@ async fn ws_handler(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade
     ws.on_upgrade(move |socket| chat_session(app, socket))
 }
 
+/// One WebSocket follows one conversation at a time. Turns run in their own
+/// task (see [`chat`]), so closing the socket does not cancel a reply.
 async fn chat_session(app: AppState, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
-    let (out_tx, mut out_rx) = mpsc::channel::<CoreToClient>(64);
+    let (out_tx, mut out_rx) = mpsc::channel::<CoreToClient>(256);
     let writer = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
             let Ok(text) = serde_json::to_string(&msg) else { continue };
@@ -383,28 +388,125 @@ async fn chat_session(app: AppState, socket: WebSocket) {
         }
     });
 
-    let mut agent = Agent::new(app.hub.clone());
+    let mut current: Option<Arc<Conversation>> = None;
+    let mut forward: Option<tokio::task::JoinHandle<()>> = None;
     while let Some(Ok(msg)) = stream.next().await {
         let Message::Text(text) = msg else { continue };
+        let send_error = |message: String| {
+            let out = out_tx.clone();
+            async move {
+                let _ = out.send(CoreToClient::Error { message }).await;
+            }
+        };
         match serde_json::from_str::<ClientToCore>(&text) {
-            Ok(ClientToCore::UserMessage { text }) => {
-                // Read settings per turn so changes apply without reconnecting.
-                let result = match app.store.llm().await {
-                    Some(s) => agent.turn(&llm_client(&app, &s), text, &out_tx).await,
-                    None => Err(anyhow::anyhow!("the server is not set up")),
-                };
-                if let Err(e) = result {
-                    warn!("turn failed: {e:#}");
-                    let _ = out_tx.send(CoreToClient::Error { message: format!("{e:#}") }).await;
+            Ok(ClientToCore::Open { id }) => {
+                if let Some(f) = forward.take() {
+                    f.abort();
                 }
-                let _ = out_tx.send(CoreToClient::TurnDone).await;
+                current = None;
+                let Some(id) = id else {
+                    let _ =
+                        out_tx.send(CoreToClient::Opened { id: None, items: vec![], running: false }).await;
+                    continue;
+                };
+                let Some(conv) = app.conversations.get(id).await else {
+                    send_error("This conversation no longer exists.".into()).await;
+                    let _ =
+                        out_tx.send(CoreToClient::Opened { id: None, items: vec![], running: false }).await;
+                    continue;
+                };
+                let opened = conv.open();
+                let _ = out_tx
+                    .send(CoreToClient::Opened { id: Some(id), items: opened.items, running: opened.running })
+                    .await;
+                forward = Some(follow(opened.events, out_tx.clone()));
+                current = Some(conv);
             }
-            Ok(ClientToCore::Reset) => agent.reset(),
-            Err(e) => {
-                let _ = out_tx.send(CoreToClient::Error { message: format!("bad message: {e}") }).await;
+            Ok(ClientToCore::UserMessage { text }) => {
+                let Some(settings) = app.store.llm().await else {
+                    send_error("the server is not set up".into()).await;
+                    continue;
+                };
+                let conv = match current.clone() {
+                    Some(c) => c,
+                    None => match app.conversations.create(&text).await {
+                        Ok(c) => {
+                            let _ = out_tx.send(CoreToClient::Created { conversation: c.summary() }).await;
+                            forward = Some(follow(c.open().events, out_tx.clone()));
+                            current = Some(c.clone());
+                            c
+                        }
+                        Err(e) => {
+                            send_error(format!("{e:#}")).await;
+                            continue;
+                        }
+                    },
+                };
+                if let Err(e) =
+                    chat::start_turn(conv, app.hub.clone(), llm_client(&app, &settings), text).await
+                {
+                    send_error(format!("{e:#}")).await;
+                }
             }
+            Ok(ClientToCore::Stop) => {
+                if let Some(c) = &current {
+                    c.stop();
+                }
+            }
+            Err(e) => send_error(format!("bad message: {e}")).await,
         }
+    }
+    if let Some(f) = forward.take() {
+        f.abort();
     }
     drop(out_tx);
     let _ = writer.await;
+}
+
+/// Forwards a conversation's live events to one socket.
+fn follow(
+    mut events: tokio::sync::broadcast::Receiver<CoreToClient>,
+    out: mpsc::Sender<CoreToClient>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(ev) => {
+                    if out.send(ev).await.is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    warn!("chat listener lagged by {n} events");
+                    let _ = out
+                        .send(CoreToClient::Error {
+                            message:
+                                "Some live updates were skipped. Reopen the conversation to see everything."
+                                    .into(),
+                        })
+                        .await;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Conversations
+
+async fn list_conversations(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<ConversationSummary>> {
+    Ok(Json(app.conversations.list().await))
+}
+
+async fn delete_conversation(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    if app.conversations.delete(id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "no such conversation"))
+    }
 }
