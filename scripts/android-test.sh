@@ -46,6 +46,13 @@ $ps -NoProfile -NonInteractive -Command "
   # every half second in the background while the test runs.
   \$feed = Start-Job { param(\$adb) while (\$true) { & \$adb emu geo fix 126.978 37.5665 | Out-Null; Start-Sleep -Milliseconds 500 } } -ArgumentList \$adb
   for (\$i = 0; \$i -lt 120; \$i++) {
+    # System prompts the emulator may show once (Google location accuracy):
+    # accept them; they are the OS, not the app under test.
+    if (\$i % 3 -eq 0) {
+      \$xml = (& \$adb exec-out uiautomator dump /dev/tty) -join ''
+      \$m = [regex]::Match(\$xml, 'text="(Turn on|Agree)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
+      if (\$m.Success) { & \$adb shell input tap ((([int]\$m.Groups[2].Value) + [int]\$m.Groups[4].Value) / 2) ((([int]\$m.Groups[3].Value) + [int]\$m.Groups[5].Value) / 2) }
+    }
     \$log = & \$adb logcat -d -s flutter:I
     if (\$log -match 'All tests passed|Some tests failed|tests failed') { break }
     Start-Sleep 1
