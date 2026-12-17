@@ -20,7 +20,7 @@ dependencies:
   tinyrack_ui:
     git:
       url: https://github.com/tinyrack-net/design.git
-      ref: 2fa9af66e1462a0d7cb5d544f2bf6d3cca3674b2
+      ref: 36801c35085877994ab4db55bfb5d011167f2f40
       path: packages/ui_flutter
   url_launcher: ^6.3.3
   web_socket_channel: ^3.0.3
