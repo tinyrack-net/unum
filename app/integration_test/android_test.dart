@@ -15,6 +15,8 @@ import 'package:agent_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart' show Row;
+import 'package:tinyrack_ui/tinyrack_ui.dart' show TRSwitch;
 import 'package:shared_preferences/shared_preferences.dart';
 
 const base = String.fromEnvironment('AGENT_TEST_BASE');
@@ -65,16 +67,22 @@ void main() {
     // not wait on the system dialog.
     final location = session.device.link.features.firstWhere((f) => f.id == 'location');
     expect(session.device.link.supported(location), isTrue, reason: 'location services on in the emulator');
-    await t.tap(find.bySemanticsLabel('Location'));
+    final toggle = find.descendant(
+      of: find.ancestor(of: find.text('Location'), matching: find.byType(Row)).first,
+      matching: find.byType(TRSwitch),
+    );
+    await t.tap(toggle);
     await _until(t, () => session.device.link.enabled(location));
     expect(session.device.link.enabled(location), isTrue);
 
     final ws = await WebSocket.connect('${base.replaceFirst('http', 'ws')}/ws?token=$token');
     ws.add(jsonEncode({'type': 'open', 'id': null}));
-    ws.add(jsonEncode({
-      'type': 'user_message',
-      'text': '@call device_location {"device": "Test Phone", "precise": true} @say {{last}}',
-    }));
+    ws.add(
+      jsonEncode({
+        'type': 'user_message',
+        'text': '@call device_location {"device": "Test Phone", "precise": true} @say {{last}}',
+      }),
+    );
     final text = StringBuffer();
     final pending = ws.listen((m) {
       final ev = jsonDecode(m as String) as Map<String, dynamic>;
@@ -90,7 +98,7 @@ void main() {
     expect(out, contains('"longitude":126.97'), reason: out);
 
     // Off: the tool disappears for the assistant.
-    await t.tap(find.bySemanticsLabel('Location'));
+    await t.tap(toggle);
     await _until(t, () => !session.device.link.enabled(location));
     expect(location, isA<PlatformFeature>());
   });
