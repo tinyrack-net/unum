@@ -42,6 +42,11 @@ struct Args {
     /// Allowed root directory. Repeatable. Empty means unrestricted.
     #[arg(long = "root", env = "ENVD_ROOTS", value_delimiter = ',')]
     roots: Vec<String>,
+    /// Exit when standard input closes. The desktop app starts envd with a
+    /// pipe on stdin, so envd ends with the app even if the app crashes or
+    /// is killed (no orphan keeps the computer open to the assistant).
+    #[arg(long)]
+    exit_with_stdin: bool,
 }
 
 #[tokio::main]
@@ -63,6 +68,17 @@ async fn main() -> Result<()> {
         .map(|r| std::fs::canonicalize(r).with_context(|| format!("invalid root {r}")))
         .collect::<Result<Vec<_>>>()?;
 
+    if args.exit_with_stdin {
+        tokio::spawn(async {
+            use tokio::io::AsyncReadExt;
+            let mut stdin = tokio::io::stdin();
+            let mut buf = [0u8; 64];
+            // Returns 0 (EOF) or an error once the parent is gone.
+            while matches!(stdin.read(&mut buf).await, Ok(n) if n > 0) {}
+            info!("the app closed; exiting");
+            std::process::exit(0);
+        });
+    }
     let state = Arc::new(ops::State::new(mode, roots));
     let mut backoff = Duration::from_millis(500);
     loop {

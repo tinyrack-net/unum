@@ -79,6 +79,8 @@ void main() {
     File('$root/note.txt').writeAsStringSync('desktop-marker-42\n');
 
     final session = AppSession();
+    // Whatever happens, do not leave envd running.
+    addTearDown(() => session.device.computer?.stop());
     await t.pumpWidget(AgentApp(session: session..boot()));
     await _until(t, () => session.stage == AppStage.ready);
     expect(session.stage, AppStage.ready);
