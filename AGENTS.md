@@ -12,6 +12,10 @@ Read `README.md` for the architecture. Keep these invariants:
 * Never return the LLM API key or session tokens other than at creation.
 * Wire types live only in `crates/proto`. When they change, update the Dart
   mirrors in `app/lib/src/core_client.dart`.
+* Device capabilities are offered by the device itself (Settings → This
+  device); nothing remote turns one on. "This computer" runs the bundled
+  envd as a child of the app with the mode and folders chosen on that
+  computer; it ends with the app (`--exit-with-stdin`).
 * Sandbox secrets are readable by the agent by design. Credentials in the
   vault (sign-ins, tokens, saved browser state) are never readable by the
   agent, core or any environment; only the vault and, for typing a sign-in
@@ -42,6 +46,14 @@ scripts/test.sh 'ui-requests*4' # a suite 4 times side by side (flakiness)
 * No fixed sleeps longer than needed and no long timeouts: with the mock a
   step answers in milliseconds, so a wait over a few seconds is a bug.
 * Logs and screenshots: `out/test/<suite>.log`, `out/test/<suite>.out/`.
+* On WSL2 the loop also runs natively on the Windows host: `desktop-windows`
+  (Windows build of the desktop integration test) and `android` (the phone
+  test on the dedicated `agent_test` emulator, Google APIs image without Play
+  Store so adb needs no confirmation). Both check out the pushed commit in
+  `%USERPROFILE%\Workspaces\tinyrack\agent`, so push before running them.
+  Never use another project's emulator.
+* Debug builds include the Marionette binding (driving the app over the VM
+  service, `debugPrint` in its logs); release builds do not.
 * `scripts/smoke.sh` (env-hub alone) is not part of the loop yet.
 
 ## Live preview
