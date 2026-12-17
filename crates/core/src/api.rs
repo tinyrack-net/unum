@@ -9,6 +9,7 @@ use agent_proto::{
         SetupRequest,
     },
     hub::{CreateEnvRequest, ProviderKind, RepairRequest},
+    skills::{PutSkill, Skill, SkillAccess, SkillSource, SkillSummary},
     vault::{PutSecret, SecretInfo},
 };
 use axum::{
@@ -56,6 +57,12 @@ pub fn router(app: AppState) -> Router {
         .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
         .route("/settings/llm", get(get_llm).put(put_llm))
         .route("/settings/policy", get(get_policy).put(put_policy))
+        .route("/settings/skills", get(get_skill_access).put(put_skill_access))
+        .route("/skills", get(list_skills).post(create_skill))
+        .route("/skills/import", post(import_skill))
+        .route("/skills/{id}", get(get_skill).put(update_skill).delete(delete_skill))
+        .route("/skills/{id}/enabled", axum::routing::put(set_skill_enabled))
+        .route("/skills/{id}/export", get(export_skill))
         .route("/runtimes", get(list_runtimes))
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", delete(delete_env))
@@ -449,8 +456,17 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     },
                 };
                 let policy = app.store.policy().await;
-                if let Err(e) =
-                    chat::start_turn(conv, app.hub.clone(), llm_client(&app, &settings), policy, text).await
+                let skill_access = app.store.skill_access().await;
+                if let Err(e) = chat::start_turn(
+                    conv,
+                    app.hub.clone(),
+                    llm_client(&app, &settings),
+                    policy,
+                    app.skills.clone(),
+                    skill_access,
+                    text,
+                )
+                .await
                 {
                     send_error(format!("{e:#}")).await;
                 }
@@ -508,6 +524,111 @@ fn follow(
             }
         }
     })
+}
+
+// ---------------------------------------------------------------------------
+// Skills
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SkillAccessBody {
+    access: SkillAccess,
+}
+
+async fn get_skill_access(State(app): State<AppState>, _: Authed) -> ApiResult<SkillAccessBody> {
+    Ok(Json(SkillAccessBody { access: app.store.skill_access().await }))
+}
+
+async fn put_skill_access(
+    State(app): State<AppState>,
+    _: Authed,
+    Json(b): Json<SkillAccessBody>,
+) -> ApiResult<SkillAccessBody> {
+    app.store.set_skill_access(b.access).await?;
+    Ok(Json(b))
+}
+
+fn bad_request(e: anyhow::Error) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"))
+}
+
+async fn list_skills(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<SkillSummary>> {
+    Ok(Json(app.skills.list().await?))
+}
+
+async fn get_skill(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<Skill> {
+    app.skills.get(id).await?.map(Json).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such skill"))
+}
+
+async fn create_skill(State(app): State<AppState>, _: Authed, Json(req): Json<PutSkill>) -> ApiResult<Skill> {
+    Ok(Json(app.skills.put(None, req, SkillSource::User).await.map_err(bad_request)?))
+}
+
+async fn update_skill(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    Json(req): Json<PutSkill>,
+) -> ApiResult<Skill> {
+    Ok(Json(app.skills.put(Some(id), req, SkillSource::User).await.map_err(bad_request)?))
+}
+
+#[derive(serde::Deserialize)]
+struct EnabledBody {
+    enabled: bool,
+}
+
+async fn set_skill_enabled(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    Json(b): Json<EnabledBody>,
+) -> Result<StatusCode, ApiError> {
+    if app.skills.set_enabled(id, b.enabled).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "no such skill"))
+    }
+}
+
+async fn delete_skill(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    if app.skills.delete(id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "no such skill"))
+    }
+}
+
+/// Body: the zip file itself. An existing skill with the same name is
+/// replaced.
+async fn import_skill(State(app): State<AppState>, _: Authed, body: axum::body::Bytes) -> ApiResult<Skill> {
+    let req = crate::skills::import_zip(&body).map_err(bad_request)?;
+    let existing = app.skills.by_name(&req.name).await?.map(|s| s.summary.id);
+    Ok(Json(app.skills.put(existing, req, SkillSource::User).await.map_err(bad_request)?))
+}
+
+async fn export_skill(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let skill =
+        app.skills.get(id).await?.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such skill"))?;
+    let bytes = crate::skills::export_zip(&skill)?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/zip".to_string()),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}.zip\"", skill.summary.name),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 // ---------------------------------------------------------------------------

@@ -23,6 +23,7 @@ use crate::db::Db;
 const ADMIN_PASSWORD: &str = "admin_password_hash";
 const LLM: &str = "llm";
 const POLICY: &str = "policy";
+const SKILL_ACCESS: &str = "skill_access";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmSettings {
@@ -121,6 +122,14 @@ impl Store {
 
     pub async fn policy(&self) -> crate::policy::Policy {
         self.get(POLICY).await.ok().flatten().unwrap_or_default()
+    }
+
+    pub async fn skill_access(&self) -> agent_proto::skills::SkillAccess {
+        self.get(SKILL_ACCESS).await.ok().flatten().unwrap_or_default()
+    }
+
+    pub async fn set_skill_access(&self, access: agent_proto::skills::SkillAccess) -> Result<()> {
+        self.put(SKILL_ACCESS, &access).await
     }
 
     pub async fn set_policy(&self, policy: &crate::policy::Policy) -> Result<()> {

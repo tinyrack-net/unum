@@ -4,10 +4,12 @@
 //! * [`hub`]: core <-> env-hub control API
 //! * [`client`]: Flutter client <-> core
 //! * [`vault`]: core <-> vault (sealed secrets)
+//! * [`skills`]: skills shared by core and the client
 
 pub mod client;
 pub mod envd;
 pub mod hub;
+pub mod skills;
 pub mod vault;
 
 use serde::{Deserialize, Serialize};

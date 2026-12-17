@@ -14,11 +14,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use agent_proto::skills::SkillAccess;
+
 use crate::{
     chat::{Answer, Conversation},
     hub::HubClient,
     llm::{FunctionSpec, LlmClient, Message, ToolSpec},
     policy::{Decision, Policy},
+    skill_tools,
+    skills::Skills,
     tools,
 };
 
@@ -51,6 +55,8 @@ pub struct Turn<'a> {
     pub hub: &'a HubClient,
     pub llm: &'a LlmClient,
     pub policy: Policy,
+    pub skills: &'a Skills,
+    pub skill_access: SkillAccess,
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
@@ -91,11 +97,16 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
     let conv = turn.conv;
     let mut specs = tools::specs();
     specs.extend(user_tools());
+    specs.extend(skill_tools::specs(turn.skill_access));
+    // The skill list is read once per turn, so a skill saved mid-turn shows
+    // from the next message on.
+    let system =
+        format!("{SYSTEM_PROMPT}{}", skill_tools::prompt_section(turn.skills, turn.skill_access).await);
     // A denied tool is not offered at all.
     specs.retain(|s| turn.policy.decide(s.function.name) != Decision::Deny);
     let mut stop = conv.stop_signal();
     for _ in 0..MAX_STEPS {
-        let mut messages = vec![Message::system(SYSTEM_PROMPT)];
+        let mut messages = vec![Message::system(system.clone())];
         messages.extend(conv.history());
         let reply = tokio::select! {
             r = turn.llm.chat_stream(&messages, &specs, |t| conv.on_text(t)) => r?,
@@ -165,6 +176,9 @@ async fn call_tool(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> 
     match name {
         "ask_user" => ask_user(turn, args).await,
         "request_credential" => request_credential(turn, args).await,
+        n if skill_tools::is_skill_tool(n) => {
+            skill_tools::call(turn.skills, turn.hub, turn.skill_access, n, args).await
+        }
         _ => tools::call(turn.hub, name, args).await,
     }
 }

@@ -513,6 +513,8 @@ pub async fn start_turn(
     hub: HubClient,
     llm: LlmClient,
     policy: crate::policy::Policy,
+    skills: Arc<crate::skills::Skills>,
+    skill_access: agent_proto::skills::SkillAccess,
     text: String,
 ) -> Result<()> {
     conv.with(|st| {
@@ -529,7 +531,8 @@ pub async fn start_turn(
     conv.stop.send_replace(false);
     conv.persist_logged().await;
     tokio::spawn(async move {
-        let turn = crate::agent::Turn { conv: &conv, hub: &hub, llm: &llm, policy };
+        let turn =
+            crate::agent::Turn { conv: &conv, hub: &hub, llm: &llm, policy, skills: &skills, skill_access };
         let stopped = match crate::agent::run(&turn).await {
             Ok(stopped) => stopped,
             Err(e) => {

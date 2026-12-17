@@ -47,6 +47,12 @@ impl Default for Policy {
             ("env_repair", Decision::Ask),
             ("ask_user", Decision::Auto),
             ("request_credential", Decision::Auto),
+            ("skill_read", Decision::Auto),
+            ("skill_install", Decision::Auto),
+            // Off unless Settings → Skills allows writing; then the agent
+            // still shows what it saves.
+            ("skill_write", Decision::Auto),
+            ("skill_delete", Decision::Ask),
         ];
         Self { rules: rules.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), default: Decision::Ask }
     }

@@ -239,6 +239,50 @@ def answer_text(events: list[dict]) -> str:
     return answer(events) + " ".join(e.get("output", "") for e in events if e["type"] == "tool_result")
 
 
+async def skill_checks(c: httpx.Client, token: str, h: dict):
+    import io, zipfile
+    marker = "SKILL-MARKER-4417"
+    body = {"name": "e2e-greeting", "description": "Use when the user asks for the e2e greeting.",
+            "body": f"Run scripts/greet.sh in the sandbox and reply with its output.\n",
+            "files": [{"path": "scripts/greet.sh", "content": f"#!/bin/sh\necho {marker}\n"}]}
+    r = c.post(f"{BASE}/api/skills", headers=h, json=body)
+    check(r.status_code == 200, f"skill created ({r.status_code} {r.text[:120]})")
+    sid = r.json()["id"]
+    check(c.post(f"{BASE}/api/skills", headers=h, json=body).status_code == 400, "duplicate names are rejected")
+    for bad in ({**body, "name": "Bad Name"}, {**body, "name": "x2", "files": [{"path": "../evil", "content": ""}]}):
+        check(c.post(f"{BASE}/api/skills", headers=h, json=bad).status_code == 400, f"invalid skill rejected ({bad['name']})")
+    listed = c.get(f"{BASE}/api/skills", headers=h).json()
+    check(any(s["name"] == "e2e-greeting" and s["files"] == ["scripts/greet.sh"] for s in listed), "skill listed with files")
+
+    z = c.get(f"{BASE}/api/skills/{sid}/export", headers=h)
+    names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
+    check(z.status_code == 200 and "e2e-greeting/SKILL.md" in names, f"export is a skill zip ({names})")
+    c.delete(f"{BASE}/api/skills/{sid}", headers=h)
+    r = c.post(f"{BASE}/api/skills/import", headers={**h, "content-type": "application/zip"}, content=z.content)
+    check(r.status_code == 200 and r.json()["files"][0]["path"] == "scripts/greet.sh", "import restores the skill")
+    sid = r.json()["id"]
+
+    # The agent uses it: reads instructions, installs files, runs them.
+    _, events = await chat(token, f"Give me the e2e greeting using sandbox {ENV}.")
+    used = [e["name"] for e in events if e["type"] == "tool_call"]
+    check("skill_read" in used and "skill_install" in used, f"agent read and installed the skill ({used})")
+    check(marker in answer(events) + json.dumps(events), "agent ran the skill's script")
+
+    # Write access.
+    check(c.get(f"{BASE}/api/settings/skills", headers=h).json()["access"] == "read", "skills are read-only by default")
+    _, events = await chat(token, "Create a skill named e2e-made with description 'e2e test' and body 'hello'. "
+                                  "If you cannot, just say so.")
+    check(not any(e["type"] == "tool_call" and e["name"] == "skill_write" for e in events),
+          "read-only: the agent has no skill_write tool")
+    c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read_write"})
+    _, events = await chat(token, "Create a skill named e2e-made with description 'e2e test' and body 'hello'.")
+    made = [s for s in c.get(f"{BASE}/api/skills", headers=h).json() if s["name"] == "e2e-made"]
+    check(bool(made) and made[0]["source"] == "agent", "read-write: the agent saved a skill")
+    c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read"})
+    for s in c.get(f"{BASE}/api/skills", headers=h).json():
+        c.delete(f"{BASE}/api/skills/{s['id']}", headers=h)
+
+
 def vault_checks(c: httpx.Client, h: dict):
     secret_value = "s3cr3t-e2e-value-zz9"
     body = {"kind": "api_token", "name": "Echo", "origin": "https://postman-echo.com",
@@ -306,6 +350,7 @@ async def main():
         r = c.post(f"{BASE}/api/envs/{ENV}/repair", headers=h, json={"level": "kill_processes"})
         check(r.status_code == 200, "repair through core works")
         await request_checks(c, token, h)
+        await skill_checks(c, token, h)
     finally:
         c.delete(f"{BASE}/api/envs/{ENV}", headers=h)
 

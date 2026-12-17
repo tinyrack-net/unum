@@ -11,6 +11,8 @@ mod db;
 mod hub;
 mod llm;
 mod policy;
+mod skill_tools;
+mod skills;
 mod store;
 mod tools;
 mod vault;
@@ -65,6 +67,7 @@ pub struct App {
     pub args: Args,
     pub store: Store,
     pub conversations: chat::Conversations,
+    pub skills: std::sync::Arc<skills::Skills>,
     pub hub: HubClient,
     pub vault: vault::VaultClient,
     /// One-time code required to run first-run setup. Printed to the logs.
@@ -105,6 +108,7 @@ async fn main() -> Result<()> {
         vault: vault::VaultClient::new(args.vault_url.clone(), args.vault_token.clone()),
         store,
         conversations,
+        skills: std::sync::Arc::new(skills::Skills::new(db.clone())),
         setup_code,
         args,
     });
