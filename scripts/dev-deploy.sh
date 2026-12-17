@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Rebuild and redeploy the local stack on http://localhost:7000 with fresh data.
+#
+#   scripts/dev-deploy.sh            # core only (web client + API)
+#   scripts/dev-deploy.sh --all      # also env-hub and the sandbox image
+#
+# The server comes up unconfigured with the fixed setup code from
+# CORE_SETUP_CODE in deploy/.env (default DEV-SETUP), and the printed URL
+# pre-fills it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+compose=(docker compose -f deploy/compose.yaml)
+
+grep -q '^CORE_SETUP_CODE=' deploy/.env || echo 'CORE_SETUP_CODE=DEV-SETUP' >>deploy/.env
+code=$(sed -n 's/^CORE_SETUP_CODE=//p' deploy/.env)
+
+if [[ "${1:-}" == "--all" ]]; then
+  "${compose[@]}" --profile build build 2>&1 | grep -E 'ERROR|error:' || true
+else
+  "${compose[@]}" build core 2>&1 | grep -E 'ERROR|error:' || true
+fi
+
+# Fresh data: drop sandboxes and both data volumes.
+for c in $(docker ps -aq --filter label=agent.env); do docker rm -f "$c" >/dev/null; done
+"${compose[@]}" down >/dev/null 2>&1
+docker volume rm agent_core-data agent_env-hub-data >/dev/null 2>&1 || true
+"${compose[@]}" up -d >/dev/null 2>&1
+
+for _ in $(seq 60); do
+  curl -sf http://127.0.0.1:7000/api/status >/dev/null && break
+  sleep 0.5
+done
+curl -sf http://127.0.0.1:7000/api/status >/dev/null || { "${compose[@]}" logs core | tail -20; exit 1; }
+echo "deployed: http://localhost:7000/?setup_code=$code"

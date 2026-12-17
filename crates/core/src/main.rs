@@ -43,6 +43,10 @@ pub struct Args {
     pub llm_api_key: Option<String>,
     #[arg(long, env = "LLM_MODEL", default_value = "gpt-4.1")]
     pub llm_model: String,
+    /// Fixed first-run setup code instead of a random one. For local
+    /// development only; anyone who knows it can claim an unset server.
+    #[arg(long, env = "CORE_SETUP_CODE", hide_env_values = true)]
+    setup_code: Option<String>,
 }
 
 pub struct App {
@@ -63,7 +67,10 @@ async fn main() -> Result<()> {
         .init();
     let args = Args::parse();
     let store = Store::load(args.data_dir.join("core.json")).await?;
-    let setup_code = store::new_setup_code();
+    let setup_code = match args.setup_code.as_deref().map(str::trim) {
+        Some(code) if !code.is_empty() => code.to_uppercase(),
+        _ => store::new_setup_code(),
+    };
     if !store.is_configured().await {
         warn!("this server is not set up yet. Open the web client and enter setup code {setup_code}");
     }

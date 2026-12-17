@@ -58,7 +58,9 @@ class SetupPage extends StatefulWidget {
 
 class _SetupPageState extends State<SetupPage> {
   int _step = 0;
-  final _code = TextEditingController();
+  // `?setup_code=...` in the page URL pre-fills the code, so a link from the
+  // operator opens setup ready to continue.
+  late final _code = TextEditingController(text: Uri.base.queryParameters['setup_code'] ?? '');
   final _password = TextEditingController();
   final _confirm = TextEditingController();
   late final _llm = LlmFieldsController(

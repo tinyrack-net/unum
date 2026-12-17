@@ -29,6 +29,26 @@ cargo build -p envd && HUB_API_TOKEN=<token> scripts/smoke.sh
 cd app && dart format lib test && flutter analyze && flutter test
 ```
 
+After every change, redeploy the local stack so the user can follow along:
+`scripts/dev-deploy.sh` (add `--all` when env-hub or the sandbox image
+changed). Data is reset each time; the server starts unconfigured with the
+fixed setup code `CORE_SETUP_CODE` from `deploy/.env`, and
+`http://localhost:7000/?setup_code=<code>` pre-fills it.
+
+## Live preview
+
+The user watches progress on http://localhost:7000. After every meaningful
+change (and at the end of every task), redeploy it:
+
+```bash
+scripts/dev-deploy.sh          # core (web + API); --all also rebuilds env-hub and sandbox
+```
+
+Data is reset on every deploy. The server comes up unconfigured with the fixed
+setup code `CORE_SETUP_CODE` from `deploy/.env` (default `DEV-SETUP`), and
+`http://localhost:7000/?setup_code=DEV-SETUP` pre-fills it. Always give the
+user that URL. Never put the fixed code in production configuration.
+
 UI changes: check them in a real browser with `scripts/ui` (Playwright over
 Flutter's semantics tree, see `scripts/ui/README.md`). Look at the desktop and
 mobile screenshots in both dark and light mode before calling a UI change
