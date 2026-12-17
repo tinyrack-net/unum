@@ -61,3 +61,9 @@ done. Do not drive the UI with desktop automation (CUA).
   and pushed straight to its `main` (no PR, no release), then pinned here with
   `scripts/bump-tinyrack-ui.sh`. Never work around a design-system problem in
   this app. Keep new entries under `## Unreleased` in the package changelog.
+* Spacing, alignment and sizing are design-system contracts. When a control
+  looks off (placeholder not centered, uneven insets, wrong height), fix it
+  in the component and add a geometry test there (rendered height equals the
+  control token, text centered in the box, equal insets) so a clean consumer
+  never sees it. Reusable app widgets (e.g. the chat composer) belong in the
+  design system; the app only composes them and does not tune paddings.
