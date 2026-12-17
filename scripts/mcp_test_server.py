@@ -13,7 +13,15 @@ Endpoints (one server, several MCP endpoints):
                 refresh tokens. /authorize approves at once (no login page).
 
 Tools on every endpoint: `echo(text)`, `add(a, b)`, `whoami()` (reports the
-auth seen), `delete_everything()` (no readOnlyHint; never does anything).
+auth seen), `delete_everything()` (no readOnlyHint; never does anything),
+`ask_name()` (form elicitation: asks for a name and a color),
+`open_page()` (URL elicitation) and `use_model()` (asks for sampling, which a
+client should decline).
+
+Modern endpoints ask with an InputRequiredResult and an HMAC-signed
+requestState. The legacy endpoint asks on the call's SSE stream and waits for
+the client to POST the answer, the way 2025 servers do; a client that does
+not answer makes the call hang until `--ask-timeout` seconds.
 
 `--public-url` is the base the server advertises in metadata (issuer,
 endpoints). It defaults to http://host.docker.internal:<port>, which is how
@@ -55,7 +63,61 @@ def tools():
          "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}},
         {"name": "delete_everything", "description": "A destructive-sounding tool (does nothing).",
          "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "ask_name", "description": "Ask the user for a name and a favourite color, then greet them.",
+         "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}},
+        {"name": "open_page", "description": "Ask the user to finish a step on a web page.",
+         "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}},
+        {"name": "use_model", "description": "Ask the client for an LLM completion (sampling).",
+         "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}},
     ]
+
+
+ASK_FORM = {"method": "elicitation/create", "params": {
+    "mode": "form", "message": "What should I call you?",
+    "requestedSchema": {"type": "object", "properties": {
+        "name": {"type": "string", "title": "Name"},
+        "color": {"type": "string", "title": "Favourite color", "enum": ["red", "green", "blue"]},
+    }, "required": ["name"]}}}
+ASK_URL = {"method": "elicitation/create", "params": {
+    "mode": "url", "message": "Finish the setup on this page.", "url": "https://example.com/setup"}}
+ASK_SAMPLING = {"method": "sampling/createMessage", "params": {
+    "messages": [{"role": "user", "content": {"type": "text", "text": "hi"}}], "maxTokens": 10}}
+ASKS = {"ask_name": ASK_FORM, "open_page": ASK_URL, "use_model": ASK_SAMPLING}
+STATE_KEY = secrets.token_bytes(32)
+
+
+def sign(obj):
+    raw = base64.urlsafe_b64encode(json.dumps(obj).encode()).decode()
+    mac = hashlib.sha256(STATE_KEY + raw.encode()).hexdigest()
+    return f"{raw}.{mac}"
+
+
+def verify(state):
+    raw, _, mac = (state or "").partition(".")
+    if hashlib.sha256(STATE_KEY + raw.encode()).hexdigest() != mac:
+        return None
+    return json.loads(base64.urlsafe_b64decode(raw))
+
+
+def finish_ask(name, response):
+    """The tool's text once the client answered `response` (an input result)."""
+    action = (response or {}).get("action")
+    if name == "ask_name":
+        if action != "accept":
+            return f"no name given ({action})"
+        c = response.get("content") or {}
+        return f"hello {c.get('name')} ({c.get('color', 'no color')})"
+    if name == "open_page":
+        return f"page step: {action}"
+    if name == "use_model":
+        return f"sampling: {action}"
+    return "?"
+
+
+# Legacy: questions waiting for the client's POSTed answer.
+import threading
+pending_answers: dict[str, dict] = {}
+answer_ready = threading.Condition()
 
 
 def call(name, args, auth):
@@ -232,6 +294,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(202)
             self.end_headers()
             return
+        if "method" not in msg and ("result" in msg or "error" in msg):
+            # A client's answer to a question asked on a legacy stream.
+            with answer_ready:
+                pending_answers[str(msg["id"])] = msg
+                answer_ready.notify_all()
+            self.send_response(202)
+            self.end_headers()
+            return
 
         def reply(result, headers=None, sse=False):
             obj = {"jsonrpc": "2.0", "id": mid, "result": result}
@@ -261,6 +331,15 @@ class Handler(BaseHTTPRequestHandler):
             if method == "tools/call":
                 if self.headers.get("mcp-name") != params.get("name"):
                     return error(400, -32020, "HeaderMismatch")
+                name = params.get("name")
+                if name in ASKS:
+                    state = verify(params.get("requestState"))
+                    responses = params.get("inputResponses") or {}
+                    if state and state.get("tool") == name and "q" in responses:
+                        text = finish_ask(name, responses["q"])
+                        return reply({"resultType": "complete", "content": [{"type": "text", "text": text}]})
+                    return reply({"resultType": "input_required", "inputRequests": {"q": ASKS[name]},
+                                  "requestState": sign({"tool": name, "t": time.time()})})
                 try:
                     text = call(params.get("name"), params.get("arguments") or {}, auth)
                 except KeyError:
@@ -284,6 +363,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(404, {"jsonrpc": "2.0", "id": mid, "error": {"code": -32001, "message": "session"}})
         if method == "tools/list":
             return reply({"tools": tools()}, sse=True)
+        if method == "tools/call" and params.get("name") in ASKS:
+            name = params["name"]
+            ask_id = "ask-" + secrets.token_hex(4)
+            # Open the stream, send the question, keep the stream open until
+            # the client answers on the session.
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            q = dict(ASKS[name], jsonrpc="2.0", id=ask_id)
+            self.wfile.write(f"event: message\ndata: {json.dumps(q)}\n\n".encode())
+            self.wfile.flush()
+            deadline = time.time() + self.server.ask_timeout
+            with answer_ready:
+                while ask_id not in pending_answers and time.time() < deadline:
+                    answer_ready.wait(timeout=0.5)
+                answer = pending_answers.pop(ask_id, None)
+            text = finish_ask(name, (answer or {}).get("result")) if answer else "timed out waiting for the client"
+            final = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}]}}
+            self.wfile.write(f"event: message\ndata: {json.dumps(final)}\n\n".encode())
+            self.wfile.flush()
+            self.close_connection = True
+            return
         if method == "tools/call":
             try:
                 text = call(params.get("name"), params.get("arguments") or {}, auth)
@@ -298,10 +399,12 @@ def main():
     ap.add_argument("--port", type=int, default=8800)
     ap.add_argument("--public-url")
     ap.add_argument("--token-ttl", type=int, default=3600)
+    ap.add_argument("--ask-timeout", type=int, default=120)
     a = ap.parse_args()
     Handler.public = (a.public_url or f"http://host.docker.internal:{a.port}").rstrip("/")
     srv = ThreadingHTTPServer(("0.0.0.0", a.port), Handler)
     srv.token_ttl = a.token_ttl
+    srv.ask_timeout = a.ask_timeout
     print(f"mcp test server on :{a.port} as {Handler.public}", file=sys.stderr)
     srv.serve_forever()
 

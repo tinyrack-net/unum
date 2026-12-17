@@ -72,4 +72,41 @@ impl VaultClient {
     pub async fn proxy(&self, req: &ProxyRequest) -> Result<ProxyResponse> {
         self.send(self.http.post(format!("{}/proxy", self.base)).json(req)).await
     }
+
+    /// Like [`Self::proxy`] but streams the body: returns status and headers,
+    /// and the raw response for reading the body as it arrives.
+    pub async fn proxy_stream(&self, req: &ProxyRequest) -> Result<(ProxyResponse, reqwest::Response)> {
+        let mut req = req.clone();
+        req.stream = true;
+        let resp = self
+            .http
+            .post(format!("{}/proxy", self.base))
+            .bearer_auth(&self.token)
+            .json(&req)
+            .send()
+            .await
+            .context("vault unreachable")?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let msg = resp.json::<VaultError>().await.map(|e| e.error).unwrap_or_else(|_| status.to_string());
+            bail!("{msg}");
+        }
+        // The first line is the head; the rest is the body. Reading the head
+        // byte by byte keeps the body untouched for the caller.
+        let mut resp = resp;
+        let mut head = Vec::new();
+        let mut rest = Vec::new();
+        while let Some(chunk) = resp.chunk().await.context("vault stream")? {
+            if let Some(i) = chunk.iter().position(|b| *b == b'\n') {
+                head.extend_from_slice(&chunk[..i]);
+                rest.extend_from_slice(&chunk[i + 1..]);
+                break;
+            }
+            head.extend_from_slice(&chunk);
+        }
+        let mut info: ProxyResponse = serde_json::from_slice(&head).context("invalid vault stream head")?;
+        // Bytes after the head that arrived in the same chunk.
+        info.body = String::from_utf8_lossy(&rest).into_owned();
+        Ok((info, resp))
+    }
 }

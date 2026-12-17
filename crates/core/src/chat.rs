@@ -35,6 +35,9 @@ pub enum Answer {
     Chosen(usize),
     Stored(Uuid),
     Connected,
+    /// Form values (MCP elicitation). Sent to the service, not kept.
+    Form(serde_json::Map<String, serde_json::Value>),
+    Done,
     Dismissed,
 }
 
@@ -475,6 +478,18 @@ impl Conversation {
             (RequestKind::McpConnect { .. }, RequestResponse::Connected) => {
                 (RequestState::Connected, Answer::Connected)
             }
+            (RequestKind::McpForm { fields, .. }, RequestResponse::Form { values }) => {
+                for f in fields {
+                    if f.required && values.get(&f.name).is_none_or(|v| v.is_null() || v == "") {
+                        bail!("{} is required", f.label);
+                    }
+                }
+                // Only the fields the service asked for go back to it.
+                let values =
+                    values.into_iter().filter(|(k, _)| fields.iter().any(|f| &f.name == k)).collect();
+                (RequestState::Answered, Answer::Form(values))
+            }
+            (RequestKind::McpLink { .. }, RequestResponse::Done) => (RequestState::Answered, Answer::Done),
             _ => bail!("this answer does not fit the request"),
         };
         let waiter = self.with(|st| {

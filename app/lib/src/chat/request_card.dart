@@ -6,6 +6,9 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../mcp_connect.dart';
+
+import 'package:url_launcher/url_launcher.dart';
+
 import 'chat_markdown.dart';
 
 /// Answers to a request, sent on the chat socket.
@@ -14,6 +17,8 @@ abstract interface class RequestResponder {
   CoreApi get api;
   void approve(String request);
   void connected(String request);
+  void submitForm(String request, Map<String, Object?> values);
+  void linkDone(String request);
   void deny(String request);
   void choose(String request, int option);
   void dismiss(String request);
@@ -95,6 +100,32 @@ class RequestCard extends StatelessWidget {
       ),
       final CredentialRequest r => _CredentialCard(id: id, request: r, state: state, responder: responder),
       final McpConnectRequest r => _McpConnectCard(id: id, request: r, state: state, responder: responder),
+      final McpFormRequest r => _McpFormCard(id: id, request: r, state: state, responder: responder),
+      final McpLinkRequest r => TRChatRequestCard(
+        icon: LucideIcons.externalLink,
+        title: '${r.server} asks you to open a page',
+        description: '${r.message}\n${Uri.tryParse(r.url)?.host ?? r.url}',
+        resolvedLabel: pending ? null : _resolved(state),
+        body: TRText(r.url, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+        actions: [
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: () => responder.dismiss(id),
+            child: const Text('Decline'),
+          ),
+          TRButton(
+            appearance: TRAppearance.outline,
+            leading: const Icon(LucideIcons.externalLink),
+            onPressed: () => launchUrl(Uri.parse(r.url), webOnlyWindowName: '_blank'),
+            child: const Text('Open page'),
+          ),
+          TRButton(
+            intent: TRIntent.primary,
+            onPressed: () => responder.linkDone(id),
+            child: const Text("I'm done"),
+          ),
+        ],
+      ),
       UnknownRequest(:final kind) => TRChatRequestCard(
         icon: LucideIcons.circleHelp,
         title: 'The agent asked for something this app cannot show ($kind).',
@@ -125,6 +156,7 @@ String _resolved(RequestState state, {bool approvals = false}) => switch (state)
   RequestChosen() => 'Answered',
   RequestStored() => 'Saved to the vault',
   RequestConnected() => 'Connected',
+  RequestAnswered() => 'Answered',
   RequestDismissed() => approvals ? 'Denied' : 'Skipped',
   RequestCancelled() => 'Cancelled',
   RequestPending() => '',
@@ -343,6 +375,171 @@ class _McpConnectCardState extends State<_McpConnectCard> {
           onPressed: _busy ? null : _connect,
           leading: Icon(r.auth == 'oauth' ? LucideIcons.externalLink : LucideIcons.plug),
           child: Text(r.auth == 'oauth' ? 'Sign in' : 'Connect'),
+        ),
+      ],
+    );
+  }
+}
+
+/// A question from a connected service while it runs a tool. The answer goes
+/// back to that service only; the chat keeps that it was answered.
+class _McpFormCard extends StatefulWidget {
+  const _McpFormCard({required this.id, required this.request, required this.state, required this.responder});
+
+  final String id;
+  final McpFormRequest request;
+  final RequestState state;
+  final RequestResponder responder;
+
+  @override
+  State<_McpFormCard> createState() => _McpFormCardState();
+}
+
+class _McpFormCardState extends State<_McpFormCard> {
+  late final Map<String, TextEditingController> _text = {
+    for (final f in widget.request.fields)
+      if (f.kind == 'string' || f.kind == 'number' || f.kind == 'integer')
+        f.name: TextEditingController(text: f.defaultValue?.toString() ?? ''),
+  };
+  late final Map<String, Object?> _values = {
+    for (final f in widget.request.fields)
+      if (!_text.containsKey(f.name)) f.name: f.defaultValue ?? (f.kind == 'boolean' ? false : null),
+  };
+  String? _error;
+  bool _sent = false;
+
+  @override
+  void dispose() {
+    for (final c in _text.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _submit() {
+    final out = <String, Object?>{};
+    for (final f in widget.request.fields) {
+      Object? v;
+      final text = _text[f.name]?.text.trim();
+      switch (f.kind) {
+        case 'number':
+          v = text == null || text.isEmpty ? null : num.tryParse(text);
+          if (text != null && text.isNotEmpty && v == null) {
+            return setState(() => _error = '${f.label} must be a number.');
+          }
+        case 'integer':
+          v = text == null || text.isEmpty ? null : int.tryParse(text);
+          if (text != null && text.isNotEmpty && v == null) {
+            return setState(() => _error = '${f.label} must be a whole number.');
+          }
+        case 'string':
+          v = text == null || text.isEmpty ? null : text;
+        default:
+          v = _values[f.name];
+      }
+      if (f.required && (v == null || (v is List && v.isEmpty))) {
+        return setState(() => _error = '${f.label} is required.');
+      }
+      if (v != null) out[f.name] = v;
+    }
+    widget.responder.submitForm(widget.id, out);
+    setState(() {
+      _error = null;
+      _sent = true;
+    });
+  }
+
+  Widget _field(FormFieldSpec f) {
+    final label = f.required ? f.label : '${f.label} (optional)';
+    switch (f.kind) {
+      case 'boolean':
+        return Row(
+          spacing: TRSpacing.medium,
+          children: [
+            TRSwitch(
+              checked: _values[f.name] == true,
+              onCheckedChange: (v) => setState(() => _values[f.name] = v),
+              semanticLabel: f.label,
+            ),
+            Expanded(child: TRText(label)),
+          ],
+        );
+      case 'choice':
+        return TRSelect<String>.controlled(
+          label: label,
+          width: double.infinity,
+          value: _values[f.name] as String?,
+          placeholder: 'Choose',
+          items: [for (final (v, l) in f.options) TRSelectItem(value: v, label: l)],
+          onValueChange: (v) => setState(() => _values[f.name] = v),
+        );
+      case 'multi_choice':
+        final selected = ((_values[f.name] as List?) ?? const []).cast<String>().toSet();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: TRSpacing.small,
+          children: [
+            TRText(label, variant: TRTextVariant.label),
+            Wrap(
+              spacing: TRSpacing.small,
+              runSpacing: TRSpacing.small,
+              children: [
+                for (final (v, l) in f.options)
+                  TRToggle(
+                    pressed: selected.contains(v),
+                    onPressedChange: (on) => setState(
+                      () => _values[f.name] = (on ? ({...selected, v}) : ({...selected}..remove(v))).toList(),
+                    ),
+                    child: Text(l),
+                  ),
+              ],
+            ),
+          ],
+        );
+      default:
+        return TRTextField(
+          label: label,
+          controller: _text[f.name],
+          helperText: f.description,
+          keyboardType: f.kind == 'string' ? null : TextInputType.number,
+          maxLines: 1,
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.request;
+    final pending = widget.state is RequestPending;
+    return TRChatRequestCard(
+      icon: LucideIcons.messageSquareText,
+      title: '${r.server} asks',
+      description: r.message,
+      resolvedLabel: pending ? null : _resolved(widget.state),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: TRSpacing.medium,
+        children: [
+          for (final f in r.fields) _field(f),
+          const TRText(
+            'Your answer goes to this service only. Do not enter passwords here.',
+            variant: TRTextVariant.caption,
+            color: TRTextColor.muted,
+          ),
+          if (_error != null) TRText(_error!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
+        ],
+      ),
+      actions: [
+        TRButton(
+          appearance: TRAppearance.ghost,
+          onPressed: _sent ? null : () => widget.responder.dismiss(widget.id),
+          child: const Text('Decline'),
+        ),
+        TRButton(
+          intent: TRIntent.primary,
+          loading: _sent,
+          onPressed: _sent ? null : _submit,
+          child: const Text('Send'),
         ),
       ],
     );

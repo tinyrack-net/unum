@@ -172,5 +172,5 @@ pub async fn call(
         };
     }
     let (server, tool) = turn.routes.get(name).with_context(|| format!("unknown tool {name}"))?;
-    mcp.call_tool(server, tool, args.clone()).await
+    mcp.call_tool(server, tool, args.clone(), Some(conv)).await
 }

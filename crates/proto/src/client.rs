@@ -70,6 +70,19 @@ pub enum RequestKind {
         /// Why the agent wants it, in the user's language.
         purpose: String,
     },
+    /// A connected service asks the user something while running a tool
+    /// (MCP elicitation, form mode). Not for secrets: services must use
+    /// `McpLink` for those.
+    McpForm {
+        /// Service title.
+        server: String,
+        message: String,
+        fields: Vec<FormField>,
+    },
+    /// A connected service asks the user to finish something on its own
+    /// page (MCP elicitation, URL mode), e.g. to enter a key or approve a
+    /// payment there.
+    McpLink { server: String, message: String, url: String },
     /// Enter credentials for a site or service. Stored in the vault.
     Credential {
         /// Human name, e.g. "GitHub".
@@ -82,6 +95,24 @@ pub enum RequestKind {
         /// `login` (site sign-in) or `api_token`.
         secret_kind: crate::vault::SecretKind,
     },
+}
+
+/// One field of an [`RequestKind::McpForm`], from the server's JSON schema.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FormField {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// `string`, `number`, `integer`, `boolean`, `choice` or `multi_choice`.
+    pub kind: String,
+    #[serde(default)]
+    pub required: bool,
+    /// For choices: (value, label).
+    #[serde(default)]
+    pub options: Vec<(String, String)>,
+    #[serde(default)]
+    pub default: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +142,12 @@ pub enum RequestResponse {
     /// An MCP connect request was completed (the client connected the
     /// server through the REST API first).
     Connected,
+    /// Answers an MCP form: field name -> value.
+    Form {
+        values: serde_json::Map<String, serde_json::Value>,
+    },
+    /// The user finished the page of an MCP link request.
+    Done,
     /// The user declined (closes any request kind).
     Dismiss,
 }
@@ -131,6 +168,8 @@ pub enum RequestState {
     },
     /// MCP server connected.
     Connected,
+    /// MCP form or link answered (the values are not kept).
+    Answered,
     Dismissed,
     /// The turn ended (stop, error) before an answer.
     Cancelled,

@@ -696,6 +696,29 @@ sealed class AgentRequest {
       question: j['question'] as String,
       options: (j['options'] as List).cast<String>(),
     ),
+    'mcp_form' => McpFormRequest(
+      server: j['server'] as String,
+      message: j['message'] as String,
+      fields: [
+        for (final f in j['fields'] as List)
+          FormFieldSpec(
+            name: (f as Map<String, dynamic>)['name'] as String,
+            label: f['label'] as String,
+            description: f['description'] as String?,
+            kind: f['kind'] as String,
+            required: f['required'] as bool? ?? false,
+            options: [
+              for (final o in (f['options'] as List? ?? const [])) ((o as List)[0] as String, o[1] as String),
+            ],
+            defaultValue: f['default'],
+          ),
+      ],
+    ),
+    'mcp_link' => McpLinkRequest(
+      server: j['server'] as String,
+      message: j['message'] as String,
+      url: j['url'] as String,
+    ),
     'mcp_connect' => McpConnectRequest(
       server: j['server'] as String,
       title: j['title'] as String,
@@ -727,6 +750,44 @@ class ApprovalRequest extends AgentRequest {
   final String tool;
   final Object? arguments;
   final String summary;
+}
+
+/// A field of an MCP form request (mirrors `proto::client::FormField`).
+class FormFieldSpec {
+  const FormFieldSpec({
+    required this.name,
+    required this.label,
+    required this.description,
+    required this.kind,
+    required this.required,
+    required this.options,
+    required this.defaultValue,
+  });
+  final String name;
+  final String label;
+  final String? description;
+
+  /// `string`, `number`, `integer`, `boolean`, `choice` or `multi_choice`.
+  final String kind;
+  final bool required;
+
+  /// (value, label)
+  final List<(String, String)> options;
+  final Object? defaultValue;
+}
+
+class McpFormRequest extends AgentRequest {
+  const McpFormRequest({required this.server, required this.message, required this.fields});
+  final String server;
+  final String message;
+  final List<FormFieldSpec> fields;
+}
+
+class McpLinkRequest extends AgentRequest {
+  const McpLinkRequest({required this.server, required this.message, required this.url});
+  final String server;
+  final String message;
+  final String url;
 }
 
 class McpConnectRequest extends AgentRequest {
@@ -798,6 +859,7 @@ sealed class RequestState {
     'chosen' => RequestChosen(j['option'] as int),
     'stored' => RequestStored(j['secret'] as String),
     'connected' => const RequestConnected(),
+    'answered' => const RequestAnswered(),
     'dismissed' => const RequestDismissed(),
     _ => const RequestCancelled(),
   };
@@ -827,6 +889,10 @@ class RequestStored extends RequestState {
 
 class RequestConnected extends RequestState {
   const RequestConnected();
+}
+
+class RequestAnswered extends RequestState {
+  const RequestAnswered();
 }
 
 class RequestDismissed extends RequestState {
@@ -956,6 +1022,9 @@ class ChatConnection {
   void choose(String request, int option) => _respond(request, {'type': 'choose', 'option': option});
   void dismiss(String request) => _respond(request, {'type': 'dismiss'});
   void connected(String request) => _respond(request, {'type': 'connected'});
+  void submitForm(String request, Map<String, Object?> values) =>
+      _respond(request, {'type': 'form', 'values': values});
+  void linkDone(String request) => _respond(request, {'type': 'done'});
 
   /// Sends credential values. They go to the vault on the server and are
   /// never sent back; the caller should clear its fields after this.

@@ -286,6 +286,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   CoreApi get api => widget.session.api;
   @override
+  void submitForm(String request, Map<String, Object?> values) => _conn?.submitForm(request, values);
+  @override
+  void linkDone(String request) => _conn?.linkDone(request);
+  @override
   void submitCredential(String request, Map<String, String> fields) =>
       _conn?.submitCredential(request, fields);
 

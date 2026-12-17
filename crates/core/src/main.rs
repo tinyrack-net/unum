@@ -11,6 +11,7 @@ mod db;
 mod hub;
 mod llm;
 mod mcp;
+mod mcp_input;
 mod mcp_tools;
 mod policy;
 mod skill_tools;

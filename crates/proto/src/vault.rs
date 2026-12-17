@@ -68,6 +68,10 @@ pub struct ProxyRequest {
     pub secret_headers: BTreeMap<String, String>,
     #[serde(default)]
     pub body: Option<String>,
+    /// Pass the response through as it arrives: one JSON line with status
+    /// and headers ([`ProxyResponse`] with an empty body), then the raw body.
+    #[serde(default)]
+    pub stream: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

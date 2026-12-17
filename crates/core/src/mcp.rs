@@ -28,17 +28,74 @@ use sqlx::Row;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::{db::Db, vault::VaultClient};
+use crate::{chat::Conversation, db::Db, vault::VaultClient};
 
 pub const MODERN: &str = "2026-07-28";
 const LEGACY: &str = "2025-11-25";
 const CLIENT_NAME: &str = "AGENT";
 
-/// A response from an MCP endpoint, whichever way it was fetched.
+/// A response from an MCP endpoint, whichever way it was fetched. The body
+/// is read lazily: an SSE stream stays open while the server waits for the
+/// client to answer one of its requests (legacy servers).
 struct HttpReply {
     status: u16,
     headers: BTreeMap<String, String>,
-    body: String,
+    /// Body bytes already received.
+    buffered: Vec<u8>,
+    /// The rest of the body, when still streaming.
+    rest: Option<reqwest::Response>,
+}
+
+impl HttpReply {
+    fn is_sse(&self) -> bool {
+        self.headers.get("content-type").is_some_and(|c| c.to_lowercase().starts_with("text/event-stream"))
+    }
+
+    /// Reads the whole body (non-SSE replies, errors).
+    async fn text(&mut self) -> String {
+        if let Some(mut r) = self.rest.take() {
+            while let Ok(Some(chunk)) = r.chunk().await {
+                self.buffered.extend_from_slice(&chunk);
+            }
+        }
+        String::from_utf8_lossy(&self.buffered).into_owned()
+    }
+
+    /// Next SSE event's JSON data, or None at the end of the stream.
+    /// Lines are taken from the buffer as they complete; an event ends at a
+    /// blank line (LF or CRLF).
+    async fn next_event(&mut self) -> Result<Option<Value>> {
+        let mut data: Vec<String> = Vec::new();
+        loop {
+            while let Some(nl) = self.buffered.iter().position(|b| *b == b'\n') {
+                let raw: Vec<u8> = self.buffered.drain(..=nl).collect();
+                let line = String::from_utf8_lossy(&raw);
+                let line = line.trim_end_matches(['\r', '\n']);
+                if line.is_empty() {
+                    if data.is_empty() {
+                        continue; // comment-only or keep-alive event
+                    }
+                    return Ok(serde_json::from_str(&data.join("\n")).ok());
+                }
+                if let Some(d) = line.strip_prefix("data:") {
+                    data.push(d.strip_prefix(' ').unwrap_or(d).to_string());
+                }
+                // `event:`, `id:`, `retry:` and `:comment` lines are ignored.
+            }
+            let Some(r) = self.rest.as_mut() else {
+                // End of stream: a last event without its blank line.
+                let left = String::from_utf8_lossy(&std::mem::take(&mut self.buffered)).into_owned();
+                if let Some(d) = left.trim_end().strip_prefix("data:") {
+                    data.push(d.trim_start().to_string());
+                }
+                return Ok(if data.is_empty() { None } else { serde_json::from_str(&data.join("\n")).ok() });
+            };
+            match r.chunk().await.context("the server's event stream broke")? {
+                Some(chunk) => self.buffered.extend_from_slice(&chunk),
+                None => self.rest = None,
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -46,6 +103,9 @@ pub struct Mcp {
     db: Db,
     vault: VaultClient,
     http: reqwest::Client,
+    /// For MCP calls: no overall timeout (a call may wait for the user), only
+    /// a connect and read-idle limit.
+    stream_http: reqwest::Client,
     /// Legacy session ids by server id.
     sessions: Arc<Mutex<HashMap<Uuid, String>>>,
     /// Public base URL of this server (for OAuth redirects).
@@ -104,6 +164,12 @@ impl Mcp {
             vault,
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(120))
+                .redirect(reqwest::redirect::Policy::limited(3))
+                .build()
+                .expect("http client"),
+            stream_http: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(20))
+                .read_timeout(Duration::from_secs(30 * 60))
                 .redirect(reqwest::redirect::Policy::limited(3))
                 .build()
                 .expect("http client"),
@@ -329,7 +395,7 @@ impl Mcp {
     // Transport
 
     /// POSTs one JSON-RPC message, through the vault when the server needs a
-    /// credential.
+    /// credential. The body is left streaming.
     async fn post(
         &self,
         s: &McpServer,
@@ -341,7 +407,7 @@ impl Mcp {
         headers.insert("Accept".into(), "application/json, text/event-stream".into());
         match (s.auth, s.secret_id) {
             (McpAuth::None, _) => {
-                let mut req = self.http.post(&s.url).body(body.to_string());
+                let mut req = self.stream_http.post(&s.url).body(body.to_string());
                 for (k, v) in &headers {
                     req = req.header(k, v);
                 }
@@ -350,9 +416,9 @@ impl Mcp {
                 let headers = resp
                     .headers()
                     .iter()
-                    .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
+                    .filter_map(|(k, v)| Some((k.to_string().to_lowercase(), v.to_str().ok()?.to_string())))
                     .collect();
-                Ok(HttpReply { status, headers, body: resp.text().await.unwrap_or_default() })
+                Ok(HttpReply { status, headers, buffered: Vec::new(), rest: Some(resp) })
             }
             (_, None) => Err(anyhow!("auth: connect this server first")),
             (auth, Some(secret)) => {
@@ -361,15 +427,16 @@ impl Mcp {
                     let (h, scheme) = self.header_of(s.id).await?;
                     secret_headers.insert(h, scheme);
                 }
-                let r = self
+                let (head, rest) = self
                     .vault
-                    .proxy(&ProxyRequest {
+                    .proxy_stream(&ProxyRequest {
                         secret,
                         method: "POST".into(),
                         url: s.url.clone(),
                         headers,
                         secret_headers,
                         body: Some(body.to_string()),
+                        stream: true,
                     })
                     .await
                     .map_err(|e| {
@@ -381,42 +448,56 @@ impl Mcp {
                         }
                     })?;
                 Ok(HttpReply {
-                    status: r.status,
-                    headers: r.headers.into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect(),
-                    body: r.body,
+                    status: head.status,
+                    headers: head.headers.into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect(),
+                    buffered: head.body.into_bytes(),
+                    rest: Some(rest),
                 })
             }
         }
     }
 
-    /// Parses a JSON or SSE reply into the JSON-RPC response for `id`.
-    fn parse_reply(r: &HttpReply, id: &Value) -> Result<Value> {
-        let ctype = r.headers.get("content-type").map(|s| s.to_lowercase()).unwrap_or_default();
-        if ctype.starts_with("text/event-stream") {
-            let mut data = String::new();
-            for line in r.body.lines() {
-                if let Some(d) = line.strip_prefix("data:") {
-                    data.push_str(d.trim_start());
-                    data.push('\n');
-                } else if line.trim().is_empty() && !data.is_empty() {
-                    if let Ok(v) = serde_json::from_str::<Value>(data.trim())
-                        && v.get("id") == Some(id)
-                    {
-                        return Ok(v);
-                    }
-                    data.clear();
-                }
-            }
-            if let Ok(v) = serde_json::from_str::<Value>(data.trim())
-                && v.get("id") == Some(id)
-            {
-                return Ok(v);
-            }
-            bail!("the server's event stream ended without an answer");
+    /// Reads the JSON-RPC response for `id` from a JSON or SSE reply. On a
+    /// legacy server's stream, requests from the server (elicitation,
+    /// sampling, roots) are answered as they arrive: the server waits for
+    /// them before it sends the response.
+    async fn read_reply(
+        &self,
+        s: &McpServer,
+        r: &mut HttpReply,
+        id: &Value,
+        conv: Option<&Conversation>,
+        session: Option<&str>,
+    ) -> Result<Value> {
+        if !r.is_sse() {
+            let body = r.text().await;
+            return serde_json::from_str(&body).with_context(|| {
+                format!(
+                    "the server answered {} with {}",
+                    r.status,
+                    body.chars().take(200).collect::<String>()
+                )
+            });
         }
-        serde_json::from_str(&r.body).with_context(|| {
-            format!("the server answered {} with {}", r.status, r.body.chars().take(200).collect::<String>())
-        })
+        while let Some(msg) = r.next_event().await? {
+            if msg.get("id") == Some(id) && (msg.get("result").is_some() || msg.get("error").is_some()) {
+                return Ok(msg);
+            }
+            // A request from the server: it has a method and an id.
+            if let (Some(method), Some(req_id)) = (msg.get("method").and_then(Value::as_str), msg.get("id")) {
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                let result = crate::mcp_input::answer(conv, &s.title, method, &params).await;
+                let reply = json!({"jsonrpc": "2.0", "id": req_id, "result": result});
+                let mut h = BTreeMap::from([("MCP-Protocol-Version".to_string(), LEGACY.to_string())]);
+                if let Some(sid) = session {
+                    h.insert("Mcp-Session-Id".into(), sid.to_string());
+                }
+                let mut ack = self.post(s, h, &reply).await?;
+                let _ = ack.text().await;
+            }
+            // Notifications (progress, log) are ignored.
+        }
+        bail!("the server's event stream ended without an answer")
     }
 
     async fn era(&self, id: Uuid) -> Option<String> {
@@ -430,9 +511,15 @@ impl Mcp {
 
     /// One JSON-RPC request. Tries the modern protocol and falls back to the
     /// legacy session protocol when the server turns out to be legacy.
-    async fn request(&self, s: &McpServer, method: &str, params: Value) -> Result<Value> {
+    async fn request(
+        &self,
+        s: &McpServer,
+        method: &str,
+        params: Value,
+        conv: Option<&Conversation>,
+    ) -> Result<Value> {
         if self.era(s.id).await.as_deref() != Some("legacy") {
-            match self.request_modern(s, method, params.clone()).await? {
+            match self.request_modern(s, method, params.clone(), conv).await? {
                 Some(v) => {
                     self.set_era(s.id, "modern").await;
                     return Ok(v);
@@ -440,7 +527,7 @@ impl Mcp {
                 None => self.set_era(s.id, "legacy").await,
             }
         }
-        self.request_legacy(s, method, params).await
+        self.request_legacy(s, method, params, conv).await
     }
 
     async fn set_era(&self, id: Uuid, era: &str) {
@@ -452,49 +539,93 @@ impl Mcp {
     }
 
     /// `Ok(None)` means: not a modern server.
-    async fn request_modern(&self, s: &McpServer, method: &str, mut params: Value) -> Result<Option<Value>> {
-        let id = json!(Uuid::new_v4().to_string());
-        params["_meta"] = json!({
-            "io.modelcontextprotocol/protocolVersion": MODERN,
-            "io.modelcontextprotocol/clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")},
-            "io.modelcontextprotocol/clientCapabilities": {},
-        });
-        let mut headers = BTreeMap::from([
-            ("MCP-Protocol-Version".to_string(), MODERN.to_string()),
-            ("Mcp-Method".to_string(), method.to_string()),
-        ]);
-        if let Some(name) = params.get("name").and_then(Value::as_str) {
-            headers.insert("Mcp-Name".into(), header_value(name));
-        }
-        let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        let r = self.post(s, headers, &body).await?;
-        if r.status == 401 || r.status == 403 {
-            bail!("auth: the server refused the credentials ({})", r.status);
-        }
-        if (400..500).contains(&r.status) {
-            // A recognized modern error identifies a modern server; anything
-            // else is a legacy server.
-            let parsed: Option<Value> = serde_json::from_str(&r.body).ok();
-            let code = parsed.as_ref().and_then(|v| v.pointer("/error/code")).and_then(Value::as_i64);
-            return match code {
-                Some(c) if (-32099..=-32020).contains(&c) || c == -32601 || c == -32602 => {
-                    Err(anyhow!("{}", jsonrpc_error(parsed.as_ref().unwrap())))
+    ///
+    /// An `InputRequiredResult` is answered (elicitation shown to the user,
+    /// sampling and roots declined) and the call retried with
+    /// `inputResponses` and the echoed `requestState`, a few rounds at most.
+    async fn request_modern(
+        &self,
+        s: &McpServer,
+        method: &str,
+        params: Value,
+        conv: Option<&Conversation>,
+    ) -> Result<Option<Value>> {
+        let mut input_responses: Option<Value> = None;
+        let mut request_state: Option<Value> = None;
+        for _round in 0..5 {
+            let mut params = params.clone();
+            params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": MODERN,
+                "io.modelcontextprotocol/clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")},
+                // Elicitation is offered only where someone can answer it.
+                "io.modelcontextprotocol/clientCapabilities":
+                    if conv.is_some() { json!({"elicitation": {"form": {}, "url": {}}}) } else { json!({}) },
+            });
+            if let Some(r) = input_responses.take() {
+                params["inputResponses"] = r;
+            }
+            if let Some(st) = request_state.take() {
+                params["requestState"] = st;
+            }
+            let id = json!(Uuid::new_v4().to_string());
+            let mut headers = BTreeMap::from([
+                ("MCP-Protocol-Version".to_string(), MODERN.to_string()),
+                ("Mcp-Method".to_string(), method.to_string()),
+            ]);
+            if let Some(name) = params.get("name").and_then(Value::as_str) {
+                headers.insert("Mcp-Name".into(), header_value(name));
+            }
+            let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            let mut r = self.post(s, headers, &body).await?;
+            if r.status == 401 || r.status == 403 {
+                bail!("auth: the server refused the credentials ({})", r.status);
+            }
+            if (400..500).contains(&r.status) {
+                // A recognized modern error identifies a modern server;
+                // anything else is a legacy server.
+                let text = r.text().await;
+                let parsed: Option<Value> = serde_json::from_str(&text).ok();
+                let code = parsed.as_ref().and_then(|v| v.pointer("/error/code")).and_then(Value::as_i64);
+                return match code {
+                    Some(c) if (-32099..=-32020).contains(&c) || c == -32601 || c == -32602 => {
+                        Err(anyhow!("{}", jsonrpc_error(parsed.as_ref().unwrap())))
+                    }
+                    _ => Ok(None),
+                };
+            }
+            let v = self.read_reply(s, &mut r, &id, conv, None).await?;
+            if v.get("error").is_some() {
+                bail!("{}", jsonrpc_error(&v));
+            }
+            let result = v.get("result").cloned().context("the server sent no result")?;
+            if result.get("resultType").and_then(Value::as_str) != Some("input_required") {
+                return Ok(Some(result));
+            }
+            let mut responses = serde_json::Map::new();
+            for (key, req) in result.get("inputRequests").and_then(Value::as_object).into_iter().flatten() {
+                let m = req.get("method").and_then(Value::as_str).unwrap_or_default();
+                let p = req.get("params").cloned().unwrap_or(Value::Null);
+                let answer = crate::mcp_input::answer(conv, &s.title, m, &p).await;
+                if answer.get("action").and_then(Value::as_str) == Some("cancel") {
+                    bail!("cancelled");
                 }
-                _ => Ok(None),
-            };
+                responses.insert(key.clone(), answer);
+            }
+            if !responses.is_empty() {
+                input_responses = Some(Value::Object(responses));
+            }
+            request_state = result.get("requestState").cloned();
         }
-        let v = Self::parse_reply(&r, &id)?;
-        if v.get("error").is_some() {
-            bail!("{}", jsonrpc_error(&v));
-        }
-        let result = v.get("result").cloned().context("the server sent no result")?;
-        if result.get("resultType").and_then(Value::as_str) == Some("input_required") {
-            bail!("the server asked for more input, which AGENT does not support yet");
-        }
-        Ok(Some(result))
+        bail!("the server kept asking for more input")
     }
 
-    async fn request_legacy(&self, s: &McpServer, method: &str, params: Value) -> Result<Value> {
+    async fn request_legacy(
+        &self,
+        s: &McpServer,
+        method: &str,
+        params: Value,
+        conv: Option<&Conversation>,
+    ) -> Result<Value> {
         for attempt in 0..2 {
             let session = self.legacy_session(s).await?;
             let id = json!(Uuid::new_v4().to_string());
@@ -503,7 +634,7 @@ impl Mcp {
                 headers.insert("Mcp-Session-Id".into(), sid.clone());
             }
             let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-            let r = self.post(s, headers, &body).await?;
+            let mut r = self.post(s, headers, &body).await?;
             if r.status == 401 || r.status == 403 {
                 bail!("auth: the server refused the credentials ({})", r.status);
             }
@@ -512,7 +643,7 @@ impl Mcp {
                 self.sessions.lock().await.remove(&s.id);
                 continue;
             }
-            let v = Self::parse_reply(&r, &id)?;
+            let v = self.read_reply(s, &mut r, &id, conv, session.as_deref()).await?;
             if v.get("error").is_some() {
                 bail!("{}", jsonrpc_error(&v));
             }
@@ -526,16 +657,18 @@ impl Mcp {
             return Ok(Some(sid.clone()));
         }
         let id = json!(0);
+        // Elicitation is declared so servers can ask; without a conversation
+        // the answer is a decline, never a hang.
         let body = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
             "protocolVersion": LEGACY,
-            "capabilities": {},
+            "capabilities": {"elicitation": {"form": {}, "url": {}}},
             "clientInfo": {"name": CLIENT_NAME, "version": env!("CARGO_PKG_VERSION")},
         }});
-        let r = self.post(s, BTreeMap::new(), &body).await?;
+        let mut r = self.post(s, BTreeMap::new(), &body).await?;
         if r.status == 401 || r.status == 403 {
             bail!("auth: the server refused the credentials ({})", r.status);
         }
-        let v = Self::parse_reply(&r, &id)?;
+        let v = self.read_reply(s, &mut r, &id, None, None).await?;
         if v.get("error").is_some() {
             bail!("{}", jsonrpc_error(&v));
         }
@@ -545,7 +678,9 @@ impl Mcp {
         if let Some(sid) = &sid {
             h.insert("Mcp-Session-Id".into(), sid.clone());
         }
-        let _ = self.post(s, h, &note).await;
+        if let Ok(mut ack) = self.post(s, h, &note).await {
+            let _ = ack.text().await;
+        }
         if let Some(sid) = &sid {
             self.sessions.lock().await.insert(s.id, sid.clone());
         }
@@ -576,7 +711,7 @@ impl Mcp {
                 Some(c) => json!({"cursor": c}),
                 None => json!({}),
             };
-            let r = self.request(s, "tools/list", params).await?;
+            let r = self.request(s, "tools/list", params, None).await?;
             for t in r.get("tools").and_then(Value::as_array).into_iter().flatten() {
                 tools.push((
                     McpTool {
@@ -616,8 +751,16 @@ impl Mcp {
         SCHEMAS.lock().await.get(&s.id).cloned().unwrap_or_default()
     }
 
-    pub async fn call_tool(&self, s: &McpServer, tool: &str, args: Value) -> Result<String> {
-        let r = self.request(s, "tools/call", json!({"name": tool, "arguments": args})).await;
+    /// Calls a tool. Questions the server asks on the way are shown in
+    /// `conv`; without one they are declined.
+    pub async fn call_tool(
+        &self,
+        s: &McpServer,
+        tool: &str,
+        args: Value,
+        conv: Option<&Conversation>,
+    ) -> Result<String> {
+        let r = self.request(s, "tools/call", json!({"name": tool, "arguments": args}), conv).await;
         let r = match r {
             Ok(r) => r,
             Err(e) => {

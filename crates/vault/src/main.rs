@@ -233,8 +233,36 @@ async fn proxy(
     State(app): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<ProxyRequest>,
-) -> Result<Json<ProxyResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     authorize(&app, &headers)?;
+    let stream = req.stream;
+    let resp = proxied(&app, req).await?;
+    let status = resp.status().as_u16();
+    let headers: BTreeMap<String, String> = resp
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
+        .collect();
+    if stream {
+        // The response is passed through as it arrives: status and headers
+        // as one JSON line, then the body bytes. A legacy MCP server sends
+        // questions on an open event stream and waits for the answer.
+        let head = serde_json::to_vec(&ProxyResponse { status, headers, body: String::new() })
+            .map_err(anyhow::Error::from)?;
+        let head = futures::stream::once(async move {
+            let mut h = head;
+            h.push(b'\n');
+            Ok::<_, std::io::Error>(axum::body::Bytes::from(h))
+        });
+        let body = futures::StreamExt::map(resp.bytes_stream(), |r| r.map_err(std::io::Error::other));
+        return Ok(axum::body::Body::from_stream(futures::StreamExt::chain(head, body)).into_response());
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Ok(Json(ProxyResponse { status, headers, body }).into_response())
+}
+
+/// Opens the secret, checks where it may go, and sends the request.
+async fn proxied(app: &App, req: ProxyRequest) -> Result<reqwest::Response, ApiError> {
     let bad = |m: String| ApiError(StatusCode::BAD_REQUEST, m);
     let Some(mut secret) = app.store.open(req.secret).await? else { return Err(not_found()) };
     // The secret only goes to the origin it was stored for.
@@ -279,18 +307,7 @@ async fn proxy(
         builder = builder.body(body);
     }
     app.store.record_use(req.secret, "proxy", &req.url).await?;
-    let resp = builder
-        .send()
-        .await
-        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("request failed: {e}")))?;
-    let status = resp.status().as_u16();
-    let headers = resp
-        .headers()
-        .iter()
-        .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
-        .collect();
-    let body = resp.text().await.unwrap_or_default();
-    Ok(Json(ProxyResponse { status, headers, body }))
+    builder.send().await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("request failed: {e}")))
 }
 
 // ---------------------------------------------------------------------------

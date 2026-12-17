@@ -13,6 +13,7 @@ agent to use it over the chat WebSocket, then cleans the sandbox up.
 import asyncio
 import json
 import sys
+import time
 
 import httpx
 import websockets
@@ -306,7 +307,7 @@ async def mcp_checks(c: httpx.Client, token: str, h: dict):
     check(bool(modern) and modern[-1]["headers"].get("mcp-protocol-version") == "2026-07-28"
           and "mcp-session-id" not in modern[-1]["headers"], "modern requests carry the version header and no session")
     lg = add({"title": "Legacy", "url": f"{host}/legacy/mcp", "auth": "none"})
-    check(lg["status"] == "connected" and len(lg["tools"]) == 4, "legacy server falls back to initialize")
+    check(lg["status"] == "connected" and len(lg["tools"]) >= 4, "legacy server falls back to initialize")
 
     tk = add({"title": "Tok", "url": f"{host}/token/mcp", "auth": "token", "token": "wrong"})
     check(tk["status"] == "needs_auth", f"a wrong token needs auth ({tk['status']} {tk.get('last_error')})")
@@ -329,7 +330,7 @@ async def mcp_checks(c: httpx.Client, token: str, h: dict):
         page = httpx.get(BASE + "/oauth/callback?" + urllib.parse.urlparse(cb).query)
         check("is connected" in page.text, "the callback page reports success")
         oa = c.get(f"{BASE}/api/mcp/{oa['id']}", headers=h).json()
-        check(oa["status"] == "connected" and len(oa["tools"]) == 4, f"oauth server connected ({oa['status']} {oa.get('last_error')})")
+        check(oa["status"] == "connected" and len(oa["tools"]) >= 4, f"oauth server connected ({oa['status']} {oa.get('last_error')})")
         replay = httpx.get(BASE + "/oauth/callback?" + urllib.parse.urlparse(cb).query)
         check("is connected" not in replay.text, "a callback cannot be replayed")
         listed = c.get(f"{BASE}/api/vault/secrets", headers=h).json()
@@ -352,6 +353,43 @@ async def mcp_checks(c: httpx.Client, token: str, h: dict):
             if ev["type"] == "turn_done":
                 break
         check(asked, "a tool without readOnlyHint asks first")
+
+    # Questions from a service while a tool runs (elicitation), on a modern
+    # and a legacy server. The legacy one used to hang until a timeout.
+    for title, path in (("Open", "open"), ("Legacy", "legacy")):
+        async with websockets.connect(ws_url(token), max_size=None) as ws:
+            await ws.send(json.dumps({"type": "open", "id": None}))
+            json.loads(await ws.recv())
+            await ws.send(json.dumps({"type": "user_message", "text":
+                f"Call mcp__{path}__ask_name, then mcp__{path}__open_page, then mcp__{path}__use_model, "
+                "and tell me each result exactly."}))
+            kinds, started, texts = [], time.time(), []
+            while True:
+                ev = json.loads(await asyncio.wait_for(ws.recv(), 300))
+                if ev["type"] == "request":
+                    k = ev["request"]["kind"]
+                    kinds.append(k)
+                    if k == "mcp_form":
+                        names = [f["name"] for f in ev["request"]["fields"]]
+                        check(names == ["name", "color"] and ev["request"]["fields"][1]["kind"] == "choice",
+                              f"{title}: form fields from the schema ({names})")
+                        resp = {"type": "form", "values": {"name": "Ada", "color": "green"}}
+                    elif k == "mcp_link":
+                        check(ev["request"]["url"] == "https://example.com/setup", f"{title}: link request shows the URL")
+                        resp = {"type": "done"}
+                    else:
+                        resp = {"type": "approve"}
+                    await ws.send(json.dumps({"type": "respond", "request": ev["id"], "response": resp}))
+                if ev["type"] == "tool_result":
+                    texts.append(ev["output"])
+                if ev["type"] == "turn_done":
+                    break
+            out = " | ".join(texts)
+            check("mcp_form" in kinds and "mcp_link" in kinds, f"{title}: form and link cards shown ({kinds})")
+            check("hello Ada (green)" in out, f"{title}: the form answer reached the tool ({out[:160]})")
+            check("page step: accept" in out, f"{title}: the link step was confirmed")
+            check("sampling: decline" in out, f"{title}: sampling is declined without asking")
+            check(time.time() - started < 100, f"{title}: no hang ({time.time() - started:.0f}s)")
 
     # mcp_add needs permission, then shows a connect card.
     for s_ in c.get(f"{BASE}/api/mcp", headers=h).json():
