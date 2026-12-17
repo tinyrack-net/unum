@@ -40,7 +40,8 @@ scripts/dev-deploy.sh          # core (web + API); --all also rebuilds env-hub a
 
 Data is reset on every deploy. The server comes up unconfigured with the fixed
 setup code `CORE_SETUP_CODE` from `deploy/.env` (default `DEV-SETUP`), and
-`http://localhost:7000/?setup_code=DEV-SETUP` pre-fills it. Always give the
+`http://localhost:7000/?setup_code=DEV-SETUP&password=00000000` pre-fills it
+and the admin password (`00000000`, also on the sign-in page). Always give the
 user that URL. Never put the fixed code in production configuration.
 
 UI changes: check them in a real browser with `scripts/ui` (Playwright over

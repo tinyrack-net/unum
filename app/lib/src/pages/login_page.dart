@@ -24,7 +24,8 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
-  final _password = TextEditingController();
+  // `?password=...` pre-fills the password (local development only).
+  final _password = TextEditingController(text: Uri.base.queryParameters['password'] ?? '');
   final _device = TextEditingController(text: defaultDeviceName());
   String? _error;
   bool _busy = false;

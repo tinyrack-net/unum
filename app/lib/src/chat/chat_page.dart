@@ -306,10 +306,13 @@ class _ChatPageState extends State<ChatPage> {
   };
 }
 
+/// Centers a column of at most [_maxContentWidth] and makes [child] fill it,
+/// so content inside starts at the column's left edge instead of being
+/// shrink-wrapped and centered.
 Widget _centered(Widget child) => Center(
   child: ConstrainedBox(
     constraints: const BoxConstraints(maxWidth: _maxContentWidth + TRSpacing.large * 2),
-    child: child,
+    child: SizedBox(width: double.infinity, child: child),
   ),
 );
 

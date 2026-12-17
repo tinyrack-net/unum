@@ -74,10 +74,9 @@ class ChatMarkdown extends StatelessWidget {
       tableBorder: TableBorder.all(color: colors.border),
       tableCellsPadding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium, vertical: TRSpacing.small),
       tableHeadCellsDecoration: BoxDecoration(color: colors.surfaceMuted),
-      // Intrinsic widths make wide tables scroll horizontally instead of
-      // squeezing or clipping columns.
-      tableColumnWidth: const IntrinsicColumnWidth(),
-      tableScrollbarThumbVisibility: true,
+      // Columns share the message width and cell text wraps, so a table never
+      // overflows the column or hides a column behind a scrollbar.
+      tableColumnWidth: const FlexColumnWidth(),
       tablePadding: const EdgeInsets.only(bottom: TRSpacing.small),
       horizontalRuleDecoration: BoxDecoration(
         border: Border(top: BorderSide(color: colors.border)),
@@ -107,6 +106,9 @@ class _FencedCodeBuilder extends MarkdownElementBuilder {
     return CodeBlock(
       text: element.textContent.replaceFirst(RegExp(r'\n$'), ''),
       language: classes == null ? null : _language.firstMatch(classes)?.group(1),
+      // Chat replies are read, not edited: wrapping keeps every line visible
+      // on narrow screens instead of hiding it behind a horizontal scroll.
+      wrap: true,
     );
   }
 }

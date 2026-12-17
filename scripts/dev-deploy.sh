@@ -6,13 +6,16 @@
 #
 # The server comes up unconfigured with the fixed setup code from
 # CORE_SETUP_CODE in deploy/.env (default DEV-SETUP), and the printed URL
-# pre-fills it.
+# pre-fills it together with the dev admin password (DEV_PASSWORD, default
+# 00000000).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 compose=(docker compose -f deploy/compose.yaml)
 
 grep -q '^CORE_SETUP_CODE=' deploy/.env || echo 'CORE_SETUP_CODE=DEV-SETUP' >>deploy/.env
 code=$(sed -n 's/^CORE_SETUP_CODE=//p' deploy/.env)
+# Admin password pre-filled by the printed URL (client-side only).
+password=${DEV_PASSWORD:-00000000}
 
 if [[ "${1:-}" == "--all" ]]; then
   "${compose[@]}" --profile build build 2>&1 | grep -E 'ERROR|error:' || true
@@ -31,4 +34,4 @@ for _ in $(seq 60); do
   sleep 0.5
 done
 curl -sf http://127.0.0.1:7000/api/status >/dev/null || { "${compose[@]}" logs core | tail -20; exit 1; }
-echo "deployed: http://localhost:7000/?setup_code=$code"
+echo "deployed: http://localhost:7000/?setup_code=$code&password=$password"

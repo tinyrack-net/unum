@@ -61,8 +61,10 @@ class _SetupPageState extends State<SetupPage> {
   // `?setup_code=...` in the page URL pre-fills the code, so a link from the
   // operator opens setup ready to continue.
   late final _code = TextEditingController(text: Uri.base.queryParameters['setup_code'] ?? '');
-  final _password = TextEditingController();
-  final _confirm = TextEditingController();
+  // `?password=...` pre-fills both password fields. Local development only:
+  // the live preview link carries it so a fresh deploy is one click away.
+  late final _password = TextEditingController(text: Uri.base.queryParameters['password'] ?? '');
+  late final _confirm = TextEditingController(text: _password.text);
   late final _llm = LlmFieldsController(
     baseUrl: widget.status.llmDefaults.baseUrl,
     model: widget.status.llmDefaults.model,
