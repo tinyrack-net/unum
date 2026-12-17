@@ -32,7 +32,7 @@ Placeholders in TEXT and in call arguments:
     {{system}}         the system prompt
     {{out:N}}          output of the N-th tool call of this turn (from 0)
 
-`\\n` in TEXT is a line break.
+`\\n` in TEXT is a line break (not in call arguments).
 
 A request without any step gets "mock: no script" (so a stray real
 message is obvious). `GET /v1/models` lists `mock-model` and `mock-other`.
@@ -92,19 +92,22 @@ def plan(body: dict) -> tuple[str, list, dict]:
     return verb, [rest], ctx
 
 
-def fill(s: str, ctx: dict) -> str:
+def fill(s: str, ctx: dict, breaks: bool = True) -> str:
     def sub(m):
         key = m.group(1)
         if key.startswith("out:"):
             outs, n = ctx.get("outs", []), int(key[4:])
             return outs[n] if n < len(outs) else ""
         return ctx.get(key, "")
-    return re.sub(r"\{\{([a-z]+(?::\d+)?)\}\}", sub, s.replace("\\n", "\n"))
+    if breaks:
+        s = s.replace("\\n", "\n")
+    return re.sub(r"\{\{([a-z]+(?::\d+)?)\}\}", sub, s)
 
 
 def json_fill(value, ctx):
     if isinstance(value, str):
-        return fill(value, ctx)
+        # Arguments are JSON already: a backslash is a backslash (paths).
+        return fill(value, ctx, breaks=False)
     if isinstance(value, list):
         return [json_fill(v, ctx) for v in value]
     if isinstance(value, dict):
