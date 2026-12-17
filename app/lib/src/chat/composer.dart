@@ -104,9 +104,13 @@ class _ComposerState extends State<Composer> {
               borderRadius: const BorderRadius.all(TRRadii.extraLarge),
               border: Border.all(color: focused ? colors.borderStrong : colors.border),
             ),
-            padding: const EdgeInsets.fromLTRB(
+            // The send button and the field are both one control tall, so an
+            // equal top, bottom and end inset centers the placeholder and
+            // keeps the button evenly spaced from the frame on three sides.
+            // The field's own inline padding supplies the start inset.
+            padding: const EdgeInsetsDirectional.fromSTEB(
               TRSpacing.extraSmall,
-              TRSpacing.extraSmall,
+              TRSpacing.small,
               TRSpacing.small,
               TRSpacing.small,
             ),

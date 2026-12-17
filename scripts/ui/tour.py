@@ -27,7 +27,7 @@ from playwright.async_api import Page, async_playwright
 
 BASE, CODE, OUT = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
 CHAT = "--chat" in sys.argv
-PASSWORD = "tour-password-1"
+PASSWORD = "00000000"
 OUT.mkdir(parents=True, exist_ok=True)
 SIZES = {"desktop": (1280, 800), "mobile": (390, 844)}
 problems: list[str] = []
