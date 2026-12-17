@@ -54,6 +54,9 @@ done. Do not drive the UI with desktop automation (CUA).
   be read for ideas, but never copy from it or treat it as a correct
   reference; verify against the package source, docs and actual behavior.
 
-* Use the published `tinyrack_ui` release from pub.dev. If it cannot do
-  something reusable, fix it upstream in tinyrack-net/design instead of
-  working around it here.
+* `tinyrack_ui` is consumed as a git dependency pinned to a commit of
+  tinyrack-net/design, not a pub.dev release. Design-system defects and
+  missing components are fixed in `~/Workspaces/tinyrack/design`, committed
+  and pushed straight to its `main` (no PR, no release), then pinned here with
+  `scripts/bump-tinyrack-ui.sh`. Never work around a design-system problem in
+  this app. Keep new entries under `## Unreleased` in the package changelog.

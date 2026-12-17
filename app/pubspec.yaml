@@ -15,7 +15,13 @@ dependencies:
   markdown: ^7.4.0
   material_ui: ^1.1.0
   shared_preferences: ^2.5.6
-  tinyrack_ui: ^0.74.0
+  # Pinned to a design-repo commit instead of a pub.dev release so fixes land
+  # here without waiting for a publish. Bump with scripts/bump-tinyrack-ui.sh.
+  tinyrack_ui:
+    git:
+      url: https://github.com/tinyrack-net/design.git
+      ref: 4e2fc7d298a854ff92e3c13f41a912bf33a372a9
+      path: packages/ui_flutter
   url_launcher: ^6.3.3
   web_socket_channel: ^3.0.3
 

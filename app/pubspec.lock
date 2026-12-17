@@ -517,10 +517,11 @@ packages:
   tinyrack_ui:
     dependency: "direct main"
     description:
-      name: tinyrack_ui
-      sha256: "9eb8b91d35470f2c74425b8fe02f2593af8e21ec6a07b3b1b76e1e3d2c2622a8"
-      url: "https://pub.dev"
-    source: hosted
+      path: "packages/ui_flutter"
+      ref: "4e2fc7d298a854ff92e3c13f41a912bf33a372a9"
+      resolved-ref: "4e2fc7d298a854ff92e3c13f41a912bf33a372a9"
+      url: "https://github.com/tinyrack-net/design.git"
+    source: git
     version: "0.74.0"
   typed_data:
     dependency: transitive

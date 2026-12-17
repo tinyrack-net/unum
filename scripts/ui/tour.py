@@ -4,9 +4,11 @@
 # ///
 """Walk through every screen of the web client and save screenshots.
 
-    uv run scripts/ui/tour.py http://127.0.0.1:7002 <setup-code> <out-dir> [--chat]
+    uv run scripts/ui/tour.py http://127.0.0.1:7000 DEV-SETUP <out-dir> [--chat]
 
-The server must be fresh (not set up). The tour drives the UI through
+The server must be fresh (not set up); scripts/dev-deploy.sh leaves localhost
+in that state. The page is opened with ?setup_code=, as the live preview link
+is, so the tour also checks that the code arrives pre-filled. The tour drives the UI through
 Flutter's semantics tree, the same tree screen readers use, so selectors are
 the visible labels. Every screen is captured at desktop and mobile sizes in
 dark and light mode.
@@ -58,18 +60,6 @@ async def click(page: Page, name: str, role: str = "button", exact: bool = False
     await page.wait_for_timeout(700)
 
 
-async def click_icon(page: Page, label: str):
-    """TRIconButton 0.74 puts its label on a group around an unnamed button."""
-    target = sem(page).get_by_role("group", name=label, exact=True).get_by_role("button").first
-    try:
-        await target.click(timeout=5000)
-    except Exception:
-        print(f"--- could not click icon {label!r}; semantics tree:")
-        print(await sem(page).aria_snapshot())
-        raise
-    await page.wait_for_timeout(700)
-
-
 def check_dark_text(path: pathlib.Path):
     """Flag near-black pixels on a dark background (invisible text)."""
     img = Image.open(path).convert("RGB")
@@ -115,11 +105,10 @@ async def main():
             and "401" not in m.text
             and problems.append(f"console: {m.text[:200]}"),
         )
-        await page.goto(BASE)
+        await page.goto(f"{BASE}/?setup_code={CODE}")
         await enable_semantics(page)
 
         await shot(page, "01-setup-code")
-        await type_into(page, 0, CODE)
         await click(page, "Continue")
         await page.wait_for_timeout(1500)
         await shot(page, "02-setup-password")
@@ -174,11 +163,7 @@ async def main():
         # Mobile navigation drawer.
         await page.set_viewport_size({"width": 390, "height": 844})
         await page.wait_for_timeout(800)
-        # tinyrack_ui 0.74: an icon button inside TRPaneHeader merges its
-        # label into the header (banner "Open navigation Settings") and the
-        # button itself is unnamed. Not yet reported upstream (tinyrack-net/
-        # design); select by position until it is fixed there.
-        await sem(page).get_by_role("banner").get_by_role("button").first.click()
+        await click(page, "Open navigation")
         await page.wait_for_timeout(800)
         for scheme in ("dark", "light"):
             await page.emulate_media(color_scheme=scheme)
