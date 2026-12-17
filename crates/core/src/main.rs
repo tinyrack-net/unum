@@ -7,6 +7,7 @@
 mod agent;
 mod api;
 mod chat;
+mod db;
 mod hub;
 mod llm;
 mod store;
@@ -27,6 +28,10 @@ pub struct Args {
     listen: SocketAddr,
     #[arg(long, env = "CORE_DATA_DIR", default_value = "./data/core")]
     data_dir: PathBuf,
+    /// `sqlite:///path/core.db` or `postgres://...`. Defaults to a SQLite file
+    /// in the data directory.
+    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+    database_url: Option<String>,
     /// Directory with the Flutter web build, served at `/`.
     #[arg(long, env = "CORE_WEB_DIR", default_value = "./web")]
     web_dir: PathBuf,
@@ -68,7 +73,14 @@ async fn main() -> Result<()> {
         )
         .init();
     let args = Args::parse();
-    let store = Store::load(args.data_dir.join("core.json")).await?;
+    let database_url = args
+        .database_url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| format!("sqlite://{}", args.data_dir.join("core.db").display()));
+    let db = db::Db::connect(&database_url).await?;
+    let store = Store::new(db.clone());
+    store.import_legacy(&args.data_dir.join("core.json")).await?;
     let setup_code = match args.setup_code.as_deref().map(str::trim) {
         Some(code) if !code.is_empty() => code.to_uppercase(),
         _ => store::new_setup_code(),
@@ -79,7 +91,8 @@ async fn main() -> Result<()> {
     if !args.web_dir.join("index.html").exists() {
         warn!(dir = %args.web_dir.display(), "web client not found; only the API is served");
     }
-    let conversations = chat::Conversations::load(args.data_dir.join("conversations")).await?;
+    let conversations = chat::Conversations::load(db.clone()).await?;
+    conversations.import_legacy(&args.data_dir.join("conversations")).await?;
     let app = Arc::new(App {
         hub: HubClient::new(args.hub_url.clone(), args.hub_token.clone()),
         store,

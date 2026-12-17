@@ -3,11 +3,12 @@
 //! A turn runs in its own task, not in the WebSocket that started it. A
 //! client that reloads, or another device, opens the conversation again and
 //! receives the transcript so far followed by the live events of the running
-//! turn. Each conversation is one JSON file in the data directory.
+//! turn. Conversations live in the database; the running ones are also kept
+//! in memory with their live event channel.
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::Path,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -15,11 +16,12 @@ use std::{
 use agent_proto::client::{ConversationSummary, CoreToClient, TranscriptItem};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use sqlx::Row;
 use tokio::sync::{RwLock, broadcast, watch};
-use tracing::warn;
+use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::{hub::HubClient, llm::LlmClient, llm::Message};
+use crate::{db::Db, hub::HubClient, llm::LlmClient, llm::Message};
 
 /// Events buffered per conversation for slow listeners.
 const EVENT_BUFFER: usize = 4096;
@@ -43,7 +45,7 @@ struct State {
 
 pub struct Conversation {
     pub id: Uuid,
-    path: PathBuf,
+    db: Db,
     state: Mutex<State>,
     events: broadcast::Sender<CoreToClient>,
     stop: watch::Sender<bool>,
@@ -52,7 +54,7 @@ pub struct Conversation {
 }
 
 pub struct Conversations {
-    dir: PathBuf,
+    db: Db,
     map: RwLock<HashMap<Uuid, Arc<Conversation>>>,
 }
 
@@ -73,28 +75,57 @@ fn title_from(text: &str) -> String {
 }
 
 impl Conversations {
-    pub async fn load(dir: PathBuf) -> Result<Self> {
-        tokio::fs::create_dir_all(&dir).await.with_context(|| format!("create {}", dir.display()))?;
+    /// Loads every conversation. A personal server holds few enough that
+    /// keeping them in memory is simpler than paging.
+    pub async fn load(db: Db) -> Result<Self> {
+        let rows = sqlx::query("SELECT id, title, created_at, updated_at, history, items FROM conversations")
+            .fetch_all(&db.pool)
+            .await?;
         let mut map = HashMap::new();
-        let mut entries = tokio::fs::read_dir(&dir).await?;
+        for row in rows {
+            match stored_from(&row) {
+                Ok(stored) => {
+                    let c = Conversation::new(db.clone(), stored);
+                    map.insert(c.id, Arc::new(c));
+                }
+                Err(e) => warn!("skipping unreadable conversation: {e:#}"),
+            }
+        }
+        Ok(Self { db, map: RwLock::new(map) })
+    }
+
+    /// Imports conversations from the file-based store once.
+    pub async fn import_legacy(&self, dir: &Path) -> Result<()> {
+        let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return Ok(()) };
+        let mut n = 0;
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            match tokio::fs::read(&path)
+            let stored = match tokio::fs::read(&path)
                 .await
                 .map_err(anyhow::Error::from)
                 .and_then(|b| serde_json::from_slice::<Stored>(&b).map_err(anyhow::Error::from))
             {
-                Ok(stored) => {
-                    let c = Conversation::new(path, stored);
-                    map.insert(c.id, Arc::new(c));
+                Ok(s) => s,
+                Err(e) => {
+                    warn!(path = %path.display(), "skipping unreadable conversation: {e:#}");
+                    continue;
                 }
-                Err(e) => warn!(path = %path.display(), "skipping unreadable conversation: {e:#}"),
+            };
+            if self.get(stored.summary.id).await.is_none() {
+                let c = Arc::new(Conversation::new(self.db.clone(), stored));
+                c.persist().await?;
+                self.map.write().await.insert(c.id, c);
+                n += 1;
             }
+            tokio::fs::remove_file(&path).await.ok();
         }
-        Ok(Self { dir, map: RwLock::new(map) })
+        if n > 0 {
+            info!(count = n, "imported legacy conversations into the database");
+        }
+        Ok(())
     }
 
     /// Newest first.
@@ -123,7 +154,7 @@ impl Conversations {
             history: vec![],
             items: vec![],
         };
-        let c = Arc::new(Conversation::new(self.dir.join(format!("{id}.json")), stored));
+        let c = Arc::new(Conversation::new(self.db.clone(), stored));
         c.persist().await?;
         self.map.write().await.insert(id, c.clone());
         Ok(c)
@@ -135,12 +166,25 @@ impl Conversations {
         c.state.lock().unwrap().deleted = true;
         c.stop.send_replace(true);
         let _guard = c.save.lock().await;
-        match tokio::fs::remove_file(&c.path).await {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-            Err(e) => Err(e.into()),
-        }
+        sqlx::query("DELETE FROM conversations WHERE id = $1")
+            .bind(id.to_string())
+            .execute(&self.db.pool)
+            .await?;
+        Ok(true)
     }
+}
+
+fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
+    Ok(Stored {
+        summary: ConversationSummary {
+            id: row.get::<String, _>("id").parse()?,
+            title: row.get("title"),
+            created_at: row.get::<i64, _>("created_at") as u64,
+            updated_at: row.get::<i64, _>("updated_at") as u64,
+        },
+        history: serde_json::from_str(&row.get::<String, _>("history"))?,
+        items: serde_json::from_str(&row.get::<String, _>("items"))?,
+    })
 }
 
 /// What a client receives when it opens a conversation.
@@ -151,12 +195,12 @@ pub struct Opened {
 }
 
 impl Conversation {
-    fn new(path: PathBuf, stored: Stored) -> Self {
+    fn new(db: Db, stored: Stored) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (stop, _) = watch::channel(false);
         Self {
             id: stored.summary.id,
-            path,
+            db,
             state: Mutex::new(State { stored, running: false, partial: None, deleted: false }),
             events,
             stop,
@@ -194,16 +238,32 @@ impl Conversation {
 
     async fn persist(&self) -> Result<()> {
         let _guard = self.save.lock().await;
-        let bytes = {
+        let (summary, history, items) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
                 return Ok(());
             }
-            serde_json::to_vec(&st.stored)?
+            (
+                st.stored.summary.clone(),
+                serde_json::to_string(&st.stored.history)?,
+                serde_json::to_string(&st.stored.items)?,
+            )
         };
-        let tmp = self.path.with_extension("json.tmp");
-        tokio::fs::write(&tmp, bytes).await?;
-        tokio::fs::rename(&tmp, &self.path).await?;
+        sqlx::query(
+            "INSERT INTO conversations (id, title, created_at, updated_at, history, items) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
+             history = excluded.history, items = excluded.items",
+        )
+        .bind(summary.id.to_string())
+        .bind(&summary.title)
+        .bind(summary.created_at as i64)
+        .bind(summary.updated_at as i64)
+        .bind(history)
+        .bind(items)
+        .execute(&self.db.pool)
+        .await
+        .context("save conversation")?;
         Ok(())
     }
 

@@ -1,8 +1,8 @@
 //! Persistent server settings: admin password, LLM settings and signed-in
-//! devices. Stored as JSON in the data directory.
+//! devices, stored in the database.
 
 use std::{
-    path::PathBuf,
+    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -12,18 +12,16 @@ use argon2::{
     password_hash::{SaltString, rand_core::OsRng},
 };
 use rand::Rng;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-use tokio::sync::RwLock;
+use sqlx::Row;
+use tracing::{info, warn};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct Stored {
-    admin_password_hash: Option<String>,
-    llm: Option<LlmSettings>,
-    #[serde(default)]
-    sessions: Vec<Session>,
-}
+use crate::db::Db;
+
+const ADMIN_PASSWORD: &str = "admin_password_hash";
+const LLM: &str = "llm";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmSettings {
@@ -43,57 +41,133 @@ pub struct Session {
 }
 
 pub struct Store {
-    path: PathBuf,
-    data: RwLock<Stored>,
+    db: Db,
 }
 
 impl Store {
-    pub async fn load(path: PathBuf) -> Result<Self> {
-        let data = match tokio::fs::read(&path).await {
-            Ok(b) => serde_json::from_slice(&b).with_context(|| format!("parse {}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stored::default(),
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+
+    /// Imports `core.json` from the file-based store once, then renames it.
+    pub async fn import_legacy(&self, path: &Path) -> Result<()> {
+        #[derive(Deserialize, Default)]
+        struct Legacy {
+            admin_password_hash: Option<String>,
+            llm: Option<LlmSettings>,
+            #[serde(default)]
+            sessions: Vec<Session>,
+        }
+        let bytes = match tokio::fs::read(path).await {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
         };
-        Ok(Self { path, data: RwLock::new(data) })
+        let legacy: Legacy =
+            serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?;
+        if self.get::<String>(ADMIN_PASSWORD).await?.is_some() {
+            warn!(path = %path.display(), "database already set up; leaving the legacy file alone");
+            return Ok(());
+        }
+        if let Some(hash) = legacy.admin_password_hash {
+            self.put(ADMIN_PASSWORD, &hash).await?;
+        }
+        if let Some(llm) = legacy.llm {
+            self.put(LLM, &llm).await?;
+        }
+        for s in legacy.sessions {
+            self.insert_session(&s).await?;
+        }
+        tokio::fs::rename(path, path.with_extension("json.imported")).await.ok();
+        info!(path = %path.display(), "imported legacy settings into the database");
+        Ok(())
+    }
+
+    async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let row = sqlx::query("SELECT value FROM settings WHERE key = $1")
+            .bind(key)
+            .fetch_optional(&self.db.pool)
+            .await?;
+        row.map(|r| serde_json::from_str(&r.get::<String, _>("value")).map_err(Into::into)).transpose()
+    }
+
+    async fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ($1, $2) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(serde_json::to_string(value)?)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn is_configured(&self) -> bool {
-        let d = self.data.read().await;
-        d.admin_password_hash.is_some() && d.llm.is_some()
+        matches!(
+            (self.get::<String>(ADMIN_PASSWORD).await, self.get::<LlmSettings>(LLM).await),
+            (Ok(Some(_)), Ok(Some(_)))
+        )
     }
 
     pub async fn llm(&self) -> Option<LlmSettings> {
-        self.data.read().await.llm.clone()
+        self.get(LLM).await.ok().flatten()
     }
 
     pub async fn set_llm(&self, llm: LlmSettings) -> Result<()> {
-        let mut d = self.data.write().await;
-        d.llm = Some(llm);
-        self.save(&d).await
+        self.put(LLM, &llm).await
     }
 
     /// Completes first-run setup. Fails if setup already happened.
     pub async fn setup(&self, password: &str, llm: LlmSettings) -> Result<()> {
-        let mut d = self.data.write().await;
-        if d.admin_password_hash.is_some() {
+        let hash = hash_password(password)?;
+        let mut tx = self.db.pool.begin().await?;
+        // The insert fails on an existing key, so two concurrent setups cannot
+        // both win.
+        let inserted =
+            sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING")
+                .bind(ADMIN_PASSWORD)
+                .bind(serde_json::to_string(&hash)?)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        if inserted == 0 {
             bail!("this server is already set up");
         }
-        d.admin_password_hash = Some(hash_password(password)?);
-        d.llm = Some(llm);
-        self.save(&d).await
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ($1, $2) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(LLM)
+        .bind(serde_json::to_string(&llm)?)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn verify_password(&self, password: &str) -> bool {
-        let d = self.data.read().await;
-        let Some(hash) = &d.admin_password_hash else { return false };
-        let Ok(parsed) = PasswordHash::new(hash) else { return false };
+        let Ok(Some(hash)) = self.get::<String>(ADMIN_PASSWORD).await else { return false };
+        let Ok(parsed) = PasswordHash::new(&hash) else { return false };
         Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
     }
 
     pub async fn change_password(&self, password: &str) -> Result<()> {
-        let mut d = self.data.write().await;
-        d.admin_password_hash = Some(hash_password(password)?);
-        self.save(&d).await
+        self.put(ADMIN_PASSWORD, &hash_password(password)?).await
+    }
+
+    async fn insert_session(&self, s: &Session) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO sessions (id, name, token_hash, created_at, last_seen) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(s.id.to_string())
+        .bind(&s.name)
+        .bind(&s.token_hash)
+        .bind(s.created_at as i64)
+        .bind(s.last_seen as i64)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
     }
 
     /// Creates a device session and returns its bearer token.
@@ -107,49 +181,61 @@ impl Store {
             created_at: now,
             last_seen: now,
         };
-        let mut d = self.data.write().await;
-        d.sessions.push(session.clone());
-        self.save(&d).await?;
+        self.insert_session(&session).await?;
         Ok((session, token))
     }
 
     pub async fn authenticate(&self, token: &str) -> Option<Session> {
         let hash = sha256(token);
-        let mut d = self.data.write().await;
-        let s = d.sessions.iter_mut().find(|s| s.token_hash == hash)?;
-        // Only persist last_seen occasionally to avoid a write per request.
+        let row = sqlx::query(
+            "SELECT id, name, token_hash, created_at, last_seen FROM sessions WHERE token_hash = $1",
+        )
+        .bind(&hash)
+        .fetch_optional(&self.db.pool)
+        .await
+        .ok()??;
+        let mut session = session_from(&row).ok()?;
+        // Only write last_seen occasionally to avoid a write per request.
         let now = now();
-        let stale = now.saturating_sub(s.last_seen) > 300;
-        s.last_seen = now;
-        let session = s.clone();
-        if stale {
-            let _ = self.save(&d).await;
+        if now.saturating_sub(session.last_seen) > 300 {
+            session.last_seen = now;
+            let _ = sqlx::query("UPDATE sessions SET last_seen = $1 WHERE id = $2")
+                .bind(now as i64)
+                .bind(session.id.to_string())
+                .execute(&self.db.pool)
+                .await;
         }
         Some(session)
     }
 
     pub async fn sessions(&self) -> Vec<Session> {
-        self.data.read().await.sessions.clone()
+        let rows = sqlx::query(
+            "SELECT id, name, token_hash, created_at, last_seen FROM sessions ORDER BY created_at",
+        )
+        .fetch_all(&self.db.pool)
+        .await
+        .unwrap_or_default();
+        rows.iter().filter_map(|r| session_from(r).ok()).collect()
     }
 
     pub async fn delete_session(&self, id: Uuid) -> Result<bool> {
-        let mut d = self.data.write().await;
-        let before = d.sessions.len();
-        d.sessions.retain(|s| s.id != id);
-        let removed = d.sessions.len() != before;
-        self.save(&d).await?;
-        Ok(removed)
+        let n = sqlx::query("DELETE FROM sessions WHERE id = $1")
+            .bind(id.to_string())
+            .execute(&self.db.pool)
+            .await?
+            .rows_affected();
+        Ok(n > 0)
     }
+}
 
-    async fn save(&self, d: &Stored) -> Result<()> {
-        if let Some(dir) = self.path.parent() {
-            tokio::fs::create_dir_all(dir).await?;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        tokio::fs::write(&tmp, serde_json::to_vec_pretty(d)?).await?;
-        tokio::fs::rename(&tmp, &self.path).await?;
-        Ok(())
-    }
+fn session_from(row: &sqlx::any::AnyRow) -> Result<Session> {
+    Ok(Session {
+        id: row.get::<String, _>("id").parse()?,
+        name: row.get("name"),
+        token_hash: row.get("token_hash"),
+        created_at: row.get::<i64, _>("created_at") as u64,
+        last_seen: row.get::<i64, _>("last_seen") as u64,
+    })
 }
 
 fn hash_password(password: &str) -> Result<String> {

@@ -26,6 +26,9 @@ Flutter app ──ws/REST──► core ──HTTP──► env-hub ◄──ws 
 ```
 
 * core never executes generated code. It only talks to env-hub.
+* core stores settings, sessions and conversations in SQLite (default, a file
+  in the data volume) or Postgres (`DATABASE_URL=postgres://...`, compose
+  profile `postgres`). Data from the earlier JSON files is imported once.
 * env-hub is the only component with the Docker socket.
 * Sandboxes join the `agent-sandbox` network and cannot reach core.
 * Secrets inside a sandbox are readable by the agent by design. Browser

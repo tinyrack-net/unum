@@ -24,6 +24,8 @@ services:
     env_file: .env
     environment:
       HUB_URL: http://env-hub:7100
+      # Passed through so dev-deploy.sh can switch the backend per run.
+      DATABASE_URL: ${DATABASE_URL:-}
     ports:
       - "${AGENT_BIND:-0.0.0.0}:${AGENT_PORT:-7000}:7000"
     volumes:
@@ -48,6 +50,23 @@ services:
       - env-hub-data:/data
     networks: [control, sandbox]
 
+  # Optional. Used when DATABASE_URL points at it; SQLite needs nothing.
+  postgres:
+    image: postgres:17-alpine
+    profiles: [postgres]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agent}
+      POSTGRES_DB: agent
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [control]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent"]
+      interval: 2s
+      retries: 30
+
   # Not a long-running service: builds the default sandbox image that
   # env-hub starts for new environments.
   sandbox-image:
@@ -58,6 +77,7 @@ services:
 volumes:
   core-data:
   env-hub-data:
+  postgres-data:
 
 networks:
   control:

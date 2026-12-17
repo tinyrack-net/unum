@@ -22,6 +22,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+sqlx.workspace = true
 tokio.workspace = true
 tower-http = { version = "0.6", features = ["fs", "cors"] }
 tracing.workspace = true

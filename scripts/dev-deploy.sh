@@ -3,6 +3,7 @@
 #
 #   scripts/dev-deploy.sh            # core only (web client + API)
 #   scripts/dev-deploy.sh --all      # also env-hub and the sandbox image
+#   DB=postgres scripts/dev-deploy.sh  # use the compose Postgres instead of SQLite
 #
 # The server comes up unconfigured with the fixed setup code from
 # CORE_SETUP_CODE in deploy/.env (default DEV-SETUP), and the printed URL
@@ -11,6 +12,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 compose=(docker compose -f deploy/compose.yaml)
+if [[ "${DB:-sqlite}" == "postgres" ]]; then
+  compose+=(--profile postgres)
+  export DATABASE_URL=postgres://agent:agent@postgres/agent
+fi
 
 grep -q '^CORE_SETUP_CODE=' deploy/.env || echo 'CORE_SETUP_CODE=DEV-SETUP' >>deploy/.env
 code=$(sed -n 's/^CORE_SETUP_CODE=//p' deploy/.env)
@@ -26,7 +31,11 @@ fi
 # Fresh data: drop sandboxes and both data volumes.
 for c in $(docker ps -aq --filter label=agent.env); do docker rm -f "$c" >/dev/null; done
 "${compose[@]}" down >/dev/null 2>&1
-docker volume rm agent_core-data agent_env-hub-data >/dev/null 2>&1 || true
+docker compose -f deploy/compose.yaml --profile postgres down >/dev/null 2>&1
+docker volume rm agent_core-data agent_env-hub-data agent_postgres-data >/dev/null 2>&1 || true
+if [[ "${DB:-sqlite}" == "postgres" ]]; then
+  "${compose[@]}" up -d --wait postgres >/dev/null 2>&1
+fi
 "${compose[@]}" up -d >/dev/null 2>&1
 
 for _ in $(seq 60); do

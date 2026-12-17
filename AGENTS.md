@@ -38,7 +38,9 @@ change (and at the end of every task), redeploy it:
 scripts/dev-deploy.sh          # core (web + API); --all also rebuilds env-hub and sandbox
 ```
 
-Data is reset on every deploy. The server comes up unconfigured with the fixed
+Data is reset on every deploy. `DB=postgres scripts/dev-deploy.sh` runs the
+same stack on Postgres; run `scripts/e2e.py` against both after a schema
+change. Migrations live per backend in `crates/core/migrations/{sqlite,postgres}`. The server comes up unconfigured with the fixed
 setup code `CORE_SETUP_CODE` from `deploy/.env` (default `DEV-SETUP`), and
 `http://localhost:7000/?setup_code=DEV-SETUP&password=00000000` pre-fills it
 and the admin password (`00000000`, also on the sign-in page). Always give the
