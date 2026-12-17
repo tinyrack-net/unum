@@ -13,7 +13,14 @@ void main(List<String> args) {
   // Debug builds can be driven by tools over the VM service (Marionette);
   // release builds never include the binding.
   if (kDebugMode && !kIsWeb) {
-    MarionetteBinding.ensureInitialized();
+    // debugPrint also goes to the tool's log view.
+    final logs = PrintLogCollector();
+    MarionetteBinding.ensureInitialized(MarionetteConfiguration(logCollector: logs));
+    final print = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null) logs.addLog(message);
+      print(message, wrapWidth: wrapWidth);
+    };
   } else {
     WidgetsFlutterBinding.ensureInitialized();
   }
