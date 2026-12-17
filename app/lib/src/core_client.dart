@@ -131,6 +131,45 @@ class CreatedEnv {
   final String? pairingToken;
 }
 
+/// Metadata of a vault secret. Never holds a value.
+class SecretInfo {
+  SecretInfo.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String,
+      kind = j['kind'] as String,
+      name = j['name'] as String,
+      origin = j['origin'] as String,
+      fields = (j['fields'] as List).cast<String>(),
+      updatedAt = DateTime.fromMillisecondsSinceEpoch((j['updated_at'] as int) * 1000),
+      lastUsedAt = j['last_used_at'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch((j['last_used_at'] as int) * 1000);
+
+  final String id;
+
+  /// `login`, `api_token` or `o_auth`.
+  final String kind;
+  final String name;
+  final String origin;
+  final List<String> fields;
+  final DateTime updatedAt;
+  final DateTime? lastUsedAt;
+}
+
+/// Tool policy (mirrors `core::policy::Policy`).
+class ToolPolicy {
+  ToolPolicy({required this.rules, required this.defaultDecision});
+
+  ToolPolicy.fromJson(Map<String, dynamic> j)
+    : rules = (j['rules'] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as String)),
+      defaultDecision = j['default'] as String;
+
+  /// Tool name or `prefix*` -> `auto` | `ask` | `deny`.
+  final Map<String, String> rules;
+  final String defaultDecision;
+
+  Map<String, Object?> toJson() => {'rules': rules, 'default': defaultDecision};
+}
+
 // ---------------------------------------------------------------------------
 // REST client
 
@@ -244,6 +283,39 @@ class CoreApi {
         headers: _headers,
         body: jsonEncode({'base_url': baseUrl, 'api_key': ?apiKey, 'model': model}),
       ),
+    ) as Map<String, dynamic>,
+  );
+
+  // Vault ----------------------------------------------------------------------
+
+  Future<List<SecretInfo>> secrets() async {
+    final body = await _json(_http.get(config.http('/api/vault/secrets'), headers: _headers));
+    return (body as List).map((e) => SecretInfo.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  /// Stores new values for a secret. Nothing comes back but metadata.
+  Future<SecretInfo> replaceSecret(SecretInfo s, Map<String, String> fields) async => SecretInfo.fromJson(
+    await _json(
+      _http.put(
+        config.http('/api/vault/secrets/${s.id}'),
+        headers: _headers,
+        body: jsonEncode({'kind': s.kind, 'name': s.name, 'origin': s.origin, 'fields': fields}),
+      ),
+    ) as Map<String, dynamic>,
+  );
+
+  Future<void> deleteSecret(String id) =>
+      _json(_http.delete(config.http('/api/vault/secrets/$id'), headers: _headers));
+
+  // Policy ---------------------------------------------------------------------
+
+  Future<ToolPolicy> policy() async => ToolPolicy.fromJson(
+    await _json(_http.get(config.http('/api/settings/policy'), headers: _headers)) as Map<String, dynamic>,
+  );
+
+  Future<ToolPolicy> savePolicy(ToolPolicy p) async => ToolPolicy.fromJson(
+    await _json(
+      _http.put(config.http('/api/settings/policy'), headers: _headers, body: jsonEncode(p.toJson())),
     ) as Map<String, dynamic>,
   );
 

@@ -10,12 +10,16 @@ import '../widgets.dart';
 import 'environments_page.dart';
 import 'home_shell.dart';
 import 'llm_fields.dart';
+import 'policy_page.dart';
+import 'vault_page.dart';
 
 enum SettingsCategory {
   model(LucideIcons.sparkles, 'Language model', 'Provider, API key and model'),
   environments(LucideIcons.server, 'Environments', 'Sandboxes and connected computers'),
-  devices(LucideIcons.monitorSmartphone, 'Devices', 'Apps and browsers signed in'),
-  account(LucideIcons.keyRound, 'Account', 'Password and sign out');
+  vault(LucideIcons.lockKeyhole, 'Vault', 'Sign-ins and tokens the assistant uses'),
+  policy(LucideIcons.shieldCheck, 'Policy', 'What the assistant may do on its own'),
+  devices(LucideIcons.monitorSmartphone, 'Signed-in devices', 'Apps and browsers signed in'),
+  account(LucideIcons.userRound, 'Account', 'Password and sign out');
 
   const SettingsCategory(this.icon, this.label, this.description);
 
@@ -136,6 +140,8 @@ class SettingsCategoryPage extends StatelessWidget {
         onUnauthorized: session.unauthorized,
         leading: leading,
       ),
+      SettingsCategory.vault => VaultSettings(session: session, leading: leading),
+      SettingsCategory.policy => PolicySettings(session: session, leading: leading),
       SettingsCategory.devices => DeviceSettings(session: session, leading: leading),
       SettingsCategory.account => AccountSettings(session: session, leading: leading),
     };
