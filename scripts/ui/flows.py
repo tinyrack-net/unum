@@ -141,6 +141,13 @@ async def desktop(page: Page):
     # Chat: stream, stop, sidebar entry, reload, delete.
     await button(page, "New chat")
     check(path(page) == "/", f"new chat is / ({path(page)})")
+    await button(page, "Server default")
+    await sem(page).get_by_role("button", name=re.compile("Server default")).last.click(timeout=3000)
+    await sem(page).get_by_text(re.compile(r"^Initial connection")).or_(sem(page).get_by_label(re.compile(r"^Initial connection"))).last.click(timeout=3000)
+    await sem(page).get_by_role("button", name=re.compile("mock-model")).last.click(timeout=3000)
+    await sem(page).get_by_text("mock-other").or_(sem(page).get_by_label("mock-other")).last.click(timeout=3000)
+    await button(page, "Apply")
+    check(await wait_text(page, "mock-other", 5), "chat picker shows the selected model")
     await type_into(page, ESSAY)
     await page.keyboard.press("Enter")
     check(await wait_text(page, "Stop", 30), "send turns the button into Stop")
@@ -159,6 +166,7 @@ async def desktop(page: Page):
     await page.reload()
     await ready(page)
     check(path(page) == conv, f"reload keeps the conversation address ({path(page)})")
+    check(await wait_text(page, "mock-other", 5), "reload restores the pinned model")
     check(await wait_text(page, "Stopped", 15, exact=True) or await wait_text(page, "computing", 5), "reload restores the transcript")
 
     await type_into(page, "@say PONG")

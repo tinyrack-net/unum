@@ -1,0 +1,95 @@
+import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+
+class ProviderHeader {
+  final name = TextEditingController();
+  final value = TextEditingController();
+  void dispose() {
+    name.dispose();
+    value.dispose();
+  }
+}
+
+Map<String, String>? headerValues(List<ProviderHeader> headers) {
+  final values = <String, String>{};
+  for (final h in headers) {
+    final k = h.name.text.trim().toLowerCase();
+    if (k.isEmpty || h.value.text.trim().isEmpty || values.containsKey(k)) return null;
+    values[k] = h.value.text;
+  }
+  return values;
+}
+
+class ProviderHeaders extends StatefulWidget {
+  const ProviderHeaders({super.key, required this.headers, required this.busy, this.onChanged});
+  final List<ProviderHeader> headers;
+  final bool busy;
+  final VoidCallback? onChanged;
+  @override
+  State<ProviderHeaders> createState() => _ProviderHeadersState();
+}
+
+class _ProviderHeadersState extends State<ProviderHeaders> {
+  void update(VoidCallback change) {
+    setState(change);
+    widget.onChanged?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final headers = widget.headers;
+    final busy = widget.busy;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: TRSpacing.large,
+      children: [
+        for (final h in headers)
+          Row(
+            key: ObjectKey(h),
+            crossAxisAlignment: CrossAxisAlignment.end,
+            spacing: TRSpacing.small,
+            children: [
+              Expanded(
+                child: TRTextField(
+                  label: 'Header name',
+                  controller: h.name,
+                  onChanged: (_) => widget.onChanged?.call(),
+                  enabled: !busy,
+                ),
+              ),
+              Expanded(
+                child: TRTextField(
+                  label: 'Value',
+                  controller: h.value,
+                  onChanged: (_) => widget.onChanged?.call(),
+                  enabled: !busy,
+                  obscureText: true,
+                  maxLines: 1,
+                ),
+              ),
+              TRIconButton(
+                label: 'Remove header',
+                icon: const Icon(LucideIcons.trash2),
+                onPressed: busy
+                    ? null
+                    : () => update(() {
+                        headers.remove(h);
+                        h.dispose();
+                      }),
+              ),
+            ],
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TRButton(
+            appearance: TRAppearance.outline,
+            leading: const Icon(LucideIcons.plus),
+            onPressed: busy ? null : () => update(() => headers.add(ProviderHeader())),
+            child: const Text('Add header'),
+          ),
+        ),
+      ],
+    );
+  }
+}

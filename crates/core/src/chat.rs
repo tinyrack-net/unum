@@ -15,8 +15,8 @@ use std::{
 
 use agent_proto::{
     client::{
-        Activity, ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse, RequestState,
-        TranscriptItem,
+        Activity, ConversationSummary, CoreToClient, ModelSelection, Phase, RequestKind, RequestResponse,
+        RequestState, TranscriptItem, TurnModel,
     },
     vault::PutSecret,
 };
@@ -254,6 +254,25 @@ impl Conversation {
     pub(crate) fn grant(&self, revision: u64, key: String) {
         self.with(|st| st.grants.insert((revision, key)));
     }
+    pub fn selection(&self) -> ModelSelection {
+        self.with(|st| {
+            for item in st.stored.items.iter().rev() {
+                if let TranscriptItem::User { route, .. } = item {
+                    if let Some(route) = route
+                        && route.pinned
+                    {
+                        return ModelSelection::Pinned {
+                            provider: route.provider,
+                            model: route.model.clone(),
+                        };
+                    }
+                    break;
+                }
+            }
+            ModelSelection::Default
+        })
+    }
+
     pub fn summary(&self) -> ConversationSummary {
         self.state.lock().unwrap().stored.summary.clone()
     }
@@ -644,7 +663,12 @@ pub struct TurnDeps {
     pub project: Option<agent_proto::client::Project>,
 }
 
-pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -> Result<()> {
+pub async fn start_turn(
+    conv: Arc<Conversation>,
+    deps: TurnDeps,
+    text: String,
+    route: TurnModel,
+) -> Result<()> {
     conv.with(|st| {
         if st.activity.is_some() {
             bail!("a reply is still in progress");
@@ -656,7 +680,7 @@ pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -
         st.partial = None;
         st.stored.summary.updated_at = now();
         st.stored.history.push(Message::user(text.clone()));
-        st.stored.items.push(TranscriptItem::User { text });
+        st.stored.items.push(TranscriptItem::User { text, route: Some(route) });
         Ok(())
     })?;
     conv.stop.send_replace(false);

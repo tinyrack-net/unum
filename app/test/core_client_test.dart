@@ -2,6 +2,23 @@ import 'package:agent_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('restores only the last explicit conversation model', () {
+    final items = <TranscriptItem>[
+      TranscriptItem.fromJson({'type': 'user', 'text': 'legacy'}),
+    ];
+    expect(ModelSelection.restore(items).toJson(), {'mode': 'default'});
+    items.add(
+      TranscriptItem.fromJson({
+        'type': 'user',
+        'text': 'pin',
+        'route': {'provider': 'p', 'model': 'm', 'pinned': true},
+      }),
+    );
+    items.add(const AssistantItem('response'));
+    expect(ModelSelection.restore(items).toJson(), {'mode': 'pinned', 'provider': 'p', 'model': 'm'});
+    items.add(const UserItem('reset', route: TurnModel('p', 'm', pinned: false)));
+    expect(ModelSelection.restore(items).toJson(), {'mode': 'default'});
+  });
   test('parses core events', () {
     expect(
       CoreEvent.fromJson({'type': 'assistant_delta', 'text': 'hi'}),

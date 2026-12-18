@@ -96,6 +96,16 @@ impl VaultClient {
     /// Like [`Self::proxy`] but streams the body: returns status and headers,
     /// and the raw response for reading the body as it arrives.
     pub async fn proxy_stream(&self, req: &ProxyRequest) -> Result<(ProxyResponse, reqwest::Response)> {
+        let (mut info, rest, resp) = self.stream_parts(req).await?;
+        info.body = String::from_utf8_lossy(&rest).into_owned();
+        Ok((info, resp))
+    }
+
+    // Keep the prefix as bytes: an upstream chunk may end within a UTF-8 character.
+    pub async fn stream_parts(
+        &self,
+        req: &ProxyRequest,
+    ) -> Result<(ProxyResponse, Vec<u8>, reqwest::Response)> {
         let mut req = req.clone();
         req.stream = true;
         let resp = self
@@ -124,9 +134,7 @@ impl VaultClient {
             }
             head.extend_from_slice(&chunk);
         }
-        let mut info: ProxyResponse = serde_json::from_slice(&head).context("invalid vault stream head")?;
-        // Bytes after the head that arrived in the same chunk.
-        info.body = String::from_utf8_lossy(&rest).into_owned();
-        Ok((info, resp))
+        let info: ProxyResponse = serde_json::from_slice(&head).context("invalid vault stream head")?;
+        Ok((info, rest, resp))
     }
 }

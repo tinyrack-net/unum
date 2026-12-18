@@ -93,8 +93,11 @@ class Chat:
     async def recv(self, timeout=60) -> dict:
         return json.loads(await asyncio.wait_for(self.ws.recv(), timeout))
 
-    async def turn(self, text: str, on_request=None, timeout=60) -> list[dict]:
-        await self.ws.send(json.dumps({"type": "user_message", "text": text}))
+    async def turn(self, text: str, on_request=None, timeout=60, selection=None) -> list[dict]:
+        message = {"type": "user_message", "text": text}
+        if selection is not None:
+            message["selection"] = selection
+        await self.ws.send(json.dumps(message))
         events = []
         while True:
             ev = await self.recv(timeout)
@@ -114,6 +117,90 @@ async def chat(token: str, text: str, cid: str | None = None, on_request=None,
         events = await c.turn(text, on_request)
         cid = cid or next(e["conversation"]["id"] for e in events if e["type"] == "created")
         return cid, events
+
+
+async def provider_checks(c, token, h, llm):
+    root = f"{BASE}/api/settings/providers"
+    check((await c.get(root)).status_code == 401, "provider list requires authentication")
+    config = (await c.get(root, headers=h)).json()
+    initial = config["default_id"]
+    check(config["providers"][0]["id"] == initial and len(config["providers"]) == 1,
+          "old setup becomes the first connection")
+    base = llm["base_url"].removesuffix("/v1")
+    data = {"name": "Test Go", "preset": "opencode-go", "model": "mock-other",
+            "base_url": base + "/go", "api_key": "mock-go-key", "headers": {"X-Test-Client": "mock-go-header"}}
+    for headers in ({"X-A": "one", "x-a": "two"}, {"Host": "other"}, {"Authorization": "other"}):
+        check((await c.post(root, headers=h, json={**data, "headers": headers})).status_code == 400,
+              "invalid provider headers rejected")
+    r = await c.post(root, headers=h, json=data)
+    check(r.status_code == 200 and "mock-go-key" not in r.text and "mock-go-header" not in r.text,
+          "provider creation never echoes credentials")
+    pid = r.json()["providers"][-1]["id"]
+    check((await c.get(f"{root}/{pid}/models", headers=h)).json() == ["mock-model", "mock-other"],
+          "Go model lookup uses Vault key, custom header and session")
+    update = {"name": "Renamed", "preset": "opencode-go", "model": "mock-other",
+              "base_url": base + "/go", "keep_credentials": True}
+    check((await c.put(f"{root}/{pid}", headers=h, json={**update, "base_url": base + "/local"})).status_code == 400,
+          "retaining credentials requires the original endpoint")
+    check((await c.put(f"{root}/{pid}", headers=h, json=update)).status_code == 200,
+          "editing provider metadata preserves sealed credentials")
+    await c.post(f"{root}/{pid}/default", headers=h)
+    try:
+        check((await c.delete(f"{root}/{pid}", headers=h)).status_code == 409, "cannot delete default")
+        await c.put(f"{BASE}/api/settings/llm", headers=h, json={"base_url": llm["base_url"], "model": llm["model"]})
+        saved = await c.get(root, headers=h)
+        check(saved.json()["default_id"] == pid and "mock-go-key" not in saved.text and "mock-go-header" not in saved.text,
+              "legacy settings save preserves selected connection and secrets stay hidden")
+        _, ev = await chat(token, "@say 한글 streamed")
+        check("한글 streamed" in answer(ev), "Go streams through Vault with required headers and selected model")
+    finally:
+        await c.post(f"{root}/{initial}/default", headers=h)
+    for vendor in ("openai-responses", "anthropic", "gemini"):
+        draft = {"name": vendor, "preset": vendor, "base_url": f"{base}/{vendor}",
+                 "api_key": "fixture", "model": "native"}
+        listed = await c.post(f"{BASE}/api/llm/models", headers=h, json={"provider": draft})
+        check(listed.json() == ["native"], f"{vendor} preview uses native authentication")
+        added = await c.post(root, headers=h, json=draft)
+        native_id = added.json()["providers"][-1]["id"]
+        listed = await c.get(f"{root}/{native_id}/models", headers=h)
+        check(listed.json() == ["native"], f"{vendor} model discovery through Vault")
+        async with Chat(token) as ch:
+            await ch.open()
+            events = await ch.turn("test native tools", selection={"mode":"pinned", "provider":native_id, "model":"native"})
+            check(answer(events) == "native 완료" and any(e["type"] == "tool_call" for e in events),
+                  f"{vendor} streamed function call and tool result")
+            replay = await ch.open(created(events))
+            check("PRIVATE_" not in json.dumps([events, replay]), f"{vendor} hides private continuation data")
+            switched = await ch.turn("@say switched", selection={"mode":"default"})
+            check(answer(switched) == "switched", f"{vendor} can switch back to chat completions")
+        await c.delete(f"{root}/{native_id}", headers=h)
+    pin = {"mode": "pinned", "provider": pid, "model": "mock-other"}
+    async with Chat(token) as ch:
+        await ch.open()
+        first = await ch.turn("@say pinned", selection=pin)
+        cid = created(first)
+        check("pinned" in answer(first), "pinned chat can use a non-default connection")
+    async with Chat(token) as ch:
+        await ch.open(cid)
+        await ch.turn("@say continued")
+        await ch.turn("@say override", selection={**pin, "provider": initial})
+        await ch.turn("@say reset", selection={"mode": "default"})
+        routes = [i["route"] for i in (await ch.open(cid))["items"] if i["type"] == "user"]
+        check([(r["provider"], r["model"], r["pinned"]) for r in routes] == [
+            (pid, "mock-other", True), (pid, "mock-other", True),
+            (initial, "mock-other", True), (initial, llm["model"], False)],
+            "reopen retains the pinned route, model override and reset apply only to later messages")
+        await ch.turn("@say last", selection=pin)
+    local = {"name": "Local", "preset": "custom", "model": "mock-model", "base_url": base + "/local"}
+    check((await c.put(f"{root}/{pid}", headers=h, json=local)).status_code == 200, "replace connection")
+    check((await c.get(f"{root}/{pid}/models", headers=h)).status_code == 200, "local connection receives no previous credentials")
+    check(len((await c.delete(f"{root}/{pid}", headers=h)).json()["providers"]) == 1, "remove connection")
+    async with Chat(token) as ch:
+        await ch.open(cid)
+        await ch.ws.send(json.dumps({"type":"user_message", "text":"@say should not send"}))
+        check((await ch.recv(3))["type"] == "error", "deleted provider never silently falls back")
+        check("recovered" in answer(await ch.turn("@say recovered", selection={"mode":"default"})),
+              "explicit reset recovers a chat with a deleted provider")
 
 
 def created(events: list[dict]) -> str:
@@ -827,7 +914,10 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
 
     # LLM errors surface as an error event.
     _, ev = await chat(token, "@fail 500 mock outage")
-    check(any(e["type"] == "error" and "mock outage" in e["message"] for e in ev), "an LLM error is shown")
+    # The created conversation title contains the user's script, not the upstream error.
+    errors = [e["message"] for e in ev if e["type"] == "error"]
+    check(any("500" in msg for msg in errors) and all("mock outage" not in msg for msg in errors),
+          "LLM status is shown without exposing the upstream body")
 
     check((await c.delete(f"{BASE}/api/conversations/{cid}", headers=h)).status_code == 204, "conversation deleted")
     check(all(x["id"] != cid for x in (await c.get(f"{BASE}/api/conversations", headers=h)).json()),
@@ -843,6 +933,13 @@ async def main():
         st = (await c.get(f"{BASE}/api/status")).json()
         check(not st["configured"], "server is not set up yet")
         check(st["llm_defaults"]["has_key"], "server env provides an LLM key")
+        check("opencode-go" in [p["id"] for p in st["llm_defaults"]["presets"]], "setup exposes provider presets")
+        draft = {"name":"Go", "preset":"opencode-go", "base_url":st["llm_defaults"]["base_url"].removesuffix("/v1")+"/go",
+                 "api_key":"mock-go-key", "headers":{"X-Test-Client":"mock-go-header"}, "model":""}
+        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code":CODE,"provider":draft})
+        check(r.status_code == 200 and "mock-other" in r.json(), "discover models before saving a preset with credentials")
+        r = await c.post(f"{BASE}/api/setup", json={"setup_code":CODE,"password":PASSWORD,"device_name":"invalid","provider":draft})
+        check(r.status_code == 400, "setup rejects empty model without claiming server")
         r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": "WRONG-CODE", "base_url": st["llm_defaults"]["base_url"]})
         check(r.status_code == 403, "wrong setup code is rejected")
         r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": CODE, "base_url": st["llm_defaults"]["base_url"]})
@@ -869,6 +966,7 @@ async def main():
 
         llm = (await c.get(f"{BASE}/api/settings/llm", headers=h)).json()
         check(llm["key_source"] == "server" and "api_key" not in llm, "LLM settings never return the key")
+        await provider_checks(c, token, h, llm)
         check((await c.get(f"{BASE}/api/envs")).status_code == 401, "API requires a session")
 
         sandbox = c.post(f"{BASE}/api/envs", headers=h, json={"name": ENV, "provider": "docker"})

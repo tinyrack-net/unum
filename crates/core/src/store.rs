@@ -34,6 +34,46 @@ pub struct LlmSettings {
     pub model: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Provider {
+    pub id: Uuid,
+    pub name: String,
+    pub preset: String,
+    pub base_url: String,
+    pub model: String,
+    pub credential: Option<Uuid>,
+    pub bearer: bool,
+    pub header_names: Vec<String>,
+}
+
+// Flatten the original configuration so pre-provider settings remain readable.
+// The nil UUID denotes the setup connection; only this slot can inherit LLM_API_KEY.
+#[derive(Serialize, Deserialize)]
+pub struct Connections {
+    #[serde(flatten)]
+    pub setup: Option<LlmSettings>,
+    #[serde(default)]
+    pub providers: Vec<Provider>,
+    #[serde(default)]
+    pub default_id: Uuid,
+}
+
+#[test]
+fn connections_round_trip_with_or_without_legacy_setup() {
+    let old = r#"{"base_url":"http://local/v1","model":"m","api_key":null}"#;
+    let legacy: Connections = serde_json::from_str(old).unwrap();
+    assert_eq!(legacy.setup.unwrap().model, "m");
+    let empty = Connections { setup: None, providers: vec![], default_id: Uuid::nil() };
+    let parsed: Connections = serde_json::from_str(&serde_json::to_string(&empty).unwrap()).unwrap();
+    assert!(parsed.setup.is_none());
+}
+
+impl Connections {
+    pub fn selected(&self) -> Option<&Provider> {
+        self.providers.iter().find(|p| p.id == self.default_id)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: Uuid,
@@ -46,12 +86,13 @@ pub struct Session {
 #[derive(Clone)]
 pub struct Store {
     db: Db,
+    pub llm_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     policy_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Store {
     pub fn new(db: Db) -> Self {
-        Self { db, policy_lock: Default::default() }
+        Self { db, llm_lock: Default::default(), policy_lock: Default::default() }
     }
 
     /// Imports `core.json` from the file-based store once, then renames it.
@@ -110,17 +151,22 @@ impl Store {
 
     pub async fn is_configured(&self) -> bool {
         matches!(
-            (self.get::<String>(ADMIN_PASSWORD).await, self.get::<LlmSettings>(LLM).await),
+            (self.get::<String>(ADMIN_PASSWORD).await, self.get::<Connections>(LLM).await),
             (Ok(Some(_)), Ok(Some(_)))
         )
     }
 
-    pub async fn llm(&self) -> Option<LlmSettings> {
-        self.get(LLM).await.ok().flatten()
+    pub async fn llm(&self) -> Result<Connections> {
+        let settings = self.get::<Connections>(LLM).await?.context("LLM not configured")?;
+        anyhow::ensure!(
+            (settings.default_id.is_nil() && settings.setup.is_some()) || settings.selected().is_some(),
+            "missing default provider"
+        );
+        Ok(settings)
     }
 
-    pub async fn set_llm(&self, llm: LlmSettings) -> Result<()> {
-        self.put(LLM, &llm).await
+    pub async fn set_llm(&self, llm: &Connections) -> Result<()> {
+        self.put(LLM, llm).await
     }
 
     pub async fn policy(&self) -> Result<crate::policy::Policy> {
@@ -158,7 +204,7 @@ impl Store {
     }
 
     /// Completes first-run setup. Fails if setup already happened.
-    pub async fn setup(&self, password: &str, llm: LlmSettings) -> Result<()> {
+    pub async fn setup(&self, password: &str, llm: &Connections) -> Result<()> {
         let hash = hash_password(password)?;
         let mut tx = self.db.pool.begin().await?;
         // The insert fails on an existing key, so two concurrent setups cannot

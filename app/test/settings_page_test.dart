@@ -18,8 +18,31 @@ class _Session implements AppSession {
 
 class _Api implements CoreApi {
   @override
-  Future<LlmSettings> llmSettings() async =>
-      LlmSettings.fromJson({'base_url': 'https://example.test', 'model': 'test', 'key_source': 'none'});
+  Future<LlmProviders> providers() async => LlmProviders.fromJson({
+    'default_id': 'initial',
+    'presets': [
+      {'id': 'custom', 'name': 'Custom', 'base_url': ''},
+      {'id': 'go', 'name': 'Go', 'base_url': 'https://go.test'},
+    ],
+    'providers': [
+      {
+        'id': 'initial',
+        'name': 'Initial connection',
+        'legacy': true,
+        'preset': 'custom',
+        'base_url': 'https://example.test',
+        'model': 'test',
+        'key_source': 'none',
+        'header_names': [],
+      },
+    ],
+  });
+  PutLlmProvider? submitted;
+  @override
+  Future<LlmProviders> saveProvider(PutLlmProvider provider, {String? id}) async {
+    submitted = provider;
+    return providers();
+  }
 
   final writes = <ToolPolicy>[];
   final response = Completer<ToolPolicy>();
@@ -61,6 +84,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<TRButton>(save).onPressed, isNull);
     expect(tester.getRect(save), rect);
+  });
+  testWidgets('changing presets clears credentials and fills the new URL', (tester) async {
+    final session = _Session();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: ModelSettings(session: session)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add provider'));
+    await tester.pumpAndSettle();
+    final fields = find.descendant(of: find.byType(TRDialog), matching: find.byType(EditableText));
+    await tester.enterText(fields.at(2), 'previous-key');
+    final preset = find.descendant(of: find.byType(TRDialog), matching: find.byType(TRSelect<String>));
+    tester.widget<TRSelect<String>>(preset).onValueChange!('go');
+    await tester.pumpAndSettle();
+    expect(tester.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
+    await tester.enterText(fields.last, 'model-one');
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    expect(session.api.submitted?.baseUrl, 'https://go.test');
+    expect(session.api.submitted?.apiKey, isNull);
+    expect(session.api.submitted?.model, 'model-one');
   });
   testWidgets('choosing a mode keeps exceptions, including existing denies', (tester) async {
     final session = _Session();
