@@ -324,7 +324,7 @@ mod tests {
             assert_eq!(history.len(), 2);
             assert_eq!(history[1].tool_call_id.as_deref(), Some("delegate"));
             assert!(
-                matches!(conv.open().items.last(),Some(TranscriptItem::Subagent{run}) if run.status==Status::Interrupted)
+                conv.open().items.iter().any(|item| matches!(item, TranscriptItem::Subagent{run: restored} if restored.id == run.id && restored.status == Status::Interrupted))
             );
         }
         Ok(())
