@@ -45,12 +45,12 @@
     return text || (img && img.alt) || el.getAttribute('name') || '';
   };
   const secretField = (el) =>
-    el.hasAttribute('data-agent-filled') ||
+    el.hasAttribute('data-unum-filled') ||
     (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password') ||
     (el.autocomplete || '').includes('password') ||
     (el.autocomplete || '').includes('one-time-code');
 
-  document.querySelectorAll('[data-agent-ref]').forEach((e) => e.removeAttribute('data-agent-ref'));
+  document.querySelectorAll('[data-unum-ref]').forEach((e) => e.removeAttribute('data-unum-ref'));
   const sel =
     'a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], ' +
     '[role=checkbox], [role=tab], [role=menuitem], [role=option], [role=switch], [contenteditable=""], [contenteditable=true]';
@@ -60,7 +60,7 @@
     if (elements.length >= MAX_ELEMENTS) break;
     if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
     ref += 1;
-    el.setAttribute('data-agent-ref', String(ref));
+    el.setAttribute('data-unum-ref', String(ref));
     const role = roleOf(el);
     let value = null;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {

@@ -36,23 +36,23 @@ Future<void> main(List<String> args) async {
   runApp(
     LocaleScope(
       notifier: locale,
-      child: AgentApp(session: session..boot()),
+      child: UnumApp(session: session..boot()),
     ),
   );
   // Started at sign-in: stay in the tray until opened.
   if (args.contains(LaunchAtLoginFeature.hiddenArg)) hideWindowAtStart();
 }
 
-class AgentApp extends StatefulWidget {
-  const AgentApp({required this.session, super.key});
+class UnumApp extends StatefulWidget {
+  const UnumApp({required this.session, super.key});
 
   final AppSession session;
 
   @override
-  State<AgentApp> createState() => _AgentAppState();
+  State<UnumApp> createState() => _UnumAppState();
 }
 
-class _AgentAppState extends State<AgentApp> {
+class _UnumAppState extends State<UnumApp> {
   late final GoRouter _router = buildRouter(widget.session);
 
   @override
@@ -64,7 +64,7 @@ class _AgentAppState extends State<AgentApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp.router(
-      title: 'AGENT',
+      title: 'Unum',
       locale: context.dependOnInheritedWidgetOfExactType<LocaleScope>()?.notifier?.value,
       supportedLocales: AppLocalizations.supportedLocales,
       localizationsDelegates: appDelegates,

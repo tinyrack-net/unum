@@ -1,12 +1,12 @@
 use super::*;
 use crate::{db::Db, policy::Decision};
-use agent_proto::features::{Access, SearchNotes, WriteNote};
 use notes::Notes;
+use unum_proto::features::{Access, SearchNotes, WriteNote};
 use uuid::Uuid;
 
 #[test]
 fn feature_patch_preserves_legacy_settings_and_limits() {
-    use agent_proto::features::FeaturePatch;
+    use unum_proto::features::FeaturePatch;
     let legacy: FeatureSettings = serde_json::from_str(r#"{"notes":"off"}"#).unwrap();
     assert!(!legacy.subagents.enabled);
     let patch = |text: &str| serde_json::from_str::<FeaturePatch>(text).unwrap();

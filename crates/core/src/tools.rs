@@ -1,10 +1,10 @@
 //! Tools the agent can call. Every tool runs through env-hub; core itself
 //! never executes generated code.
 
-use agent_proto::envd::{ExecRequest, Op, OpResult, OpValue};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use unum_proto::envd::{ExecRequest, Op, OpResult, OpValue};
 
 use crate::{
     hub::HubClient,

@@ -9,10 +9,10 @@
 //!   the stream is still open, or the call hangs until a timeout.
 //!
 //! Elicitation is shown to the user as a request card. Sampling and roots are
-//! declined: AGENT does not lend its model or files to services.
+//! declined: Unum does not lend its model or files to services.
 
-use agent_proto::client::{FormField, RequestKind};
 use serde_json::{Map, Value, json};
+use unum_proto::client::{FormField, RequestKind};
 
 use crate::chat::{Answer, Conversation};
 
@@ -20,7 +20,7 @@ use crate::chat::{Answer, Conversation};
 pub async fn answer(conv: Option<&Conversation>, server: &str, method: &str, params: &Value) -> Value {
     match method {
         "elicitation/create" => elicit(conv, server, params).await,
-        // Declining keeps the server working without AGENT's model or files.
+        // Declining keeps the server working without Unum's model or files.
         "sampling/createMessage" => json!({"action": "decline"}),
         "roots/list" => json!({"roots": []}),
         _ => json!({"action": "decline"}),

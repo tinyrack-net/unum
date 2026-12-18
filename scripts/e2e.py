@@ -14,7 +14,7 @@ and as this script reach it), TEST_SITE_URL / TEST_SITE_LOCAL
 
 Chat messages are scripts: `@call tool {args}` lines make the mock model
 call tools, `@say text` is its answer ({{last}} is the latest tool output).
-So the checks are about AGENT (tools, policy, requests, vault, transcript),
+So the checks are about Unum (tools, policy, requests, vault, transcript),
 not about what a model chooses to do. After setup, independent sections run
 concurrently; every failure is listed and the exit code is their number.
 """
@@ -559,7 +559,7 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
               "PKCE and resource sent")
         auth = httpx.get(url.replace(MCP_URL, MCP_LOCAL), follow_redirects=False)
         cb = auth.headers["location"]
-        check("/oauth/callback?" in cb, f"redirects back to AGENT ({cb[:80]})")
+        check("/oauth/callback?" in cb, f"redirects back to Unum ({cb[:80]})")
         page = await c.get(BASE + "/oauth/callback?" + urllib.parse.urlparse(cb).query)
         check("is connected" in page.text, "the callback page reports success")
         oa = (await c.get(f"{BASE}/api/mcp/{oa['id']}", headers=h)).json()
@@ -791,7 +791,7 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
     r = await c.post(f"{BASE}/api/envs", headers=h, json={"name": "e2e-pc", "provider": "node"})
     pairing = r.json().get("pairing_token")
     check(r.status_code == 200 and pairing, "a node environment gives a pairing token")
-    root = tempfile.mkdtemp(prefix="agent-e2e-")
+    root = tempfile.mkdtemp(prefix="unum-e2e-")
     pathlib.Path(root, "note.txt").write_text("node-marker-77\n")
     proc = subprocess.Popen([str(envd), "--hub-url", BASE.replace("http", "ws", 1), "--name", "e2e-pc",
                              "--token", pairing, "--mode", "read-only", "--root", root],

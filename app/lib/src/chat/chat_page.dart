@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -651,7 +651,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                               )
                               ? context.l10n.chatOpenTheBrowserAbove
                               : context.l10n.chatUseTheSecureFormAbove)
-                        : context.l10n.chatMessageAGENT,
+                        : context.l10n.chatMessageUnum,
                     scope: project == null
                         ? context.l10n.chatAllEnvironments
                         : '${project.name} · ${project.env}:${project.path}',

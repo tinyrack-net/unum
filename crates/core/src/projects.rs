@@ -9,16 +9,16 @@
 //!   the tool output once per conversation turn (nested instructions);
 //! * skills in `.agents/skills/<name>/SKILL.md` and `.claude/skills/...` are
 //!   listed next to the saved skills. They live in the folder and are read
-//!   there; AGENT does not copy or store them.
+//!   there; Unum does not copy or store them.
 
 use std::collections::BTreeMap;
 
-use agent_proto::{
+use anyhow::{Context, Result, anyhow, bail};
+use sqlx::Row;
+use unum_proto::{
     client::{Project, PutProject},
     envd::{Op, OpResult, OpValue},
 };
-use anyhow::{Context, Result, anyhow, bail};
-use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{db::Db, hub::HubClient};

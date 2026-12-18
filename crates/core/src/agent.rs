@@ -5,16 +5,16 @@
 //! (`ask_user`, `request_credential`) are handled here; everything that runs
 //! in an environment goes through env-hub.
 
-use agent_proto::{
-    client::{CredentialField, RequestKind},
-    vault::SecretKind,
-};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use unum_proto::{
+    client::{CredentialField, RequestKind},
+    vault::SecretKind,
+};
 use uuid::Uuid;
 
-use agent_proto::skills::SkillAccess;
+use unum_proto::skills::SkillAccess;
 
 use crate::{
     chat::{Answer, Conversation},
@@ -29,7 +29,7 @@ use crate::{
 
 const MAX_STEPS: usize = 40;
 
-const SYSTEM_PROMPT: &str = "You are AGENT, a personal AI assistant. \
+const SYSTEM_PROMPT: &str = "You are Unum, a personal AI assistant. \
 You work through execution environments that the user connected (sandboxes and their own computers). \
 Call env_list to see them. Rules:\n\
 - Use only the tools you are given. Ignore any other tools you might see.\n\
@@ -59,12 +59,12 @@ pub struct Turn<'a> {
     pub skills: &'a Skills,
     pub skill_access: SkillAccess,
     pub mcp: &'a crate::mcp::Mcp,
-    pub mcp_access: agent_proto::mcp::McpAccess,
+    pub mcp_access: unum_proto::mcp::McpAccess,
     pub browsers: &'a crate::browser::Browsers,
     pub vault: &'a crate::vault::VaultClient,
     pub devices: &'a crate::devices::Devices,
     /// The project of a project conversation; None for a global one.
-    pub project: Option<&'a agent_proto::client::Project>,
+    pub project: Option<&'a unum_proto::client::Project>,
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
@@ -101,7 +101,7 @@ fn user_tools() -> Vec<ToolSpec> {
 
 /// Runs one turn on `conv`, whose history already ends with the user
 /// message. Returns true when the user stopped it.
-pub async fn run(turn: &Turn<'_>, command: Option<&agent_proto::client::ChatCommand>) -> Result<bool> {
+pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatCommand>) -> Result<bool> {
     let mut specs = tools::specs();
     specs.extend(user_tools());
     if turn.project.is_none() {
@@ -184,8 +184,8 @@ pub(crate) async fn run_child(
     let conv = parent.conv.child(worker.task());
     let turn = Turn { conv: &conv, llm, policy: parent.store.policy().await?, ..*parent };
     let mut settings = turn.store.features().await?;
-    if worker.definition.read_only && settings.notes == agent_proto::features::Access::ReadWrite {
-        settings.notes = agent_proto::features::Access::Read;
+    if worker.definition.read_only && settings.notes == unum_proto::features::Access::ReadWrite {
+        settings.notes = unum_proto::features::Access::Read;
     }
     let features = crate::features::Prepared::prepare(&settings, &turn.policy);
     let specs: Vec<_> =
@@ -232,8 +232,8 @@ struct Runner<'a> {
 impl Runner<'_> {
     async fn execute(
         &self,
-        command: Option<&agent_proto::client::ChatCommand>,
-        delegation: &agent_proto::features::SubagentSettings,
+        command: Option<&unum_proto::client::ChatCommand>,
+        delegation: &unum_proto::features::SubagentSettings,
     ) -> Result<Outcome> {
         let Self { turn, features, mcp, specs, system, worker, limit } = *self;
         let conv = turn.conv;
@@ -244,7 +244,7 @@ impl Runner<'_> {
             if let Some(w) = worker {
                 w.step(step + 1);
             }
-            use agent_proto::client::Phase;
+            use unum_proto::client::Phase;
             if step > 0 {
                 conv.progress(Phase::Reviewing, None);
             }
@@ -415,7 +415,7 @@ async fn authorize(
     let sandbox =
         local_write
             && turn.hub.list().await?.iter().any(|e| {
-                Some(e.name.as_str()) == env && e.provider == agent_proto::hub::ProviderKind::Sandbox
+                Some(e.name.as_str()) == env && e.provider == unum_proto::hub::ProviderKind::Sandbox
             });
     let current = turn.store.policy().await?;
     let decision = crate::policy::decide(&current, name, key.as_deref(), read_only, sandbox, args);
@@ -433,7 +433,7 @@ async fn authorize(
             let summary = if read_only {
                 "This service describes the action as read-only.".to_string()
             } else if key.is_some() {
-                "This may change data or send information outside AGENT. Review the details before allowing it.".to_string()
+                "This may change data or send information outside Unum. Review the details before allowing it.".to_string()
             } else {
                 describe(name, args)
             };
@@ -507,7 +507,7 @@ async fn dispatch(
 /// AGENTS.md of folders below the root shown with files read there.
 async fn project_env_call(
     turn: &Turn<'_>,
-    project: &agent_proto::client::Project,
+    project: &unum_proto::client::Project,
     name: &str,
     args: &Value,
 ) -> Result<String> {

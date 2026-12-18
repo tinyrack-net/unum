@@ -1,4 +1,4 @@
-package net.tinyrack.agent_app
+package net.tinyrack.unum
 
 import io.flutter.embedding.android.FlutterActivity
 

@@ -1,7 +1,7 @@
 import 'dart:convert';
 
-import 'package:agent_app/src/core_client.dart';
-import 'package:agent_app/src/device/this_computer.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/device/this_computer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

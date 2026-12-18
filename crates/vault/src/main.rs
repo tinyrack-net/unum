@@ -1,4 +1,4 @@
-//! agent-vault: sealed secret storage.
+//! unum-vault: sealed secret storage.
 //!
 //! * Secrets are sealed with a master key that only this process holds (a key
 //!   file in local development; a device-wrapped key is planned).
@@ -19,7 +19,6 @@ mod store;
 
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
-use agent_proto::vault::{ProxyRequest, ProxyResponse, PutSecret, SecretInfo, SecretKind, VaultError};
 use anyhow::Result;
 use axum::{
     Json, Router,
@@ -31,12 +30,13 @@ use axum::{
 use clap::Parser;
 use subtle::ConstantTimeEq;
 use tracing::{info, warn};
+use unum_proto::vault::{ProxyRequest, ProxyResponse, PutSecret, SecretInfo, SecretKind, VaultError};
 use uuid::Uuid;
 
 use crate::{seal::Sealer, store::Store};
 
 #[derive(Debug, Parser)]
-#[command(version, about = "AGENT vault")]
+#[command(version, about = "Unum vault")]
 struct Args {
     #[arg(long, env = "VAULT_LISTEN", default_value = "0.0.0.0:7200")]
     listen: SocketAddr,

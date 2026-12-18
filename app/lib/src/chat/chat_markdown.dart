@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';

@@ -18,21 +18,21 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use agent_proto::{
-    mcp::{McpAuth, McpServer, McpStatus, McpTool, PutMcpServer},
-    vault::{OAuthStart, ProxyRequest, PutSecret, SecretKind},
-};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use sqlx::Row;
 use tokio::sync::Mutex;
+use unum_proto::{
+    mcp::{McpAuth, McpServer, McpStatus, McpTool, PutMcpServer},
+    vault::{OAuthStart, ProxyRequest, PutSecret, SecretKind},
+};
 use uuid::Uuid;
 
 use crate::{chat::Conversation, db::Db, vault::VaultClient};
 
 pub const MODERN: &str = "2026-07-28";
 const LEGACY: &str = "2025-11-25";
-const CLIENT_NAME: &str = "AGENT";
+const CLIENT_NAME: &str = "Unum";
 
 /// A response from an MCP endpoint, whichever way it was fetched. The body
 /// is read lazily: an SSE stream stays open while the server waits for the
@@ -188,7 +188,7 @@ impl Mcp {
     }
 
     pub fn redirect_uri(&self) -> Result<String> {
-        let base = self.public_url.read().unwrap().clone().context("open AGENT in a browser once first")?;
+        let base = self.public_url.read().unwrap().clone().context("open Unum in a browser once first")?;
         Ok(format!("{base}/oauth/callback"))
     }
 
@@ -849,7 +849,7 @@ impl Mcp {
     }
 
     /// Finishes a sign-in from the browser redirect and loads the tools.
-    pub async fn finish_oauth(&self, query: agent_proto::vault::OAuthFinish) -> Result<McpServer> {
+    pub async fn finish_oauth(&self, query: unum_proto::vault::OAuthFinish) -> Result<McpServer> {
         let id = PENDING.lock().await.remove(&query.state).context("this sign-in expired; start it again")?;
         let info = self.vault.oauth_finish(&query).await?;
         self.attach_secret(id, info.id).await?;

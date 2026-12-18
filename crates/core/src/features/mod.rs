@@ -2,9 +2,9 @@
 mod note_tools;
 pub mod notes;
 use crate::{agent::Turn, llm::ToolSpec, policy::Policy};
-use agent_proto::features::FeatureSettings;
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
+use unum_proto::features::FeatureSettings;
 
 // Each provider owns its tools, access checks, instructions and dispatch.
 macro_rules! registry {

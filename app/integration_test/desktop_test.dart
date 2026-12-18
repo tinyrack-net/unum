@@ -4,16 +4,16 @@
 //   scripts/test.sh desktop-linux      (Linux, under Xvfb)
 //   scripts/desktop-windows.ps1        (Windows)
 //
-// The server must be fresh; AGENT_TEST_BASE and AGENT_TEST_ROOT come from the
+// The server must be fresh; UNUM_TEST_BASE and UNUM_TEST_ROOT come from the
 // runner (--dart-define).
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:tinyrack_ui/tinyrack_ui.dart' show TRSwitch;
 
-import 'package:agent_app/main.dart';
-import 'package:agent_app/src/device/this_computer.dart';
-import 'package:agent_app/src/session.dart';
+import 'package:unum_app/main.dart';
+import 'package:unum_app/src/device/this_computer.dart';
+import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
@@ -21,12 +21,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 // From --dart-define (flutter test) or the environment (the prebuilt bundle
 // run by scripts/test.sh, so stacks share one build).
-final base = const String.fromEnvironment('AGENT_TEST_BASE').isNotEmpty
-    ? const String.fromEnvironment('AGENT_TEST_BASE')
-    : Platform.environment['AGENT_TEST_BASE'] ?? '';
-final root = const String.fromEnvironment('AGENT_TEST_ROOT').isNotEmpty
-    ? const String.fromEnvironment('AGENT_TEST_ROOT')
-    : Platform.environment['AGENT_TEST_ROOT'] ?? '${Directory.systemTemp.path}/agent-desktop-test';
+final base = const String.fromEnvironment('UNUM_TEST_BASE').isNotEmpty
+    ? const String.fromEnvironment('UNUM_TEST_BASE')
+    : Platform.environment['UNUM_TEST_BASE'] ?? '';
+final root = const String.fromEnvironment('UNUM_TEST_ROOT').isNotEmpty
+    ? const String.fromEnvironment('UNUM_TEST_ROOT')
+    : Platform.environment['UNUM_TEST_ROOT'] ?? '${Directory.systemTemp.path}/unum-desktop-test';
 
 Future<Map<String, dynamic>> _post(String path, Object body, {String? token}) async {
   final r = await http.post(
@@ -54,7 +54,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   // Run as a plain bundle (no flutter tool attached): exit with the result.
   final binding = IntegrationTestWidgetsFlutterBinding.instance;
-  if (Platform.environment['AGENT_TEST_BASE'] != null) {
+  if (Platform.environment['UNUM_TEST_BASE'] != null) {
     tearDownAll(() async {
       // Failures recorded by the binding (an expect that threw).
       final failed = binding.failureMethodsDetails.isNotEmpty;
@@ -65,7 +65,7 @@ void main() {
   }
 
   testWidgets('this device: this computer runs envd, the agent reads a file', (t) async {
-    expect(base, isNotEmpty, reason: 'AGENT_TEST_BASE is required');
+    expect(base, isNotEmpty, reason: 'UNUM_TEST_BASE is required');
     final status = jsonDecode((await http.get(Uri.parse('$base/api/status'))).body) as Map<String, dynamic>;
     final defaults = status['llm_defaults'] as Map<String, dynamic>;
     final token =
@@ -83,7 +83,7 @@ void main() {
     final session = AppSession();
     // Whatever happens, do not leave envd running.
     addTearDown(() => session.device.computer?.stop());
-    await t.pumpWidget(AgentApp(session: session..boot()));
+    await t.pumpWidget(UnumApp(session: session..boot()));
     await _until(t, () => session.stage == AppStage.computer);
     expect(session.stage, AppStage.computer);
     await t.pumpAndSettle();

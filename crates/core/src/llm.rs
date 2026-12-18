@@ -107,7 +107,7 @@ impl LlmClient {
             binding: binding(&p.base_url, &p.preset, p.credential),
         }
     }
-    pub fn preview(mut self, secret: Option<agent_proto::vault::PutSecret>) -> anyhow::Result<Self> {
+    pub fn preview(mut self, secret: Option<unum_proto::vault::PutSecret>) -> anyhow::Result<Self> {
         self.transport = self.transport.preview(secret)?;
         Ok(self)
     }

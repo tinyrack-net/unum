@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 token=$(sed -n 's/^VAULT_API_TOKEN=//p' "${ENV_FILE:-deploy/.env}")
-stack=${STACK:-agent}
+stack=${STACK:-unum}
 docker rm -f $stack-vault-check >/dev/null 2>&1 || true
 docker create --name $stack-vault-check --network bridge -v "$PWD/scripts:/s:ro" \
   -e VAULT_API_TOKEN="$token" ghcr.io/astral-sh/uv:python3.12-bookworm-slim \

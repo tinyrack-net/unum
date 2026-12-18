@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:io';
 
@@ -30,7 +30,7 @@ class TrayFeature extends PlatformFeature {
   String get title => currentMessages.desktopKeepRunningInTheTray;
 
   @override
-  String get description => currentMessages.desktopClosingTheWindowKeepsAGENTInThe;
+  String get description => currentMessages.desktopClosingTheWindowKeepsUnumInThe;
 
   @override
   IconData get icon => LucideIcons.panelBottom;
@@ -88,9 +88,9 @@ class TrayFeature extends PlatformFeature {
     final icon = TrayIcon.create();
     if (icon == null) return;
     icon.icon = ImageAsset.fromAsset('assets/icons/tray.png');
-    icon.setTooltip('AGENT');
+    icon.setTooltip('Unum');
     final menu = Menu.create()!;
-    final open = MenuItem.createWithLabelAndType(currentMessages.desktopOpenAGENT, MenuItemType.normal)!;
+    final open = MenuItem.createWithLabelAndType(currentMessages.desktopOpenUnum, MenuItemType.normal)!;
     open.addListener((e) {
       if (e is MenuItemClickedEvent) showWindow();
     });
@@ -125,7 +125,7 @@ void hideWindowAtStart() {
   WidgetsBinding.instance.addPostFrameCallback((_) => wm.WindowManager.instance.getCurrent()?.hide());
 }
 
-/// Starts AGENT when the user signs in to the computer, hidden in the tray.
+/// Starts Unum when the user signs in to the computer, hidden in the tray.
 class LaunchAtLoginFeature extends PlatformFeature {
   /// Argument the app gets when started at sign-in: start hidden.
   static const hiddenArg = '--hidden';
@@ -137,7 +137,7 @@ class LaunchAtLoginFeature extends PlatformFeature {
   String get title => currentMessages.desktopStartWhenISignIn;
 
   @override
-  String get description => currentMessages.desktopAGENTStartsInTheTrayWhenYou;
+  String get description => currentMessages.desktopUnumStartsInTheTrayWhenYou;
 
   @override
   IconData get icon => LucideIcons.power;
@@ -147,7 +147,7 @@ class LaunchAtLoginFeature extends PlatformFeature {
 
   @override
   Future<bool> setEnabled(bool enabled) async {
-    final l = LaunchAtLogin.createWithIdAndDisplayName('net.tinyrack.agent', 'AGENT');
+    final l = LaunchAtLogin.createWithIdAndDisplayName('net.tinyrack.unum', 'Unum');
     if (l == null) throw FeatureException(currentMessages.desktopThisSystemDoesNotSupportStartingApps);
     try {
       l.setProgram(Platform.resolvedExecutable, const [hiddenArg]);
@@ -161,7 +161,7 @@ class LaunchAtLoginFeature extends PlatformFeature {
 
   /// The system setting is the truth; the stored choice is only a hint.
   Future<bool> isEnabledInSystem() async {
-    final l = LaunchAtLogin.createWithIdAndDisplayName('net.tinyrack.agent', 'AGENT');
+    final l = LaunchAtLogin.createWithIdAndDisplayName('net.tinyrack.unum', 'Unum');
     if (l == null) return false;
     try {
       return l.isEnabled;

@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:web/web.dart' as web;
 
-const _key = 'agent.oidc';
+const _key = 'unum.oidc';
 void redirect(String url, Map<String, String> proof) {
   final uri = Uri.base;
   final from = uri.queryParameters['from'] ?? uri.path;

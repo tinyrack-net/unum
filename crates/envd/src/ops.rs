@@ -9,12 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_proto::{
+use anyhow::{Result, bail};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use unum_proto::{
     AccessMode,
     envd::{DirEntry, EnvdStatus, ExecRequest, ExecResult, Op, OpResult, OpValue},
 };
-use anyhow::{Result, bail};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 const MAX_READ_BYTES: u64 = 1024 * 1024;
 

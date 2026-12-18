@@ -1,4 +1,4 @@
-//! Wire types shared by every AGENT component.
+//! Wire types shared by every Unum component.
 //!
 //! * [`envd`]: env-hub <-> envd (the daemon inside every execution environment)
 //! * [`hub`]: core <-> env-hub control API

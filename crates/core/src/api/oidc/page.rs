@@ -1,4 +1,4 @@
-//! The browser opened by a native client may have no AGENT session or JS runtime.
+//! The browser opened by a native client may have no Unum session or JS runtime.
 use super::random;
 use axum::{
     http::{HeaderMap, StatusCode},
@@ -95,9 +95,9 @@ impl Page<'_> {
                 (
                     tr("Approve this sign-in?", "로그인을 승인할까요?", "ログインを許可しますか？"),
                     tr(
-                        "Check that the code below matches the one in your AGENT app.",
-                        "아래 코드가 AGENT 앱에 표시된 코드와 같은지 확인하세요.",
-                        "以下のコードが AGENT アプリに表示されたコードと一致することを確認してください。",
+                        "Check that the code below matches the one in your Unum app.",
+                        "아래 코드가 Unum 앱에 표시된 코드와 같은지 확인하세요.",
+                        "以下のコードが Unum アプリに表示されたコードと一致することを確認してください。",
                     ),
                     "M12 3 4 6v6c0 5 5 8 8 10 3-2 8-5 8-10V6z M9 12l2 2 4-4",
                 )
@@ -137,8 +137,8 @@ impl Page<'_> {
         let nonce = random();
         let css = include_str!("page.css");
         let html = format!(
-            r#"<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>{title} · AGENT</title><style nonce="{nonce}">{css}</style></head>
-<body><main><header><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4l2.2 6L18 12l-5.8 2L10 20l-2-6-6-2 6-2zM19 2v5m-2.5-2.5h5M20 16v4m-2-2h4"/></svg>AGENT</header>
+            r#"<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>{title} · Unum</title><style nonce="{nonce}">{css}</style></head>
+<body><main><header><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4l2.2 6L18 12l-5.8 2L10 20l-2-6-6-2 6-2zM19 2v5m-2.5-2.5h5M20 16v4m-2-2h4"/></svg>Unum</header>
 <section><svg class="badge" viewBox="0 0 24 24" aria-hidden="true"><path d="{icon}"/></svg><h1>{title}</h1><p>{message}</p>{details}</section></main></body></html>"#
         );
         (status,[("cache-control","no-store".to_owned()),("referrer-policy","no-referrer".to_owned()),("content-security-policy",format!("default-src 'none'; style-src 'nonce-{nonce}'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"))],Html(html)).into_response()

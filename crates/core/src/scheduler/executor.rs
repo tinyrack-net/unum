@@ -1,7 +1,7 @@
 use super::*;
 use crate::{chat, llm::LlmClient};
-use agent_proto::client::{TranscriptItem, TurnModel};
 use std::time::Duration;
+use unum_proto::client::{TranscriptItem, TurnModel};
 async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static str, String)> {
     let project = match d.project_id {
         Some(pid) => match app.projects.get(pid).await? {
@@ -28,7 +28,7 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
                 .list()
                 .await?
                 .iter()
-                .any(|e| e.name == p.env && matches!(e.state, agent_proto::hub::EnvState::Connected)),
+                .any(|e| e.name == p.env && matches!(e.state, unum_proto::hub::EnvState::Connected)),
             "Project environment unavailable"
         );
     }

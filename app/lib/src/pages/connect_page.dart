@@ -5,7 +5,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../widgets.dart';
 
-/// First screen of the native apps: where is your AGENT server?
+/// First screen of the native apps: where is your Unum server?
 class ConnectPage extends StatefulWidget {
   const ConnectPage({required this.onConnect, this.initialUrl, this.error, super.key});
 
@@ -39,7 +39,7 @@ class _ConnectPageState extends State<ConnectPage> {
       fields: [
         TRTextField(
           label: context.l10n.authAddress,
-          placeholder: 'https://agent.example.com',
+          placeholder: 'https://unum.example.com',
           controller: _url,
           keyboardType: TextInputType.url,
           autofocus: true,

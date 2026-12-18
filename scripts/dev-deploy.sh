@@ -14,9 +14,9 @@ cd "$(dirname "$0")/.."
 compose=(docker compose -f deploy/compose.yaml)
 if [[ "${DB:-sqlite}" == "postgres" ]]; then
   compose+=(--profile postgres)
-  export DATABASE_URL=postgres://agent:agent@postgres/agent
-  export HUB_DATABASE_URL=postgres://agent:agent@postgres/hub
-  export VAULT_DATABASE_URL=postgres://agent:agent@postgres/vault
+  export DATABASE_URL=postgres://unum:unum@postgres/unum
+  export HUB_DATABASE_URL=postgres://unum:unum@postgres/hub
+  export VAULT_DATABASE_URL=postgres://unum:unum@postgres/vault
 fi
 
 grep -q '^CORE_SETUP_CODE=' deploy/.env || echo 'CORE_SETUP_CODE=DEV-SETUP' >>deploy/.env
@@ -39,7 +39,7 @@ fi
 # Reset server data only. Leave the operator's workspace volume alone.
 "${compose[@]}" down >/dev/null 2>&1
 docker compose -f deploy/compose.yaml --profile postgres down >/dev/null 2>&1
-docker volume rm agent_core-data agent_env-hub-data agent_vault-data agent_postgres-data >/dev/null 2>&1 || true
+docker volume rm unum_core-data unum_env-hub-data unum_vault-data unum_postgres-data >/dev/null 2>&1 || true
 if [[ "${DB:-sqlite}" == "postgres" ]]; then
   "${compose[@]}" up -d --wait postgres >/dev/null 2>&1
 fi

@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -133,7 +133,7 @@ class _SkillsSettingsState extends State<SkillsSettings> {
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         ],
         Section(
-          title: context.l10n.skillsLetAGENTManageSkills,
+          title: context.l10n.skillsLetUnumManageSkills,
           description: context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval,
           child: Align(
             alignment: AlignmentDirectional.centerStart,
@@ -142,7 +142,7 @@ class _SkillsSettingsState extends State<SkillsSettings> {
                       ? const LoadingRegion(child: loadingSwitch)
                       : const SizedBox.shrink()
                 : TRSwitch(
-                    semanticLabel: context.l10n.skillsLetAGENTManageSkills,
+                    semanticLabel: context.l10n.skillsLetUnumManageSkills,
                     checked: _access == 'read_write',
                     disabled: _changingAccess,
                     onCheckedChange: (v) => _setAccess(v ? 'read_write' : 'read'),

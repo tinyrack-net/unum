@@ -1,4 +1,4 @@
-//! Online devices and their capabilities (see `agent_proto::device`).
+//! Online devices and their capabilities (see `unum_proto::device`).
 //!
 //! Each app connection registers here with the tools the user turned on. The
 //! agent gets `device_<tool>` tools built from whatever is online at the start
@@ -10,10 +10,10 @@ use std::{
     time::Duration,
 };
 
-use agent_proto::device::{CoreToDevice, DeviceTool, OnlineDevice};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+use unum_proto::device::{CoreToDevice, DeviceTool, OnlineDevice};
 use uuid::Uuid;
 
 use crate::llm::{FunctionSpec, ToolSpec};
@@ -66,7 +66,7 @@ impl Devices {
             name = format!("{base} {n}");
             n += 1;
         }
-        let tools = tools.into_iter().filter(|t| agent_proto::device::valid_tool_name(&t.name)).collect();
+        let tools = tools.into_iter().filter(|t| unum_proto::device::valid_tool_name(&t.name)).collect();
         conns.insert(
             id,
             Conn { session, name, platform: platform.into(), tools, tx, pending: HashMap::new() },
@@ -76,7 +76,7 @@ impl Devices {
 
     pub fn set_tools(&self, id: Uuid, tools: Vec<DeviceTool>) {
         if let Some(c) = self.conns.lock().unwrap().get_mut(&id) {
-            c.tools = tools.into_iter().filter(|t| agent_proto::device::valid_tool_name(&t.name)).collect();
+            c.tools = tools.into_iter().filter(|t| unum_proto::device::valid_tool_name(&t.name)).collect();
         }
     }
 

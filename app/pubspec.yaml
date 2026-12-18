@@ -1,5 +1,5 @@
-name: agent_app
-description: "A new Flutter project."
+name: unum_app
+description: "Unum — Your one and only agent."
 publish_to: 'none'
 version: 0.1.0+1
 

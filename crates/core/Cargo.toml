@@ -1,16 +1,16 @@
 [package]
-name = "agent-core"
+name = "unum-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "agent-core"
+name = "unum-core"
 path = "src/main.rs"
 
 [dependencies]
-agent-proto.workspace = true
+unum-proto.workspace = true
 anyhow.workspace = true
 tiktoken-rs = "0.12.1"
 argon2 = "0.5"

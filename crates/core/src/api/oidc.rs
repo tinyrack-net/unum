@@ -1,10 +1,6 @@
 //! OIDC is only an entry point into the existing device session system.
 mod page;
 use super::{ApiError, ApiResult, AppState, session_view};
-use agent_proto::client::{
-    AuthMode, AuthResponse, AuthStatus, OidcApproval, OidcCallback, OidcExchange, OidcResult, OidcStart,
-    OidcStarted,
-};
 use anyhow::{Context, Result, ensure};
 use axum::http::HeaderMap;
 use axum::{
@@ -26,6 +22,10 @@ use std::{
     env,
     sync::Mutex,
     time::{Duration, Instant},
+};
+use unum_proto::client::{
+    AuthMode, AuthResponse, AuthStatus, OidcApproval, OidcCallback, OidcExchange, OidcResult, OidcStart,
+    OidcStarted,
 };
 
 fn random() -> String {

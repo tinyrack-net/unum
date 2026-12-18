@@ -1,6 +1,6 @@
 # Overlay for test stacks (scripts/test.sh). Several stacks run side by side
 # on one Docker host, more than Docker's default address pools hold, so each
-# stack takes its networks from its own /24 (NET, e.g. 10.240.3).
+# stack takes its networks from its own /24 (NET, e.g. 10.241.3).
 services:
   browser:
     extra_hosts: ["host.docker.internal:host-gateway"]

@@ -12,17 +12,17 @@ spec:
       enableServiceLinks: false
       containers:
         - name: env-hub
-          image: agent-env-hub:dev
+          image: unum-env-hub:dev
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
-          envFrom: [{secretRef: {name: agent-hub}}]
+          envFrom: [{secretRef: {name: unum-hub}}]
           readinessProbe:
             httpGet: {path: /healthz, port: 7100}
           env:
-            - {name: HUB_DATABASE_URL, valueFrom: {secretKeyRef: {name: agent-hub, key: HUB_DATABASE_URL}}}
-            - {name: HUB_INITIAL_TOKEN, valueFrom: {secretKeyRef: {name: agent-pairing, key: token}}}
+            - {name: HUB_DATABASE_URL, valueFrom: {secretKeyRef: {name: unum-hub, key: HUB_DATABASE_URL}}}
+            - {name: HUB_INITIAL_TOKEN, valueFrom: {secretKeyRef: {name: unum-pairing, key: token}}}
 ---
 apiVersion: v1
 kind: Service

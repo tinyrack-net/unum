@@ -9,10 +9,6 @@
 
 use std::collections::BTreeMap;
 
-use agent_proto::{
-    browser::{BrowserState, FillRequest, FillValues, SiteState},
-    vault::SecretKind,
-};
 use axum::{
     Json,
     extract::{Query, State},
@@ -20,6 +16,10 @@ use axum::{
 };
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
+use unum_proto::{
+    browser::{BrowserState, FillRequest, FillValues, SiteState},
+    vault::SecretKind,
+};
 
 use crate::{ApiError, AppState, origin_of};
 

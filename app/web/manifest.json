@@ -1,11 +1,11 @@
 {
-    "name": "AGENT",
-    "short_name": "AGENT",
+    "name": "Unum",
+    "short_name": "Unum",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#111827",
     "theme_color": "#111827",
-    "description": "AGENT, your personal AI assistant.",
+    "description": "Unum — Your one and only agent.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

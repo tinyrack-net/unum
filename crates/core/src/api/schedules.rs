@@ -1,6 +1,6 @@
 use super::*;
 use crate::scheduler as s;
-use agent_proto::schedules::*;
+use unum_proto::schedules::*;
 pub(super) async fn unread(State(a): State<AppState>, _: Authed) -> ApiResult<i64> {
     let count = sqlx::query_scalar("SELECT count(*) FROM scheduled_runs WHERE unread=1")
         .fetch_one(&a.store.db.pool)

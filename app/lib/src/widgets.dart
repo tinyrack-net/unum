@@ -123,7 +123,7 @@ class Brand extends StatelessWidget {
           ),
           child: Icon(LucideIcons.sparkles, size: 18, color: colors.onPrimary),
         ),
-        const TRText('AGENT', variant: TRTextVariant.headingMd),
+        const TRText('Unum', variant: TRTextVariant.headingMd),
       ],
     );
   }

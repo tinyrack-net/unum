@@ -1,4 +1,4 @@
-//! agent-core: client gateway, agent loop, and the Flutter web client.
+//! unum-core: client gateway, agent loop, and the Flutter web client.
 //!
 //! core never executes model-generated code. Everything that touches an
 //! execution environment goes through env-hub, so a broken environment can
@@ -37,7 +37,7 @@ use tracing::{info, warn};
 use crate::{hub::HubClient, store::Store};
 
 #[derive(Debug, Parser)]
-#[command(version, about = "AGENT core")]
+#[command(version, about = "Unum core")]
 pub struct Args {
     #[arg(long, env = "CORE_LISTEN", default_value = "0.0.0.0:7000")]
     listen: SocketAddr,
@@ -51,7 +51,7 @@ pub struct Args {
     #[arg(long, env = "CORE_WEB_DIR", default_value = "./web")]
     web_dir: PathBuf,
     /// Display name of this server.
-    #[arg(long, env = "CORE_SERVER_NAME", default_value = "AGENT")]
+    #[arg(long, env = "CORE_SERVER_NAME", default_value = "Unum")]
     server_name: String,
     #[arg(long, env = "HUB_URL", default_value = "http://env-hub:7100")]
     hub_url: String,
@@ -101,8 +101,7 @@ pub struct App {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "agent_core=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "unum_core=info".into()),
         )
         .init();
     let args = Args::parse();
@@ -152,7 +151,7 @@ async fn main() -> Result<()> {
     tokio::spawn(scheduler::worker(app.clone()));
     let router = api::router(app);
     let listener = tokio::net::TcpListener::bind(listen).await?;
-    info!(addr = %listen, "agent-core listening");
+    info!(addr = %listen, "unum-core listening");
     axum::serve(listener, router).await?;
     Ok(())
 }

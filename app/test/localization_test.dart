@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_app/src/chat/request_card.dart';
-import 'package:agent_app/src/l10n/localization.dart';
-import 'package:agent_app/src/pages/setup_page.dart';
+import 'package:unum_app/src/chat/request_card.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/pages/setup_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -74,19 +74,19 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    expect(find.text('AGENT へようこそ'), findsOneWidget);
+    expect(find.text('Unum へようこそ'), findsOneWidget);
     await t.enterText(find.byType(EditableText), 'example');
     await controller.select('ko');
     await t.pumpAndSettle();
-    expect(find.text('AGENT에 오신 것을 환영합니다'), findsOneWidget);
+    expect(find.text('Unum에 오신 것을 환영합니다'), findsOneWidget);
     expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, 'example');
     expect(LocaleController(prefs).value, const Locale('ko'));
     await controller.select('system');
     await t.pumpAndSettle();
     expect(LocaleController(prefs).value, isNull);
-    expect(find.text('AGENT へようこそ'), findsOneWidget);
+    expect(find.text('Unum へようこそ'), findsOneWidget);
     t.platformDispatcher.localesTestValue = const [Locale('fr')];
     await t.pumpAndSettle();
-    expect(find.text('Welcome to AGENT'), findsOneWidget);
+    expect(find.text('Welcome to Unum'), findsOneWidget);
   });
 }

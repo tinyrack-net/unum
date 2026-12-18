@@ -91,7 +91,7 @@ async def main():
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
         await page.wait_for_timeout(2000)
 
-        await sem(page).get_by_role("textbox", name="Message AGENT").click()
+        await sem(page).get_by_role("textbox", name="Message Unum").click()
         await page.wait_for_timeout(200)
         open_ = json.dumps({"url": f"{SITE}/choose"})
         purpose = "I need to sign in to check your account details."
@@ -153,7 +153,7 @@ async def main():
         await page.keyboard.press("Escape")
         await page.wait_for_timeout(500)
 
-        await sem(page).get_by_role("textbox", name="Message AGENT").click()
+        await sem(page).get_by_role("textbox", name="Message Unum").click()
         open_help = json.dumps({"url": f"{SITE}/help"})
         reason = json.dumps({"reason": "Please finish the form.", "resume": "Check the result."})
         # As for sign-in, let Flutter attach its editing element before typing.

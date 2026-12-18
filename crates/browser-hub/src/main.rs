@@ -17,7 +17,6 @@ mod session;
 
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
-use agent_proto::browser::{Action, LoginForm, LoginRequest, PageView, Screenshot, SessionInfo};
 use anyhow::Result;
 use axum::{
     Json, Router,
@@ -30,12 +29,13 @@ use clap::Parser;
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
+use unum_proto::browser::{Action, LoginForm, LoginRequest, PageView, Screenshot, SessionInfo};
 use uuid::Uuid;
 
 use crate::session::{Services, Session};
 
 #[derive(Debug, Parser)]
-#[command(version, about = "AGENT browser hub")]
+#[command(version, about = "Unum browser hub")]
 struct Args {
     #[arg(long, env = "BROWSER_HUB_LISTEN", default_value = "0.0.0.0:7300")]
     listen: SocketAddr,
@@ -176,7 +176,7 @@ async fn close(
     Ok(StatusCode::NO_CONTENT)
 }
 
-use agent_proto::browser::{Handoff, ViewerPacket, ViewerReply};
+use unum_proto::browser::{Handoff, ViewerPacket, ViewerReply};
 
 async fn handoff(
     State(app): State<AppState>,

@@ -176,7 +176,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/go/") and body.get("model") != "mock-other":
             return self.send_json(400, {"error": "wrong model"})
         # Treat historical scripts as data, not instructions, just as the compact prompt requires.
-        if body["messages"][0]["content"].startswith("AGENT context checkpoint."):
+        if body["messages"][0]["content"].startswith("Unum context checkpoint."):
             if body.get("tools") or not body.get("max_tokens"):
                 return self.send_json(400, {"error": {"message": "invalid compaction request"}})
             return self.send_json(200, {"choices": [{"message": {"role": "assistant",

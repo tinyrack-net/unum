@@ -2,17 +2,6 @@
 
 use std::{sync::Arc, time::Duration};
 
-use agent_proto::{
-    client::{
-        AuthResponse, ChangePasswordRequest, ClientToCore, ConversationSummary, CoreToClient, LlmDefaults,
-        LlmModelsRequest, LlmSettingsInput, LlmSettingsView, LoginRequest, ModelSelection, Project,
-        PutProject, ServerStatus, SessionView, SetupRequest, TurnModel,
-    },
-    hub::CreateEnvRequest,
-    mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
-    skills::{PutSkill, Skill, SkillAccess, SkillSource, SkillSummary},
-    vault::{PutSecret, SecretInfo},
-};
 use axum::{
     Json, Router,
     extract::{
@@ -30,6 +19,17 @@ use tower_http::{
     services::{ServeDir, ServeFile},
 };
 use tracing::{info, warn};
+use unum_proto::{
+    client::{
+        AuthResponse, ChangePasswordRequest, ClientToCore, ConversationSummary, CoreToClient, LlmDefaults,
+        LlmModelsRequest, LlmSettingsInput, LlmSettingsView, LoginRequest, ModelSelection, Project,
+        PutProject, ServerStatus, SessionView, SetupRequest, TurnModel,
+    },
+    hub::CreateEnvRequest,
+    mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
+    skills::{PutSkill, Skill, SkillAccess, SkillSource, SkillSummary},
+    vault::{PutSecret, SecretInfo},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -115,11 +115,11 @@ pub fn router(app: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/oauth/callback", get(oauth_callback))
         .route("/ws", get(ws_handler))
-        .route(agent_proto::device::DEVICE_PATH, get(device_ws))
+        .route(unum_proto::device::DEVICE_PATH, get(device_ws))
         // envd of a "My Computer" environment may dial the server address the
         // app already knows; core relays the socket to env-hub unchanged
         // (env-hub checks the environment token).
-        .route(agent_proto::envd::ENVD_PATH, get(envd_relay))
+        .route(unum_proto::envd::ENVD_PATH, get(envd_relay))
         .nest("/api", api)
         .fallback_service(web)
         // Native and web clients may be served from another origin. Auth is
@@ -232,7 +232,7 @@ fn check_setup_code(app: &App, code: &str) -> Result<(), ApiError> {
     if normalize(code) != normalize(&app.setup_code) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "wrong setup code; find it in the agent-core logs (docker compose logs core)",
+            "wrong setup code; find it in the unum-core logs (docker compose logs core)",
         ));
     }
     Ok(())
@@ -529,8 +529,8 @@ async fn list_env_dir(
     _: Authed,
     Path(name): Path<String>,
     axum::extract::Query(q): axum::extract::Query<DirQuery>,
-) -> Result<Json<Vec<agent_proto::envd::DirEntry>>, ApiError> {
-    use agent_proto::envd::{Op, OpResult, OpValue};
+) -> Result<Json<Vec<unum_proto::envd::DirEntry>>, ApiError> {
+    use unum_proto::envd::{Op, OpResult, OpValue};
     match app.hub.op(&name, &Op::ListDir { path: q.path }).await? {
         OpResult::Ok { value: OpValue::Dir { mut entries } } => {
             entries.retain(|e| e.is_dir);
@@ -628,7 +628,7 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                 current = Some(conv);
             }
             Ok(input @ (ClientToCore::UserMessage { .. } | ClientToCore::ExecuteCommand { .. })) => {
-                use agent_proto::client::ChatCommand;
+                use unum_proto::client::ChatCommand;
                 let (text, command, selection) = match input {
                     ClientToCore::UserMessage { text, selection } => (text, None, selection),
                     ClientToCore::ExecuteCommand { command, selection } => {
@@ -831,10 +831,7 @@ async fn delete_project(
 // ---------------------------------------------------------------------------
 // Device capabilities
 
-async fn list_devices(
-    State(app): State<AppState>,
-    _: Authed,
-) -> Json<Vec<agent_proto::device::OnlineDevice>> {
+async fn list_devices(State(app): State<AppState>, _: Authed) -> Json<Vec<unum_proto::device::OnlineDevice>> {
     Json(app.devices.online())
 }
 
@@ -845,7 +842,7 @@ async fn device_ws(State(app): State<AppState>, Authed(session): Authed, ws: Web
 /// One app connection offering device capabilities. The first message must
 /// be `hello`; the connection is dropped when the session is revoked.
 async fn device_session(app: AppState, session: Session, socket: WebSocket) {
-    use agent_proto::device::{CoreToDevice, DeviceToCore};
+    use unum_proto::device::{CoreToDevice, DeviceToCore};
     let (mut sink, mut stream) = socket.split();
     let hello = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await;
     let Ok(Some(Ok(Message::Text(text)))) = hello else { return };
@@ -903,7 +900,7 @@ async fn envd_relay(
     let url = format!(
         "{}{}?{}",
         base.trim_end_matches('/'),
-        agent_proto::envd::ENVD_PATH,
+        unum_proto::envd::ENVD_PATH,
         query.unwrap_or_default()
     );
     let mut req = url.into_client_request().map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
@@ -1261,7 +1258,7 @@ fn public_base(headers: &axum::http::HeaderMap) -> Option<String> {
 /// sign-in in the vault and shows a page that tells the app it is done.
 async fn oauth_callback(
     State(app): State<AppState>,
-    axum::extract::Query(q): axum::extract::Query<agent_proto::vault::OAuthFinish>,
+    axum::extract::Query(q): axum::extract::Query<unum_proto::vault::OAuthFinish>,
 ) -> Response {
     let (ok, message) = match app.mcp.finish_oauth(q).await {
         Ok(s) => (true, format!("{} is connected.", s.title)),
@@ -1273,9 +1270,9 @@ async fn oauth_callback(
     // when it can; otherwise the user closes it.
     axum::response::Html(format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>\
-         <title>AGENT</title><body style='font-family:system-ui;padding:2rem;background:#0b0b0b;color:#eee'>\
+         <title>Unum</title><body style='font-family:system-ui;padding:2rem;background:#0b0b0b;color:#eee'>\
          <p>{message}</p><p>You can close this window.</p>\
-         <script>try{{window.opener&&window.opener.postMessage({{type:'agent-oauth',status:'{status}'}},'*')}}catch(e){{}}\
+         <script>try{{window.opener&&window.opener.postMessage({{type:'unum-oauth',status:'{status}'}},'*')}}catch(e){{}}\
          setTimeout(function(){{window.close()}},800)</script>"
     ))
     .into_response()
@@ -1351,8 +1348,8 @@ async fn viewer(
     State(app): State<AppState>,
     Authed(device): Authed,
     Path((id, request)): Path<(Uuid, Uuid)>,
-    Json(packet): Json<agent_proto::browser::ViewerPacket>,
-) -> ApiResult<agent_proto::browser::ViewerReply> {
+    Json(packet): Json<unum_proto::browser::ViewerPacket>,
+) -> ApiResult<unum_proto::browser::ViewerReply> {
     let conv = app
         .conversations
         .get(id)

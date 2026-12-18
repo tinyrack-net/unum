@@ -203,8 +203,8 @@ mod tests {
     #[test]
     fn rewrites_the_websocket_host() {
         assert_eq!(
-            fix_host("ws://localhost:9222/devtools/page/AB", "http://agent-browser-1:9222"),
-            "ws://agent-browser-1:9222/devtools/page/AB"
+            fix_host("ws://localhost:9222/devtools/page/AB", "http://unum-browser-1:9222"),
+            "ws://unum-browser-1:9222/devtools/page/AB"
         );
     }
 }

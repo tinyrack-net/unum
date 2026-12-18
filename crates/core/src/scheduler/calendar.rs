@@ -1,8 +1,8 @@
 //! Calendar rules run in wall time. Intervals advance on the UTC timeline.
-use agent_proto::schedules::{Frequency::*, Trigger};
 use anyhow::{Result, bail, ensure};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone};
 use chrono_tz::Tz;
+use unum_proto::schedules::{Frequency::*, Trigger};
 
 pub struct Calendar<'a> {
     rule: &'a Trigger,

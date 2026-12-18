@@ -1,5 +1,4 @@
 use super::{ApiError, AppState, authorize};
-use agent_proto::runtime::{Execution, Output};
 use anyhow::{Context, Result, ensure};
 use axum::{Json, extract::State, http::HeaderMap};
 #[cfg(not(windows))]
@@ -11,14 +10,15 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
 };
+use unum_proto::runtime::{Execution, Output};
 
-use agent_proto::runtime::Frame;
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     response::Response,
 };
 use std::io::{BufRead, BufReader, Read, Write};
 use tokio::sync::mpsc;
+use unum_proto::runtime::Frame;
 
 pub(super) async fn live(
     State(app): State<AppState>,
@@ -77,8 +77,8 @@ fn live_child(mut rx: mpsc::Receiver<String>, tx: mpsc::Sender<String>) -> Resul
     #[cfg(windows)]
     let (mut child, _sandbox) = {
         use sandboxrs_windows::{BackendPreference, Sandbox, Stdio};
-        let bin = scratch.path().join("agent-runtime.exe");
-        std::fs::copy(std::env::current_exe()?.with_file_name("agent-runtime.exe"), &bin)?;
+        let bin = scratch.path().join("unum-runtime.exe");
+        std::fs::copy(std::env::current_exe()?.with_file_name("unum-runtime.exe"), &bin)?;
         let sandbox = Sandbox::builder(scratch.path())
             .preferred_backend(BackendPreference::AppContainer)
             .max_memory(256 * 1024 * 1024)
@@ -95,7 +95,7 @@ fn live_child(mut rx: mpsc::Receiver<String>, tx: mpsc::Sender<String>) -> Resul
         (child, sandbox)
     };
     #[cfg(not(windows))]
-    let mut child = std::process::Command::new(std::env::current_exe()?.with_file_name("agent-runtime"))
+    let mut child = std::process::Command::new(std::env::current_exe()?.with_file_name("unum-runtime"))
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -154,8 +154,8 @@ async fn run(req: Execution) -> Result<Output> {
     use std::io::{Read, Write};
     tokio::task::spawn_blocking(move || -> Result<Output> {
         let scratch = tempfile::tempdir()?;
-        let bin = scratch.path().join("agent-runtime.exe");
-        std::fs::copy(std::env::current_exe()?.with_file_name("agent-runtime.exe"), &bin)?;
+        let bin = scratch.path().join("unum-runtime.exe");
+        std::fs::copy(std::env::current_exe()?.with_file_name("unum-runtime.exe"), &bin)?;
         let sandbox = Sandbox::builder(scratch.path())
             .preferred_backend(BackendPreference::AppContainer)
             .max_memory(256 * 1024 * 1024)
@@ -190,7 +190,7 @@ async fn run(req: Execution) -> Result<Output> {
 #[cfg(not(windows))]
 async fn run(req: Execution) -> Result<Output> {
     let bin =
-        std::env::current_exe()?.with_file_name(format!("agent-runtime{}", std::env::consts::EXE_SUFFIX));
+        std::env::current_exe()?.with_file_name(format!("unum-runtime{}", std::env::consts::EXE_SUFFIX));
     let mut child = Command::new(bin)
         .env_clear()
         .kill_on_drop(true)

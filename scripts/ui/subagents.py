@@ -21,7 +21,7 @@ async def main():
     async with httpx.AsyncClient() as client:
         url = (await client.get(BASE + '/api/status')).json()['llm_defaults']['base_url']
         auth = await client.post(BASE + '/api/setup', json={
-            'setup_code': CODE, 'password': '00000000', 'device_name': 'subagent-test',
+            'setup_code': CODE, 'password': '00000000', 'device_name': 'subunum-test',
             'llm': {'base_url': url, 'model': 'mock-model'}, 'create_sandbox': False})
         token = auth.raise_for_status().json()['token']
         headers = {'authorization': 'Bearer ' + token}

@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 /// A started flow waits this long for the user.
 const FLOW_TTL: Duration = Duration::from_secs(15 * 60);
 
-pub use agent_proto::vault::{
+pub use unum_proto::vault::{
     OAuthFinish as FinishRequest, OAuthStart as StartRequest, OAuthStarted as StartResponse,
 };
 
@@ -255,7 +255,7 @@ mod tests {
             token_endpoint: "https://auth.example.com/token".into(),
             client_id: "c".into(),
             client_secret: None,
-            redirect_uri: "https://agent.example/oauth/callback".into(),
+            redirect_uri: "https://unum.example/oauth/callback".into(),
             scope: Some("mcp".into()),
             iss_required: true,
             replace: None,

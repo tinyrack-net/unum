@@ -8,7 +8,11 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use agent_proto::{
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+use unum_proto::{
     browser::{
         Action, Handoff, LoginForm, LoginRequest, PageView, Screenshot, SessionInfo, ViewerPacket,
         ViewerReply,
@@ -16,10 +20,6 @@ use agent_proto::{
     client::{CredentialField, RequestKind},
     vault::SecretKind,
 };
-use anyhow::{Context, Result, bail};
-use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::{
@@ -578,7 +578,7 @@ async fn login(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_proto::browser::Element;
+    use unum_proto::browser::Element;
 
     #[test]
     fn renders_elements_and_values() {

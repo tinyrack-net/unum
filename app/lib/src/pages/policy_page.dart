@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:convert';
 
@@ -240,7 +240,7 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
           loading(const SizedBox.shrink())
         else ...[
           Section(
-            title: context.l10n.policyWhenShouldAGENTAsk,
+            title: context.l10n.policyWhenShouldUnumAsk,
             description: context.l10n.policyAppliesToAllChatsChangesSaveAutomatically,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,

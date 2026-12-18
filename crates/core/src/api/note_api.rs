@@ -1,7 +1,7 @@
 use super::*;
 use crate::features::notes::Notes;
-use agent_proto::features::*;
 use axum::extract::Query;
+use unum_proto::features::*;
 pub(super) async fn settings(State(app): State<AppState>, _: Authed) -> ApiResult<FeatureSettings> {
     Ok(Json(app.store.features().await?))
 }

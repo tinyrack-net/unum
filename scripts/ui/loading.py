@@ -18,7 +18,7 @@ from playwright.async_api import async_playwright
 BASE = sys.argv[1].rstrip('/')
 OUT = Path(sys.argv[2])
 OUT.mkdir(exist_ok=True, parents=True)
-STATUS = dict(name='AGENT', version='test', configured=True,
+STATUS = dict(name='Unum', version='test', configured=True,
               llm_defaults=dict(base_url='', model='', has_key=False))
 PAGES = ['boot', 'boot-settings', 'chat', 'project', 'picker', 'skills', 'files', 'mcp', 'environments', 'model', 'notes',
          'scheduled-tasks', 'policy', 'vault', 'subagents', 'apps', 'devices', 'skills/example']

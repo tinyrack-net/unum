@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn redacts_passwords() {
-        assert_eq!(redact("postgres://agent:secret@db/agent"), "postgres://agent:***@db/agent");
+        assert_eq!(redact("postgres://unum:secret@db/unum"), "postgres://unum:***@db/unum");
         assert_eq!(redact("sqlite:///data/core.db"), "sqlite:///data/core.db");
     }
 }

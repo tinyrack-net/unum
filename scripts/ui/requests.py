@@ -55,7 +55,7 @@ async def wait(page: Page, pred, timeout=120):
 
 
 async def send(page: Page, text: str):
-    await sem(page).get_by_role("textbox", name="Message AGENT").click()
+    await sem(page).get_by_role("textbox", name="Message Unum").click()
     await page.wait_for_timeout(200)
     await page.keyboard.type(text)
     await page.keyboard.press("Enter")

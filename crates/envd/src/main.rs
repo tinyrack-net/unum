@@ -8,16 +8,16 @@ mod ops;
 
 use std::{sync::Arc, time::Duration};
 
-use agent_proto::{
-    AccessMode,
-    envd::{ENVD_PATH, EnvdToHub, Hello, HubToEnvd},
-};
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use futures::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 use tracing::{info, warn};
+use unum_proto::{
+    AccessMode,
+    envd::{ENVD_PATH, EnvdToHub, Hello, HubToEnvd},
+};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Mode {
@@ -26,7 +26,7 @@ enum Mode {
 }
 
 #[derive(Debug, Parser)]
-#[command(version, about = "AGENT execution environment daemon")]
+#[command(version, about = "Unum execution environment daemon")]
 struct Args {
     /// env-hub base URL, e.g. ws://env-hub:7100
     #[arg(long, env = "ENVD_HUB_URL")]

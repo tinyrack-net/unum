@@ -6,11 +6,6 @@ mod runtime;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
-use agent_proto::{
-    AccessMode, Capability,
-    envd::{EnvdToHub, ExecRequest, Op, OpResult},
-    hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, EnvState, ErrorBody, ProviderKind},
-};
 use anyhow::{Result, bail};
 use axum::{
     Json, Router,
@@ -27,6 +22,11 @@ use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
+use unum_proto::{
+    AccessMode, Capability,
+    envd::{EnvdToHub, ExecRequest, Op, OpResult},
+    hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, EnvState, ErrorBody, ProviderKind},
+};
 
 use crate::{
     conn::Conns,
@@ -34,7 +34,7 @@ use crate::{
 };
 
 #[derive(Debug, Parser)]
-#[command(version, about = "AGENT execution environment hub")]
+#[command(version, about = "Unum execution environment hub")]
 struct Args {
     #[arg(long, env = "HUB_LISTEN", default_value = "0.0.0.0:7100")]
     listen: SocketAddr,
@@ -125,7 +125,7 @@ async fn serve() -> Result<()> {
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", get(get_env).delete(delete_env))
         .route("/envs/{name}/ops", post(run_op))
-        .route(agent_proto::envd::ENVD_PATH, get(envd_connect))
+        .route(unum_proto::envd::ENVD_PATH, get(envd_connect))
         .with_state(app.clone());
 
     let listener = tokio::net::TcpListener::bind(app.args.listen).await?;

@@ -1,14 +1,14 @@
-import 'package:agent_app/src/l10n/localization.dart';
-import 'package:agent_app/src/core_client.dart';
-import 'package:agent_app/src/pages/login_page.dart';
-import 'package:agent_app/src/pages/setup_page.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/pages/login_page.dart';
+import 'package:unum_app/src/pages/setup_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 const config = CoreConfig(baseUrl: 'https://example.test');
 ServerStatus status(bool configured, [String? mode]) => ServerStatus.fromJson({
-  'name': 'AGENT',
+  'name': 'Unum',
   'version': 'test',
   'configured': configured,
   if (mode != null) 'auth': {'mode': mode, 'display_name': 'Example ID'},
