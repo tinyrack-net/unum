@@ -68,21 +68,68 @@ jobs:
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub
 
+      - run: flutter build web --release --no-pub --no-web-resources-cdn
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: web
+          path: app/build/web/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 2
+
   images:
-    needs: version
-    runs-on: ubuntu-24.04
+    needs: flutter
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Build the six Linux images without publishing
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: web
+          path: out/web
+      - name: Build and smoke-test six native Linux images
         env:
-          UNUM_IMAGE_TAG: ${{ github.sha }}
-        run: |
-          cp deploy/.env.example deploy/.env
-          export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)"
-          docker compose -f deploy/compose.yaml build
-          for image in core env-hub browser-hub vault sandbox browser; do
-            docker image inspect "unum-$image:$UNUM_IMAGE_TAG" >/dev/null
-          done
+          REVISION: ${{ github.sha }}
+        run: bash scripts/release/images.sh build ${{ matrix.arch }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: images-${{ matrix.arch }}
+          path: out/images-${{ matrix.arch }}.tar.zst
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+
+  publish-preview:
+    if: github.repository == 'tinyrack-net/unum' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [rust, images]
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: images-*
+          merge-multiple: true
+          path: out
+      - name: Sign in to GHCR
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Publish tested images under commit-specific tags
+        env:
+          REVISION: ${{ github.sha }}
+        run: bash scripts/release/images.sh publish

@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # One builder per toolchain; each runtime image is a separate target.
+# CI builds the static web client once on x64, including for ARM64 images.
+ARG WEB_STAGE=web-builder
 
 # ---------------------------------------------------------------------------
 # Rust binaries
@@ -43,6 +45,11 @@ RUN --mount=type=cache,target=/root/.pub-cache \
 # ---------------------------------------------------------------------------
 # Runtime images
 
+FROM scratch AS prebuilt-web
+COPY out/web/ /out/web/
+
+FROM ${WEB_STAGE} AS web-files
+
 FROM debian:bookworm-slim AS runtime-base
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
@@ -50,7 +57,7 @@ RUN apt-get update \
 
 FROM runtime-base AS core
 COPY --from=builder /out/unum-core /usr/local/bin/unum-core
-COPY --from=web-builder /out/web /srv/web
+COPY --from=web-files /out/web /srv/web
 ENV CORE_WEB_DIR=/srv/web CORE_DATA_DIR=/data
 RUN mkdir -p /data && chown 65532:65532 /data
 USER 65532:65532
