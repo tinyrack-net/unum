@@ -950,12 +950,15 @@ class AgentDefinition {
     required this.instructions,
     required this.enabled,
     required this.readOnly,
+    this.skills = const [],
+    this.mcpServers = const [],
     this.provider,
     this.model,
     this.maxSteps,
   });
   final String name, description, instructions;
   final bool enabled, readOnly;
+  final List<String> skills, mcpServers;
   final String? provider, model;
   final int? maxSteps;
   AgentDefinition.fromJson(Map<String, dynamic> j)
@@ -964,6 +967,8 @@ class AgentDefinition {
       instructions = j['instructions'] as String,
       enabled = j['enabled'] as bool,
       readOnly = j['read_only'] as bool,
+      skills = (j['skills'] as List? ?? const []).cast<String>(),
+      mcpServers = (j['mcp_servers'] as List? ?? const []).cast<String>(),
       provider = j['provider'] as String?,
       model = j['model'] as String?,
       maxSteps = j['max_steps'] as int?;
@@ -973,6 +978,8 @@ class AgentDefinition {
     'instructions': instructions,
     'enabled': enabled,
     'read_only': readOnly,
+    'skills': skills,
+    'mcp_servers': mcpServers,
     'provider': provider,
     'model': model,
     'max_steps': maxSteps,
@@ -986,6 +993,9 @@ class SubagentRun {
       model = j['model'] as String,
       status = j['status'] as String,
       steps = j['steps'] as int,
+      inputTokens = j['usage']?['input'] as int? ?? 0,
+      outputTokens = j['usage']?['output'] as int? ?? 0,
+      estimated = j['usage']?['estimated'] as bool? ?? false,
       startedAt = j['started_at'] as int,
       finishedAt = j['finished_at'] as int?,
       result = j['result'] as String?,
@@ -994,7 +1004,8 @@ class SubagentRun {
       title = j['task']['title'] as String,
       task = j['task']['task'] as String;
   final String id, batch, model, status, agent, title, task;
-  final int steps, startedAt;
+  final int steps, startedAt, inputTokens, outputTokens;
+  final bool estimated;
   final int? finishedAt;
   final String? result;
   final List<Map<String, dynamic>> activity;

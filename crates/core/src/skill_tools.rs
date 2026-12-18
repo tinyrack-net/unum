@@ -63,7 +63,7 @@ pub fn is_skill_tool(name: &str) -> bool {
 
 /// The block added to the system prompt: enabled skills by name and
 /// description only.
-pub async fn prompt_section(skills: &Skills, access: SkillAccess) -> String {
+pub async fn prompt_section(skills: &Skills, access: SkillAccess, allowed: Option<&[uuid::Uuid]>) -> String {
     let rule = match access {
         SkillAccess::ReadWrite => "You may save procedures worth reusing with skill_write.",
         SkillAccess::Read => {
@@ -72,7 +72,8 @@ pub async fn prompt_section(skills: &Skills, access: SkillAccess) -> String {
         }
     };
     let Ok(list) = skills.list().await else { return String::new() };
-    let enabled: Vec<_> = list.into_iter().filter(|s| s.enabled).collect();
+    let enabled: Vec<_> =
+        list.into_iter().filter(|s| s.enabled && allowed.is_none_or(|ids| ids.contains(&s.id))).collect();
     let mut s = format!("\n\nSkills: saved procedures stored by AGENT. {rule}\n");
     if enabled.is_empty() {
         s += "No skills are saved yet.\n";
@@ -96,6 +97,7 @@ pub async fn call(
     access: SkillAccess,
     name: &str,
     args: &Value,
+    allowed: Option<&[uuid::Uuid]>,
 ) -> Result<String> {
     let parse = |v: &Value| v.clone();
     match name {
@@ -107,6 +109,9 @@ pub async fn call(
             }
             let a: A = serde_json::from_value(parse(args)).context("invalid arguments")?;
             let skill = skills.by_name(&a.name).await?.ok_or_else(|| anyhow!("no skill named {}", a.name))?;
+            if allowed.is_some_and(|ids| !ids.contains(&skill.summary.id)) {
+                bail!("Skill unavailable");
+            }
             if !skill.summary.enabled {
                 bail!("the skill {} is turned off", a.name);
             }

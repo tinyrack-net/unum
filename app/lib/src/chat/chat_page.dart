@@ -298,6 +298,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _open = id;
     setState(() {
       _items.clear();
+      _expandedBatches.clear();
       _activity = null;
       _running = false;
       _loading = id != null;
@@ -664,6 +665,61 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
   }
 
+  final _expandedBatches = <String, bool>{};
+  Widget _batchCard(List<_RunItem> children) {
+    final id = children.first.run.batch;
+    final runs = children.map((child) => child.run);
+    final pending = runs.where((r) => r.active).length;
+    final failed = runs.where((r) => !r.active && r.status != 'completed').length;
+    final count = children.length;
+    final tokens = runs.fold<int>(0, (n, r) => n + r.inputTokens + r.outputTokens);
+    final approx = runs.any((r) => r.estimated) ? '≈' : '';
+    final status = pending > 0
+        ? TRChatToolStatus.running
+        : failed > 0
+        ? TRChatToolStatus.failed
+        : TRChatToolStatus.succeeded;
+    final label = pending > 0
+        ? '${count - pending}/$count finished'
+        : failed > 0
+        ? '$failed incomplete'
+        : '$count completed';
+    return TRChatToolDisclosure(
+      key: ValueKey(id),
+      icon: LucideIcons.network,
+      label: 'Subagents · $label',
+      status: status,
+      statusLabel: tokens == 0 ? '' : '$approx$tokens tokens',
+      compactSuccess: false,
+      open: _expandedBatches[id] ?? (pending > 0 || failed > 0),
+      onOpenChange: (open) {
+        if (open) _inspectActivity();
+        setState(() => _expandedBatches[id] = open);
+      },
+      details: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: TRSpacing.small,
+        children: [
+          if (pending > 0)
+            TRButton(
+              onPressed: () async {
+                try {
+                  await Future.wait([
+                    for (final r in runs)
+                      if (r.active) api.stopSubagent(r.id),
+                  ]);
+                } on ApiException catch (e) {
+                  if (mounted) setState(() => _items.add(_ErrorItem(e.message)));
+                }
+              },
+              child: const Text('Stop all agents'),
+            ),
+          for (final child in children) _runCard(child),
+        ],
+      ),
+    );
+  }
+
   Widget _runCard(_RunItem child) {
     final run = child.run;
     final status = run.active
@@ -696,6 +752,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           TRText(
             '${run.model} · ${run.steps} ${run.steps == 1 ? 'step' : 'steps'}${run.finishedAt == null ? "" : " · ${run.finishedAt! - run.startedAt}s"}',
           ),
+          if (run.inputTokens + run.outputTokens > 0)
+            TRText(
+              '${run.estimated ? "Estimated tokens" : "Tokens"}: ${run.inputTokens} in · ${run.outputTokens} out',
+            ),
           TRText(run.task),
           if (run.active)
             TRButton(
@@ -721,9 +781,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     // Tools that only exist to ask the user are shown as their request card.
     final current = _items.reversed.takeWhile((i) => i is! _UserItem);
     final waiting = current.any((i) => i is _RequestItem && i.state is RequestPending);
-    final batches = _items.whereType<_RunItem>().map((i) => i.run.batch).toSet();
+    final batches = <String, List<_RunItem>>{};
+    for (final child in _items.whereType<_RunItem>()) {
+      (batches[child.run.batch] ??= []).add(child);
+    }
     final items = _items
-        .where((i) => i is! _ToolItem || !batches.contains(i.id))
+        .where((i) => i is! _ToolItem || !batches.containsKey(i.id))
+        .where((i) => i is! _RunItem || batches[i.run.batch]!.first == i)
         .where((i) => i is! _AssistantItem || i.text.trim().isNotEmpty)
         .where((i) => !(i is _ToolItem && const {'ask_user', 'request_credential'}.contains(i.name)))
         .toList();
@@ -744,6 +808,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       final item = items[i];
       final prev = i > 0 ? items[i - 1] : null;
       if (prev != null) children.add(SizedBox(height: _gap(prev, item)));
+      if (item is _RunItem && batches[item.run.batch]!.length > 1) {
+        children.add(_batchCard(batches[item.run.batch]!));
+        continue;
+      }
       if (item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
         final steps = [item];
         while (i + 1 < items.length && items[i + 1] is _ToolItem) {

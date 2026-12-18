@@ -145,7 +145,7 @@ pub async fn run(turn: &Turn<'_>, command: Option<&agent_proto::client::ChatComm
         },
         devices.prompt,
         if turn.browsers.configured() { crate::browser::PROMPT } else { "" },
-        skill_tools::prompt_section(turn.skills, turn.skill_access).await,
+        skill_tools::prompt_section(turn.skills, turn.skill_access, None).await,
         mcp_tools::prompt_section(&mcp)
     );
     system.push_str(&features.instructions());
@@ -200,7 +200,10 @@ pub(crate) async fn run_child(
         features.instructions()
     );
     if specs.iter().any(|s| s.function.name == "skill_read") {
-        system.push_str(&skill_tools::prompt_section(turn.skills, SkillAccess::Read).await);
+        system.push_str(
+            &skill_tools::prompt_section(turn.skills, SkillAccess::Read, Some(&worker.definition.skills))
+                .await,
+        );
     }
     if let Some(p) = turn.project {
         system.push_str(&crate::projects::ProjectContext::load(turn.hub, p).await.prompt(p));
@@ -285,7 +288,14 @@ impl Runner<'_> {
                     r => {
                         let (reply, actual) = r?;
                         let mut usage = usage;
-                        if let Some(n) = actual {
+                        if let Some(w) = worker {
+                            w.usage(manager.account(
+                                &actual,
+                                usage.fixed + usage.history + usage.summary,
+                                &reply,
+                            ));
+                        }
+                        if let Some(n) = actual.input {
                             usage.history = n.saturating_sub(usage.fixed);
                         }
                         break (reply, usage);
@@ -313,7 +323,11 @@ impl Runner<'_> {
                         if name=="subagent_run" {
                             return Box::pin(crate::subagents::batch(turn, mcp, specs, delegation, id, &args, &mut remaining)).await;
                         }
-                        if let Some(w)=worker { w.recheck(turn,name,mcp).await?; }
+                        if let Some(w)=worker {
+                            w.recheck(turn,name,mcp).await?;
+                            if mcp.routes.contains_key(name) { return w.service(turn,mcp,name,&args).await; }
+                            if name=="skill_read" {return skill_tools::call(turn.skills,turn.hub,SkillAccess::Read,name,&args,Some(&w.definition.skills)).await;}
+                        }
                         dispatch(turn,features,mcp,name,&args).await
                     } => Some(r),
                     _ = stopped(&mut stop) => None,
@@ -367,10 +381,10 @@ impl Runner<'_> {
     }
 }
 
-fn service_key(mcp: &mcp_tools::McpTurn, name: &str) -> Option<String> {
+pub(crate) fn service_key(mcp: &mcp_tools::McpTurn, name: &str) -> Option<String> {
     mcp.routes.get(name).map(|(s, t)| format!("service:{}:{}", s.id, hex::encode(t)))
 }
-fn is_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
+pub(crate) fn is_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
     mcp.read_only.iter().any(|n| n == name) && mcp.routes.contains_key(name)
 }
 
@@ -438,13 +452,13 @@ async fn authorize(
                     summary,
                     action,
                     remember_chat: repeatable,
-                    remember_service: read_only && key.is_some(),
+                    remember_service: worker.is_none() && read_only && key.is_some(),
                 })
                 .await;
             match answer {
                 Some(Answer::Approved) => {}
                 Some(Answer::ApprovedChat) if repeatable => turn.conv.grant(current.revision, grant),
-                Some(Answer::ApprovedService) if read_only => {
+                Some(Answer::ApprovedService) if worker.is_none() && read_only => {
                     let mut next = current;
                     let key = key.context("unknown service")?;
                     next.rules.remove(&key);
@@ -483,7 +497,7 @@ async fn dispatch(
             crate::browser::call(turn.browsers, turn.vault, turn.conv, n, args).await
         }
         n if skill_tools::is_skill_tool(n) => {
-            skill_tools::call(turn.skills, turn.hub, turn.skill_access, n, args).await
+            skill_tools::call(turn.skills, turn.hub, turn.skill_access, n, args, None).await
         }
         _ => match turn.project {
             Some(p) => project_env_call(turn, p, name, args).await,

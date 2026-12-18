@@ -24,6 +24,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use transport::Transport;
 
+#[derive(Debug, Default, Deserialize)]
+pub struct Usage {
+    #[serde(rename = "prompt_tokens")]
+    pub input: Option<usize>,
+    #[serde(rename = "completion_tokens")]
+    pub output: Option<usize>,
+}
+
 #[derive(Clone)]
 pub struct LlmClient {
     transport: Transport,

@@ -120,7 +120,12 @@ impl Worker<'_> {
         self.run.lock().unwrap().task.task.clone()
     }
     pub fn allowed(&self, name: &str, mcp: &McpTurn) -> bool {
-        allowed(self.definition.read_only, name) && !mcp.routes.contains_key(name)
+        if let Some((server, _)) = mcp.routes.get(name) {
+            return self.definition.mcp_servers.contains(&server.id)
+                && (!self.definition.read_only || mcp.read_only.iter().any(|n| n == name));
+        }
+        allowed(self.definition.read_only, name)
+            && (name != "skill_read" || !self.definition.skills.is_empty())
     }
     pub async fn recheck(&self, turn: &Turn<'_>, name: &str, mcp: &McpTurn) -> Result<()> {
         let s = turn.store.features().await?.subagents;
@@ -129,12 +134,33 @@ impl Worker<'_> {
             "Agent access revoked"
         );
         let p = turn.store.policy().await?;
+        let key = agent::service_key(mcp, name);
         ensure!(
-            policy::decide(&p, name, None, false, false, &Value::Null) != Decision::Deny,
+            policy::decide(&p, name, key.as_deref(), agent::is_read(mcp, name), false, &Value::Null)
+                != Decision::Deny
+                && policy::decide(&p, "subagent_run", None, false, false, &Value::Null) != Decision::Deny,
             "Tool access revoked"
         );
         self.update(|r| r.status = Status::Running);
         Ok(())
+    }
+    pub async fn service(&self, turn: &Turn<'_>, mcp: &McpTurn, name: &str, args: &Value) -> Result<String> {
+        let (server, tool) = mcp.routes.get(name).context("Service unavailable")?;
+        let live = turn.mcp.get(server.id).await?.context("Service removed")?;
+        ensure!(
+            live.enabled
+                && live.status == agent_proto::mcp::McpStatus::Connected
+                && live.url == server.url
+                && live.name == server.name
+                && live.secret_id == server.secret_id
+                && live.tools.iter().any(|t| t.name == *tool && t.read_only == agent::is_read(mcp, name)),
+            "Service changed; start a new turn"
+        );
+        // A child must never launch its own interactive elicitation or authentication flow.
+        turn.mcp.call_tool(&live, tool, args.clone(), None).await
+    }
+    pub fn usage(&self, usage: agent_proto::subagents::TokenUsage) {
+        self.update(|r| r.usage = usage);
     }
     fn update(&self, f: impl FnOnce(&mut Run)) {
         let mut r = self.run.lock().unwrap();
@@ -249,6 +275,7 @@ pub async fn batch(
                 model: definition.model.clone().unwrap_or_else(|| turn.llm.model.clone()),
                 status: Status::Queued,
                 steps: 0,
+                usage: Default::default(),
                 started_at: now(),
                 finished_at: None,
                 result: None,
@@ -309,6 +336,7 @@ mod tests {
             model: "mock".into(),
             status: Status::Running,
             steps: 1,
+            usage: Default::default(),
             started_at: now(),
             finished_at: None,
             result: None,

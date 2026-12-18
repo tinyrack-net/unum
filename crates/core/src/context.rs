@@ -15,6 +15,7 @@ pub struct Manager<'a> {
     fixed: usize,
     budget: usize,
     tokenizer: &'static tiktoken_rs::CoreBPE,
+    totals: std::sync::Mutex<agent_proto::subagents::TokenUsage>,
 }
 
 // Bound the work of BPE on pathological long strings (e.g. generated assets).
@@ -59,13 +60,25 @@ impl<'a> Manager<'a> {
         let fixed = count(tokenizer, system) + count(tokenizer, &serde_json::to_string(tools)?) + 32;
         let window = llm.window.min(100_000_000);
         let budget = window.saturating_sub(fixed + window / 20 + (window / 8).min(16384));
-        Ok(Self { llm, system, fixed, budget, tokenizer })
+        Ok(Self { llm, system, fixed, budget, tokenizer, totals: Default::default() })
     }
     fn tokens(&self, s: &str) -> usize {
         count(self.tokenizer, s)
     }
     pub fn cost(&self, m: &Message) -> usize {
         self.tokens(&serde_json::to_string(m).unwrap()) + 4
+    }
+    pub fn account(
+        &self,
+        actual: &crate::llm::Usage,
+        estimated_input: usize,
+        reply: &Message,
+    ) -> agent_proto::subagents::TokenUsage {
+        let mut totals = self.totals.lock().unwrap();
+        totals.input = totals.input.saturating_add(actual.input.unwrap_or(estimated_input));
+        totals.output = totals.output.saturating_add(actual.output.unwrap_or_else(|| self.cost(reply)));
+        totals.estimated |= actual.input.is_none() || actual.output.is_none();
+        totals.clone()
     }
     fn summary_cost(&self, s: &str) -> usize {
         if s.is_empty() { 0 } else { self.cost(&Message::user(format!("{HANDOFF}{s}"))) }
@@ -257,7 +270,7 @@ impl<'a> Manager<'a> {
             let system = Message::system(format!("{prompt}\nUse at most {} tokens.", max * 3 / 4));
             let summarize = async |i: usize| -> Result<String> {
                 conv.progress(Phase::Compacting, Some(&format!("{level} · {}/{parts}", i + 1)));
-                let (reply, _) = self
+                let (reply, actual) = self
                     .llm
                     .chat_stream(
                         &[system.clone(), Message::user(&chunks[i])],
@@ -268,6 +281,7 @@ impl<'a> Manager<'a> {
                         |_| {},
                     )
                     .await?;
+                self.account(&actual, self.cost(&system) + self.tokens(&chunks[i]), &reply);
                 let text = reply.content.unwrap_or_default();
                 ensure!(
                     reply.tool_calls.is_empty() && !text.trim().is_empty(),

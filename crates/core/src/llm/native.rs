@@ -1,7 +1,7 @@
 //! Native protocol dispatch. Only completed tool calls enter the agent loop.
 mod requests;
 mod stream;
-use super::{LlmClient, Message, Protocol, ToolSpec};
+use super::{LlmClient, Message, Protocol, ToolSpec, Usage};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
@@ -14,7 +14,7 @@ impl LlmClient {
         on_text: impl FnMut(&str),
         on_progress: impl FnMut(Option<&str>),
         on_summary: impl FnMut(&str),
-    ) -> Result<(Message, Option<usize>)> {
+    ) -> Result<(Message, Usage)> {
         if self.protocol == Protocol::Chat {
             return self
                 .chat_completions(messages, tools, max_tokens, on_text, on_progress, on_summary)
@@ -35,7 +35,7 @@ impl LlmClient {
             .await
             .context("LLM request failed")?;
         let resp = super::check_response(resp).await?;
-        Ok((stream::decode(self, resp, on_text, on_progress, on_summary).await?, None))
+        stream::decode(self, resp, on_text, on_progress, on_summary).await
     }
 
     pub async fn models(&self) -> Result<Vec<(String, Option<usize>)>> {

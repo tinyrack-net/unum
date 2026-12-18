@@ -58,10 +58,12 @@ async def main():
                 await host.get_by_role('button', name='explorer', exact=True).first.click()
                 await host.get_by_role('switch', name='Read only', exact=True).wait_for()
                 await capture('editor')
+                await host.get_by_role('switch', name='files', exact=True).click()
+                await page.set_viewport_size({'width': 1280, 'height': 1600})
                 async with page.expect_response(lambda r: r.request.method == 'PATCH' and r.url.endswith('/settings/features')) as saved:
                     await host.get_by_role('button', name='Save', exact=True).click()
                 agents = (await (await saved.value).json())['subagents']['agents']
-                assert any(a['name']=='explorer' and a['read_only'] for a in agents)
+                assert any(a['name']=='explorer' and a['read_only'] and a['skills'] for a in agents)
                 assert (await client.get(BASE+'/api/settings/features',headers=headers)).json()['subagents']['enabled']
                 tasks = [{'agent': 'explorer', 'title': 'Check files', 'task': '@say Found files'},
                          {'agent': 'reviewer', 'title': 'Review changes', 'task': '@say Reviewed'}]
@@ -69,6 +71,7 @@ async def main():
                                              on_request=lambda _: {'type': 'approve'})
                 assert e2e.answer(events) == 'Reports ready'
                 await open_page('/c/' + cid)
+                await host.get_by_role('button',name='Subagents · 2 completed').first.click()
                 await host.get_by_role('button',name='explorer · Check files').first.click()
                 await host.get_by_role('group', name='mock-model · 1 step').first.wait_for()
                 await capture('chat')

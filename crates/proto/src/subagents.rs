@@ -9,6 +9,10 @@ pub struct Definition {
     pub instructions: String,
     pub enabled: bool,
     pub read_only: bool,
+    #[serde(default)]
+    pub skills: Vec<Uuid>,
+    #[serde(default)]
+    pub mcp_servers: Vec<Uuid>,
     pub max_steps: Option<u32>,
     pub provider: Option<Uuid>,
     pub model: Option<String>,
@@ -32,6 +36,8 @@ pub fn defaults() -> Vec<Definition> {
         instructions: role.into(),
         enabled: true,
         read_only,
+        skills: vec![],
+        mcp_servers: vec![],
         max_steps: None,
         provider: None,
         model: None,
@@ -60,6 +66,9 @@ pub fn validate(agents: &[Definition]) -> Result<(), &'static str> {
             || a.instructions.len() > 16384
         {
             return Err("Provide a description (up to 512 bytes) and instructions (up to 16384 bytes)");
+        }
+        if a.skills.len() > 256 || a.mcp_servers.len() > 128 {
+            return Err("Too many allowed skills or services");
         }
         if a.max_steps.is_some_and(|n| !(1..=40).contains(&n)) {
             return Err("Invalid step limit");
@@ -114,6 +123,13 @@ pub struct Step {
     pub ok: Option<bool>,
     pub output: Option<String>,
 }
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub input: usize,
+    pub output: usize,
+    pub estimated: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
     pub id: Uuid,
@@ -122,6 +138,8 @@ pub struct Run {
     pub model: String,
     pub status: Status,
     pub steps: u32,
+    #[serde(default)]
+    pub usage: TokenUsage,
     pub started_at: u64,
     pub finished_at: Option<u64>,
     pub result: Option<String>,

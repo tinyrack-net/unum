@@ -17,6 +17,9 @@ class _SubagentsPageState extends State<SubagentsPage> {
   late final api = widget.session.api;
   SubagentSettings? settings;
   List<LlmProviderView> providers = [];
+  List<SkillSummary> skills = [];
+  List<McpServerInfo> services = [];
+  Set<String> allowedSkills = {}, allowedServices = {};
   bool busy = false, enabled = true, readOnly = true;
   String? error, provider;
   int? editIndex, limit;
@@ -32,6 +35,8 @@ class _SubagentsPageState extends State<SubagentsPage> {
 
   void load() => run(() async {
     settings = await api.subagentSettings();
+    skills = await api.skills();
+    services = await api.mcpServers();
     providers = (await api.providers()).providers.where((p) => !p.legacy).toList();
   });
   @override
@@ -74,6 +79,8 @@ class _SubagentsPageState extends State<SubagentsPage> {
       provider = a?.provider;
       model.text = a?.model ?? '';
       limit = a?.maxSteps;
+      allowedSkills = {...?a?.skills};
+      allowedServices = {...?a?.mcpServers};
     });
   }
 
@@ -92,6 +99,8 @@ class _SubagentsPageState extends State<SubagentsPage> {
         provider: provider,
         model: provider == null ? null : model.text.trim(),
         maxSteps: limit,
+        skills: allowedSkills.toList(),
+        mcpServers: allowedServices.toList(),
       );
       if (i < 0) {
         agents.add(a);
@@ -102,6 +111,17 @@ class _SubagentsPageState extends State<SubagentsPage> {
     settings = await api.updateSubagents(agents: agents);
     editIndex = null;
   });
+  Widget permission(String label, String id, Set<String> ids) => toggle(
+    label,
+    ids.contains(id),
+    (v) => setState(() {
+      if (v) {
+        ids.add(id);
+      } else {
+        ids.remove(id);
+      }
+    }),
+  );
   Widget toggle(String label, bool value, ValueChanged<bool> change) => Row(
     children: [
       Expanded(child: TRText(label)),
@@ -227,6 +247,19 @@ class _SubagentsPageState extends State<SubagentsPage> {
                 const TRText(
                   'Standard agents can request command execution and file or note edits under your permission policy.',
                 ),
+              const TRText('Skills'),
+              if (skills.isEmpty) const TRText('No saved skills. Project instructions are always included.'),
+              for (final s in skills)
+                permission(s.enabled ? s.name : '${s.name} (disabled)', s.id, allowedSkills),
+              const TRText('MCP services'),
+              if (services.isEmpty)
+                const TRText('No services connected.')
+              else
+                const TRText(
+                  'Only selected services are available. Read-only agents can use tools marked read-only by the service. Calls may send data outside AGENT.',
+                ),
+              for (final s in services)
+                permission(s.enabled ? s.title : '${s.title} (disabled)', s.id, allowedServices),
               const TRText('Model provider'),
               TRSelect<String>.controlled(
                 value: provider ?? '',

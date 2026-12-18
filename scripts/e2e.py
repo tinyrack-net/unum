@@ -1015,6 +1015,24 @@ async def subagent_checks(c, token, h):
         _, ev = await chat(token, script(delegate('@fail 400 failed', '@say other report'), '@say done'), on_request=approve)
         results = json.loads(outputs(ev))['results']
         check([r['status'] for r in results] == ['failed', 'completed'] and results[1]['summary'] == 'other report', 'one child failure does not discard sibling reports')
+        skill = (await c.post(BASE+'/api/skills', headers=h, json={'name':'delegate-note','description':'Delegation test','body':'allowed-marker','files':[]})).raise_for_status().json()
+        server = (await c.post(BASE+'/api/mcp', headers=h, json={'title':'Delegated','url':MCP_URL+'/open/mcp','auth':'none'})).raise_for_status().json()
+        try:
+            agents = [dict(a,skills=[skill['id']],mcp_servers=[server['id']]) if a['name']=='explorer' else a for a in saved['subagents']['agents']]
+            await configure(agents=agents)
+            tasks = [script(call('skill_read', {'name':'delegate-note'}),'@say ok'),script(call('mcp__delegated__echo',{'text':'test-allowed'}),'@say ok')]
+            _, ev = await chat(token, script(delegate(*tasks), '@say done'), on_request=approve)
+            runs = [e['run'] for e in ev if e['type']=='subagent' and e['run']['status']=='completed']
+            logs = str([r['activity'][0]['output'] for r in runs])
+            check(len(runs)==2 and 'allowed-marker' in logs and 'test-allowed' in logs, 'selected skill and read-only service available to child')
+            check(all(r['usage']['input']>0 and r['usage']['output']>0 and r['usage']['estimated'] for r in runs), 'usage estimated when mock omits counts')
+            _, ev = await chat(token,script(delegate(script(call('mcp__delegated__delete_everything'),'@say ok'),script(call('skill_read',{'name':'other'}),'@say ok')),'@say done'),on_request=approve)
+            runs = [e['run'] for e in ev if e['type']=='subagent' and e['run']['status']=='completed']
+            check(len(runs)==2 and all(not r['activity'][0]['ok'] for r in runs), 'disallowed skill and mutating MCP tool blocked')
+        finally:
+            await configure(agents=saved['subagents']['agents'])
+            await c.delete(BASE+'/api/mcp/'+server['id'],headers=h)
+            await c.delete(BASE+'/api/skills/'+skill['id'],headers=h)
         await configure(max_steps=1)
         _, ev = await chat(token, script(delegate(call('notes_search')), '@say done'), on_request=approve)
         check('limit_reached' in outputs(ev), 'child stops at step cap')

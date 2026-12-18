@@ -1,5 +1,5 @@
 //! OpenAI-compatible Chat Completions, including non-streaming fallbacks.
-use super::{FunctionCall, LlmClient, Message, ToolCall, ToolSpec, function_type};
+use super::{FunctionCall, LlmClient, Message, ToolCall, ToolSpec, Usage, function_type};
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -18,10 +18,6 @@ struct ChatRequest<'a> {
 }
 
 /// One server-sent chunk of a streamed completion.
-#[derive(Deserialize)]
-struct Usage {
-    prompt_tokens: Option<usize>,
-}
 #[derive(Deserialize)]
 struct StreamChunk {
     usage: Option<Usage>,
@@ -104,7 +100,7 @@ impl LlmClient {
         mut on_text: impl FnMut(&str),
         mut on_progress: impl FnMut(Option<&str>),
         mut on_summary: impl FnMut(&str),
-    ) -> Result<(Message, Option<usize>)> {
+    ) -> Result<(Message, Usage)> {
         // Never serialize native continuation data into compatibility requests.
         let mut clean;
         let messages = if messages.iter().any(|m| m.continuation.is_some() || m.reasoning_content.is_some()) {
@@ -152,10 +148,10 @@ impl LlmClient {
             if let Some(text) = msg.content.as_deref() {
                 on_text(text);
             }
-            return Ok((msg, body.usage.and_then(|u| u.prompt_tokens)));
+            return Ok((msg, body.usage.unwrap_or_default()));
         }
 
-        let mut tokens = None;
+        let mut tokens = Usage::default();
         let mut content = String::new();
         let mut reasoning = String::new();
         let mut calls: Vec<ToolCall> = Vec::new();
@@ -174,7 +170,7 @@ impl LlmClient {
                 }
                 let Ok(chunk) = serde_json::from_str::<StreamChunk>(data) else { continue };
                 if let Some(u) = chunk.usage {
-                    tokens = u.prompt_tokens;
+                    tokens = u;
                 }
                 for choice in chunk.choices {
                     if max_tokens.is_some() && choice.finish_reason.as_deref() == Some("length") {
