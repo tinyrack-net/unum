@@ -149,7 +149,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ("Read shared UTF-8 file", json!({"name":string}), vec!["name"]),
         ("Write shared UTF-8 file", json!({"name":string,"text":string}), vec!["name", "text"]),
         (
-            "HTTPS request with optional Vault UUID (Bearer, OAuth or regional AWS SigV4). Changes need approval.",
+            "HTTPS request with optional Vault UUID (Bearer, OAuth or regional AWS SigV4). AGENT handles approvals according to settings.",
             json!({"url":string,"credential":string,"save_to":string,"method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE"]},"body":string,"headers":{"type":"object","additionalProperties":string},"binary":{"type":"boolean"}}),
             vec!["url"],
         ),
@@ -193,7 +193,7 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<()> {
         "runtime_run" => {
             let s = &arguments["script"];
             format!(
-                "Read: {} · Write: {} · HTTPS scopes: {}. GET/HEAD may run within scope. Other methods require separate approval.",
+                "Read: {} · Write: {} · HTTPS scopes: {}. GET/HEAD may run within scope. Other methods may require separate approval.",
                 s["read"], s["write"], s["fetch"]
             )
         }
@@ -229,15 +229,16 @@ fn field<'a>(args: &'a Value, k: &str) -> Result<&'a str> {
     args[k].as_str().context("missing string argument")
 }
 pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
-    let decision = allowed(turn, name).await?;
+    let mut ask = allowed(turn, name).await? == Decision::Ask;
     let r = turn.runtime;
     if matches!(name, "runtime_run" | "dry_run") {
-        if name == "dry_run" && decision == Decision::Ask {
-            approve(turn, name, args.clone()).await?;
-        }
-        return run(turn, args.clone(), name == "dry_run").await;
+        return run(turn, name, args.clone(), ask).await;
     }
-    if !matches!(name, "files_list" | "app_list") || decision == Decision::Ask {
+    // A download also needs permission to write its destination.
+    if name == "fetch" && args.get("save_to").is_some() {
+        ask |= allowed(turn, "files_write").await? == Decision::Ask;
+    }
+    if ask {
         approve(turn, name, args.clone()).await?;
     }
     let out = match name {
@@ -251,9 +252,6 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
         "fetch" => {
             let mut data = args.clone();
             let save = data.as_object_mut().context("request")?.remove("save_to");
-            if save.is_some() {
-                allowed(turn, "files_write").await?;
-            }
             let req: Fetch = serde_json::from_value(data)?;
             if let Some(save) = save {
                 let dest = save.as_str().context("filename")?;
@@ -326,7 +324,7 @@ async fn exchange(turn: &Turn<'_>, req: &Execution, s: &Script) -> Result<Output
                 json!({"body":bytes})
             }
             Frame::Fetch(mut f) => {
-                allowed(turn, "fetch").await?;
+                let decision = allowed(turn, "fetch").await?;
                 let url = reqwest::Url::parse(&f.url)?;
                 let mut grants = s.fetch.iter().filter(|g| {
                     in_scope(g, &url) && (f.credential.is_none() || g.credential == f.credential)
@@ -334,10 +332,11 @@ async fn exchange(turn: &Turn<'_>, req: &Execution, s: &Script) -> Result<Output
                 let grant = grants.next().context("outside approved URL scope")?;
                 ensure!(grants.all(|g| g.credential == grant.credential), "ambiguous credential scope");
                 f.credential = grant.credential;
-                if sensitive
-                    || !matches!(f.method.as_str(), "GET" | "HEAD")
-                    || f.body.is_some()
-                    || !f.headers.is_empty()
+                if decision == Decision::Ask
+                    && (sensitive
+                        || !matches!(f.method.as_str(), "GET" | "HEAD")
+                        || f.body.is_some()
+                        || !f.headers.is_empty())
                 {
                     approve(turn, "fetch", json!(f)).await?;
                 }
@@ -363,7 +362,11 @@ fn scopes_are_segment_and_origin_bound() {
         assert_eq!(in_scope(&g, &url.parse().unwrap()), ok);
     }
 }
-async fn run(turn: &Turn<'_>, mut data: Value, dry: bool) -> Result<String> {
+async fn run(turn: &Turn<'_>, name: &str, mut data: Value, mut ask: bool) -> Result<String> {
+    let dry = name == "dry_run";
+    if dry && ask {
+        approve(turn, name, data.clone()).await?;
+    }
     let r = turn.runtime;
     let obj = data.as_object_mut().context("run request")?;
     // Extract fixtures before resolving saved code. Never copy live grants or state into a simulation.
@@ -392,6 +395,8 @@ async fn run(turn: &Turn<'_>, mut data: Value, dry: bool) -> Result<String> {
             if dry && decision == Decision::Ask {
                 approve(turn, "skill_read", json!({"name":skill,"file":obj.get("script")})).await?;
             }
+            // For live runs the approval card includes the resolved script.
+            ask |= decision == Decision::Ask;
             let s = turn
                 .skills
                 .by_name(skill.as_str().context("skill name")?)
@@ -433,14 +438,17 @@ async fn run(turn: &Turn<'_>, mut data: Value, dry: bool) -> Result<String> {
         (!s.fetch.is_empty(), "fetch"),
     ] {
         if used {
-            allowed(turn, tool).await?;
+            // Check every grant even if another one already requires approval.
+            ask |= allowed(turn, tool).await? == Decision::Ask;
         }
     }
     for file in s.read.iter().chain(&s.write) {
         key("files", file)?;
     }
     let args = data.get("args").unwrap_or(&s.args);
-    approve(turn, "runtime_run", json!({"app":app_name,"script":s,"args":args})).await?;
+    if ask {
+        approve(turn, "runtime_run", json!({"app":app_name,"script":s,"args":args})).await?;
+    }
     let mut req = Execution {
         live: true,
         tests: String::new(),
