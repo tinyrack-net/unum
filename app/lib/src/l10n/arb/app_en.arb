@@ -772,7 +772,7 @@
   "environmentsCreate": "Create",
   "environmentsConnectYourComputer": "Connect your computer",
   "environmentsRunThisOnTheComputerTheToken": "Run this on the computer. The token is shown only once.",
-  "environmentsModeReadOnlyLetsTheAgentOnly": "--mode read-only lets the agent only read files. Use --mode read-write to also let it write files and run commands. Add one --root for every folder it may access.",
+  "environmentsFullShell": "Running envd allows commands and file changes with all permissions of your OS account. Stop envd to withdraw access.",
   "filesConfirmAction": "{action} {name}?",
   "@filesConfirmAction": {
     "placeholders": {

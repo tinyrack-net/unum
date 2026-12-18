@@ -443,7 +443,7 @@
   "environmentsCreate": "作成",
   "environmentsConnectYourComputer": "コンピューターを接続",
   "environmentsRunThisOnTheComputerTheToken": "対象のコンピューターで実行してください。トークンは一度しか表示されません。",
-  "environmentsModeReadOnlyLetsTheAgentOnly": "--mode read-only ではファイルの読み取りのみ許可します。書き込みとコマンド実行も許可するには --mode read-write を使用してください。アクセスを許可するフォルダーごとに --root を追加してください。",
+  "environmentsFullShell": "envd を実行すると、現在の OS アカウントの権限でコマンドを実行し、ファイルを変更できます。アクセスを停止するには envd を終了してください。",
   "filesConfirmAction": "{name} を{action}しますか？",
   "filesThisChangesTheSharedFileForAll": "すべてのチャットで共有されるファイルが変更されます。",
   "filesTheFileMustBeMiBOrSmaller": "ファイルは 128 MiB 以下にしてください。",

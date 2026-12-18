@@ -1,29 +1,18 @@
 //! envd: the daemon that runs inside every execution environment.
 //!
-//! It dials home to env-hub, announces its capabilities, then executes the
-//! requests it receives. The access mode and allowed roots are fixed by the
-//! local command line and can never be raised remotely.
+//! Running envd grants the paired server shell and file access as this OS user.
 
 mod ops;
 
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use futures::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 use tracing::{info, warn};
-use unum_proto::{
-    AccessMode,
-    envd::{ENVD_PATH, EnvdToHub, Hello, HubToEnvd},
-};
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum Mode {
-    ReadOnly,
-    ReadWrite,
-}
+use unum_proto::envd::{ENVD_PATH, EnvdToHub, Hello, HubToEnvd};
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Unum execution environment daemon")]
@@ -37,11 +26,6 @@ struct Args {
     /// Per-environment token issued by env-hub.
     #[arg(long, env = "ENVD_TOKEN", hide_env_values = true)]
     token: String,
-    #[arg(long, env = "ENVD_MODE", value_enum, default_value = "read-write")]
-    mode: Mode,
-    /// Allowed root directory. Repeatable. Empty means unrestricted.
-    #[arg(long = "root", env = "ENVD_ROOTS", value_delimiter = ',')]
-    roots: Vec<String>,
     /// Exit when standard input closes. The desktop app starts envd with a
     /// pipe on stdin, so envd ends with the app even if the app crashes or
     /// is killed (no orphan keeps the computer open to the assistant).
@@ -63,16 +47,10 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
-    let mode = match args.mode {
-        Mode::ReadOnly => AccessMode::ReadOnly,
-        Mode::ReadWrite => AccessMode::ReadWrite,
-    };
-    let roots = args
-        .roots
-        .iter()
-        .map(|r| std::fs::canonicalize(r).with_context(|| format!("invalid root {r}")))
-        .collect::<Result<Vec<_>>>()?;
-
+    anyhow::ensure!(
+        std::env::var_os("ENVD_MODE").is_none() && std::env::var_os("ENVD_ROOTS").is_none(),
+        "Restricted access is no longer supported. Remove ENVD_MODE and ENVD_ROOTS only if you want full shell access."
+    );
     if args.exit_with_stdin {
         tokio::spawn(async {
             use tokio::io::AsyncReadExt;
@@ -84,7 +62,7 @@ async fn main() -> Result<()> {
             std::process::exit(0);
         });
     }
-    let state = Arc::new(ops::State::new(mode, roots));
+    let state = Arc::new(ops::State::new());
     let mut backoff = Duration::from_millis(500);
     loop {
         match run_session(&args, &state).await {
@@ -110,9 +88,6 @@ async fn run_session(args: &Args, state: &Arc<ops::State>) -> Result<()> {
     let hello = EnvdToHub::Hello(Hello {
         env_name: args.name.clone(),
         envd_version: env!("CARGO_PKG_VERSION").into(),
-        mode: state.mode,
-        capabilities: state.mode.capabilities(),
-        roots: state.roots.iter().map(|r| r.display().to_string()).collect(),
         os: std::env::consts::OS.into(),
         hostname: hostname(),
     });

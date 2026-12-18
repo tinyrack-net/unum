@@ -133,8 +133,7 @@ void main() {
     final envs = await _get('/api/envs', token) as List;
     final env = envs.cast<Map>().firstWhere((e) => e['name'] == name);
     expect(env['state'], 'connected');
-    expect(env['mode'], 'read_write');
-    expect(env['roots'], isEmpty);
+    expect(env.containsKey('mode') || env.containsKey('roots'), isFalse);
     if (Platform.isWindows) {
       final drives = await session.api.envDirs(name, '');
       expect(drives, contains(Directory(root).absolute.path.substring(0, 3)));

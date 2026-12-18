@@ -276,10 +276,6 @@ class _EnvCard extends StatelessWidget {
       if (!env.enabled) context.l10n.agentsDisabled,
       isNode ? 'Computer' : 'Sandbox',
       if (env.hostname != null && isNode) env.hostname!,
-      if (env.mode == 'read_only')
-        context.l10n.environmentsReadOnly
-      else if (isNode)
-        context.l10n.environmentsReadWrite,
     ];
     return TRCard(
       padding: TRCardPadding.lg,
@@ -340,12 +336,6 @@ class _EnvCard extends StatelessWidget {
                 ),
             ],
           ),
-          if (env.roots.isNotEmpty)
-            Wrap(
-              spacing: TRSpacing.small,
-              runSpacing: TRSpacing.small,
-              children: [for (final r in env.roots) _Chip(icon: LucideIcons.folder, label: r)],
-            ),
         ],
       ),
     );
@@ -371,33 +361,6 @@ class _StatusDot extends StatelessWidget {
       TRText(label, variant: TRTextVariant.caption, color: TRTextColor.muted),
     ],
   );
-}
-
-class _Chip extends StatelessWidget {
-  const _Chip({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.tinyrackTheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: TRSpacing.small, vertical: TRSpacing.extraSmall),
-      decoration: BoxDecoration(
-        color: colors.surfaceMuted,
-        borderRadius: const BorderRadius.all(TRRadii.medium),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: TRSpacing.extraSmall,
-        children: [
-          Icon(icon, size: 12, color: colors.textMuted),
-          TRText(label, variant: TRTextVariant.caption),
-        ],
-      ),
-    );
-  }
 }
 
 class _CreateDialog extends StatefulWidget {
@@ -478,9 +441,7 @@ class _PairingDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final command =
-        'ENVD_HUB_URL=$host ENVD_NAME=$env ENVD_TOKEN=$token '
-        '  envd --mode read-only --root ~/Documents';
+    final command = 'ENVD_HUB_URL=$host ENVD_NAME=$env ENVD_TOKEN=$token envd';
     return TRDialog(
       title: Text(context.l10n.environmentsConnectYourComputer),
       description: Text(context.l10n.environmentsRunThisOnTheComputerTheToken),
@@ -490,11 +451,7 @@ class _PairingDialog extends StatelessWidget {
         spacing: TRSpacing.medium,
         children: [
           CodeBlock(text: command, language: 'bash'),
-          TRText(
-            context.l10n.environmentsModeReadOnlyLetsTheAgentOnly,
-            variant: TRTextVariant.bodySm,
-            color: TRTextColor.muted,
-          ),
+          TRText(context.l10n.environmentsFullShell, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
         ],
       ),
       actions: Row(

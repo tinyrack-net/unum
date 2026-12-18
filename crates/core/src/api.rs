@@ -434,7 +434,6 @@ struct DirQuery {
 }
 
 /// Folders of a directory in an environment, for choosing a project folder.
-/// The environment's own roots and mode still apply (envd checks them).
 async fn list_env_dir(
     State(app): State<AppState>,
     _: Authed,

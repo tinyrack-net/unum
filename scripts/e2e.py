@@ -798,7 +798,7 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
     root = tempfile.mkdtemp(prefix="unum-e2e-")
     pathlib.Path(root, "note.txt").write_text("node-marker-77\n")
     proc = subprocess.Popen([str(envd), "--hub-url", BASE.replace("http", "ws", 1), "--name", "e2e-pc",
-                             "--token", pairing, "--mode", "read-only", "--root", root],
+                             "--token", pairing],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         state = None
@@ -813,8 +813,7 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
                                          call("env_exec", {"env": "e2e-pc", "cmd": "echo hi"}),
                                          "@say {{out:0}} | {{out:1}}"), on_request=lambda e: {"type": "approve"})
         check("node-marker-77" in answer(ev), "the agent reads a file on the computer")
-        check("read" in answer(ev).split("|")[1].lower() or "not allowed" in answer(ev).lower()
-              or "error" in answer(ev).lower(), f"read-only refuses exec ({answer(ev)[-80:]!r})")
+        check("hi" in answer(ev).split("|")[1], "locally started envd accepts shell commands")
     finally:
         proc.terminate()
         proc.wait(5)

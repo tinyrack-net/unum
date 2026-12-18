@@ -2,8 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccessMode, Capability};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
@@ -45,9 +43,6 @@ pub struct EnvInfo {
     pub name: String,
     pub provider: ProviderKind,
     pub state: EnvState,
-    pub mode: AccessMode,
-    pub capabilities: Vec<Capability>,
-    pub roots: Vec<String>,
     pub os: Option<String>,
     pub hostname: Option<String>,
 }

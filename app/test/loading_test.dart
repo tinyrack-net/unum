@@ -113,15 +113,7 @@ void main() {
     await tester.pump();
     expect(find.byType(LoadingField), findsNWidgets(3));
     session.api.environments.last.complete([
-      EnvInfo.fromJson({
-        'name': 'example',
-        'provider': 'node',
-        'state': 'connected',
-        'mode': 'read_only',
-        'capabilities': [],
-        'roots': ['/work'],
-        'snapshots': [],
-      }),
+      EnvInfo.fromJson({'name': 'example', 'provider': 'node', 'state': 'connected', 'enabled': true}),
     ]);
     await tester.pump();
     await tester.pump();

@@ -14,8 +14,7 @@ Read `README.md` for the architecture. Keep these invariants:
   pair it once. Never provision, restart, back up, reset or destroy user
   environments. Unlink only revokes pairing. No multi-replica support. Test
   restart with a fresh filesystem; do not assume multi-replica coordination.
-* envd enforces access mode and roots locally. Never add a remote path that
-  raises a "My Computer" environment's mode or roots.
+* Running envd grants full shell access as the OS user. Never enable it remotely.
 * The Flutter app is one codebase for web, mobile and desktop. The web build
   is served by core; native apps ask for the server URL on first launch.
 * Never return the LLM API key or session tokens other than at creation.
@@ -27,8 +26,7 @@ Read `README.md` for the architecture. Keep these invariants:
   and never copied into Unum.
 * Device capabilities are offered by the device itself (Settings → This
   device); nothing remote turns one on. "This computer" runs the bundled
-  envd as a child of the app with the mode and folders chosen on that
-  computer; it ends with the app (`--exit-with-stdin`).
+  envd only with local consent for the current server (`--exit-with-stdin`).
 * Sandbox secrets are readable by the agent by design. Credentials in the
   vault (sign-ins, tokens, saved browser state) are never readable by the
   agent, core or any environment; only the vault and, for typing a sign-in

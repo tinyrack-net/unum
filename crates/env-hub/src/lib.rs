@@ -22,7 +22,6 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use unum_proto::{
-    AccessMode, Capability,
     envd::{EnvdToHub, ExecRequest, Op, OpResult},
     hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, EnvState, ErrorBody, ProviderKind},
 };
@@ -53,15 +52,11 @@ impl App {
         } else {
             EnvState::Starting
         };
-        let capabilities = conn.as_ref().map(|c| c.hello.capabilities.clone()).unwrap_or_default();
         EnvInfo {
             enabled: rec.enabled,
             name: rec.name.clone(),
             provider: rec.provider,
             state,
-            mode: conn.as_ref().map(|c| c.hello.mode).unwrap_or(AccessMode::ReadWrite),
-            capabilities,
-            roots: conn.as_ref().map(|c| c.hello.roots.clone()).unwrap_or_default(),
             os: conn.as_ref().map(|c| c.hello.os.clone()),
             hostname: conn.as_ref().map(|c| c.hello.hostname.clone()),
         }
@@ -158,21 +153,6 @@ impl Environments {
         if !current.enabled || current.token != rec.token {
             return Err(disabled().into());
         }
-        let required = match op {
-            Op::Exec(_) => Some(Capability::Exec),
-            Op::WriteFile { .. } => Some(Capability::FsWrite),
-            Op::ReadFile { .. } | Op::ListDir { .. } | Op::Stat { .. } => Some(Capability::FsRead),
-            Op::Status => None,
-        };
-        if let Some(cap) = required
-            && !conn.hello.capabilities.contains(&cap)
-        {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                format!("environment {} does not allow {cap:?} (mode {:?})", rec.name, conn.hello.mode),
-            )
-            .into());
-        }
         let timeout = match op {
             Op::Exec(e) => {
                 e.timeout_sec.unwrap_or(ExecRequest::DEFAULT_TIMEOUT_SEC).min(ExecRequest::MAX_TIMEOUT_SEC)
@@ -245,7 +225,7 @@ async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Resul
     if hello.env_name != rec.name {
         bail!("envd announced {} but authenticated as {}", hello.env_name, rec.name);
     }
-    info!(env = %rec.name, mode = ?hello.mode, os = %hello.os, "envd connected");
+    info!(env = %rec.name, os = %hello.os, "envd connected");
 
     let (tx, mut rx) = mpsc::channel(64);
     let conn = {

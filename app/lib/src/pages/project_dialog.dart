@@ -57,14 +57,12 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   bool _drivePicker = false;
 
   void _pickEnv(EnvInfo env) {
-    _drivePicker = env.os == 'windows' && env.roots.isEmpty;
-    final start =
-        env.roots.firstOrNull ??
-        (_drivePicker
-            ? ''
-            : env.provider == 'sandbox'
-            ? '/workspace'
-            : '/');
+    _drivePicker = env.os == 'windows';
+    final start = _drivePicker
+        ? ''
+        : env.provider == 'sandbox'
+        ? '/workspace'
+        : '/';
     setState(() => _env = env.name);
     _browse(start);
   }

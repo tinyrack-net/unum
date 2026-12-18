@@ -165,9 +165,6 @@ class EnvInfo {
       name = j['name'] as String,
       provider = j['provider'] as String,
       state = j['state'] as String,
-      mode = j['mode'] as String,
-      capabilities = (j['capabilities'] as List).cast<String>(),
-      roots = (j['roots'] as List).cast<String>(),
       hostname = j['hostname'] as String?,
       os = j['os'] as String?;
 
@@ -175,9 +172,6 @@ class EnvInfo {
   final String provider;
   final String? os;
   final String state;
-  final String mode;
-  final List<String> capabilities;
-  final List<String> roots;
   final String? hostname;
 }
 

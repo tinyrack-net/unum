@@ -31,7 +31,7 @@ The release contains `envd-<version>-<os>-<arch>` for Linux and Windows
 Verify the checksum,
 extract the `.tar.gz` or Windows `.zip`, and run `envd --help`. The standalone
 binaries are not yet code-signed or notarized. Pair only with your own server
-and choose the access mode and roots on the machine running envd.
+and only when you intend to grant full shell access as the current OS user.
 
 Desktop CI jobs should depend on `envd` and `version`, download the matching
 `envd-<os>-<arch>` artifact from **the same run** into `out/envd`, then run
@@ -108,7 +108,7 @@ in the tray), the app allows file changes in every folder accessible to your OS
 account and command execution as that account. Turning it off stops the local
 daemon and keeps its pairing. The choice is separate for each server.
 
-For standalone envd processes, choose mode and roots locally. You own provisioning, isolation, restarts, backups, resets and removal.
+Stop standalone envd to withdraw access locally. You own provisioning, isolation, restarts, backups, resets and removal.
 No environment lifecycle or snapshot tools are available. Compose mounts a
 workspace volume; Kubernetes uses emptyDir (lost on Pod replacement). Supply
 your own volume if needed. Existing Docker containers, images and volumes are
@@ -266,5 +266,5 @@ Create a `node` environment in the app, then run envd with the pairing token:
 
 ```bash
 ENVD_HUB_URL=ws://127.0.0.1:7000 ENVD_NAME=my-desktop ENVD_TOKEN=<token> \
-  envd --mode read-only --root ~/Documents
+  envd
 ```

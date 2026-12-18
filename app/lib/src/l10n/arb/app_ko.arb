@@ -443,7 +443,7 @@
   "environmentsCreate": "만들기",
   "environmentsConnectYourComputer": "컴퓨터 연결",
   "environmentsRunThisOnTheComputerTheToken": "해당 컴퓨터에서 실행하세요. 토큰은 한 번만 표시됩니다.",
-  "environmentsModeReadOnlyLetsTheAgentOnly": "--mode read-only는 파일 읽기만 허용합니다. 파일 쓰기와 명령 실행도 허용하려면 --mode read-write를 사용하세요. 접근을 허용할 폴더마다 --root를 추가하세요.",
+  "environmentsFullShell": "envd를 실행하면 현재 OS 계정의 권한으로 명령을 실행하고 파일을 변경할 수 있습니다. 접근을 중단하려면 envd를 종료하세요.",
   "filesConfirmAction": "{name} 파일을 {action}할까요?",
   "filesThisChangesTheSharedFileForAll": "모든 대화에서 공유하는 파일이 변경됩니다.",
   "filesTheFileMustBeMiBOrSmaller": "파일 크기는 128 MiB 이하여야 합니다.",

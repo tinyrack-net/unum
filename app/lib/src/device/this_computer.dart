@@ -114,11 +114,8 @@ class ThisComputer extends ChangeNotifier {
     try {
       final proc = await Process.start(
         envdPath,
-        ['--hub-url', ws, '--name', name!, '--mode', 'read-write', '--exit-with-stdin'],
-        environment: {...Platform.environment}
-          ..remove('ENVD_ROOTS')
-          ..['ENVD_TOKEN'] = _token!,
-        includeParentEnvironment: false,
+        ['--hub-url', ws, '--name', name!, '--exit-with-stdin'],
+        environment: {'ENVD_TOKEN': _token!},
       );
       if (generation != _generation) {
         proc.kill();

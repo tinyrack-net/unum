@@ -8,20 +8,14 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{AccessMode, Capability};
-
 /// Query parameters of the envd WebSocket endpoint.
 pub const ENVD_PATH: &str = "/envd/connect";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Hello {
     pub env_name: String,
     pub envd_version: String,
-    pub mode: AccessMode,
-    pub capabilities: Vec<Capability>,
-    /// Absolute directories the agent may touch. Empty means unrestricted
-    /// within the OS account, including on an opted-in desktop.
-    pub roots: Vec<String>,
     pub os: String,
     pub hostname: String,
 }
