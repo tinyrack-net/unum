@@ -1,0 +1,51 @@
+import 'package:agent_app/src/chat/activity.dart';
+import 'package:agent_app/src/core_client.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('activity is restored on open and a stale stream stops claiming progress', () {
+    final opened = CoreEvent.fromJson({
+      'type': 'opened',
+      'items': [],
+      'running': true,
+      'activity': {'phase': 'generating', 'tool': 'app_save', 'started_at': 100, 'updated_at': 161},
+    }) as Opened;
+    final activity = opened.activity!;
+    final now = activity.updatedAt;
+    expect(progressLabel(activity, now), 'Preparing the mini-app…');
+    expect(elapsed(activity, now), '1m 1s');
+    expect(progressLabel(activity, now.add(const Duration(seconds: 20))), 'Waiting for a response…');
+    expect(elapsed(activity, activity.startedAt.subtract(const Duration(seconds: 1))), isEmpty);
+  });
+
+  test('labels explain mini-app actions without leaking tool arguments', () {
+    expect(describeAction('dry_run', {'tests': 'private'}).label, 'Test the mini-app');
+    expect(describeAction('runtime_run', {'app': 'private'}).label, 'Run the mini-app');
+    expect(describeAction('mcp__github__list_issues', {}).label, 'Check issues on GitHub');
+    expect(describeAction('mcp__shop__internal_method', {}).label, 'Use Shop');
+    expect(describeAction('unknown_tool', {}).label, 'Work on your request');
+    for (final name in ['browser_type', 'env_exec', 'app_save', 'files_read', 'browser_open']) {
+      expect(
+        describeAction(name, {
+          'text': 'private',
+          'cmd': 'private',
+          'url': 'private',
+          'name': 'private',
+        }).label,
+        isNot(contains('private')),
+      );
+    }
+  });
+
+  test('technical details mask nested credentials and typed page text', () {
+    final args = {
+      'headers': {'Authorization': 'private'},
+      'list': [
+        {'access_token': 'private'},
+      ],
+      'text': 'private',
+    };
+    expect(detailArguments('browser_type', args).toString(), isNot(contains('private')));
+    expect(args['text'], 'private');
+  });
+}

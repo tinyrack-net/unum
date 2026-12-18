@@ -8,9 +8,12 @@ FROM rust:1-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
+# Worktrees share this target cache. A checkout can predate the cached
+# binaries even when the source differs, so refresh workspace inputs.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p agent-runtime -p agent-core -p env-hub -p envd -p vault -p browser-hub \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    find crates -type f -exec touch {} + \
+ && cargo build --release --locked -p agent-runtime -p agent-core -p env-hub -p envd -p vault -p browser-hub \
  && mkdir -p /out \
  && cp target/release/agent-runtime target/release/agent-core target/release/env-hub target/release/envd target/release/agent-vault target/release/browser-hub /out/
 

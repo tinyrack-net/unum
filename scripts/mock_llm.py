@@ -15,6 +15,7 @@ ignored, so a message can start with a readable title. Each LLM request
 plays the step whose number is the count of assistant messages since that
 user message:
 
+    @progress NAME {json args}   stream public summary and split tool arguments
     @call NAME {json args}       call a tool
     @calls [[NAME, {args}], ...]  call several tools in one reply
     @say TEXT                    final answer (streamed in small chunks)
@@ -57,7 +58,7 @@ def text_of(content) -> str:
     return ""
 
 
-STEP = re.compile(r"(?:^|\s)@(?=(?:calls?|say|count|slow|fail) )")
+STEP = re.compile(r"(?:^|\s)@(?=(?:progress|calls?|say|count|slow|fail) )")
 
 
 def steps(text: str) -> list[str]:
@@ -159,13 +160,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if verb == "fail":
             status, _, msg = rest.partition(" ")
             return self.send_json(int(status), {"error": {"message": msg or "mock failure"}})
-        if verb in ("call", "calls"):
+        if verb in ("call", "calls", "progress"):
             calls = parse_calls(rest, ctx, many=verb == "calls")
             finish = "tool_calls"
             deltas = [{"tool_calls": [{"index": i, "id": f"call_{uuid.uuid4().hex[:8]}", "type": "function",
                                        "function": {"name": c["name"], "arguments": c["arguments"]}}]}
                       for i, c in enumerate(calls)]
             chunks = [(0, d) for d in deltas]
+            if verb == "progress":
+                fn = deltas[0]["tool_calls"][0]["function"]
+                args = fn["arguments"]
+                fn["arguments"] = args[:1]
+                chunks = [(0, {"reasoning_content": "PRIVATE_TRACE"}),
+                          (0, {"reasoning_summary": "Check the "}),
+                          (0, {"reasoning_summary": "workspace first."}),
+                          (0, deltas[0]),
+                          (0.6, {"tool_calls": [{"index": 0, "function": {"arguments": args[1:]}}]})]
         elif verb == "count":
             parts = rest.split()
             a, b = int(parts[0]), int(parts[1])

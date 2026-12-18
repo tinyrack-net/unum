@@ -14,7 +14,10 @@ use std::{
 };
 
 use agent_proto::{
-    client::{ConversationSummary, CoreToClient, RequestKind, RequestResponse, RequestState, TranscriptItem},
+    client::{
+        Activity, ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse, RequestState,
+        TranscriptItem,
+    },
     vault::PutSecret,
 };
 use anyhow::{Context, Result, bail};
@@ -58,7 +61,7 @@ struct Stored {
 
 struct State {
     stored: Stored,
-    running: bool,
+    activity: Option<Activity>,
     /// Requests the running turn is waiting on.
     waiting: HashMap<Uuid, oneshot::Sender<Answer>>,
     // Session-only, tied to the exact action and invalidated on policy changes.
@@ -220,6 +223,7 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
 pub struct Opened {
     pub items: Vec<TranscriptItem>,
     pub running: bool,
+    pub activity: Option<Activity>,
     pub events: broadcast::Receiver<CoreToClient>,
 }
 
@@ -232,7 +236,7 @@ impl Conversation {
             db,
             state: Mutex::new(State {
                 stored,
-                running: false,
+                activity: None,
                 waiting: HashMap::new(),
                 grants: Default::default(),
                 partial: None,
@@ -262,7 +266,12 @@ impl Conversation {
         if let Some(p) = st.partial.as_ref().filter(|p| !p.is_empty()) {
             items.push(TranscriptItem::Assistant { text: p.clone() });
         }
-        Opened { items, running: st.running, events: self.events.subscribe() }
+        Opened {
+            items,
+            running: st.activity.is_some(),
+            activity: st.activity.clone(),
+            events: self.events.subscribe(),
+        }
     }
 
     /// Asks the running turn to stop. Text streamed so far is kept.
@@ -326,7 +335,42 @@ impl Conversation {
         self.stop.subscribe()
     }
 
+    pub(crate) fn progress(&self, phase: Phase, tool: Option<&str>) {
+        self.with(|st| {
+            let Some(activity) = &mut st.activity else { return };
+            let time = now();
+            // Signal liveness on actual deltas, not on a synthetic timer.
+            if activity.phase == phase
+                && activity.tool.as_deref() == tool
+                && time.saturating_sub(activity.updated_at) < 4
+            {
+                return;
+            }
+            activity.phase = phase;
+            activity.tool = tool.map(str::to_owned);
+            activity.updated_at = time;
+            let activity = activity.clone();
+            self.emit_locked(st, CoreToClient::Activity { activity });
+        });
+    }
+
+    pub(crate) fn summary_delta(&self, id: Uuid, text: &str) {
+        self.progress(Phase::Reasoning, None);
+        self.with(|st| {
+            // Keep the transcript ordered even if a provider interleaves text.
+            if st.partial.is_some() {
+                return;
+            }
+            match st.stored.items.last_mut() {
+                Some(TranscriptItem::Summary { id: prev, text: s }) if *prev == id => s.push_str(text),
+                _ => st.stored.items.push(TranscriptItem::Summary { id, text: text.into() }),
+            }
+            self.emit_locked(st, CoreToClient::SummaryDelta { id, text: text.into() });
+        });
+    }
+
     pub(crate) fn on_text(&self, text: &str) {
+        self.progress(Phase::Responding, None);
         self.with(|st| {
             if st.partial.is_none() {
                 st.partial = Some(String::new());
@@ -365,6 +409,7 @@ impl Conversation {
     }
 
     pub(crate) fn tool_started(&self, id: Uuid, name: &str, arguments: &serde_json::Value) {
+        self.progress(Phase::Executing, Some(name));
         self.with(|st| {
             st.stored.items.push(TranscriptItem::Tool {
                 id,
@@ -572,7 +617,7 @@ impl Conversation {
     async fn finish(&self, stopped: bool) {
         self.cancel_requests();
         self.with(|st| {
-            st.running = false;
+            st.activity = None;
             st.partial = None;
             st.stored.summary.updated_at = now();
             self.emit_locked(st, CoreToClient::TurnDone { stopped });
@@ -601,10 +646,13 @@ pub struct TurnDeps {
 
 pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -> Result<()> {
     conv.with(|st| {
-        if st.running {
+        if st.activity.is_some() {
             bail!("a reply is still in progress");
         }
-        st.running = true;
+        let time = now();
+        let activity = Activity { phase: Phase::Preparing, tool: None, started_at: time, updated_at: time };
+        st.activity = Some(activity.clone());
+        conv.emit_locked(st, CoreToClient::Activity { activity });
         st.partial = None;
         st.stored.summary.updated_at = now();
         st.stored.history.push(Message::user(text.clone()));

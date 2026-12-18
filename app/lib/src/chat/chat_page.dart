@@ -14,6 +14,7 @@ import '../pages/home_shell.dart';
 import '../router.dart';
 import '../session.dart';
 import '../widgets.dart' show pageMaxWidth;
+import 'activity.dart';
 import 'chat_markdown.dart';
 import 'request_card.dart';
 
@@ -29,8 +30,32 @@ class _AssistantItem extends _Item {
   String text;
 }
 
+class _SummaryItem extends _Item {
+  _SummaryItem(this.id, this.text);
+  final String id;
+  String text;
+  bool open = false;
+}
+
 class _ToolItem extends _Item {
-  _ToolItem(this.id, this.name, this.arguments, {this.ok, this.output});
+  _ToolItem(this.id, this.name, this.arguments, {this.ok, this.output}) {
+    if (output != null) finish(ok, output!);
+  }
+
+  void finish(bool? success, String result) {
+    ok = success;
+    output = result;
+    // A successful transport can carry a failed test report.
+    if (success == true && name == 'dry_run') {
+      try {
+        final report = jsonDecode(result);
+        if (report is Map && report['ok'] == false) ok = false;
+      } on FormatException {
+        // Older transcripts may contain plain text.
+      }
+    }
+  }
+
   final String id;
   final String name;
   final Object? arguments;
@@ -103,6 +128,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   final _inputFocus = FocusNode();
   final _scroll = ScrollController();
   bool _running = false;
+  TurnActivity? _activity;
   bool _loading = false;
   bool _followBottom = true;
   _Link _link = _Link.connecting;
@@ -172,6 +198,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _open = id;
     setState(() {
       _items.clear();
+      _activity = null;
       _running = false;
       _loading = id != null;
       _followBottom = true;
@@ -231,6 +258,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   static _Item _fromTranscript(TranscriptItem i) => switch (i) {
     UserItem(:final text) => _UserItem(text),
+    SummaryItem(:final id, :final text) => _SummaryItem(id, text),
     AssistantItem(:final text) => _AssistantItem(text),
     ToolItem(:final id, :final name, :final arguments, :final ok, :final output) => _ToolItem(
       id,
@@ -259,6 +287,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             ..clear()
             ..addAll(items.map(_fromTranscript));
           _running = running;
+          _activity = e.activity;
           _loading = false;
           jump = true;
         case Created(:final conversation):
@@ -268,6 +297,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && widget.conversationId == null) context.go(Routes.conversation(conversation.id));
           });
+        case TurnActivity():
+          _activity = e;
+          _running = true;
+        case SummaryDelta(:final id, :final text):
+          final last = _items.lastOrNull;
+          if (last is _SummaryItem && last.id == id) {
+            last.text += text;
+          } else {
+            _items.add(_SummaryItem(id, text));
+          }
         case AssistantStart():
           _items.add(_AssistantItem(''));
         case AssistantDelta(:final text):
@@ -282,8 +321,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         case ToolResultEvent(:final id, :final ok, :final output):
           for (final item in _items.whereType<_ToolItem>()) {
             if (item.id == id) {
-              item.ok = ok;
-              item.output = output;
+              item.finish(ok, output);
             }
           }
         case RequestEvent(:final id, :final request):
@@ -295,12 +333,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             if (item.id == id) item.state = state;
           }
         case TurnDone(:final stopped):
+          _activity = null;
           _running = false;
           _items.removeWhere((i) => i is _AssistantItem && i.text.trim().isEmpty);
           if (stopped) _items.add(_NoticeItem('Stopped'));
           final id = _open;
           if (id != null) widget.session.touchConversation(id);
         case CoreError(:final message):
+          if (_activity == null) _running = false;
           _items.add(_ErrorItem(message));
           _loading = false;
       }
@@ -316,6 +356,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (_running || _link != _Link.online) return;
     setState(() {
       _items.add(_UserItem(text));
+      _activity = null;
       _running = true;
       _followBottom = true;
     });
@@ -460,6 +501,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   Widget _transcript() {
     final children = <Widget>[];
     // Tools that only exist to ask the user are shown as their request card.
+    final current = _items.reversed.takeWhile((i) => i is! _UserItem);
+    final waiting = current.any((i) => i is _RequestItem && i.state is RequestPending);
     final items = _items
         .where((i) => !(i is _ToolItem && const {'ask_user', 'request_credential'}.contains(i.name)))
         .toList();
@@ -478,7 +521,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         while (i + 1 < items.length && items[i + 1] is _ToolItem) {
           steps.add(items[++i] as _ToolItem);
         }
-        children.add(_Activity(steps: steps, onInspect: _inspectActivity));
+        children.add(_Activity(steps: steps, onInspect: _inspectActivity, activity: _activity));
         continue;
       }
       // Copy sits under the last assistant message of a turn only, so a turn
@@ -491,15 +534,23 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             : _buildItem(item),
       );
     }
-    // Waiting for the model: nothing is streaming and no tool is running.
-    final last = _items.lastOrNull;
-    // The tool call that raised a request stays running while the request
-    // waits; the card is what the user should look at, not a spinner.
-    final waitingOnUser = _items.any((i) => i is _RequestItem && i.state is RequestPending);
-    final streaming = last is _AssistantItem || (last is _ToolItem && last.ok == null) || waitingOnUser;
-    if (_running && !streaming) {
+    // A pending request or a running tool already has a visible status.
+    // Assistant text is not evidence that a stream is still active.
+    final executing = items.lastOrNull is _ToolItem && (items.last as _ToolItem).ok == null;
+    if (_running && _link == _Link.online && !waiting && !executing) {
       children.add(const SizedBox(height: TRSpacing.medium));
-      children.add(const _Thinking());
+      children.add(
+        _Ticker(
+          builder: (now) {
+            final duration = elapsed(_activity, now);
+            final label = progressLabel(_activity, now);
+            return TRChatStatusRow(
+              label: duration.isEmpty ? label : '$label · $duration',
+              status: TRChatToolStatus.running,
+            );
+          },
+        ),
+      );
     }
     // A drag that starts on an activity button must not extend a selection
     // into unrelated messages. Keep each message and result selectable.
@@ -528,6 +579,19 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         ),
       ),
     ),
+    final _SummaryItem summary => TRChatToolDisclosure(
+      icon: LucideIcons.bookOpenText,
+      label: 'Thinking summary',
+      status: TRChatToolStatus.succeeded,
+      statusLabel: summary.open ? 'Hide' : 'View',
+      compactSuccess: true,
+      open: summary.open,
+      onOpenChange: (open) {
+        if (open) _inspectActivity();
+        setState(() => summary.open = open);
+      },
+      details: TRText(summary.text),
+    ),
     _AssistantItem(:final text) => _AssistantMessage(text: text),
     _ErrorItem(:final message) => TRAlert(
       variant: TRStatusVariant.danger,
@@ -535,7 +599,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       title: const Text('Something went wrong'),
       description: Text(message),
     ),
-    final _ToolItem tool => _Activity(steps: [tool], onInspect: _inspectActivity),
+    final _ToolItem tool => _Activity(steps: [tool], onInspect: _inspectActivity, activity: _activity),
     final _RequestItem r => RequestCard(
       key: ValueKey(r.id),
       id: r.id,
@@ -594,93 +658,36 @@ class _AssistantMessage extends StatelessWidget {
   }
 }
 
-class _Thinking extends StatelessWidget {
-  const _Thinking();
+class _Ticker extends StatefulWidget {
+  const _Ticker({required this.builder});
+  final Widget Function(DateTime) builder;
+  @override
+  State<_Ticker> createState() => _TickerState();
+}
+
+class _TickerState extends State<_Ticker> {
+  late final Timer _timer;
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
 
   @override
-  Widget build(BuildContext context) =>
-      const TRChatStatusRow(label: 'Thinking…', status: TRChatToolStatus.running);
-}
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
 
-/// Human label for a tool call: what the agent is doing, not the raw name.
-({IconData icon, String label, String? detail}) _describe(String name, Object? args) {
-  final a = args is Map ? args : const {};
-  final env = a['env'] as String?;
-  String where(String s) => env == null ? s : '$s · $env';
-  return switch (name) {
-    'env_list' => (icon: LucideIcons.server, label: 'List environments', detail: null),
-    'env_exec' => (
-      icon: LucideIcons.squareTerminal,
-      label: where('Run a command'),
-      detail: a['cmd'] as String?,
-    ),
-    'env_read_file' => (
-      icon: LucideIcons.fileText,
-      label: where('Read a file'),
-      detail: a['path'] as String?,
-    ),
-    'env_write_file' => (
-      icon: LucideIcons.filePen,
-      label: where('Write a file'),
-      detail: a['path'] as String?,
-    ),
-    'env_list_dir' => (
-      icon: LucideIcons.folderOpen,
-      label: where('List a folder'),
-      detail: a['path'] as String?,
-    ),
-    'env_status' => (icon: LucideIcons.activity, label: where('Check status'), detail: null),
-    'env_snapshot' => (
-      icon: LucideIcons.camera,
-      label: where('Save a snapshot'),
-      detail: a['label'] as String?,
-    ),
-    'env_repair' => (
-      icon: LucideIcons.wrench,
-      label: where(repairAction(a['level']) ?? 'Repair environment'),
-      detail: a['snapshot'] as String?,
-    ),
-    'mcp_add' => (icon: LucideIcons.plug, label: 'Add a service', detail: a['title'] as String?),
-    'skill_read' => (icon: LucideIcons.bookOpenText, label: 'Read a skill', detail: a['name'] as String?),
-    'skill_install' => (
-      icon: LucideIcons.bookOpenText,
-      label: where('Install a skill'),
-      detail: a['name'] as String?,
-    ),
-    'skill_write' => (icon: LucideIcons.bookOpenText, label: 'Save a skill', detail: a['name'] as String?),
-    'skill_delete' => (icon: LucideIcons.bookOpenText, label: 'Delete a skill', detail: a['name'] as String?),
-    'browser_open' => (icon: LucideIcons.globe, label: 'Open a page', detail: a['url'] as String?),
-    'browser_click' => (icon: LucideIcons.mousePointerClick, label: 'Click', detail: null),
-    'browser_type' => (icon: LucideIcons.textCursorInput, label: 'Type', detail: a['text'] as String?),
-    'browser_press' => (icon: LucideIcons.keyboard, label: 'Press a key', detail: a['key'] as String?),
-    'browser_scroll' => (icon: LucideIcons.arrowDownUp, label: 'Scroll', detail: null),
-    'browser_back' => (icon: LucideIcons.arrowLeft, label: 'Go back', detail: null),
-    'browser_snapshot' => (icon: LucideIcons.globe, label: 'Read the page', detail: null),
-    'browser_screenshot' => (icon: LucideIcons.camera, label: 'Take a screenshot', detail: null),
-    'browser_request_help' => (icon: LucideIcons.globe, label: 'Ask for help in the browser', detail: null),
-    'browser_login' => (
-      icon: LucideIcons.keyRound,
-      label: 'Sign in to website',
-      detail: a['purpose']?.toString(),
-    ),
-    'browser_close' => (icon: LucideIcons.globe, label: 'Close the browser', detail: null),
-    _ when name.startsWith('mcp__') => (icon: LucideIcons.plug, label: _mcpLabel(name), detail: null),
-    _ => (icon: LucideIcons.wrench, label: name, detail: null),
-  };
-}
-
-/// `mcp__github__list_issues` -> `github · list issues`.
-String _mcpLabel(String name) {
-  final parts = name.substring(5).split('__');
-  if (parts.length < 2) return name;
-  final action = parts.skip(1).join(' ').replaceAll('_', ' ');
-  return '${parts.first} · $action';
+  @override
+  Widget build(BuildContext context) => widget.builder(DateTime.now());
 }
 
 /// Only adjacent calls share a line. Requests, answers and screenshots
 /// stay in transcript order and are never hidden inside a disclosure.
 class _Activity extends StatefulWidget {
-  const _Activity({required this.steps, required this.onInspect});
+  const _Activity({required this.steps, required this.onInspect, required this.activity});
+  final TurnActivity? activity;
   final VoidCallback onInspect;
   final List<_ToolItem> steps;
 
@@ -692,9 +699,17 @@ class _ActivityState extends State<_Activity> {
   @override
   Widget build(BuildContext context) {
     final steps = widget.steps;
+    final active = steps.where((s) => s.status == TRChatToolStatus.running).firstOrNull;
+    if (active == null) return _rows('');
+    return _Ticker(builder: (now) => _rows(elapsed(widget.activity, now)));
+  }
+
+  Widget _rows(String duration) {
+    final steps = widget.steps;
     final first = steps.first;
     Widget call(_ToolItem step) => _ToolCall(
       item: step,
+      duration: duration,
       compactSuccess: steps.length > 1,
       onChanged: (open) => setState(() {
         if (open) widget.onInspect();
@@ -720,16 +735,27 @@ class _ActivityState extends State<_Activity> {
         : issues.isNotEmpty
         ? TRChatToolStatus.denied
         : TRChatToolStatus.succeeded;
-    final count = '${steps.length} steps';
+    final count = '${steps.length} actions';
+    final names = steps.map((step) => step.name).toSet();
+    final topic = names.every((n) => n.startsWith('browser_'))
+        ? 'Web browsing'
+        : names.every((n) => n.startsWith('env_'))
+        ? 'Workspace'
+        : names.any((n) => n.startsWith('app_')) &&
+              names.every(
+                (n) => const {'app_save', 'app_list', 'dry_run', 'runtime_run', 'skill_read'}.contains(n),
+              )
+        ? 'Mini-app'
+        : 'Activity';
     // Keep the trailing status short even on narrow phones.
     final summary = issues.length > 1 ? '$count · ${issues.join(' · ')}' : count;
     return TRChatToolDisclosure(
       icon: LucideIcons.layers,
-      label: active == null ? summary : _describe(active.name, active.arguments).label,
-      secondaryLabel: active == null ? null : '· $count',
+      label: active == null ? topic : describeAction(active.name, active.arguments).label,
+      secondaryLabel: '· $summary',
       status: status,
       statusLabel: active != null
-          ? 'Running'
+          ? (duration.isEmpty ? 'Running' : duration)
           : issues.isEmpty
           ? 'Done'
           : issues.length == 1
@@ -746,7 +772,13 @@ class _ActivityState extends State<_Activity> {
 }
 
 class _ToolCall extends StatelessWidget {
-  const _ToolCall({required this.item, required this.onChanged, required this.compactSuccess});
+  const _ToolCall({
+    required this.item,
+    required this.onChanged,
+    required this.compactSuccess,
+    required this.duration,
+  });
+  final String duration;
   final bool compactSuccess;
   final ValueChanged<bool> onChanged;
 
@@ -754,7 +786,7 @@ class _ToolCall extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final d = _describe(item.name, item.arguments);
+    final d = describeAction(item.name, item.arguments);
     final status = item.status;
     return TRChatToolDisclosure(
       compactSuccess: compactSuccess,
@@ -762,10 +794,9 @@ class _ToolCall extends StatelessWidget {
       onOpenChange: onChanged,
       icon: d.icon,
       label: d.label,
-      secondaryLabel: d.detail == null ? null : _oneLine(d.detail!),
       status: status,
       statusLabel: switch (status) {
-        TRChatToolStatus.running => 'Running',
+        TRChatToolStatus.running => duration.isEmpty ? 'Running' : duration,
         TRChatToolStatus.failed => 'Failed',
         TRChatToolStatus.denied => item.cancelled ? 'Cancelled' : 'Not allowed',
         _ => 'Done',
@@ -775,20 +806,16 @@ class _ToolCall extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: TRSpacing.small,
           children: [
-            if (item.name == 'env_exec' && d.detail != null)
-              CodeBlock(text: '\$ ${d.detail}', language: 'bash')
-            else
-              CodeBlock(text: const JsonEncoder.withIndent('  ').convert(item.arguments), language: 'json'),
+            TRText(item.name),
+            CodeBlock(
+              text: const JsonEncoder.withIndent('  ').convert(detailArguments(item.name, item.arguments)),
+              language: 'json',
+            ),
             if (item.output != null) CodeBlock(text: item.output!.trimRight(), wrap: true),
           ],
         ),
       ),
     );
-  }
-
-  static String _oneLine(String s) {
-    final line = s.split('\n').first;
-    return line.length > 80 ? '${line.substring(0, 80)}…' : line;
   }
 }
 

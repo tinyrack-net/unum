@@ -112,6 +112,9 @@ struct StreamChoice {
 
 #[derive(Deserialize, Default)]
 struct StreamDelta {
+    // Optional public summary deltas only. Never alias reasoning_content.
+    #[serde(default)]
+    reasoning_summary: Option<serde_json::Value>,
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
@@ -187,6 +190,8 @@ impl LlmClient {
         messages: &[Message],
         tools: &[ToolSpec],
         mut on_text: impl FnMut(&str),
+        mut on_progress: impl FnMut(Option<&str>),
+        mut on_summary: impl FnMut(&str),
     ) -> Result<Message> {
         let req = self.http.post(format!("{}/chat/completions", self.base_url)).json(&ChatRequest {
             model: &self.model,
@@ -238,7 +243,13 @@ impl LlmClient {
                         on_text(&t);
                         content.push_str(&t);
                     }
-                    if let Some(r) = d.reasoning_content {
+                    if let Some(serde_json::Value::String(s)) = d.reasoning_summary
+                        && !s.trim().is_empty()
+                    {
+                        on_summary(&s);
+                    }
+                    if let Some(r) = d.reasoning_content.filter(|s| !s.is_empty()) {
+                        on_progress(None);
                         reasoning.push_str(&r);
                     }
                     for tc in d.tool_calls {
@@ -260,6 +271,7 @@ impl LlmClient {
                             if let Some(a) = f.arguments {
                                 call.function.arguments.push_str(&a);
                             }
+                            on_progress(Some(&call.function.name));
                         }
                     }
                 }

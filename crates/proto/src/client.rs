@@ -214,6 +214,26 @@ pub enum RequestState {
     Cancelled,
 }
 
+/// Live state, not model history. Never send partial arguments or private reasoning.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Preparing,
+    Reasoning,
+    Generating,
+    Executing,
+    Reviewing,
+    Responding,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Activity {
+    pub phase: Phase,
+    pub tool: Option<String>,
+    pub started_at: u64,
+    pub updated_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToClient {
@@ -224,6 +244,14 @@ pub enum CoreToClient {
         id: Option<Uuid>,
         items: Vec<TranscriptItem>,
         running: bool,
+        activity: Option<Activity>,
+    },
+    Activity {
+        activity: Activity,
+    },
+    SummaryDelta {
+        id: Uuid,
+        text: String,
     },
     /// A conversation was created by the first message of a new chat.
     Created {
@@ -275,6 +303,10 @@ pub enum CoreToClient {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TranscriptItem {
+    Summary {
+        id: Uuid,
+        text: String,
+    },
     User {
         text: String,
     },
