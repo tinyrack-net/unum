@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -54,7 +55,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
       setState(() {
         catalog = data;
         if (selected.provider != null && match == null) {
-          warning = 'The saved provider was removed. Choose a new connection or confirm the server default.';
+          warning = context.l10n.modelProviderRemoved;
         }
       });
       if (match != null) _select(match.id, selected.model);
@@ -85,7 +86,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
       if (e.unauthorized) {
         await widget.session.unauthorized();
       } else if (mounted && request == generation) {
-        setState(() => warning = 'Could not list models. You can still enter a model ID.');
+        setState(() => warning = context.l10n.modelListFailed);
       }
     } finally {
       if (mounted && request == generation) setState(() => loading = false);
@@ -94,13 +95,13 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
 
   void _apply() {
     if (provider != follow && model.text.trim().isEmpty) {
-      setState(() => warning = 'Enter a model ID.');
+      setState(() => warning = context.l10n.modelIdRequired);
       return;
     }
     final value = window.text.trim();
     final n = int.tryParse(value);
     if (provider != follow && value.isNotEmpty && (n == null || n < 1024 || n > 100000000)) {
-      setState(() => warning = 'Enter a context window between 1024 and 100000000 tokens.');
+      setState(() => warning = context.l10n.modelWindowInvalid);
       return;
     }
     Navigator.pop(
@@ -116,7 +117,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
     final data = catalog;
     final active = data?.providers.firstWhere((p) => p.id == data.defaultId);
     return TRDialog(
-      title: const Text('Chat model'),
+      title: Text(context.l10n.modelChat),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -128,11 +129,11 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
             const Center(child: TRSpinner())
           else ...[
             TRSelect<String>.controlled(
-              label: 'Provider',
+              label: context.l10n.modelProvider,
               width: double.infinity,
               value: provider,
               items: [
-                const TRSelectItem(value: follow, label: 'Server default'),
+                TRSelectItem(value: follow, label: context.l10n.environmentsServerDefault),
                 for (final p in data.providers)
                   TRSelectItem(value: p.id, label: p.name, description: p.model),
               ],
@@ -142,19 +143,19 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
             ),
             if (provider == follow)
               TRText(
-                'Currently ${active!.name} · ${active.model}. This chat follows changes to the server default.',
+                context.l10n.modelFollowingDefault((active!.name).toString(), (active.model).toString()),
                 color: TRTextColor.muted,
               )
             else ...[
-              if (loading) const TRText('Loading models…', color: TRTextColor.muted),
+              if (loading) TRText(context.l10n.modelLoading, color: TRTextColor.muted),
               if (models.isNotEmpty)
                 ValueListenableBuilder(
                   valueListenable: model,
                   builder: (context, value, _) => TRSelect<String>.controlled(
-                    label: 'Available models',
+                    label: context.l10n.modelAvailable,
                     width: double.infinity,
                     value: models.contains(value.text) ? value.text : null,
-                    placeholder: 'Choose a model',
+                    placeholder: context.l10n.modelChoose,
                     searchable: true,
                     items: [for (final m in models) TRSelectItem(value: m, label: m)],
                     onValueChange: (v) {
@@ -162,13 +163,13 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                     },
                   ),
                 ),
-              TRTextField(label: 'Model ID', controller: model),
+              TRTextField(label: context.l10n.modelIdentifier, controller: model),
               TRTextField(
-                label: 'Context window (tokens)',
-                placeholder: 'Automatic',
+                label: context.l10n.modelWindow,
+                placeholder: context.l10n.modelAutomatic,
                 controller: window,
                 keyboardType: TextInputType.number,
-                helperText: 'Saved for this chat when you send your next message.',
+                helperText: context.l10n.modelNextMessage,
               ),
             ],
             if (warning != null) TRAlert(variant: TRStatusVariant.warning, title: Text(warning!)),
@@ -182,12 +183,12 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.primary,
             onPressed: data == null ? null : _apply,
-            child: const Text('Apply'),
+            child: Text(context.l10n.commonApply),
           ),
         ],
       ),

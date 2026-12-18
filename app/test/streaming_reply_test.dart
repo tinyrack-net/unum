@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:agent_app/src/chat/chat_markdown.dart';
 import 'package:agent_app/src/chat/streaming_reply.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 void main() {
   Widget reply(String text, {bool done = false, bool reduce = false}) => MaterialApp(
+    localizationsDelegates: appDelegates,
     theme: TinyrackTheme.light(),
     home: Scaffold(
       body: MediaQuery(

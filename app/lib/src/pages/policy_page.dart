@@ -31,12 +31,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
   ];
   Map<String, List<(String, String)>> get _groups => {
     context.l10n.policyFilesWorkspaces: [
-      'Notes': [
-    ('notes_search', 'Search saved notes'),
-    ('notes_read', 'Read saved notes'),
-    ('notes_write', 'Create or update notes'),
-  ],
-    ('env_exec', context.l10n.policyRunCommands),
+      ('env_exec', context.l10n.policyRunCommands),
       ('env_write_file', context.l10n.policyCreateOrReplaceFiles),
       ('env_read_file', context.l10n.policyReadFiles),
       ('env_list_dir', context.l10n.policyBrowseFolders),
@@ -49,6 +44,11 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
       ('app_save', context.l10n.activitySaveTheMiniApp),
       ('runtime_run', context.l10n.activityRunTheTask),
       ('dry_run', context.l10n.activityTryATestRun),
+    ],
+    context.l10n.notesTitle: [
+      ('notes_search', context.l10n.activitySearchNotes),
+      ('notes_read', context.l10n.policyNotesRead),
+      ('notes_write', context.l10n.policyNotesWrite),
     ],
     context.l10n.policyWebDevices: [
       ('fetch', context.l10n.activityContactAWebsite),

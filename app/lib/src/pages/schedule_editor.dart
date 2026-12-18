@@ -45,7 +45,11 @@ class _EditorState extends State<_Editor> {
     if (frequency == 'weekly') weekdays = (r!['weekdays'] as List).cast<int>().toSet();
     final later = DateTime.now().add(const Duration(hours: 1)).toString();
     final initial = <String, Object?>{
-      'Name': t == null ? '' : '${t.name}${widget.duplicate ? ' (copy)' : ''}',
+      'Name': t == null
+          ? ''
+          : widget.duplicate
+          ? currentMessages.scheduleCopy(t.name)
+          : t.name,
       'Instructions': a?['prompt'],
       'Message': a?['message'],
       'Arguments': jsonEncode(a?['args'] ?? {}),
@@ -94,7 +98,8 @@ class _EditorState extends State<_Editor> {
   int? number(String key) {
     final value = getText(key);
     if (value.isEmpty) return null;
-    return int.tryParse(value) ?? (throw FormatException('$key must be a number'));
+    return int.tryParse(value) ??
+        (throw FormatException(context.l10n.scheduleNumberRequired((_fieldLabel(key)).toString())));
   }
 
   ScheduleJson trigger() => {
@@ -161,8 +166,24 @@ class _EditorState extends State<_Editor> {
     upcoming = [];
     error = null;
   });
+  String _fieldLabel(String key) => switch (key) {
+    'Name' => context.l10n.commonName,
+    'Instructions' => context.l10n.skillsInstructions,
+    'Model ID' => context.l10n.modelIdentifier,
+    'Message' => context.l10n.scheduleMessage,
+    'Arguments' => context.l10n.scheduleArguments,
+    'Start date' => context.l10n.scheduleStartDate,
+    'Time' => context.l10n.scheduleTime,
+    'Time zone' => context.l10n.scheduleTimeZone,
+    'Minutes' => context.l10n.scheduleMinutes,
+    'End date' => context.l10n.scheduleEndDate,
+    'Occurrences' => context.l10n.scheduleOccurrences,
+    'Grace period' => context.l10n.scheduleGrace,
+    'Timeout' => context.l10n.scheduleTimeout,
+    _ => key,
+  };
   Widget field(String key, [String? hint]) => TRTextField(
-    label: key,
+    label: _fieldLabel(key),
     controller: fields[key],
     placeholder: hint,
     onChanged: (_) {
@@ -171,15 +192,15 @@ class _EditorState extends State<_Editor> {
   );
   @override
   Widget build(BuildContext context) {
-    final projectMap = {'': 'Global', for (final p in projects) p.id: p.name};
+    final projectMap = {'': context.l10n.notesGlobal, for (final p in projects) p.id: p.name};
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: Text(updating ? 'Edit task' : 'New task'),
+        title: Text(updating ? context.l10n.scheduleEdit : context.l10n.scheduleNew),
         contentMaxWidth: pageMaxWidth,
         actions: [
           TRIconButton(
-            label: 'Cancel editing',
+            label: context.l10n.scheduleCancelEdit,
             icon: const Icon(LucideIcons.x),
             onPressed: busy ? null : () => widget.onClose(null),
           ),
@@ -187,54 +208,60 @@ class _EditorState extends State<_Editor> {
       ),
       children: [
         Section(
-          title: 'Task',
-          description: 'Each run starts fresh. Do not include passwords or tokens. Permissions are checked at run time.',
+          title: context.l10n.scheduleTask,
+          description: context.l10n.scheduleSafety,
           child: _stack([
             field('Name'),
-            _select('Action', type, {
-              'agent': 'Agent task',
-              'reminder': 'Reminder',
-              if (project.isEmpty) 'app': 'App',
+            _select(context.l10n.scheduleAction, type, {
+              'agent': context.l10n.scheduleAgent,
+              'reminder': context.l10n.scheduleReminder,
+              if (project.isEmpty) 'app': context.l10n.commonApp,
             }, (v) => update(() => type = v)),
             if (type == 'app') ...[
               if (apps.isEmpty)
-                const Text('Install an app first.')
+                Text(context.l10n.scheduleInstallFirst)
               else
-                _select('Installed app', app, {
-                  '': 'Choose an app',
-                  if (app.isNotEmpty && !apps.contains(app)) app: 'Unavailable',
+                _select(context.l10n.scheduleInstalledApp, app, {
+                  '': context.l10n.scheduleSelectApp,
+                  if (app.isNotEmpty && !apps.contains(app)) app: context.l10n.commonUnavailable,
                   for (final name in apps) name: name,
                 }, (v) => update(() => app = v)),
-              field('Arguments', 'JSON object'),
-              const Text(
-                'Saving approves the current app version for scheduling. Changes to code or grants require review.',
-              ),
+              field('Arguments', context.l10n.scheduleJson),
+              Text(context.l10n.scheduleApprove),
             ] else ...[
-              Text(type == 'agent' ? 'Instructions' : 'Message'),
+              Text(_fieldLabel(type == 'agent' ? 'Instructions' : 'Message')),
               TRTextarea(
                 controller: fields[type == 'agent' ? 'Instructions' : 'Message'],
                 minLines: 3,
                 placeholder: type == 'agent'
-                    ? 'What should the assistant do?'
-                    : 'What should we remind you about?',
+                    ? context.l10n.scheduleAgentHint
+                    : context.l10n.scheduleReminderHint,
               ),
               if (updating)
-                Text('Scope: ${projectMap[project] ?? 'Unavailable project'}')
+                Text(
+                  context.l10n.scheduleScopeValue(
+                    (projectMap[project] ?? context.l10n.scheduleMissingProject).toString(),
+                  ),
+                )
               else
-                _select('Scope', project, {
+                _select(context.l10n.scheduleScope, project, {
                   ...projectMap,
-                  if (!projectMap.containsKey(project)) project: 'Unavailable project',
+                  if (!projectMap.containsKey(project)) project: context.l10n.scheduleMissingProject,
                 }, (v) => update(() => project = v)),
             ],
           ]),
         ),
         Section(
-          title: 'Schedule',
-          description:
-              'Use a date in YYYY-MM-DD format and a 24-hour time. Intervals start at this date and time.',
+          title: context.l10n.scheduleTitle,
+          description: context.l10n.scheduleDateHint,
           child: _stack([
-            _select('Frequency', frequency, _frequencies, (v) => update(() => frequency = v)),
-            if (frequency == 'interval') field('Minutes', 'At least 5'),
+            _select(
+              context.l10n.scheduleFrequency,
+              frequency,
+              _frequencies,
+              (v) => update(() => frequency = v),
+            ),
+            if (frequency == 'interval') field('Minutes', context.l10n.scheduleMinimum),
             if (frequency == 'weekly')
               _buttons([
                 for (int i = 1; i <= 7; i++)
@@ -250,10 +277,10 @@ class _EditorState extends State<_Editor> {
             if (frequency == 'monthly')
               Row(
                 children: [
-                  const Expanded(child: Text('Last day of each month')),
+                  Expanded(child: Text(context.l10n.scheduleMonthEnd)),
                   TRSwitch(
                     checked: last,
-                    semanticLabel: 'Last day of each month',
+                    semanticLabel: context.l10n.scheduleMonthEnd,
                     onCheckedChange: (v) => update(() => last = v),
                   ),
                 ],
@@ -262,44 +289,46 @@ class _EditorState extends State<_Editor> {
             field('Time', 'HH:MM'),
             field('Time zone', 'Asia/Seoul'),
             if (frequency != 'once') ...[
-              field('End date', 'Optional · YYYY-MM-DD'),
-              field('Occurrences', 'Optional · includes missed runs'),
+              field('End date', context.l10n.scheduleOptionalDate),
+              field('Occurrences', context.l10n.scheduleOptionalCount),
             ],
-            TRButton(onPressed: busy ? null : () => submit(true), child: const Text('Preview schedule')),
-            if (upcoming.isNotEmpty) Text('Upcoming runs (device time)\n${upcoming.map(_local).join('\n')}'),
+            TRButton(onPressed: busy ? null : () => submit(true), child: Text(context.l10n.schedulePreview)),
+            if (upcoming.isNotEmpty)
+              Text(context.l10n.scheduleUpcoming((upcoming.map(_local).join('\n')).toString())),
           ]),
         ),
         Section(
-          title: 'Results',
-          description: 'Notifications appear in AGENT. No email or device push is sent.',
+          title: context.l10n.scheduleResults,
+          description: context.l10n.scheduleNotificationHint,
           child: _stack([
-            _select('Notify', notify, {
-              'always': 'Always',
-              'failure': 'Only on failure',
-              'never': 'Never',
+            _select(context.l10n.scheduleNotify, notify, {
+              'always': context.l10n.scheduleAlways,
+              'failure': context.l10n.scheduleFailureOnly,
+              'never': context.l10n.scheduleNever,
             }, (v) => update(() => notify = v)),
             TRCollapsible(
-              trigger: const Text('Advanced options'),
+              trigger: Text(context.l10n.scheduleAdvanced),
               content: _stack([
-                if (type == 'agent') field('Model ID', 'Default model'),
-                if (type != 'reminder') field('Timeout', 'Minutes · 1–60'),
-                field('Grace period', 'Minutes · 0 to skip missed runs'),
-                const Text(
-                  'Only the latest missed run is considered. Defaults: one hour, one minute for apps, unlimited for one-time reminders.',
-                ),
+                if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),
+                if (type != 'reminder') field('Timeout', context.l10n.scheduleTimeoutHint),
+                field('Grace period', context.l10n.scheduleGraceHint),
+                Text(context.l10n.scheduleGraceHelp),
               ]),
             ),
           ]),
         ),
         if (error != null) ErrorAlert(error!),
-        if (updating) const Text('Saving restarts the schedule and occurrence count.'),
+        if (updating) Text(context.l10n.scheduleRestart),
         _buttons([
           TRButton(
             intent: TRIntent.primary,
             onPressed: busy ? null : () => submit(false),
-            child: Text(updating ? 'Save task' : 'Create task'),
+            child: Text(updating ? context.l10n.scheduleSave : context.l10n.scheduleCreate),
           ),
-          TRButton(onPressed: busy ? null : () => widget.onClose(null), child: const Text('Cancel')),
+          TRButton(
+            onPressed: busy ? null : () => widget.onClose(null),
+            child: Text(context.l10n.commonCancel),
+          ),
         ]),
       ],
     );

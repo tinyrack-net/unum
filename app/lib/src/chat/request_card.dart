@@ -240,13 +240,13 @@ class _ApprovalCard extends StatelessWidget {
     final title =
         (schedule
             ? switch (request.tool) {
-                'schedule_create' => 'Schedule this task',
-                'schedule_update' => 'Update scheduled task',
-                'schedule_run' => 'Run task now',
-                'schedule_pause' => 'Pause scheduled task',
-                'schedule_resume' => 'Resume scheduled task',
-                'schedule_delete' => 'Delete scheduled task',
-                _ => 'Read scheduled tasks',
+                'schedule_create' => context.l10n.scheduleApproval,
+                'schedule_update' => context.l10n.scheduleUpdate,
+                'schedule_run' => context.l10n.scheduleRunNow,
+                'schedule_pause' => context.l10n.schedulePause,
+                'schedule_resume' => context.l10n.scheduleResume,
+                'schedule_delete' => context.l10n.scheduleDelete,
+                _ => context.l10n.scheduleRead,
               }
             : null) ??
         request.action ??
@@ -296,7 +296,9 @@ class _ApprovalCard extends StatelessWidget {
       'rebuild' => context.l10n.requestThisRemovesInstalledPackagesAndSystemChanges,
       _ => null,
     };
-    final target = env == null ? title : '$title on $env';
+    final target = env == null
+        ? title
+        : context.l10n.requestActionInEnvironment((title).toString(), (env).toString());
     final destructive =
         repair == 'rollback' ||
         repair == 'rebuild' ||
@@ -393,10 +395,10 @@ class _ApprovalCard extends StatelessWidget {
           onPressed: () => responder.approve(id),
           child: Text(
             request.tool == 'schedule_create'
-                ? 'Schedule'
+                ? context.l10n.scheduleTitle
                 : request.rememberChat || request.rememberService
-                ? 'Allow once'
-                : 'Allow',
+                ? context.l10n.requestAllowOnce
+                : context.l10n.requestAllow,
           ),
         ),
         if (request.rememberChat || request.rememberService)

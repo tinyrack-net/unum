@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -23,67 +24,70 @@ import 'this_device_page.dart';
 import 'vault_page.dart';
 
 enum _SettingsGroup {
-  assistant('Assistant'),
-  features('Features'),
-  workspace('Workspace'),
-  security('Access & security');
+  assistant,
+  features,
+  workspace,
+  security;
 
-  const _SettingsGroup(this.label);
-  final String label;
+  String label(AppLocalizations l) => switch (this) {
+    _SettingsGroup.assistant => l.settingsAssistant,
+    _SettingsGroup.features => l.settingsFeatures,
+    _SettingsGroup.workspace => l.settingsWorkspace,
+    _SettingsGroup.security => l.settingsSecurity,
+  };
 }
 
 enum SettingsCategory {
-  model(_SettingsGroup.assistant, LucideIcons.sparkles, 'Language model', 'Choose a provider and model'),
-  skills(_SettingsGroup.assistant, LucideIcons.bookOpenText, 'Skills', 'Manage reusable instructions'),
-  mcp(_SettingsGroup.assistant, LucideIcons.plug, 'MCP services', 'Connect tools and services'),
-  apps(_SettingsGroup.features, LucideIcons.blocks, 'Apps', 'Manage apps created by your assistant'),
-  notes(_SettingsGroup.features, LucideIcons.notebook, 'Notes', 'Manage saved notes and assistant access'),
-  subagents(
-    _SettingsGroup.features,
-    LucideIcons.network,
-    'Subagents',
-    'Delegate tasks to specialized assistants',
-  ),
-  scheduledTasks(
-    _SettingsGroup.features,
-    LucideIcons.calendarClock,
-    'Scheduled tasks',
-    'Manage recurring and one-time tasks',
-  ),
-  vault(_SettingsGroup.features, LucideIcons.lockKeyhole, 'Vault', 'Manage saved sign-ins and credentials'),
-  files(_SettingsGroup.workspace, LucideIcons.folder, 'Files', 'Files shared with the assistant'),
-  environments(
-    _SettingsGroup.workspace,
-    LucideIcons.server,
-    'Environments',
-    'Sandboxes and connected computers',
-  ),
-  thisDevice(
-    _SettingsGroup.workspace,
-    LucideIcons.smartphone,
-    'This device',
-    'Choose what AGENT can use here',
-  ),
-  policy(
-    _SettingsGroup.security,
-    LucideIcons.shieldCheck,
-    'Permissions',
-    'Choose which actions need approval',
-  ),
-  devices(
-    _SettingsGroup.security,
-    LucideIcons.monitorSmartphone,
-    'Signed-in devices',
-    'Review and end active sessions',
-  ),
-  account(_SettingsGroup.security, LucideIcons.userRound, 'Account', 'Change password or sign out');
+  model(_SettingsGroup.assistant, LucideIcons.sparkles),
+  skills(_SettingsGroup.assistant, LucideIcons.bookOpenText),
+  mcp(_SettingsGroup.assistant, LucideIcons.plug),
+  apps(_SettingsGroup.features, LucideIcons.blocks),
+  notes(_SettingsGroup.features, LucideIcons.notebook),
+  subagents(_SettingsGroup.features, LucideIcons.network),
+  scheduledTasks(_SettingsGroup.features, LucideIcons.calendarClock),
+  vault(_SettingsGroup.features, LucideIcons.lockKeyhole),
+  files(_SettingsGroup.workspace, LucideIcons.folder),
+  environments(_SettingsGroup.workspace, LucideIcons.server),
+  thisDevice(_SettingsGroup.workspace, LucideIcons.smartphone),
+  policy(_SettingsGroup.security, LucideIcons.shieldCheck),
+  devices(_SettingsGroup.security, LucideIcons.monitorSmartphone),
+  account(_SettingsGroup.security, LucideIcons.userRound);
 
-  const SettingsCategory(this._group, this.icon, this.label, this.description);
-
+  const SettingsCategory(this._group, this.icon);
   final _SettingsGroup _group;
   final IconData icon;
-  final String label;
-  final String description;
+  String label(AppLocalizations l) => switch (this) {
+    SettingsCategory.model => l.settingsModel,
+    SettingsCategory.skills => l.settingsSkills,
+    SettingsCategory.mcp => l.settingsMcp,
+    SettingsCategory.apps => l.settingsApps,
+    SettingsCategory.notes => l.notesTitle,
+    SettingsCategory.subagents => l.settingsSubagents,
+    SettingsCategory.scheduledTasks => l.schedulesTitle,
+    SettingsCategory.vault => l.settingsVault,
+    SettingsCategory.files => l.settingsFiles,
+    SettingsCategory.environments => l.settingsEnvironments,
+    SettingsCategory.thisDevice => l.settingsThisDevice,
+    SettingsCategory.policy => l.settingsPolicy,
+    SettingsCategory.devices => l.settingsDevices,
+    SettingsCategory.account => l.settingsAccount,
+  };
+  String description(AppLocalizations l) => switch (this) {
+    SettingsCategory.model => l.settingsModelHint,
+    SettingsCategory.skills => l.settingsSkillsHint,
+    SettingsCategory.mcp => l.settingsMcpHint,
+    SettingsCategory.apps => l.settingsAppsHint,
+    SettingsCategory.notes => l.settingsNotesHint,
+    SettingsCategory.subagents => l.settingsSubagentsHint,
+    SettingsCategory.scheduledTasks => l.settingsSchedulesHint,
+    SettingsCategory.vault => l.settingsVaultHint,
+    SettingsCategory.files => l.settingsFilesHint,
+    SettingsCategory.environments => l.settingsEnvironmentsHint,
+    SettingsCategory.thisDevice => l.settingsThisDeviceHint,
+    SettingsCategory.policy => l.settingsPolicyHint,
+    SettingsCategory.devices => l.settingsDevicesHint,
+    SettingsCategory.account => l.settingsAccountHint,
+  };
 
   /// Path segment: `this-device` for [thisDevice].
   String get slug => name.replaceAllMapped(RegExp('[A-Z]'), (m) => '-${m[0]!.toLowerCase()}');
@@ -116,7 +120,7 @@ class SettingsShell extends StatelessWidget {
       navigationPane: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const TRPaneHeader(leading: HomeShell.menuButton, title: Text('Settings')),
+          TRPaneHeader(leading: HomeShell.menuButton, title: Text(context.l10n.settingsTitle)),
           Expanded(child: SettingsCategoryList(selected: selected ?? SettingsCategory.values.first)),
         ],
       ),
@@ -136,17 +140,18 @@ class SettingsCategoryList extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TRNavigationPane(
     children: [
+      const LanguagePicker(),
       for (final group in _SettingsGroup.values)
         TRNavigationSection(
-          label: Semantics(header: true, child: Text(group.label)),
+          label: Semantics(header: true, child: Text(group.label(context.l10n))),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               for (final c in SettingsCategory.values.where((c) => c._group == group))
                 TRNavigationRow(
                   leading: Icon(c.icon),
-                  label: Text(c.label),
-                  description: compact ? Text(c.description) : null,
+                  label: Text(c.label(context.l10n)),
+                  description: compact ? Text(c.description(context.l10n)) : null,
                   // A chevron promises a deeper page: true on phones, where the
                   // category is pushed; beside the content it switches in place.
                   disclosure: compact,
@@ -173,10 +178,10 @@ class SettingsIndexPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final compact = TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact;
     if (!compact) return SettingsCategoryPage(session: session, category: SettingsCategory.values.first);
-    return const Column(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TRPaneHeader(leading: HomeShell.menuButton, title: Text('Settings')),
+        TRPaneHeader(leading: HomeShell.menuButton, title: Text(context.l10n.settingsTitle)),
         Expanded(child: SettingsCategoryList(compact: true)),
       ],
     );
@@ -360,18 +365,18 @@ class _ModelSettingsState extends State<ModelSettings> {
     final ok = await showTRAlertDialog<bool>(
       context: context,
       builder: (context) => TRAlertDialog(
-        title: Text('Remove ${p.name}?'),
-        description: const Text('This deletes the connection and its saved key and headers from the vault.'),
+        title: Text(context.l10n.mcpRemovePrompt((p.name).toString())),
+        description: Text(context.l10n.providerRemoveHint),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.danger,
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove'),
+            child: Text(context.l10n.commonRemove),
           ),
         ],
       ),
@@ -380,8 +385,8 @@ class _ModelSettingsState extends State<ModelSettings> {
   }
 
   Widget _providers(LlmProviders c) => Section(
-    title: 'Default provider',
-    description: 'New messages use the selected connection.',
+    title: context.l10n.providerDefault,
+    description: context.l10n.providerDefaultHint,
     child: Column(
       spacing: TRSpacing.medium,
       children: [
@@ -404,28 +409,28 @@ class _ModelSettingsState extends State<ModelSettings> {
                 ),
               ),
               if (p.id == c.defaultId)
-                const TRText('Default', color: TRTextColor.muted)
+                TRText(context.l10n.commonDefault, color: TRTextColor.muted)
               else
                 TRButton(
                   appearance: TRAppearance.outline,
                   onPressed: _saving ? null : () => _change(() => _api.selectProvider(p.id)),
-                  child: const Text('Use'),
+                  child: Text(context.l10n.providerUse),
                 ),
               if (!p.legacy && !_saving)
                 TRMenu.icon(
-                  label: 'Options for ${p.name}',
+                  label: context.l10n.commonOptions((p.name).toString()),
                   icon: const Icon(LucideIcons.ellipsis),
                   menuChildren: [
                     TRMenuItem(
                       leadingIcon: const Icon(LucideIcons.pencil),
                       onPressed: () => _edit(p),
-                      child: const Text('Edit provider'),
+                      child: Text(context.l10n.providerEdit),
                     ),
                     if (p.id != c.defaultId)
                       TRMenuItem(
                         leadingIcon: const Icon(LucideIcons.trash2),
                         onPressed: () => _remove(p),
-                        child: const Text('Remove'),
+                        child: Text(context.l10n.commonRemove),
                       ),
                   ],
                 ),
@@ -442,13 +447,13 @@ class _ModelSettingsState extends State<ModelSettings> {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: const Text('Language model'),
+        title: Text(context.l10n.settingsModel),
         actions: [
           TRButton(
             intent: TRIntent.primary,
             leading: const Icon(LucideIcons.plus),
             onPressed: connections == null || _saving ? null : () => _edit(),
-            child: const Text('Add provider'),
+            child: Text(context.l10n.providerAdd),
           ),
         ],
         contentMaxWidth: pageMaxWidth,
@@ -456,17 +461,18 @@ class _ModelSettingsState extends State<ModelSettings> {
       children: [
         if (_error != null) ErrorAlert(_error!),
         if (connections != null) _providers(connections),
-        if (connections == null && _error != null) TRButton(onPressed: _load, child: const Text('Retry')),
+        if (connections == null && _error != null)
+          TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         if (connections == null && _error == null) const Center(child: TRSpinner()),
         if (connections != null &&
             connections.providers.any((p) => p.legacy && p.id == connections.defaultId))
           Section(
-            title: 'Initial connection',
+            title: context.l10n.providerInitial,
             description: switch (_saved?.keySource) {
-              'custom' => 'Uses your saved API key. Leave the key blank to keep it.',
-              'server' => 'Uses the server’s API key. Enter a key to override it.',
+              'custom' => context.l10n.settingsUsesYourSavedAPIKeyLeaveThe,
+              'server' => context.l10n.settingsUsesTheServerSAPIKeyEnter,
               null => null,
-              _ => 'Enter the provider URL and an API key if required.',
+              _ => context.l10n.settingsEnterTheProviderURLAndAnAPI,
             },
             footer: [
               ListenableBuilder(
@@ -475,7 +481,7 @@ class _ModelSettingsState extends State<ModelSettings> {
                   intent: TRIntent.primary,
                   loading: _saving,
                   onPressed: _saving || !_hasChanges ? null : _save,
-                  child: const Text('Save changes'),
+                  child: Text(context.l10n.settingsSaveChanges),
                 ),
               ),
             ],
@@ -675,8 +681,16 @@ class _DeviceRow extends StatelessWidget {
 
   static IconData _icon(String name) {
     final n = name.toLowerCase();
-    if (n.contains('browser') || n.contains('web')) return LucideIcons.globe;
-    if (n.contains('android') || n.contains('iphone') || n.contains('phone')) return LucideIcons.smartphone;
+    if (n.contains('browser') || n.contains('web') || n.contains('브라우저') || n.contains('ブラウザ')) {
+      return LucideIcons.globe;
+    }
+    if (n.contains('android') ||
+        n.contains('iphone') ||
+        n.contains('phone') ||
+        n.contains('휴대전화') ||
+        n.contains('スマートフォン')) {
+      return LucideIcons.smartphone;
+    }
     return LucideIcons.monitor;
   }
 }

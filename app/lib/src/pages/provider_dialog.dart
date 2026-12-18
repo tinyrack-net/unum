@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -68,13 +69,13 @@ class _ProviderDialogState extends State<ProviderDialog> {
       if (!mounted) return;
       setState(() {
         models = result.toSet().toList();
-        if (models.isEmpty) error = 'No models listed. Enter a model ID instead.';
+        if (models.isEmpty) error = context.l10n.providerNoModels;
       });
     } on ApiException catch (e) {
       if (e.unauthorized) {
         await widget.session.unauthorized();
       } else if (mounted) {
-        setState(() => error = 'Could not list models. Enter a model ID instead.');
+        setState(() => error = context.l10n.providerListFailed);
       }
     } finally {
       if (mounted) setState(() => loading = false);
@@ -84,12 +85,12 @@ class _ProviderDialogState extends State<ProviderDialog> {
   Future<void> save() async {
     if (busy) return;
     if ([name, url, model].any((c) => c.text.trim().isEmpty)) {
-      setState(() => error = 'Enter a name, API base URL and model ID.');
+      setState(() => error = context.l10n.providerRequired);
       return;
     }
     final values = keep ? <String, String>{} : headerValues(headers);
     if (values == null) {
-      setState(() => error = 'Each header needs a unique name and a value.');
+      setState(() => error = context.l10n.providerHeaderInvalid);
       return;
     }
     final input = PutLlmProvider(
@@ -123,7 +124,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
   Widget build(BuildContext context) {
     final canLoad = saved != null && !replacing && url.text.trim() == saved!.baseUrl;
     return TRDialog(
-      title: Text(saved == null ? 'Add provider' : 'Edit provider'),
+      title: Text(saved == null ? context.l10n.providerAdd : context.l10n.providerEdit),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -131,7 +132,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
         children: [
           if (saved == null)
             TRSelect<String>.controlled(
-              label: 'Preset',
+              label: context.l10n.providerPreset,
               width: double.infinity,
               value: preset.id,
               enabled: !busy,
@@ -139,19 +140,19 @@ class _ProviderDialogState extends State<ProviderDialog> {
               onValueChange: changePreset,
             ),
           if (preset.id == 'opencode-go')
-            const TRText(
-              'Use a Chat Completions model. AGENT supplies the session header.',
+            TRText(
+              context.l10n.providerSessionHeader,
               variant: TRTextVariant.bodySm,
               color: TRTextColor.muted,
             ),
-          TRTextField(label: 'Connection name', controller: name, enabled: !busy),
+          TRTextField(label: context.l10n.providerName, controller: name, enabled: !busy),
           if (hasSecrets)
             Row(
               spacing: TRSpacing.small,
               children: [
-                Expanded(child: TRText('Replace saved credentials', weight: TRTextWeight.medium)),
+                Expanded(child: TRText(context.l10n.providerReplace, weight: TRTextWeight.medium)),
                 TRSwitch(
-                  semanticLabel: 'Replace saved credentials',
+                  semanticLabel: context.l10n.providerReplace,
                   checked: replacing,
                   onCheckedChange: (v) {
                     if (busy) return;
@@ -172,13 +173,18 @@ class _ProviderDialogState extends State<ProviderDialog> {
           if (hasSecrets)
             TRText(
               keep
-                  ? 'Keeping ${[if (saved!.keySource != 'none') 'API key', ...saved!.headerNames].join(', ')}. Replace credentials to change the URL.'
-                  : 'Saving replaces all secrets. Blank fields remove the saved key and headers.',
+                  ? context.l10n.providerKeeping(
+                      ([
+                        if (saved!.keySource != 'none') context.l10n.modelKey,
+                        ...saved!.headerNames,
+                      ].join(', ')).toString(),
+                    )
+                  : context.l10n.providerSecretsWarning,
               variant: TRTextVariant.bodySm,
               color: TRTextColor.muted,
             ),
           TRTextField(
-            label: 'API base URL',
+            label: context.l10n.modelUrl,
             controller: url,
             enabled: !busy && !keep,
             keyboardType: TextInputType.url,
@@ -192,15 +198,15 @@ class _ProviderDialogState extends State<ProviderDialog> {
           ),
           if (!keep) ...[
             TRTextField(
-              label: 'API key',
+              label: context.l10n.modelKey,
               controller: keyField,
               enabled: !busy,
               obscureText: true,
               maxLines: 1,
               placeholder: switch (preset.id) {
-                'anthropic' => 'Anthropic API key',
-                'gemini' => 'Google API key',
-                _ => 'Optional bearer token',
+                'anthropic' => context.l10n.providerAnthropicKey,
+                'gemini' => context.l10n.providerGoogleKey,
+                _ => context.l10n.providerBearer,
               },
             ),
             ProviderHeaders(headers: headers, busy: busy),
@@ -210,11 +216,11 @@ class _ProviderDialogState extends State<ProviderDialog> {
             spacing: TRSpacing.small,
             children: [
               Expanded(
-                child: TRTextField(label: 'Model ID', enabled: !busy, controller: model),
+                child: TRTextField(label: context.l10n.modelIdentifier, enabled: !busy, controller: model),
               ),
               if (canLoad)
                 TRIconButton(
-                  label: 'List saved provider models',
+                  label: context.l10n.providerListSaved,
                   icon: const Icon(LucideIcons.refreshCw),
                   loading: loading,
                   onPressed: busy || loading ? null : load,
@@ -224,7 +230,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
           if (canLoad && models.isNotEmpty)
             TRSelect<String>.controlled(
               width: double.infinity,
-              label: 'Available models',
+              label: context.l10n.modelAvailable,
               searchable: true,
               enabled: !busy,
               value: models.contains(model.text) ? model.text : null,
@@ -243,13 +249,13 @@ class _ProviderDialogState extends State<ProviderDialog> {
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: busy ? null : () => Navigator.pop(context),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.primary,
             loading: busy,
             onPressed: busy ? null : save,
-            child: Text(saved == null ? 'Add' : 'Save changes'),
+            child: Text(saved == null ? context.l10n.environmentsAdd : context.l10n.settingsSaveChanges),
           ),
         ],
       ),

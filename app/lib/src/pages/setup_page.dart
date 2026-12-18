@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -78,7 +79,12 @@ class _SetupPageState extends State<SetupPage> {
 
   late final CoreApi _api = CoreApi(widget.config, setupTicket: widget.setupTicket);
 
-  static const _titles = ['Welcome to AGENT', 'Create a password', 'Choose a model', 'Review setup'];
+  List<String> get _titles => [
+    context.l10n.setupWelcome,
+    context.l10n.setupPassword,
+    context.l10n.modelChoose,
+    context.l10n.setupReview,
+  ];
 
   void _clearError(String _) {
     if (_error != null) setState(() => _error = null);
@@ -99,7 +105,7 @@ class _SetupPageState extends State<SetupPage> {
     switch (_step) {
       case 0:
         if (_code.text.trim().isEmpty) {
-          setState(() => _error = 'Enter your setup code.');
+          setState(() => _error = context.l10n.setupNoCode);
           return;
         }
         // Validate the code by asking the server for models.
@@ -111,7 +117,7 @@ class _SetupPageState extends State<SetupPage> {
           if (e.status != 502 && e.status != 504) {
             setState(() {
               _busy = false;
-              _error = e.status == 403 ? 'Incorrect setup code.' : e.message;
+              _error = e.status == 403 ? context.l10n.setupBadCode : e.message;
             });
             return;
           }
@@ -124,21 +130,21 @@ class _SetupPageState extends State<SetupPage> {
         });
       case 1:
         if (_password.text.length < 8) {
-          setState(() => _error = 'Use 8 or more characters.');
+          setState(() => _error = context.l10n.setupShort);
           return;
         }
         if (_password.text != _confirm.text) {
-          setState(() => _error = 'Passwords don’t match.');
+          setState(() => _error = context.l10n.setupMismatch);
           return;
         }
         setState(() => _step = 2);
       case 2:
         if (_llm.baseUrl.text.trim().isEmpty) {
-          setState(() => _error = 'Enter the API base URL.');
+          setState(() => _error = context.l10n.setupNoUrl);
           return;
         }
         if (_llm.model.text.trim().isEmpty) {
-          setState(() => _error = 'Choose a model.');
+          setState(() => _error = context.l10n.setupNoModel);
           return;
         }
         try {
@@ -187,7 +193,7 @@ class _SetupPageState extends State<SetupPage> {
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: _busy ? null : widget.onChangeServer,
-            child: const Text('Change server'),
+            child: Text(context.l10n.authChangeServer),
           ),
         if (_step > 0)
           TRButton(
@@ -198,7 +204,7 @@ class _SetupPageState extends State<SetupPage> {
                     _error = null;
                     _step -= widget.status.oidcOnly && _step == 2 ? 2 : 1;
                   }),
-            child: const Text('Back'),
+            child: Text(context.l10n.commonBack),
           ),
         ListenableBuilder(
           listenable: _llm,
@@ -206,26 +212,26 @@ class _SetupPageState extends State<SetupPage> {
             intent: TRIntent.primary,
             loading: _busy,
             onPressed: _busy || _llm.loading ? null : _next,
-            child: Text(_step == _titles.length - 1 ? 'Finish setup' : 'Continue'),
+            child: Text(_step == _titles.length - 1 ? context.l10n.setupFinish : context.l10n.commonContinue),
           ),
         ),
       ],
     );
   }
 
-  static const _descriptions = [
-    'Enter the setup code to claim this server.',
-    'Use this password to sign in on all your devices.',
-    'Choose a provider, then enter a model ID or refresh the model list.',
-    'Check your model and decide whether to create a sandbox.',
+  List<String> get _descriptions => [
+    context.l10n.setupWelcomeHint,
+    context.l10n.setupPasswordHint,
+    context.l10n.setupProviderHint,
+    context.l10n.setupReviewHint,
   ];
 
   List<Widget> _body() => switch (_step) {
     0 => [
       TRTextField(
         key: const ValueKey('setup-code'),
-        label: 'Setup code',
-        helperText: 'See the server logs.',
+        label: context.l10n.setupCode,
+        helperText: context.l10n.setupLogs,
         errorText: _error,
         readOnly: _busy,
         onChanged: _clearError,
@@ -234,16 +240,13 @@ class _SetupPageState extends State<SetupPage> {
         autofocus: true,
         onSubmitted: (_) => _next(),
       ),
-      const TRCollapsible(
-        trigger: Text('How do I find the code?'),
+      TRCollapsible(
+        trigger: Text(context.l10n.setupFindCode),
         content: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: TRSpacing.small,
           children: [
-            TRText(
-              'Run this in your Docker Compose folder and look for “setup code”.',
-              variant: TRTextVariant.bodySm,
-            ),
+            TRText(context.l10n.setupFindHint, variant: TRTextVariant.bodySm),
             CodeBlock(text: 'docker compose logs core', language: 'bash'),
           ],
         ),
@@ -251,8 +254,8 @@ class _SetupPageState extends State<SetupPage> {
     ],
     1 => [
       TRTextField(
-        label: 'Password',
-        helperText: 'At least 8 characters.',
+        label: context.l10n.authPassword,
+        helperText: context.l10n.setupLength,
         errorText: _password.text.length < 8 ? _error : null,
         onChanged: _clearError,
         textInputAction: TextInputAction.next,
@@ -261,9 +264,9 @@ class _SetupPageState extends State<SetupPage> {
         autofocus: true,
       ),
       TRTextField(
-        label: 'Confirm password',
+        label: context.l10n.setupConfirm,
         controller: _confirm,
-        helperText: 'Repeat your password.',
+        helperText: context.l10n.setupRepeat,
         errorText: _password.text.length >= 8 ? _error : null,
         onChanged: _clearError,
         obscureText: true,
@@ -273,11 +276,11 @@ class _SetupPageState extends State<SetupPage> {
     2 => [
       if (widget.status.llmDefaults.presets.isNotEmpty)
         TRSelect<String>.controlled(
-          label: 'Provider',
+          label: context.l10n.modelProvider,
           width: double.infinity,
           value: _llm.preset?.id ?? 'server',
           items: [
-            const TRSelectItem(value: 'server', label: 'Server defaults'),
+            TRSelectItem(value: 'server', label: context.l10n.setupDefaults),
             for (final p in widget.status.llmDefaults.presets) TRSelectItem(value: p.id, label: p.name),
           ],
           onValueChange: (id) {
@@ -292,18 +295,14 @@ class _SetupPageState extends State<SetupPage> {
           },
         ),
       if (_llm.preset?.id == 'opencode-go')
-        const TRText(
-          'Use a Chat Completions model. AGENT supplies the session header.',
-          variant: TRTextVariant.bodySm,
-          color: TRTextColor.muted,
-        ),
+        TRText(context.l10n.providerSessionHeader, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
       LlmFields(controller: _llm, api: _api, setupCode: _code.text),
     ],
     _ => [
       _Summary(
         rows: [
-          ('Provider', _llm.preset?.name ?? 'Server defaults'),
-          ('Model', _llm.model.text),
+          (context.l10n.modelProvider, _llm.preset?.name ?? context.l10n.setupDefaults),
+          (context.l10n.modelName, _llm.model.text),
           ('API', _llm.baseUrl.text),
         ],
       ),
@@ -312,14 +311,14 @@ class _SetupPageState extends State<SetupPage> {
         child: Row(
           spacing: TRSpacing.medium,
           children: [
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 spacing: TRSpacing.extraSmall,
                 children: [
-                  TRText('Create a sandbox', weight: TRTextWeight.medium),
+                  TRText(context.l10n.setupSandbox, weight: TRTextWeight.medium),
                   TRText(
-                    'Run code in an isolated environment named sandbox-1. You can add one later in Settings.',
+                    context.l10n.setupSandboxHint,
                     variant: TRTextVariant.bodySm,
                     color: TRTextColor.muted,
                   ),
@@ -330,7 +329,7 @@ class _SetupPageState extends State<SetupPage> {
               checked: _createSandbox,
               disabled: _busy,
               onCheckedChange: (v) => setState(() => _createSandbox = v),
-              semanticLabel: 'Create a sandbox',
+              semanticLabel: context.l10n.setupSandbox,
             ),
           ],
         ),

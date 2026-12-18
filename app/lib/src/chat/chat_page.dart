@@ -39,13 +39,10 @@ class _AssistantItem extends _Item {
 }
 
 class _SummaryItem extends _Item {
-  _SummaryItem(this.id, this.text, {this.label = 'Thinking summary'});
-  final String label;
-  factory _SummaryItem.compacted(Checkpoint cp) => _SummaryItem(
-    'compact-${cp.coveredUntil}',
-    cp.summary,
-    label: 'Context compacted · ${cp.before} → ${cp.after}',
-  );
+  _SummaryItem(this.id, this.text, {this.checkpoint});
+  final Checkpoint? checkpoint;
+  factory _SummaryItem.compacted(Checkpoint cp) =>
+      _SummaryItem('compact-${cp.coveredUntil}', cp.summary, checkpoint: cp);
   final String id;
   String text;
   bool open = false;
@@ -466,7 +463,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       final command = parsed?.command ?? (text == '/' ? ChatCommand.help : null);
       final args = parsed?.args ?? '';
       if (command == null || (command != ChatCommand.compact && args.isNotEmpty)) {
-        setState(() => _items.add(_CommandItem('Unknown command or arguments. Try /help.')));
+        setState(() => _items.add(_CommandItem(context.l10n.chatUnknownCommand)));
         _scrollToBottom();
         return;
       }
@@ -542,13 +539,19 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           // even when long titles truncate or the user scrolls away.
           title: Row(
             children: [
-              Expanded(child: Text(title ?? 'New chat', maxLines: 1, overflow: TextOverflow.ellipsis)),
+              Expanded(
+                child: Text(
+                  title ?? context.l10n.chatNewConversation,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
               if (_usage case final usage?)
                 TRButton(
                   appearance: TRAppearance.ghost,
                   uiSize: TRUiSize.sm,
                   onPressed: _running ? null : () => _send('/context'),
-                  child: Text('~${usage.percent}% context'),
+                  child: Text(context.l10n.chatContextUsage((usage.percent).toString())),
                 ),
               if (_link == _Link.offline) Flexible(child: _LinkBadge(link: _link)),
               Visibility(
@@ -600,7 +603,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                       leading: const Icon(LucideIcons.cpu),
                       onPressed: _running || _loading || secureEntry ? null : _chooseModel,
                       child: Text(
-                        _selection.model ?? 'Server default',
+                        _selection.model ?? context.l10n.environmentsServerDefault,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -617,6 +620,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                       child: Text('${c.label} · ${c.description}'),
                     ),
                   TRChatComposer(
+                    sendLabel: context.l10n.requestSend,
+                    stopLabel: context.l10n.chatStop,
                     controller: _input,
                     focusNode: _inputFocus,
                     enabled: !secureEntry,
@@ -628,11 +633,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                         ? (_items.whereType<_RequestItem>().any(
                                 (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
                               )
-                              ? 'Open the browser above'
-                              : 'Use the secure form above')
-                        : 'Message AGENT',
+                              ? context.l10n.chatOpenTheBrowserAbove
+                              : context.l10n.chatUseTheSecureFormAbove)
+                        : context.l10n.chatMessageAGENT,
                     scope: project == null
-                        ? 'All environments'
+                        ? context.l10n.chatAllEnvironments
                         : '${project.name} · ${project.env}:${project.path}',
                     scopeIcon: project == null ? LucideIcons.server : LucideIcons.folder,
                     onSend: (text) {
@@ -682,16 +687,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         ? TRChatToolStatus.failed
         : TRChatToolStatus.succeeded;
     final label = pending > 0
-        ? '${count - pending}/$count finished'
+        ? context.l10n.agentsProgress((count - pending).toString(), (count).toString())
         : failed > 0
-        ? '$failed incomplete'
-        : '$count completed';
+        ? context.l10n.agentsIncomplete((failed).toString())
+        : context.l10n.agentsCompleted((count).toString());
     return TRChatToolDisclosure(
       key: ValueKey(id),
       icon: LucideIcons.network,
-      label: 'Subagents · $label',
+      label: context.l10n.agentsSummary((label).toString()),
       status: status,
-      statusLabel: tokens == 0 ? '' : '$approx$tokens tokens',
+      statusLabel: tokens == 0 ? '' : context.l10n.agentsTokens((approx).toString(), (tokens).toString()),
       compactSuccess: false,
       open: _expandedBatches[id] ?? (pending > 0 || failed > 0),
       onOpenChange: (open) {
@@ -714,7 +719,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                   if (mounted) setState(() => _items.add(_ErrorItem(e.message)));
                 }
               },
-              child: const Text('Stop all agents'),
+              child: Text(context.l10n.agentsStopAll),
             ),
           for (final child in children) _runCard(child),
         ],
@@ -733,8 +738,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           };
     final current = run.activity.lastOrNull;
     final label = run.status == 'running' && current?['ok'] == null && current != null
-        ? current['tool'] as String
-        : run.status.replaceAll('_', ' ');
+        ? describeAction(current['tool'] as String, current['arguments'], messages: context.l10n).label
+        : context.l10n.statusLabel(run.status);
     return TRChatToolDisclosure(
       key: ValueKey(run.id),
       icon: LucideIcons.network,
@@ -752,11 +757,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         spacing: TRSpacing.medium,
         children: [
           TRText(
-            '${run.model} · ${run.steps} ${run.steps == 1 ? 'step' : 'steps'}${run.finishedAt == null ? "" : " · ${run.finishedAt! - run.startedAt}s"}',
+            '${run.model} · ${context.l10n.agentsStepCount(run.steps)}${run.finishedAt == null ? "" : context.l10n.agentsDuration((run.finishedAt! - run.startedAt).toString())}',
           ),
           if (run.inputTokens + run.outputTokens > 0)
             TRText(
-              '${run.estimated ? "Estimated tokens" : "Tokens"}: ${run.inputTokens} in · ${run.outputTokens} out',
+              context.l10n.agentsTokenUsage(
+                (run.estimated ? context.l10n.agentsEstimatedTokens : context.l10n.agentsTokenLabel)
+                    .toString(),
+                (run.inputTokens).toString(),
+                (run.outputTokens).toString(),
+              ),
             ),
           TRText(run.task),
           if (run.active)
@@ -768,7 +778,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                   if (mounted) setState(() => _items.add(_ErrorItem(e.message)));
                 }
               },
-              child: const Text('Stop agent'),
+              child: Text(context.l10n.agentsStop),
             ),
           for (final step in run.activity)
             TRText('${step["tool"]} · ${jsonEncode(step["arguments"])}\n${step["output"] ?? ""}'),
@@ -797,8 +807,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final progress = _running && _link == _Link.online && !waiting && !executing
         ? _Ticker(
             builder: (now) {
-              final duration = elapsed(_activity, now);
-              final label = progressLabel(_activity, now);
+              final duration = elapsed(_activity, now, messages: context.l10n);
+              final label = progressLabel(_activity, now, messages: context.l10n);
               return TRChatStatusRow(
                 label: duration.isEmpty ? label : '$label · $duration',
                 status: TRChatToolStatus.running,
@@ -862,7 +872,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     ),
     final _SummaryItem summary => TRChatToolDisclosure(
       icon: LucideIcons.bookOpenText,
-      label: summary.label,
+      label: summary.checkpoint == null
+          ? context.l10n.chatThinkingSummary
+          : context.l10n.chatCompacted(
+              summary.checkpoint!.before.toString(),
+              summary.checkpoint!.after.toString(),
+            ),
       status: TRChatToolStatus.succeeded,
       statusLabel: summary.open ? context.l10n.chatHide : context.l10n.chatView,
       compactSuccess: true,
@@ -1007,8 +1022,8 @@ class _ActivityState extends State<_Activity> {
               names.every(
                 (n) => const {'app_save', 'app_list', 'dry_run', 'runtime_run', 'skill_read'}.contains(n),
               )
-        ? 'App'
-        : 'Activity';
+        ? context.l10n.commonApp
+        : context.l10n.chatActivity;
     // Keep the trailing status short even on narrow phones.
     final summary = issues.length > 1 ? '$count · ${issues.join(' · ')}' : count;
     return TRChatToolDisclosure(

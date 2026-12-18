@@ -1,3 +1,6 @@
+import 'package:intl/intl.dart';
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -14,26 +17,35 @@ import '../widgets.dart';
 
 part 'schedule_editor.dart';
 
-const _week = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const _frequencies = {
-  'once': 'Once',
-  'interval': 'At intervals',
-  'daily': 'Daily',
-  'weekly': 'Weekly',
-  'monthly': 'Monthly',
+List<String> get _week => [
+  currentMessages.weekdayMon,
+  currentMessages.weekdayTue,
+  currentMessages.weekdayWed,
+  currentMessages.weekdayThu,
+  currentMessages.weekdayFri,
+  currentMessages.weekdaySat,
+  currentMessages.weekdaySun,
+];
+Map<String, String> get _frequencies => {
+  'once': currentMessages.frequencyOnce,
+  'interval': currentMessages.frequencyInterval,
+  'daily': currentMessages.frequencyDaily,
+  'weekly': currentMessages.frequencyWeekly,
+  'monthly': currentMessages.frequencyMonthly,
 };
-String _local(int t) => DateTime.fromMillisecondsSinceEpoch(t * 1000).toString().substring(0, 16);
-String _state(String s) => s[0].toUpperCase() + s.substring(1).replaceAll('_', ' ');
+String _local(int t) =>
+    DateFormat.yMd(currentMessages.localeName).add_jm().format(DateTime.fromMillisecondsSinceEpoch(t * 1000));
+String _state(String s) => currentMessages.statusLabel(s);
 String scheduleDescription(ScheduleJson t) {
   final when = switch (t['frequency']) {
     'once' => t['date'],
-    'interval' => 'Every ${t['minutes']} min from ${t['date']}',
+    'interval' => currentMessages.scheduleEvery((t['minutes']).toString(), (t['date']).toString()),
     'weekly' => (t['weekdays'] as List).cast<int>().map((n) => _week[n - 1]).join(', '),
     'monthly' =>
       t['last_day'] == true
-          ? 'Last day of each month'
-          : 'Monthly on day ${t['date'].toString().split('-').last}',
-    _ => 'Daily',
+          ? currentMessages.scheduleMonthEnd
+          : currentMessages.scheduleMonthlyOn((t['date'].toString().split('-').last).toString()),
+    _ => currentMessages.frequencyDaily,
   };
   return '$when · ${t['time']} ${t['timezone']}';
 }
@@ -146,16 +158,14 @@ class _SchedulesState extends State<SchedulesPage> {
       final ok = await showTRAlertDialog<bool>(
         context: context,
         builder: (c) => TRAlertDialog(
-          title: Text('Delete ${t.name}?'),
-          description: const Text(
-            'This removes the task and its run history. Conversations you continued are kept.',
-          ),
+          title: Text(context.l10n.commonDeletePrompt((t.name).toString())),
+          description: Text(context.l10n.scheduleDeleteHint),
           actions: [
-            TRButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+            TRButton(onPressed: () => Navigator.pop(c), child: Text(context.l10n.commonCancel)),
             TRButton(
               intent: TRIntent.danger,
               onPressed: () => Navigator.pop(c, true),
-              child: const Text('Delete'),
+              child: Text(context.l10n.commonDelete),
             ),
           ],
         ),
@@ -190,11 +200,11 @@ class _SchedulesState extends State<SchedulesPage> {
       key: ValueKey(selected),
       header: TRPaneHeader(
         leading: widget.leading,
-        title: const Text('Scheduled tasks'),
+        title: Text(context.l10n.schedulesTitle),
         contentMaxWidth: pageMaxWidth,
         actions: [
           TRIconButton(
-            label: 'Refresh tasks',
+            label: context.l10n.schedulesRefresh,
             icon: const Icon(LucideIcons.refreshCw),
             onPressed: busy ? null : () => run(load),
           ),
@@ -205,15 +215,15 @@ class _SchedulesState extends State<SchedulesPage> {
         if (data == null && busy) const Center(child: TRSpinner()),
         if (data != null && t == null) ...[
           Section(
-            title: 'Tasks',
-            description: 'Run work on the server even when this device is offline. Times below are local to this device unless a time zone is shown.',
+            title: context.l10n.schedulesTasks,
+            description: context.l10n.schedulesHint,
             child: _stack([
               _buttons([
                 TRButton(
                   intent: TRIntent.primary,
                   leading: const Icon(LucideIcons.plus),
                   onPressed: () => edit(),
-                  child: const Text('New task'),
+                  child: Text(context.l10n.scheduleNew),
                 ),
                 TRSelect<String>.controlled(
                   value: filter,
@@ -226,29 +236,31 @@ class _SchedulesState extends State<SchedulesPage> {
                   },
                 ),
               ]),
-              if (!data.enabled) const TRText('Scheduled execution is disabled.'),
-              if (visible.isEmpty) const TRText('No tasks to show.', color: TRTextColor.muted),
+              if (!data.enabled) TRText(context.l10n.schedulesDisabled),
+              if (visible.isEmpty) TRText(context.l10n.schedulesEmpty, color: TRTextColor.muted),
               for (final row in visible)
                 TRNavigationRow(
                   leading: Icon(row.unread > 0 ? LucideIcons.bell : LucideIcons.calendarClock),
-                  label: Text('${row.name}${row.unread > 0 ? ' · ${row.unread} new' : ''}'),
+                  label: Text(
+                    '${row.name}${row.unread > 0 ? context.l10n.schedulesUnread((row.unread).toString()) : ''}',
+                  ),
                   description: Text(
-                    '${scheduleDescription(row.trigger)}\n${row.state == 'active' ? 'Next: ${_local(row.next)}' : _state(row.state)}${row.last == null ? '' : ' · ${_state(row.last!)}'}',
+                    '${scheduleDescription(row.trigger)}\n${row.state == 'active' ? context.l10n.schedulesNext((_local(row.next)).toString()) : _state(row.state)}${row.last == null ? '' : ' · ${_state(row.last!)}'}',
                   ),
                   onPressed: () => open(row.id),
                 ),
             ]),
           ),
           Section(
-            title: 'Execution and access',
-            description: 'Disabling execution stops new runs, not work already running. Chat access is separate. Changes from chat always need confirmation.',
+            title: context.l10n.schedulesExecution,
+            description: context.l10n.schedulesExecutionHint,
             child: _stack([
               Row(
                 children: [
-                  const Expanded(child: Text('Run scheduled tasks')),
+                  Expanded(child: Text(context.l10n.schedulesEnable)),
                   TRSwitch(
                     checked: data.enabled,
-                    semanticLabel: 'Run scheduled tasks',
+                    semanticLabel: context.l10n.schedulesEnable,
                     onCheckedChange: (v) => run(() async {
                       await api.scheduleSettings(v, data.access);
                       await load();
@@ -257,9 +269,13 @@ class _SchedulesState extends State<SchedulesPage> {
                 ],
               ),
               _select(
-                'Assistant access',
+                context.l10n.schedulesAccess,
                 data.access,
-                {'off': 'Off', 'read': 'Read only', 'read_write': 'Read & write'},
+                {
+                  'off': context.l10n.mcpOff,
+                  'read': context.l10n.commonReadOnly,
+                  'read_write': context.l10n.environmentsReadWrite,
+                },
                 (v) => run(() async {
                   await api.scheduleSettings(data.enabled, v);
                   await load();
@@ -272,71 +288,87 @@ class _SchedulesState extends State<SchedulesPage> {
             TRButton(
               appearance: TRAppearance.ghost,
               onPressed: () => open(null),
-              child: const Text('All tasks'),
+              child: Text(context.l10n.schedulesAll),
             ),
           ]),
           Section(
             title: t.name,
             description: '${_state(t.state)} · ${scheduleDescription(t.trigger)}',
             child: _stack([
-              if (t.state == 'active') Text('Next run: ${_local(t.next)} (local)'),
+              if (t.state == 'active') Text(context.l10n.schedulesNextLocal((_local(t.next)).toString())),
               Text(
-                t.action['prompt'] as String? ?? t.action['message'] as String? ?? 'App: ${t.action['name']}',
+                t.action['prompt'] as String? ??
+                    t.action['message'] as String? ??
+                    context.l10n.schedulesApp((t.action['name']).toString()),
               ),
               Text(
-                'Scope: ${t.definition['project_id'] == null ? 'Global' : widget.session.projects?.where((p) => p.id == t.definition['project_id']).firstOrNull?.name ?? 'Unavailable project'}',
+                context.l10n.scheduleScopeValue(
+                  (t.definition['project_id'] == null
+                          ? context.l10n.notesGlobal
+                          : widget.session.projects
+                                    ?.where((p) => p.id == t.definition['project_id'])
+                                    .firstOrNull
+                                    ?.name ??
+                                context.l10n.scheduleMissingProject)
+                      .toString(),
+                ),
               ),
               _buttons([
                 if (['running', 'queued'].contains(t.last))
                   TRButton(
                     onPressed: busy ? null : () => run(() => change('stop')),
-                    child: const Text('Stop'),
+                    child: Text(context.l10n.chatStop),
                   )
                 else ...[
                   TRButton(
                     intent: TRIntent.primary,
                     onPressed: busy || data?.enabled != true ? null : () => run(() => change('run')),
-                    child: const Text('Run now'),
+                    child: Text(context.l10n.schedulesRun),
                   ),
                   if (t.state == 'active' || t.state == 'paused')
                     TRButton(
                       onPressed: busy
                           ? null
                           : () => run(() => change(t.state == 'active' ? 'pause' : 'resume')),
-                      child: Text(t.state == 'active' ? 'Pause' : 'Resume'),
+                      child: Text(t.state == 'active' ? context.l10n.commonPause : context.l10n.commonResume),
                     ),
-                  TRButton(onPressed: busy ? null : () => edit(), child: const Text('Edit')),
-                  TRButton(onPressed: busy ? null : () => edit(copy: true), child: const Text('Duplicate')),
+                  TRButton(onPressed: busy ? null : () => edit(), child: Text(context.l10n.commonEdit)),
+                  TRButton(
+                    onPressed: busy ? null : () => edit(copy: true),
+                    child: Text(context.l10n.commonDuplicate),
+                  ),
                   TRButton(
                     intent: TRIntent.danger,
                     appearance: TRAppearance.ghost,
                     onPressed: busy ? null : () => run(() => change('delete')),
-                    child: const Text('Delete'),
+                    child: Text(context.l10n.commonDelete),
                   ),
                 ],
               ]),
             ]),
           ),
           Section(
-            title: 'Run history',
+            title: context.l10n.schedulesHistory,
             child: _stack([
               if (t.unread > 0)
                 TRButton(
                   onPressed: busy ? null : () => run(() => change('read')),
-                  child: Text('Mark ${t.unread} as read'),
+                  child: Text(context.l10n.schedulesMarkRead((t.unread).toString())),
                 ),
-              if (runs.isEmpty) const Text('No runs yet.'),
+              if (runs.isEmpty) Text(context.l10n.appsNoRuns),
               for (final r in runs)
                 TRCollapsible(
-                  trigger: Text('${_local(r.at)} · ${_state(r.state)}${r.manual ? ' · Manual' : ''}'),
+                  trigger: Text(
+                    '${_local(r.at)} · ${_state(r.state)}${r.manual ? context.l10n.schedulesManual : ''}',
+                  ),
                   content: _stack([
                     if (r.started != null && r.finished != null)
-                      Text('Duration: ${r.finished! - r.started!}s'),
+                      Text(context.l10n.schedulesDuration((r.finished! - r.started!).toString())),
                     if (r.result.isNotEmpty) SelectableText(r.result),
                     if (r.conversation != null)
                       TRButton(
                         onPressed: () => context.go(Routes.conversation(r.conversation!)),
-                        child: const Text('Open conversation'),
+                        child: Text(context.l10n.schedulesOpenChat),
                       ),
                   ]),
                 ),
@@ -351,7 +383,7 @@ class _SchedulesState extends State<SchedulesPage> {
                             more = page.length == 30;
                           }
                         }),
-                  child: const Text('Load more'),
+                  child: Text(context.l10n.commonLoadMore),
                 ),
             ]),
           ),

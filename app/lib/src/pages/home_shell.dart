@@ -351,7 +351,7 @@ class _Sidebar extends StatelessWidget {
               if (unread > 0)
                 TRNavigationRow(
                   leading: const Icon(LucideIcons.bell),
-                  label: Text('Task updates ($unread)'),
+                  label: Text(context.l10n.scheduleUpdates((unread).toString())),
                   disclosure: false,
                   onPressed: () => onGo('/settings/scheduled-tasks'),
                 ),

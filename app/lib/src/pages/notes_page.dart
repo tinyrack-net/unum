@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -75,18 +76,18 @@ class _NotesPageState extends State<NotesPage> {
     final ok = await showTRAlertDialog<bool>(
       context: context,
       builder: (context) => TRAlertDialog(
-        title: const Text('Delete note?'),
-        description: const Text('This cannot be undone.'),
+        title: Text(context.l10n.notesDelete),
+        description: Text(context.l10n.commonIrreversible),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.danger,
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            child: Text(context.l10n.commonDelete),
           ),
         ],
       ),
@@ -103,11 +104,12 @@ class _NotesPageState extends State<NotesPage> {
   @override
   Widget build(BuildContext context) {
     final scope = current == null ? project : current!.project;
-    String label(String? id) => id == null ? 'Global' : projects.firstWhere((p) => p.id == id).name;
+    String label(String? id) =>
+        id == null ? context.l10n.notesGlobal : projects.firstWhere((p) => p.id == id).name;
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: Text(editing ? 'Note' : 'Notes'),
+        title: Text(editing ? context.l10n.notesSingle : context.l10n.notesTitle),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
@@ -116,13 +118,13 @@ class _NotesPageState extends State<NotesPage> {
         if (editing)
           Section(
             title: label(scope),
-            description: 'Markdown · up to 32 KiB',
+            description: context.l10n.notesMarkdown,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: TRSpacing.large,
               children: [
-                TRTextField(label: 'Title', controller: title),
-                TRTextarea(controller: body, minLines: 8, placeholder: 'Write a note…'),
+                TRTextField(label: context.l10n.notesName, controller: title),
+                TRTextarea(controller: body, minLines: 8, placeholder: context.l10n.notesPlaceholder),
                 Wrap(
                   spacing: TRSpacing.small,
                   runSpacing: TRSpacing.small,
@@ -136,7 +138,7 @@ class _NotesPageState extends State<NotesPage> {
                               editing = false;
                               await load();
                             }),
-                      child: const Text('Save'),
+                      child: Text(context.l10n.commonSave),
                     ),
                     TRButton(
                       onPressed: busy
@@ -145,14 +147,14 @@ class _NotesPageState extends State<NotesPage> {
                               editing = false;
                               error = null;
                             }),
-                      child: const Text('Cancel'),
+                      child: Text(context.l10n.commonCancel),
                     ),
                     if (current != null)
                       TRButton(
                         intent: TRIntent.danger,
                         appearance: TRAppearance.ghost,
                         onPressed: busy ? null : () => remove(current!),
-                        child: const Text('Delete'),
+                        child: Text(context.l10n.commonDelete),
                       ),
                   ],
                 ),
@@ -161,15 +163,15 @@ class _NotesPageState extends State<NotesPage> {
           )
         else ...[
           Section(
-            title: 'Notes access',
-            description: 'Let AGENT look up notes when needed. Turning access off keeps your notes and does not affect MCP.',
+            title: context.l10n.notesAccess,
+            description: context.l10n.notesAccessHint,
             child: TRSelect<String>.controlled(
               enabled: !busy,
               value: access,
-              items: const [
-                TRSelectItem(value: 'off', label: 'Off'),
-                TRSelectItem(value: 'read', label: 'Read only'),
-                TRSelectItem(value: 'read_write', label: 'Read & write'),
+              items: [
+                TRSelectItem(value: 'off', label: context.l10n.mcpOff),
+                TRSelectItem(value: 'read', label: context.l10n.commonReadOnly),
+                TRSelectItem(value: 'read_write', label: context.l10n.environmentsReadWrite),
               ],
               onValueChange: (v) {
                 if (v != null) {
@@ -182,9 +184,8 @@ class _NotesPageState extends State<NotesPage> {
             ),
           ),
           Section(
-            title: 'Saved notes',
-            description:
-                'Project chats can also read global notes. New notes are saved in the selected location.',
+            title: context.l10n.notesSaved,
+            description: context.l10n.notesScopeHint,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: TRSpacing.medium,
@@ -193,7 +194,7 @@ class _NotesPageState extends State<NotesPage> {
                   enabled: !busy,
                   value: project ?? '',
                   items: [
-                    const TRSelectItem(value: '', label: 'Global'),
+                    TRSelectItem(value: '', label: context.l10n.notesGlobal),
                     for (final p in projects) TRSelectItem(value: p.id, label: p.name),
                   ],
                   onValueChange: (v) {
@@ -207,20 +208,27 @@ class _NotesPageState extends State<NotesPage> {
                     }
                   },
                 ),
-                TRTextField(label: 'Search notes', controller: search, onSubmitted: (_) => run(load)),
+                TRTextField(
+                  label: context.l10n.notesSearch,
+                  controller: search,
+                  onSubmitted: (_) => run(load),
+                ),
                 Wrap(
                   spacing: TRSpacing.small,
                   runSpacing: TRSpacing.small,
                   children: [
-                    TRButton(onPressed: busy ? null : () => run(load), child: const Text('Search')),
+                    TRButton(
+                      onPressed: busy ? null : () => run(load),
+                      child: Text(context.l10n.commonSearch),
+                    ),
                     TRButton(
                       intent: TRIntent.primary,
                       onPressed: busy ? null : () => open(null),
-                      child: const Text('New note'),
+                      child: Text(context.l10n.notesNew),
                     ),
                   ],
                 ),
-                if (notes.isEmpty && !busy) const TRText('No notes found.', color: TRTextColor.muted),
+                if (notes.isEmpty && !busy) TRText(context.l10n.notesEmpty, color: TRTextColor.muted),
                 for (final n in notes)
                   TRNavigationRow(
                     label: Text(n.title),
@@ -234,7 +242,7 @@ class _NotesPageState extends State<NotesPage> {
                 if (more)
                   TRButton(
                     onPressed: busy ? null : () => run(() => load(append: true)),
-                    child: const Text('Load more'),
+                    child: Text(context.l10n.commonLoadMore),
                   ),
               ],
             ),

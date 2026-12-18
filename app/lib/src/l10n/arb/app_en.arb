@@ -1,12 +1,13 @@
 {
   "@@locale": "en",
+  "statusWaiting": "Waiting for approval",
   "settingsAssistant": "Assistant",
   "settingsWorkspace": "Workspace",
   "settingsSecurity": "Access & security",
   "settingsModel": "Language model",
   "settingsModelHint": "Choose a provider and model",
-  "settingsApps": "Mini-apps",
-  "settingsAppsHint": "Review tools, permissions and stored data",
+  "settingsApps": "Apps",
+  "settingsAppsHint": "Manage apps created by your assistant",
   "settingsFiles": "Files",
   "settingsFilesHint": "Files shared with the assistant",
   "settingsSkills": "Skills",
@@ -20,7 +21,7 @@
   "settingsPolicy": "Permissions",
   "settingsPolicyHint": "Choose which actions need approval",
   "settingsVault": "Vault",
-  "settingsVaultHint": "Manage saved sign-ins and tokens",
+  "settingsVaultHint": "Manage saved sign-ins and credentials",
   "settingsDevices": "Signed-in devices",
   "settingsDevicesHint": "Review and end active sessions",
   "settingsAccount": "Account",
@@ -80,7 +81,7 @@
   "setupFinish": "Finish setup",
   "setupWelcomeHint": "Enter the setup code to claim this server.",
   "setupPasswordHint": "Use this password to sign in on all your devices.",
-  "setupProviderHint": "Use an OpenAI-compatible provider. Refresh the model list after changing the URL or key.",
+  "setupProviderHint": "Choose a provider, then enter a model ID or refresh the model list.",
   "setupReviewHint": "Check your model and decide whether to create a sandbox.",
   "setupCode": "Setup code",
   "setupLogs": "See the server logs.",
@@ -222,7 +223,7 @@
   "browserRefreshPage": "Refresh page",
   "browserLiveBrowserPage": "Live browser page",
   "browserConnectingToTheBrowser": "Connecting to the browser…",
-  "browserSelectAFieldAboveThenTypeHere": "Select a field above, then type here",
+  "browserSelectAFieldAboveThenTypeHere": "Tap a field, type here, then Insert",
   "browserInsert": "Insert",
   "browserScrollUp": "Scroll up",
   "browserScrollDown": "Scroll down",
@@ -599,8 +600,8 @@
   "appsTheCodeTestsAndPrivateDataWill": "The code, tests and private data will be deleted. Shared files are kept.",
   "appsRefreshApps": "Refresh apps",
   "appsInstalledApps": "Installed apps",
-  "appsAskTheAssistantToCreateAndTest": "Ask the assistant to create and test a TypeScript mini-app. Live runs follow your permission settings.",
-  "appsNoMiniAppsInstalled": "No mini-apps installed.",
+  "appsAskTheAssistantToCreateAndTest": "Ask the assistant to create and test a TypeScript app. Live runs follow your permission settings.",
+  "appsNoMiniAppsInstalled": "No apps installed.",
   "appsPrivateStorage": "Private storage: {count} keys",
   "@appsPrivateStorage": {
     "placeholders": {
@@ -725,7 +726,7 @@
   "homeToggleSidebar": "Toggle sidebar",
   "homeRenameProject": "Rename project",
   "homeRename": "Rename",
-  "projectDeleteConsequences": "The project and its {count, plural, =1{1 conversation} other{{count} conversations}} are deleted for every device. Files in {path} are not touched.",
+  "projectDeleteConsequences": "The project, its notes and its {count, plural, =1{1 conversation} other{{count} conversations}} are deleted for every device. Files in {path} are not touched.",
   "@projectDeleteConsequences": {
     "placeholders": {
       "count": {
@@ -1357,5 +1358,460 @@
         "type": "String"
       }
     }
-  }
+  },
+  "activityInstalledApps": "Check installed apps",
+  "activitySaveApp": "Save the app",
+  "activityTestApp": "Test the app",
+  "activityRunApp": "Run the app",
+  "activityCheckSchedules": "Check scheduled tasks",
+  "activitySchedule": "Schedule a task",
+  "activityRunSchedule": "Run a scheduled task",
+  "activityManageSchedule": "Manage a scheduled task",
+  "activitySearchNotes": "Search saved notes",
+  "activityReadNote": "Read a note",
+  "activitySaveNote": "Save a note",
+  "activityAppGuide": "Review the app guide",
+  "activityCompacting": "Compacting conversation… {progress}",
+  "@activityCompacting": {
+    "placeholders": {
+      "progress": {
+        "type": "String"
+      }
+    }
+  },
+  "activityPreparingApp": "Preparing the app…",
+  "chatCompacted": "Context compacted · {before} → {after}",
+  "@chatCompacted": {
+    "placeholders": {
+      "before": {
+        "type": "String"
+      },
+      "after": {
+        "type": "String"
+      }
+    }
+  },
+  "chatUnknownCommand": "Unknown command or arguments. Try /help.",
+  "agentsProgress": "{done}/{total} finished",
+  "@agentsProgress": {
+    "placeholders": {
+      "done": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "agentsIncomplete": "{count} incomplete",
+  "@agentsIncomplete": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "agentsCompleted": "{count} completed",
+  "@agentsCompleted": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "agentsSummary": "Subagents · {summary}",
+  "@agentsSummary": {
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      }
+    }
+  },
+  "agentsTokens": "{estimate}{count} tokens",
+  "@agentsTokens": {
+    "placeholders": {
+      "estimate": {
+        "type": "String"
+      },
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "agentsStopAll": "Stop all agents",
+  "agentsDuration": " · {seconds}s",
+  "@agentsDuration": {
+    "placeholders": {
+      "seconds": {
+        "type": "String"
+      }
+    }
+  },
+  "agentsTokenUsage": "{label}: {input} in · {output} out",
+  "@agentsTokenUsage": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      },
+      "input": {
+        "type": "String"
+      },
+      "output": {
+        "type": "String"
+      }
+    }
+  },
+  "agentsEstimatedTokens": "Estimated tokens",
+  "agentsTokenLabel": "Tokens",
+  "agentsStop": "Stop agent",
+  "commonApp": "App",
+  "commandCompact": "Summarize older messages",
+  "commandContext": "Show token budget",
+  "commandHelp": "Show commands",
+  "modelProviderRemoved": "The saved provider was removed. Choose a new connection or confirm the server default.",
+  "modelListFailed": "Could not list models. You can still enter a model ID.",
+  "modelIdRequired": "Enter a model ID.",
+  "modelWindowInvalid": "Enter a context window between 1024 and 100000000 tokens.",
+  "modelChat": "Chat model",
+  "modelProvider": "Provider",
+  "modelFollowingDefault": "Currently {provider} · {model}. This chat follows changes to the server default.",
+  "@modelFollowingDefault": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      },
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "modelAvailable": "Available models",
+  "modelIdentifier": "Model ID",
+  "modelWindow": "Context window (tokens)",
+  "modelAutomatic": "Automatic",
+  "modelNextMessage": "Saved for this chat when you send your next message.",
+  "commonApply": "Apply",
+  "scheduleApproval": "Schedule this task",
+  "scheduleUpdate": "Update scheduled task",
+  "scheduleRunNow": "Run task now",
+  "schedulePause": "Pause scheduled task",
+  "scheduleResume": "Resume scheduled task",
+  "scheduleDelete": "Delete scheduled task",
+  "scheduleRead": "Read scheduled tasks",
+  "scheduleTitle": "Schedule",
+  "scheduleUpdates": "Task updates ({count})",
+  "@scheduleUpdates": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "providerHeaderInvalid": "Each header needs a unique name and a value.",
+  "modelChooseList": "Choose from list",
+  "modelEnterId": "Enter model ID",
+  "notesDelete": "Delete note?",
+  "commonIrreversible": "This cannot be undone.",
+  "notesGlobal": "Global",
+  "notesSingle": "Note",
+  "notesTitle": "Notes",
+  "notesMarkdown": "Markdown · up to 32 KiB",
+  "notesName": "Title",
+  "notesPlaceholder": "Write a note…",
+  "notesAccess": "Notes access",
+  "notesAccessHint": "Let AGENT look up notes when needed. Turning access off keeps your notes and does not affect MCP.",
+  "commonReadOnly": "Read only",
+  "notesSaved": "Saved notes",
+  "notesScopeHint": "Project chats can also read global notes. New notes are saved in the selected location.",
+  "notesSearch": "Search notes",
+  "commonSearch": "Search",
+  "notesNew": "New note",
+  "notesEmpty": "No notes found.",
+  "commonLoadMore": "Load more",
+  "policyNotesRead": "Read saved notes",
+  "policyNotesWrite": "Create or update notes",
+  "providerNoModels": "No models listed. Enter a model ID instead.",
+  "providerListFailed": "Could not list models. Enter a model ID instead.",
+  "providerRequired": "Enter a name, API base URL and model ID.",
+  "providerAdd": "Add provider",
+  "providerEdit": "Edit provider",
+  "providerPreset": "Preset",
+  "providerSessionHeader": "Use a Chat Completions model. AGENT supplies the session header.",
+  "providerName": "Connection name",
+  "providerReplace": "Replace saved credentials",
+  "providerKeeping": "Keeping {credentials}. Replace credentials to change the URL.",
+  "@providerKeeping": {
+    "placeholders": {
+      "credentials": {
+        "type": "String"
+      }
+    }
+  },
+  "providerSecretsWarning": "Saving replaces all secrets. Blank fields remove the saved key and headers.",
+  "providerAnthropicKey": "Anthropic API key",
+  "providerGoogleKey": "Google API key",
+  "providerBearer": "Optional bearer token",
+  "providerListSaved": "List saved provider models",
+  "providerHeaderName": "Header name",
+  "providerRemoveHeader": "Remove header",
+  "providerAddHeader": "Add header",
+  "scheduleMessage": "Message",
+  "scheduleArguments": "Arguments",
+  "scheduleStartDate": "Start date",
+  "scheduleTime": "Time",
+  "scheduleTimeZone": "Time zone",
+  "scheduleMinutes": "Minutes",
+  "scheduleEndDate": "End date",
+  "scheduleOccurrences": "Occurrences",
+  "scheduleGrace": "Grace period",
+  "scheduleTimeout": "Timeout",
+  "scheduleNumberRequired": "{field} must be a number",
+  "@scheduleNumberRequired": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "scheduleEdit": "Edit task",
+  "scheduleNew": "New task",
+  "scheduleCancelEdit": "Cancel editing",
+  "scheduleTask": "Task",
+  "scheduleSafety": "Each run starts fresh. Do not include passwords or tokens. Permissions are checked at run time.",
+  "scheduleAction": "Action",
+  "scheduleAgent": "Agent task",
+  "scheduleReminder": "Reminder",
+  "scheduleInstallFirst": "Install an app first.",
+  "scheduleInstalledApp": "Installed app",
+  "scheduleSelectApp": "Choose an app",
+  "commonUnavailable": "Unavailable",
+  "scheduleApprove": "Saving approves the current app version for scheduling. Changes to code or grants require review.",
+  "scheduleAgentHint": "What should the assistant do?",
+  "scheduleReminderHint": "What should we remind you about?",
+  "scheduleScopeValue": "Scope: {scope}",
+  "@scheduleScopeValue": {
+    "placeholders": {
+      "scope": {
+        "type": "String"
+      }
+    }
+  },
+  "scheduleMissingProject": "Unavailable project",
+  "scheduleScope": "Scope",
+  "scheduleDateHint": "Use a date in YYYY-MM-DD format and a 24-hour time. Intervals start at this date and time.",
+  "scheduleFrequency": "Frequency",
+  "scheduleMinimum": "At least 5",
+  "scheduleMonthEnd": "Last day of each month",
+  "scheduleOptionalDate": "Optional · YYYY-MM-DD",
+  "scheduleOptionalCount": "Optional · includes missed runs",
+  "schedulePreview": "Preview schedule",
+  "scheduleUpcoming": "Upcoming runs (device time)\n{times}",
+  "@scheduleUpcoming": {
+    "placeholders": {
+      "times": {
+        "type": "String"
+      }
+    }
+  },
+  "scheduleResults": "Results",
+  "scheduleNotificationHint": "Notifications appear in AGENT. No email or device push is sent.",
+  "scheduleNotify": "Notify",
+  "scheduleAlways": "Always",
+  "scheduleFailureOnly": "Only on failure",
+  "scheduleNever": "Never",
+  "scheduleAdvanced": "Advanced options",
+  "scheduleDefaultModel": "Default model",
+  "scheduleTimeoutHint": "Minutes · 1–60",
+  "scheduleGraceHint": "Minutes · 0 to skip missed runs",
+  "scheduleGraceHelp": "Only the latest missed run is considered. Defaults: one hour, one minute for apps, unlimited for one-time reminders.",
+  "scheduleRestart": "Saving restarts the schedule and occurrence count.",
+  "scheduleSave": "Save task",
+  "scheduleCreate": "Create task",
+  "weekdayMon": "Mon",
+  "weekdayTue": "Tue",
+  "weekdayWed": "Wed",
+  "weekdayThu": "Thu",
+  "weekdayFri": "Fri",
+  "weekdaySat": "Sat",
+  "weekdaySun": "Sun",
+  "frequencyOnce": "Once",
+  "frequencyInterval": "At intervals",
+  "frequencyDaily": "Daily",
+  "frequencyWeekly": "Weekly",
+  "frequencyMonthly": "Monthly",
+  "scheduleEvery": "Every {minutes} min from {date}",
+  "@scheduleEvery": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      },
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "scheduleMonthlyOn": "Monthly on day {day}",
+  "@scheduleMonthlyOn": {
+    "placeholders": {
+      "day": {
+        "type": "String"
+      }
+    }
+  },
+  "scheduleDeleteHint": "This removes the task and its run history. Conversations you continued are kept.",
+  "schedulesTitle": "Scheduled tasks",
+  "schedulesRefresh": "Refresh tasks",
+  "schedulesTasks": "Tasks",
+  "schedulesHint": "Run work on the server even when this device is offline. Times below are local to this device unless a time zone is shown.",
+  "schedulesDisabled": "Scheduled execution is disabled.",
+  "schedulesEmpty": "No tasks to show.",
+  "schedulesUnread": " · {count} new",
+  "@schedulesUnread": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesNext": "Next: {time}",
+  "@schedulesNext": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesExecution": "Execution and access",
+  "schedulesExecutionHint": "Disabling execution stops new runs, not work already running. Chat access is separate. Changes from chat always need confirmation.",
+  "schedulesEnable": "Run scheduled tasks",
+  "schedulesAccess": "Assistant access",
+  "schedulesAll": "All tasks",
+  "schedulesNextLocal": "Next run: {time} (local)",
+  "@schedulesNextLocal": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesApp": "App: {name}",
+  "@schedulesApp": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesRun": "Run now",
+  "commonPause": "Pause",
+  "commonResume": "Resume",
+  "commonEdit": "Edit",
+  "commonDuplicate": "Duplicate",
+  "schedulesHistory": "Run history",
+  "schedulesMarkRead": "Mark {count} as read",
+  "@schedulesMarkRead": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesManual": " · Manual",
+  "schedulesDuration": "Duration: {seconds}s",
+  "@schedulesDuration": {
+    "placeholders": {
+      "seconds": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesOpenChat": "Open conversation",
+  "settingsFeatures": "Features",
+  "settingsNotesHint": "Manage saved notes and assistant access",
+  "settingsSubagents": "Subagents",
+  "settingsSubagentsHint": "Delegate tasks to specialized assistants",
+  "settingsSchedulesHint": "Manage recurring and one-time tasks",
+  "providerRemoveHint": "This deletes the connection and its saved key and headers from the vault.",
+  "providerDefault": "Default provider",
+  "providerDefaultHint": "New messages use the selected connection.",
+  "commonDefault": "Default",
+  "providerUse": "Use",
+  "providerInitial": "Initial connection",
+  "setupDefaults": "Server defaults",
+  "agentsUseGlobal": "Use global limit",
+  "agentsNew": "New agent",
+  "agentsEdit": "Edit agent",
+  "agentsDelegation": "Delegation",
+  "agentsDelegationHint": "Each agent gets its own context. Delegated tasks use extra model calls. Turning this off stops active agents.",
+  "agentsEnable": "Enable subagents",
+  "agentsConcurrent": "Maximum concurrent agents",
+  "agentsSteps": "Maximum steps per agent",
+  "agentsMaxTasks": "Maximum tasks per turn",
+  "agentsTitle": "Agents",
+  "agentsSelect": "Select an agent to edit its instructions, permissions and model.",
+  "agentsStandard": "Standard",
+  "agentsDisabled": "Disabled",
+  "agentsInherit": "Follow parent",
+  "agentsAdd": "Add agent",
+  "agentsSettings": "Agent settings",
+  "agentsSettingsHint": "Use a unique lowercase ID. The parent sees the description, not the instructions. Saving changes stops this agent’s current work.",
+  "agentsEnabled": "Enabled",
+  "agentsId": "Agent ID",
+  "agentsDescription": "Description",
+  "agentsRole": "Describe the role and expected report…",
+  "agentsStandardHint": "Standard agents can request command execution and file or note edits under your permission policy.",
+  "agentsNoSkills": "No saved skills. Project instructions are always included.",
+  "agentsNoServices": "No services connected.",
+  "agentsServicesHint": "Only selected services are available. Read-only agents can use tools marked read-only by the service. Calls may send data outside AGENT.",
+  "agentsProvider": "Model provider",
+  "agentsRemovedProvider": "Removed provider",
+  "agentsProviderHint": "This provider will receive the task, project instructions and tool results.",
+  "agentsStepLimit": "Step limit (capped by global limit)",
+  "agentsDelete": "Delete agent?",
+  "agentsDeleteHint": "Existing reports will remain in your chats.",
+  "chatContextUsage": "~{percent}% context",
+  "@chatContextUsage": {
+    "placeholders": {
+      "percent": {
+        "type": "String"
+      }
+    }
+  },
+  "agentsStepCount": "{count, plural, =1{1 step} other{{count} steps}}",
+  "@agentsStepCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentsUnavailable": "{name} (disabled)",
+  "@agentsUnavailable": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "scheduleCopy": "{name} (copy)",
+  "@scheduleCopy": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "scheduleJson": "JSON object",
+  "statusAll": "All",
+  "statusActive": "Active",
+  "statusPaused": "Paused",
+  "statusBlocked": "Blocked",
+  "statusQueued": "Queued",
+  "statusSkipped": "Skipped",
+  "statusMissed": "Missed",
+  "statusTimedOut": "Timed out",
+  "statusSuccess": "Succeeded",
+  "statusPending": "Pending",
+  "statusInterrupted": "Interrupted",
+  "statusLimit": "Step limit reached"
 }

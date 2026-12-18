@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -26,7 +27,7 @@ class LlmFieldsController extends ChangeNotifier {
     final p = preset;
     if (p == null) return null;
     final values = headerValues(headers);
-    if (values == null) throw const ApiException(400, 'Each header needs a unique name and a value.');
+    if (values == null) throw ApiException(400, currentMessages.providerHeaderInvalid);
     return PutLlmProvider(
       name: p.name,
       preset: p.id,
@@ -166,7 +167,7 @@ class _LlmFieldsState extends State<LlmFields> {
       spacing: TRSpacing.large,
       children: [
         TRTextField(
-          label: 'API base URL',
+          label: context.l10n.modelUrl,
           enabled: widget.enabled,
           controller: c.baseUrl,
           keyboardType: TextInputType.url,
@@ -179,14 +180,14 @@ class _LlmFieldsState extends State<LlmFields> {
           },
         ),
         TRTextField(
-          label: 'API key',
+          label: context.l10n.modelKey,
           controller: c.apiKey,
           obscureText: true,
           enabled: widget.enabled,
           onChanged: (_) => c.invalidate(),
           placeholder: widget.setupCode != null && c.preset == null && c.serverHasKey
-              ? 'Leave blank to use the server key'
-              : 'Enter API key',
+              ? context.l10n.modelServerKey
+              : context.l10n.modelEnterKey,
         ),
         if (c.preset != null)
           ProviderHeaders(headers: c.headers, busy: !widget.enabled, onChanged: c.invalidate),
@@ -196,18 +197,22 @@ class _LlmFieldsState extends State<LlmFields> {
           children: [
             Expanded(
               child: c.manual
-                  ? TRTextField(label: 'Model ID', controller: c.model, enabled: widget.enabled)
+                  ? TRTextField(
+                      label: context.l10n.modelIdentifier,
+                      controller: c.model,
+                      enabled: widget.enabled,
+                    )
                   : TRSelect<String>.controlled(
-                      label: 'Model',
+                      label: context.l10n.modelName,
                       // Fill the row like the text fields above; without a width the
                       // trigger shrinks to the selected name.
                       width: double.infinity,
                       value: current.isEmpty ? null : current,
-                      placeholder: c.loading ? 'Loading models…' : 'Choose a model',
+                      placeholder: c.loading ? context.l10n.modelLoading : context.l10n.modelChoose,
                       enabled: widget.enabled && models.isNotEmpty,
                       searchable: true,
-                      searchPlaceholder: 'Search models',
-                      noResultsText: 'No model matches',
+                      searchPlaceholder: context.l10n.modelSearch,
+                      noResultsText: context.l10n.modelNoResults,
                       presentation: phone
                           ? const TRSelectPresentation.sheet(maxExtent: 0.85)
                           : const TRSelectPresentation.layer(),
@@ -219,14 +224,14 @@ class _LlmFieldsState extends State<LlmFields> {
             ),
             if (widget.setupCode != null && (!c.manual || c.models.isNotEmpty))
               TRIconButton(
-                label: c.manual ? 'Choose from list' : 'Enter model ID',
+                label: c.manual ? context.l10n.modelChooseList : context.l10n.modelEnterId,
                 appearance: TRAppearance.ghost,
                 icon: Icon(c.manual ? LucideIcons.list : LucideIcons.pencil),
                 onPressed: () => setState(() => c.manual = !c.manual),
               ),
             TRIconButton(
               appearance: TRAppearance.outline,
-              label: c.models.isEmpty ? 'Load models' : 'Reload models',
+              label: c.models.isEmpty ? context.l10n.modelLoad : context.l10n.modelReload,
               loading: c.loading,
               icon: const Icon(LucideIcons.refreshCw),
               onPressed: !widget.enabled || c.loading ? null : _load,
@@ -236,7 +241,7 @@ class _LlmFieldsState extends State<LlmFields> {
         if (c.error != null)
           TRAlert(
             variant: TRStatusVariant.warning,
-            title: const Text('Could not load models'),
+            title: Text(context.l10n.modelFailed),
             description: Text(c.error!),
           ),
       ],

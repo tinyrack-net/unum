@@ -1,11 +1,13 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import '../core_client.dart';
 
 extension SlashCommand on ChatCommand {
   String get label => '/$name';
   String get description => switch (this) {
-    ChatCommand.compact => 'Summarize older messages',
-    ChatCommand.context => 'Show token budget',
-    ChatCommand.help => 'Show commands',
+    ChatCommand.compact => currentMessages.commandCompact,
+    ChatCommand.context => currentMessages.commandContext,
+    ChatCommand.help => currentMessages.commandHelp,
   };
 }
 

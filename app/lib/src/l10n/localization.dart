@@ -16,6 +16,28 @@ extension LocalizationContext on BuildContext {
 }
 
 extension LocalizedMessages on AppLocalizations {
+  String statusLabel(String status) => switch (status) {
+    'all' => statusAll,
+    'active' => statusActive,
+    'queued' => statusQueued,
+    'running' => chatRunning,
+    'waiting_for_approval' => statusWaiting,
+    'blocked' => statusBlocked,
+    'completed' => appsCompleted,
+    'failed' => chatFailed,
+    'cancelled' => chatCancelled,
+    'limit_reached' => statusLimit,
+    'interrupted' => statusInterrupted,
+    'paused' => statusPaused,
+    'skipped' => statusSkipped,
+    'missed' => statusMissed,
+    'timed_out' => statusTimedOut,
+    'succeeded' || 'success' => statusSuccess,
+    'pending' => statusPending,
+    'stopped' => chatStopped,
+    _ => status.replaceAll('_', ' '),
+  };
+
   String relativeTime(DateTime time) {
     final age = DateTime.now().difference(time);
     if (age.inMinutes < 1) return settingsJustNow;

@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -140,7 +141,7 @@ class _SubagentsPageState extends State<SubagentsPage> {
         enabled: !busy,
         value: value,
         items: [
-          if (inherit) const TRSelectItem(value: 0, label: 'Use global limit'),
+          if (inherit) TRSelectItem(value: 0, label: context.l10n.agentsUseGlobal),
           for (int n = 1; n <= max; n++) TRSelectItem(value: n, label: '$n'),
         ],
         onValueChange: (n) {
@@ -159,41 +160,41 @@ class _SubagentsPageState extends State<SubagentsPage> {
         leading: widget.leading,
         title: Text(
           editIndex == null
-              ? 'Subagents'
+              ? context.l10n.settingsSubagents
               : editIndex! < 0
-              ? 'New agent'
-              : 'Edit agent',
+              ? context.l10n.agentsNew
+              : context.l10n.agentsEdit,
         ),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
         if (error != null) ErrorAlert(error!),
         if (busy) const Center(child: TRSpinner()),
-        if (s == null && !busy) TRButton(onPressed: load, child: const Text('Retry')),
+        if (s == null && !busy) TRButton(onPressed: load, child: Text(context.l10n.routerRetry)),
         if (s != null && editIndex == null) ...[
           Section(
-            title: 'Delegation',
-            description: 'Each agent gets its own context. Delegated tasks use extra model calls. Turning this off stops active agents.',
+            title: context.l10n.agentsDelegation,
+            description: context.l10n.agentsDelegationHint,
             child: group([
               toggle(
-                'Enable subagents',
+                context.l10n.agentsEnable,
                 s.enabled,
                 (v) => run(() async => settings = await api.updateSubagents(enabled: v)),
               ),
               number(
-                'Maximum concurrent agents',
+                context.l10n.agentsConcurrent,
                 s.maxConcurrent,
                 8,
                 (n) => run(() async => settings = await api.updateSubagents(maxConcurrent: n)),
               ),
               number(
-                'Maximum steps per agent',
+                context.l10n.agentsSteps,
                 s.maxSteps,
                 40,
                 (n) => run(() async => settings = await api.updateSubagents(maxSteps: n)),
               ),
               number(
-                'Maximum tasks per turn',
+                context.l10n.agentsMaxTasks,
                 s.maxRunsPerTurn,
                 16,
                 (n) => run(() async => settings = await api.updateSubagents(maxRunsPerTurn: n)),
@@ -201,8 +202,8 @@ class _SubagentsPageState extends State<SubagentsPage> {
             ]),
           ),
           Section(
-            title: 'Agents',
-            description: 'Select an agent to edit its instructions, permissions and model.',
+            title: context.l10n.agentsTitle,
+            description: context.l10n.agentsSelect,
             child: group([
               for (final (i, a) in s.agents.indexed)
                 Column(
@@ -214,59 +215,58 @@ class _SubagentsPageState extends State<SubagentsPage> {
                     TRText(
                       '${a.enabled
                           ? a.readOnly
-                                ? "Read only"
-                                : "Standard"
-                          : "Disabled"} · ${a.model ?? "Follow parent"}',
+                                ? context.l10n.commonReadOnly
+                                : context.l10n.agentsStandard
+                          : context.l10n.agentsDisabled} · ${a.model ?? context.l10n.agentsInherit}',
                     ),
                   ],
                 ),
               TRButton(
                 intent: TRIntent.primary,
                 onPressed: busy || s.agents.length >= 32 ? null : () => edit(-1),
-                child: const Text('Add agent'),
+                child: Text(context.l10n.agentsAdd),
               ),
             ]),
           ),
         ],
         if (editIndex != null)
           Section(
-            title: 'Agent settings',
-            description: 'Use a unique lowercase ID. The parent sees the description, not the instructions. Saving changes stops this agent’s current work.',
+            title: context.l10n.agentsSettings,
+            description: context.l10n.agentsSettingsHint,
             child: group([
-              toggle('Enabled', enabled, (v) => setState(() => enabled = v)),
-              TRTextField(label: 'Agent ID', controller: name),
-              TRTextField(label: 'Description', controller: description),
-              const TRText('Instructions'),
-              TRTextarea(
-                controller: instructions,
-                minLines: 5,
-                placeholder: 'Describe the role and expected report…',
-              ),
-              toggle('Read only', readOnly, (v) => setState(() => readOnly = v)),
-              if (!readOnly)
-                const TRText(
-                  'Standard agents can request command execution and file or note edits under your permission policy.',
-                ),
-              const TRText('Skills'),
-              if (skills.isEmpty) const TRText('No saved skills. Project instructions are always included.'),
+              toggle(context.l10n.agentsEnabled, enabled, (v) => setState(() => enabled = v)),
+              TRTextField(label: context.l10n.agentsId, controller: name),
+              TRTextField(label: context.l10n.agentsDescription, controller: description),
+              TRText(context.l10n.skillsInstructions),
+              TRTextarea(controller: instructions, minLines: 5, placeholder: context.l10n.agentsRole),
+              toggle(context.l10n.commonReadOnly, readOnly, (v) => setState(() => readOnly = v)),
+              if (!readOnly) TRText(context.l10n.agentsStandardHint),
+              TRText(context.l10n.settingsSkills),
+              if (skills.isEmpty) TRText(context.l10n.agentsNoSkills),
               for (final s in skills)
-                permission(s.enabled ? s.name : '${s.name} (disabled)', s.id, allowedSkills),
-              const TRText('MCP services'),
-              if (services.isEmpty)
-                const TRText('No services connected.')
-              else
-                const TRText(
-                  'Only selected services are available. Read-only agents can use tools marked read-only by the service. Calls may send data outside AGENT.',
+                permission(
+                  s.enabled ? s.name : context.l10n.agentsUnavailable((s.name).toString()),
+                  s.id,
+                  allowedSkills,
                 ),
+              TRText(context.l10n.settingsMcp),
+              if (services.isEmpty)
+                TRText(context.l10n.agentsNoServices)
+              else
+                TRText(context.l10n.agentsServicesHint),
               for (final s in services)
-                permission(s.enabled ? s.title : '${s.title} (disabled)', s.id, allowedServices),
-              const TRText('Model provider'),
+                permission(
+                  s.enabled ? s.title : context.l10n.agentsUnavailable((s.title).toString()),
+                  s.id,
+                  allowedServices,
+                ),
+              TRText(context.l10n.agentsProvider),
               TRSelect<String>.controlled(
                 value: provider ?? '',
                 items: [
-                  const TRSelectItem(value: '', label: 'Follow parent'),
+                  TRSelectItem(value: '', label: context.l10n.agentsInherit),
                   if (provider != null && !providers.any((p) => p.id == provider))
-                    TRSelectItem(value: provider!, label: 'Removed provider'),
+                    TRSelectItem(value: provider!, label: context.l10n.agentsRemovedProvider),
                   for (final p in providers) TRSelectItem(value: p.id, label: p.name),
                 ],
                 onValueChange: (v) {
@@ -279,11 +279,11 @@ class _SubagentsPageState extends State<SubagentsPage> {
                 },
               ),
               if (provider != null) ...[
-                const TRText('This provider will receive the task, project instructions and tool results.'),
-                TRTextField(label: 'Model ID', controller: model),
+                TRText(context.l10n.agentsProviderHint),
+                TRTextField(label: context.l10n.modelIdentifier, controller: model),
               ],
               number(
-                'Step limit (capped by global limit)',
+                context.l10n.agentsStepLimit,
                 limit ?? 0,
                 40,
                 (n) => setState(() => limit = n == 0 ? null : n),
@@ -296,7 +296,7 @@ class _SubagentsPageState extends State<SubagentsPage> {
                   TRButton(
                     intent: TRIntent.primary,
                     onPressed: busy ? null : () => save(),
-                    child: const Text('Save'),
+                    child: Text(context.l10n.commonSave),
                   ),
                   TRButton(
                     onPressed: busy
@@ -305,7 +305,7 @@ class _SubagentsPageState extends State<SubagentsPage> {
                             editIndex = null;
                             error = null;
                           }),
-                    child: const Text('Cancel'),
+                    child: Text(context.l10n.commonCancel),
                   ),
                   if (editIndex! >= 0)
                     TRButton(
@@ -317,24 +317,24 @@ class _SubagentsPageState extends State<SubagentsPage> {
                               final ok = await showTRAlertDialog<bool>(
                                 context: context,
                                 builder: (context) => TRAlertDialog(
-                                  title: const Text('Delete agent?'),
-                                  description: const Text('Existing reports will remain in your chats.'),
+                                  title: Text(context.l10n.agentsDelete),
+                                  description: Text(context.l10n.agentsDeleteHint),
                                   actions: [
                                     TRButton(
                                       onPressed: () => Navigator.pop(context, false),
-                                      child: const Text('Cancel'),
+                                      child: Text(context.l10n.commonCancel),
                                     ),
                                     TRButton(
                                       intent: TRIntent.danger,
                                       onPressed: () => Navigator.pop(context, true),
-                                      child: const Text('Delete'),
+                                      child: Text(context.l10n.commonDelete),
                                     ),
                                   ],
                                 ),
                               );
                               if (ok == true && mounted) save(delete: true);
                             },
-                      child: const Text('Delete'),
+                      child: Text(context.l10n.commonDelete),
                     ),
                 ],
               ),

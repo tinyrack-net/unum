@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -86,7 +87,7 @@ class _StreamingReplyState extends State<StreamingReply> with SingleTickerProvid
               tween: Tween(begin: _finishing && !_reduceMotion ? 0 : 1, end: 1),
               duration: _reduceMotion ? Duration.zero : TRMotion.fast,
               builder: (_, value, child) => Opacity(opacity: value, child: child),
-              child: CopyIconButton(text: widget.text, label: 'Copy message'),
+              child: CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage),
             )
           : widget.progress ?? (widget.complete ? const SizedBox.shrink() : null),
     );

@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -52,7 +53,7 @@ class _ProviderHeadersState extends State<ProviderHeaders> {
             children: [
               Expanded(
                 child: TRTextField(
-                  label: 'Header name',
+                  label: context.l10n.providerHeaderName,
                   controller: h.name,
                   onChanged: (_) => widget.onChanged?.call(),
                   enabled: !busy,
@@ -60,7 +61,7 @@ class _ProviderHeadersState extends State<ProviderHeaders> {
               ),
               Expanded(
                 child: TRTextField(
-                  label: 'Value',
+                  label: context.l10n.mcpValue,
                   controller: h.value,
                   onChanged: (_) => widget.onChanged?.call(),
                   enabled: !busy,
@@ -69,7 +70,7 @@ class _ProviderHeadersState extends State<ProviderHeaders> {
                 ),
               ),
               TRIconButton(
-                label: 'Remove header',
+                label: context.l10n.providerRemoveHeader,
                 icon: const Icon(LucideIcons.trash2),
                 onPressed: busy
                     ? null
@@ -86,7 +87,7 @@ class _ProviderHeadersState extends State<ProviderHeaders> {
             appearance: TRAppearance.outline,
             leading: const Icon(LucideIcons.plus),
             onPressed: busy ? null : () => update(() => headers.add(ProviderHeader())),
-            child: const Text('Add header'),
+            child: Text(context.l10n.providerAddHeader),
           ),
         ),
       ],

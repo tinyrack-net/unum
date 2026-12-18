@@ -93,6 +93,7 @@ void main() {
     final session = _Session();
     await tester.pumpWidget(
       MaterialApp(
+        localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
         home: Scaffold(body: ModelSettings(session: session)),
       ),
