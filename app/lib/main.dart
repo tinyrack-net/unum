@@ -5,12 +5,15 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'src/l10n/localization.dart';
 import 'src/device/desktop.dart';
 import 'src/device/window_frame.dart';
 import 'src/router.dart';
 import 'src/session.dart';
 
-void main(List<String> args) {
+Future<void> main(List<String> args) async {
   // Debug builds can be driven by tools over the VM service (Marionette);
   // release builds never include the binding.
   if (kDebugMode && !kIsWeb) {
@@ -29,7 +32,13 @@ void main(List<String> args) {
   // answers every unknown path with index.html.
   usePathUrlStrategy();
   final session = AppSession();
-  runApp(AgentApp(session: session..boot()));
+  final locale = LocaleController(await SharedPreferences.getInstance());
+  runApp(
+    LocaleScope(
+      notifier: locale,
+      child: AgentApp(session: session..boot()),
+    ),
+  );
   // Started at sign-in: stay in the tray until opened.
   if (args.contains(LaunchAtLoginFeature.hiddenArg)) hideWindowAtStart();
 }
@@ -56,6 +65,9 @@ class _AgentAppState extends State<AgentApp> {
   Widget build(BuildContext context) {
     return MaterialApp.router(
       title: 'AGENT',
+      locale: context.dependOnInheritedWidgetOfExactType<LocaleScope>()?.notifier?.value,
+      supportedLocales: AppLocalizations.supportedLocales,
+      localizationsDelegates: appDelegates,
       debugShowCheckedModeBanner: false,
       theme: TinyrackTheme.light(),
       darkTheme: TinyrackTheme.dark(),

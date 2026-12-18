@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:agent_app/src/core_client.dart';
 import 'package:agent_app/src/pages/login_page.dart';
 import 'package:agent_app/src/pages/setup_page.dart';
@@ -41,6 +42,8 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
         MaterialApp(
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: appDelegates,
           theme: TinyrackTheme.light(),
           home: SetupPage(
             config: config,
@@ -73,6 +76,8 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
         MaterialApp(
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: appDelegates,
           theme: TinyrackTheme.dark(),
           home: LoginPage(
             config: config,

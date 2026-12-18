@@ -1,3 +1,5 @@
+import '../l10n/localization.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -32,25 +34,25 @@ class _ConnectPageState extends State<ConnectPage> {
   @override
   Widget build(BuildContext context) {
     return AuthScaffold(
-      title: 'Connect to your server',
-      description: 'Enter the address of your AGENT server, the same address you open in a browser.',
+      title: context.l10n.authConnect,
+      description: context.l10n.authAddressHint,
       fields: [
         TRTextField(
-          label: 'Server address',
+          label: context.l10n.authAddress,
           placeholder: 'https://agent.example.com',
           controller: _url,
           keyboardType: TextInputType.url,
           autofocus: true,
           onSubmitted: (_) => _submit(),
         ),
-        if (widget.error != null) ErrorAlert(widget.error!, title: 'Could not connect'),
+        if (widget.error != null) ErrorAlert(widget.error!, title: context.l10n.authConnectionFailed),
       ],
       actions: [
         TRButton(
           intent: TRIntent.primary,
           loading: _busy,
           onPressed: _busy ? null : _submit,
-          child: const Text('Continue'),
+          child: Text(context.l10n.commonContinue),
         ),
       ],
     );

@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:async';
 
 import 'package:agent_app/src/core_client.dart';
@@ -67,6 +69,8 @@ void main() {
   testWidgets('model changes enable Save without moving it, reverting disables it', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
         home: Scaffold(body: ModelSettings(session: _Session())),
       ),
@@ -113,6 +117,8 @@ void main() {
     final session = _Session();
     await tester.pumpWidget(
       MaterialApp(
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
         home: Scaffold(body: PolicySettings(session: session)),
       ),
@@ -133,6 +139,8 @@ void main() {
       final session = _Session();
       await tester.pumpWidget(
         MaterialApp(
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: appDelegates,
           theme: TinyrackTheme.light(),
           home: Scaffold(body: PolicySettings(session: session)),
         ),

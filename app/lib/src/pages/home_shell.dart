@@ -7,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../router.dart';
+import '../l10n/localization.dart';
 import '../session.dart';
 import '../settings.dart';
 import 'project_dialog.dart';
@@ -276,7 +277,7 @@ class _Sidebar extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(inset, inset, inset, 0),
           child: TRNavigationRow(
             leading: const Icon(LucideIcons.squarePen),
-            label: const Text('New chat'),
+            label: Text(context.l10n.chatNewConversation),
             disclosure: false,
             selected: location == Routes.chat,
             onPressed: () => onGo(Routes.chat),
@@ -355,7 +356,7 @@ class _Sidebar extends StatelessWidget {
                 ),
               TRNavigationRow(
                 leading: const Icon(LucideIcons.settings),
-                label: const Text('Settings'),
+                label: Text(context.l10n.settingsTitle),
                 disclosure: false,
                 selected: inSettings,
                 onPressed: () => onGo(Routes.settings),

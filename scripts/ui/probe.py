@@ -9,6 +9,7 @@
 
 import asyncio
 import sys
+import os
 
 from playwright.async_api import async_playwright
 
@@ -20,7 +21,8 @@ W, H = map(int, (sys.argv[4] if len(sys.argv) > 4 else "1280x800").split("x"))
 async def main():
     async with async_playwright() as p:
         browser = await p.chromium.launch()
-        page = await browser.new_page(viewport={"width": W, "height": H}, color_scheme=SCHEME)
+        page = await browser.new_page(viewport={"width": W, "height": H}, color_scheme=SCHEME,
+                                      locale=os.environ.get("UI_LOCALE", "en-US"))
         page.on("console", lambda m: print("console:", m.type, m.text[:300]))
         page.on("pageerror", lambda e: print("pageerror:", e))
         await page.goto(URL)

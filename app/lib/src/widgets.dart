@@ -1,3 +1,5 @@
+import 'l10n/localization.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -47,6 +49,7 @@ class AuthScaffold extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       const Center(child: Brand()),
+                      const LanguagePicker(),
                       const SizedBox(height: TRSpacing.twoExtraLarge),
                       if (step != null) ...[
                         Row(
@@ -54,7 +57,7 @@ class AuthScaffold extends StatelessWidget {
                           children: [
                             ExcludeSemantics(
                               child: TRText(
-                                'Step ${step.$1 + 1} of ${step.$2}',
+                                context.l10n.setupStep(step.$1 + 1, step.$2),
                                 variant: TRTextVariant.bodySm,
                                 color: TRTextColor.muted,
                               ),
@@ -132,7 +135,7 @@ class StepDots extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.tinyrackTheme;
     return Semantics(
-      label: 'Step ${current + 1} of $total',
+      label: context.l10n.setupStep(current + 1, total),
       excludeSemantics: true,
       child: Row(
         spacing: TRSpacing.extraSmall,

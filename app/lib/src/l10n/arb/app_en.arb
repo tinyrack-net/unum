@@ -1,0 +1,106 @@
+{
+  "@@locale": "en",
+  "settingsAssistant": "Assistant",
+  "settingsWorkspace": "Workspace",
+  "settingsSecurity": "Access & security",
+  "settingsModel": "Language model",
+  "settingsModelHint": "Choose a provider and model",
+  "settingsApps": "Mini-apps",
+  "settingsAppsHint": "Review tools, permissions and stored data",
+  "settingsFiles": "Files",
+  "settingsFilesHint": "Files shared with the assistant",
+  "settingsSkills": "Skills",
+  "settingsSkillsHint": "Manage reusable instructions",
+  "settingsMcp": "MCP services",
+  "settingsMcpHint": "Connect tools and services",
+  "settingsEnvironments": "Environments",
+  "settingsEnvironmentsHint": "Sandboxes and connected computers",
+  "settingsThisDevice": "This device",
+  "settingsThisDeviceHint": "Choose what AGENT can use here",
+  "settingsPolicy": "Permissions",
+  "settingsPolicyHint": "Choose which actions need approval",
+  "settingsVault": "Vault",
+  "settingsVaultHint": "Manage saved sign-ins and tokens",
+  "settingsDevices": "Signed-in devices",
+  "settingsDevicesHint": "Review and end active sessions",
+  "settingsAccount": "Account",
+  "settingsAccountHint": "Change password or sign out",
+  "chatNewConversation": "New chat",
+  "settingsLanguage": "Language",
+  "settingsSystem": "System default ({language})",
+  "@settingsSystem": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsTitle": "Settings",
+  "commonContinue": "Continue",
+  "commonBack": "Back",
+  "authChangeServer": "Change server",
+  "authConnect": "Connect to your server",
+  "authAddress": "Server address",
+  "authAddressHint": "Enter the address of your AGENT server, the same address you open in a browser.",
+  "authConnectionFailed": "Could not connect",
+  "authSignInTitle": "Sign in to {name}",
+  "@authSignInTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "authSignIn": "Sign in",
+  "authPassword": "Password",
+  "authPasswordHint": "Use your setup password.",
+  "authWrongPassword": "Incorrect password.",
+  "authDevice": "Device name",
+  "authDeviceHint": "Shown in Settings → Signed-in devices.",
+  "setupStep": "Step {current} of {total}",
+  "@setupStep": {
+    "placeholders": {
+      "current": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "setupWelcome": "Welcome to AGENT",
+  "setupPassword": "Create a password",
+  "setupReview": "Review setup",
+  "setupNoCode": "Enter your setup code.",
+  "setupBadCode": "Incorrect setup code.",
+  "setupShort": "Use 8 or more characters.",
+  "setupMismatch": "Passwords don’t match.",
+  "setupNoUrl": "Enter the API base URL.",
+  "setupNoModel": "Choose a model.",
+  "setupFinish": "Finish setup",
+  "setupWelcomeHint": "Enter the setup code to claim this server.",
+  "setupPasswordHint": "Use this password to sign in on all your devices.",
+  "setupProviderHint": "Use an OpenAI-compatible provider. Refresh the model list after changing the URL or key.",
+  "setupReviewHint": "Check your model and decide whether to create a sandbox.",
+  "setupCode": "Setup code",
+  "setupLogs": "See the server logs.",
+  "setupFindCode": "How do I find the code?",
+  "setupFindHint": "Run this in your Docker Compose folder and look for “setup code”.",
+  "setupLength": "At least 8 characters.",
+  "setupConfirm": "Confirm password",
+  "setupRepeat": "Repeat your password.",
+  "setupSandbox": "Create a sandbox",
+  "setupSandboxHint": "Run code in an isolated environment named sandbox-1. You can add one later in Settings.",
+  "modelUrl": "API base URL",
+  "modelKey": "API key",
+  "modelServerKey": "Leave blank to use the server key",
+  "modelEnterKey": "Enter API key",
+  "modelName": "Model",
+  "modelLoading": "Loading models…",
+  "modelChoose": "Choose a model",
+  "modelSearch": "Search models",
+  "modelNoResults": "No model matches",
+  "modelLoad": "Load models",
+  "modelReload": "Reload models",
+  "modelFailed": "Could not load models"
+}

@@ -1,3 +1,5 @@
+import '../l10n/localization.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -58,7 +60,7 @@ class _LoginPageState extends State<LoginPage> {
       );
       if (mounted) widget.onSignedIn(token);
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.unauthorized ? 'Incorrect password.' : e.message);
+      if (mounted) setState(() => _error = e.unauthorized ? context.l10n.authWrongPassword : e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -75,51 +77,41 @@ class _LoginPageState extends State<LoginPage> {
       );
     }
     return AuthScaffold(
-      title: widget.signedOut ? 'Signed out' : 'Sign in to ${widget.status.name}',
+      title: context.l10n.authSignInTitle(widget.status.name),
       description: CoreConfig.normalize(widget.config.baseUrl),
       fields: [
-        if (widget.oidcError case final error?) ErrorAlert(error),
-        if (widget.status.oidcName case final name?)
-          TRButton(
-            intent: TRIntent.primary,
-            onPressed: _busy ? null : widget.onOidc,
-            child: Text(widget.oidcError == null ? 'Continue with $name' : 'Use another account'),
-          ),
-        if (!widget.status.oidcOnly) ...[
-          TRTextField(
-            label: 'Password',
-            controller: _password,
-            readOnly: _busy,
-            helperText: 'Use your setup password.',
-            errorText: _error,
-            onChanged: (_) => setState(() => _error = null),
-            obscureText: true,
-            autofocus: true,
-            onSubmitted: (_) => _submit(),
-          ),
-          TRTextField(
-            label: 'Device name',
-            helperText: 'Shown in Settings → Signed-in devices.',
-            readOnly: _busy,
-            onSubmitted: (_) => _submit(),
-            controller: _device,
-          ),
-        ],
+        TRTextField(
+          label: context.l10n.authPassword,
+          controller: _password,
+          readOnly: _busy,
+          helperText: context.l10n.authPasswordHint,
+          errorText: _error,
+          onChanged: (_) => setState(() => _error = null),
+          obscureText: true,
+          autofocus: true,
+          onSubmitted: (_) => _submit(),
+        ),
+        TRTextField(
+          label: context.l10n.authDevice,
+          helperText: context.l10n.authDeviceHint,
+          readOnly: _busy,
+          onSubmitted: (_) => _submit(),
+          controller: _device,
+        ),
       ],
       actions: [
         if (widget.onChangeServer != null)
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: _busy ? null : widget.onChangeServer,
-            child: const Text('Change server'),
+            child: Text(context.l10n.authChangeServer),
           ),
-        if (!widget.status.oidcOnly)
-          TRButton(
-            intent: TRIntent.primary,
-            loading: _busy,
-            onPressed: _busy || _password.text.isEmpty ? null : _submit,
-            child: const Text('Sign in'),
-          ),
+        TRButton(
+          intent: TRIntent.primary,
+          loading: _busy,
+          onPressed: _busy || _password.text.isEmpty ? null : _submit,
+          child: Text(context.l10n.authSignIn),
+        ),
       ],
     );
   }
