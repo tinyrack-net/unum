@@ -4,7 +4,14 @@ Read `README.md` for the architecture. Keep these invariants:
 
 * core (`crates/core`) must never execute model-generated code or touch the
   Docker socket. Everything that runs in an environment goes through env-hub.
-* env-hub is the only component with the Docker socket.
+* No service mounts a container runtime socket or manages containers.
+* Server persistence must work without PVCs: structured state in SQLite or
+  PostgreSQL, objects in local storage or S3, deployment keys supplied by
+  secrets. In external mode, no required writes to the container filesystem.
+  Users operate all environments. Bundle one envd with Compose and Kubernetes;
+  pair it once. Never provision, restart, back up, reset or destroy user
+  environments. Unlink only revokes pairing. No multi-replica support. Test
+  restart with a fresh filesystem; do not assume multi-replica coordination.
 * envd enforces access mode and roots locally. Never add a remote path that
   raises a "My Computer" environment's mode or roots.
 * The Flutter app is one codebase for web, mobile and desktop. The web build
@@ -24,8 +31,8 @@ Read `README.md` for the architecture. Keep these invariants:
   vault (sign-ins, tokens, saved browser state) are never readable by the
   agent, core or any environment; only the vault and, for typing a sign-in
   into a page of its own origin, browser-hub handle their values.
-* env-hub only starts and stops browser containers; browser-hub drives them.
-  Browser containers keep nothing: sign-in state is sealed in the vault.
+* browser-hub alone drives one operator-run Chromium over private CDP. Each
+  session owns a disposable context. Sign-in state is sealed in the vault.
 
 ## Checks
 

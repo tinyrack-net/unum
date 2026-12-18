@@ -3,197 +3,175 @@ import 'package:agent_app/src/l10n/localization.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show IconData;
-import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core_client.dart';
 import 'feature.dart';
 
-/// How the assistant may use this computer. Set only here, on the computer
-/// itself: envd enforces it and nothing remote can raise it.
-class ThisComputerConfig {
-  const ThisComputerConfig({
-    required this.env,
-    required this.token,
-    required this.readWrite,
-    required this.roots,
-  });
-
-  /// Environment name on the server.
-  final String env;
-
-  /// envd's environment token (the pairing token), kept on this computer.
-  final String token;
-  final bool readWrite;
-
-  /// Folders the assistant may use. Empty is not allowed (the whole disk).
-  final List<String> roots;
-
-  Map<String, Object?> toJson() => {'env': env, 'token': token, 'read_write': readWrite, 'roots': roots};
-
-  static ThisComputerConfig? fromJson(Map<String, dynamic>? j) => j == null
-      ? null
-      : ThisComputerConfig(
-          env: j['env'] as String,
-          token: j['token'] as String,
-          readWrite: j['read_write'] as bool? ?? false,
-          roots: (j['roots'] as List? ?? const []).cast<String>(),
-        );
-
-  ThisComputerConfig copyWith({bool? readWrite, List<String>? roots}) => ThisComputerConfig(
-    env: env,
-    token: token,
-    readWrite: readWrite ?? this.readWrite,
-    roots: roots ?? this.roots,
-  );
-}
-
 enum EnvdState { off, starting, running, failed }
 
-/// Runs the bundled envd as a child process while the app runs, so the
-/// assistant can work on this computer. It dials the same server address as
-/// the app (core relays it to env-hub).
+/// The pairing and the user's decision are scoped to a server, not a login
+/// token. A legacy, folder-limited opt-in is never consent to full access.
 class ThisComputer extends ChangeNotifier {
-  ThisComputer({required this.config});
+  static const _legacy = 'device.this_computer';
+  static String get envdPath =>
+      p.join(p.dirname(Platform.resolvedExecutable), Platform.isWindows ? 'envd.exe' : 'envd');
+  static bool get bundled => File(envdPath).existsSync();
 
-  /// The app's server connection (address and session).
-  final CoreConfig Function() config;
-
-  static const _key = 'device.this_computer';
-
-  ThisComputerConfig? settings;
+  late SharedPreferences _prefs;
+  CoreConfig? _config;
+  String get _key => '$_legacy.full.${CoreConfig.normalize(_config!.baseUrl)}';
+  bool? _choice;
+  bool get needsConsent => bundled && _choice == null;
+  bool get enabled => _choice == true;
+  String? name;
+  String? _token;
   EnvdState state = EnvdState.off;
   String? error;
   final List<String> log = [];
-
   Process? _proc;
-  bool _wanted = false;
+  int _generation = 0;
   int _restarts = 0;
   Timer? _retry;
 
-  /// envd beside the app executable.
-  static String get envdPath =>
-      p.join(p.dirname(Platform.resolvedExecutable), Platform.isWindows ? 'envd.exe' : 'envd');
-
-  static bool get bundled => File(envdPath).existsSync();
-
-  Future<void> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_key);
-    settings = raw == null ? null : ThisComputerConfig.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-    notifyListeners();
-  }
-
-  Future<void> _save() async {
-    final prefs = await SharedPreferences.getInstance();
-    final s = settings;
-    if (s == null) {
-      await prefs.remove(_key);
-    } else {
-      await prefs.setString(_key, jsonEncode(s.toJson()));
-    }
-  }
-
-  /// Registers this computer on the server as a `node` environment.
-  Future<void> register({required String name, required bool readWrite, required List<String> roots}) async {
-    if (roots.isEmpty) throw FeatureException(currentMessages.thisChooseAtLeastOneFolderTheAssistant);
-    final created = await CoreApi(config()).createEnv(name: name, provider: 'node');
-    final token = created.pairingToken;
-    if (token == null) throw FeatureException(currentMessages.thisTheServerDidNotReturnAPairing);
-    settings = ThisComputerConfig(env: name, token: token, readWrite: readWrite, roots: roots);
-    await _save();
-    notifyListeners();
-  }
-
-  /// Changes mode or folders; envd restarts with them.
-  Future<void> update({bool? readWrite, List<String>? roots}) async {
-    final s = settings;
-    if (s == null) return;
-    if (roots != null && roots.isEmpty) throw FeatureException(currentMessages.thisKeepAtLeastOneFolder);
-    settings = s.copyWith(readWrite: readWrite, roots: roots);
-    await _save();
-    notifyListeners();
-    if (_wanted) {
-      await stop();
-      await start();
-    }
-  }
-
-  /// Stops envd and removes the environment from the server.
-  Future<void> unregister() async {
-    await stop();
-    final s = settings;
-    if (s != null) {
-      try {
-        await CoreApi(config()).deleteEnv(s.env);
-      } on ApiException catch (e) {
-        if (e.status != 404) rethrow;
+  Future<void> init(CoreConfig? stored) async {
+    _prefs = await SharedPreferences.getInstance();
+    final legacy = _prefs.getString(_legacy);
+    if (legacy == null) return;
+    if (stored != null) {
+      final key = '$_legacy.full.${CoreConfig.normalize(stored.baseUrl)}';
+      final old = jsonDecode(legacy) as Map;
+      if (!_prefs.containsKey(key)) {
+        await _prefs.setString(key, jsonEncode({'env': old['env'], 'token': old['token']}));
       }
     }
-    settings = null;
-    await _save();
+    await _prefs.remove(_legacy);
+    await _prefs.remove('device.feature.this_computer');
+  }
+
+  void signedIn(CoreConfig config) {
+    _config = config;
+    final saved = jsonDecode(_prefs.getString(_key) ?? '{}') as Map;
+    name = saved['env'] as String?;
+    _token = saved['token'] as String?;
+    _choice = saved['enabled'] as bool?;
+    if (enabled && bundled && _token != null && name != null) unawaited(_start());
+  }
+
+  Future<void> signedOut() async {
+    _config = null;
+    _choice = null;
+    name = _token = null;
+    await stop();
+  }
+
+  static String environmentName(String hostname, Set<String> taken) {
+    final slug = hostname
+        .toLowerCase()
+        .replaceAll(RegExp('[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    final base = slug.isEmpty ? 'computer' : slug.substring(0, min(40, slug.length));
+    var candidate = base;
+    for (var n = 2; taken.contains(candidate); n++) {
+      final suffix = '-$n';
+      candidate = base.substring(0, min(base.length, 40 - suffix.length)) + suffix;
+    }
+    return candidate;
+  }
+
+  /// Only called from a local UI action. Off keeps the pairing for next time.
+  Future<void> setEnabled(bool on) async {
+    final config = _config!;
+    final key = _key;
+    if (!on) await stop();
+    if (on) {
+      final api = CoreApi(config);
+      final envs = await api.envs();
+      if (_config != config) return;
+      if (_token == null || !envs.any((e) => e.name == name && e.provider == 'node')) {
+        final candidate = environmentName(Platform.localHostname, envs.map((e) => e.name).toSet());
+        final created = await api.createEnv(name: candidate, provider: 'node');
+        if (_config != config) return;
+        if (created.pairingToken == null) {
+          throw FeatureException(currentMessages.thisTheServerDidNotReturnAPairing);
+        }
+        name = candidate;
+        _token = created.pairingToken;
+      }
+    }
+    if (_config != config) return;
+    await _prefs.setString(key, jsonEncode({'env': name, 'token': _token, 'enabled': on}));
+    if (_config != config) return;
+    _choice = on;
+    if (on) {
+      _restarts = 0;
+      await _start();
+    }
     notifyListeners();
   }
 
-  Future<void> start() async {
-    _wanted = true;
-    if (_proc != null) return;
-    final s = settings;
-    if (s == null || !bundled) return;
+  Future<void> _start() async {
+    if (!enabled || _proc != null || _config == null) return;
+    final generation = ++_generation;
     state = EnvdState.starting;
     error = null;
+    log.clear();
     notifyListeners();
-    final hub = Uri.parse(CoreConfig.normalize(config().baseUrl));
-    final ws = hub.replace(scheme: hub.scheme == 'https' ? 'wss' : 'ws', path: '', query: null).toString();
+    final base = Uri.parse(CoreConfig.normalize(_config!.baseUrl));
+    final ws = base.replace(scheme: base.scheme == 'https' ? 'wss' : 'ws').toString();
     try {
       final proc = await Process.start(
         envdPath,
-        [
-          '--hub-url',
-          ws.endsWith('/') ? ws.substring(0, ws.length - 1) : ws,
-          '--name',
-          s.env,
-          '--mode',
-          s.readWrite ? 'read-write' : 'read-only',
-          for (final r in s.roots) ...['--root', r],
-        ],
-        environment: {'ENVD_TOKEN': s.token},
+        ['--hub-url', ws, '--name', name!, '--mode', 'read-write', '--exit-with-stdin'],
+        environment: {...Platform.environment}
+          ..remove('ENVD_ROOTS')
+          ..['ENVD_TOKEN'] = _token!,
+        includeParentEnvironment: false,
       );
+      if (generation != _generation) {
+        proc.kill();
+        return;
+      }
       _proc = proc;
       void onLine(String line) {
+        if (generation != _generation || line.trim().isEmpty) return;
         log.add(line);
         if (log.length > 200) log.removeAt(0);
-        if (line.contains('connected')) {
+        if (line.contains('session error:') || line.contains('hub closed the connection')) {
+          state = EnvdState.failed;
+          error = line.split('session error:').last.trim();
+        } else if (line.contains('connected')) {
           state = EnvdState.running;
+          error = null;
           _restarts = 0;
         }
         notifyListeners();
       }
 
-      proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(onLine);
-      proc.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen(onLine);
+      Future<void> drain(Stream<List<int>> stream) => stream
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .forEach(onLine);
+      final output = Future.wait([drain(proc.stdout), drain(proc.stderr)]);
       unawaited(
-        proc.exitCode.then((code) {
+        proc.exitCode.then((code) async {
+          await output;
+          if (generation != _generation) return;
           _proc = null;
-          if (!_wanted) {
-            state = EnvdState.off;
-          } else {
-            // envd reconnects by itself; an exit means it could not run
-            // (bad token, folder gone). Retry a few times, slower each time.
-            state = EnvdState.failed;
-            error = log.isEmpty ? currentMessages.deviceEnvdStopped(code.toString()) : log.last;
-            if (_restarts < 5) {
-              _retry = Timer(Duration(seconds: 2 << _restarts++), start);
-            }
-          }
+          state = EnvdState.failed;
+          error =
+              log.where((l) => !l.startsWith('note:')).lastOrNull ??
+              currentMessages.deviceEnvdStopped(code.toString());
+          if (_restarts < 5) _retry = Timer(Duration(seconds: 2 << _restarts++), _start);
           notifyListeners();
         }),
       );
     } on ProcessException catch (e) {
+      if (generation != _generation) return;
       state = EnvdState.failed;
       error = e.message;
       notifyListeners();
@@ -201,10 +179,12 @@ class ThisComputer extends ChangeNotifier {
   }
 
   Future<void> stop() async {
-    _wanted = false;
+    _generation++;
     _retry?.cancel();
     final proc = _proc;
     _proc = null;
+    state = EnvdState.off;
+    error = null;
     if (proc != null) {
       proc.kill();
       await proc.exitCode.timeout(
@@ -215,45 +195,6 @@ class ThisComputer extends ChangeNotifier {
         },
       );
     }
-    state = EnvdState.off;
     notifyListeners();
   }
-}
-
-/// The settings row for [ThisComputer]. Turning it on runs envd; setup
-/// (name, mode, folders) happens on the page.
-class ThisComputerFeature extends PlatformFeature {
-  ThisComputerFeature(this.computer);
-
-  final ThisComputer computer;
-
-  @override
-  String get id => 'this_computer';
-
-  @override
-  String get title => currentMessages.thisUseThisComputer;
-
-  @override
-  String get description => currentMessages.thisTheAssistantCanWorkInFoldersYou;
-
-  @override
-  IconData get icon => LucideIcons.monitor;
-
-  @override
-  String? get unsupportedReason => currentMessages.thisThisBuildOfAGENTDoesNotInclude;
-
-  @override
-  Future<bool> isSupported() async => ThisComputer.bundled;
-
-  @override
-  Future<bool> setEnabled(bool enabled) async {
-    if (enabled && computer.settings == null) {
-      throw FeatureException(currentMessages.thisSetUpThisComputerBelowFirst);
-    }
-    await apply(enabled);
-    return enabled;
-  }
-
-  @override
-  Future<void> apply(bool enabled) => enabled ? computer.start() : computer.stop();
 }

@@ -1,7 +1,7 @@
 //! Live envd connections.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -48,17 +48,9 @@ impl Conn {
 }
 
 #[derive(Default)]
-struct Health {
-    /// When the environment was last seen without a connection.
-    down_since: Option<Instant>,
-    /// Automatic repair attempts since the last successful connection.
-    attempts: u32,
-}
-
-#[derive(Default)]
 pub struct Conns {
     conns: Mutex<HashMap<String, Arc<Conn>>>,
-    health: Mutex<HashMap<String, Health>>,
+    seen: Mutex<HashSet<String>>,
     next_generation: AtomicU64,
 }
 
@@ -75,7 +67,7 @@ impl Conns {
             pending: Mutex::new(HashMap::new()),
         });
         self.conns.lock().unwrap().insert(name.to_string(), conn.clone());
-        self.health.lock().unwrap().insert(name.to_string(), Health::default());
+        self.seen.lock().unwrap().insert(name.to_string());
         conn
     }
 
@@ -84,64 +76,21 @@ impl Conns {
         let mut conns = self.conns.lock().unwrap();
         if conns.get(name).is_some_and(|c| c.generation == generation) {
             conns.remove(name);
-            self.mark_down(name);
         }
-    }
-
-    pub fn mark_down(&self, name: &str) {
-        self.health
-            .lock()
-            .unwrap()
-            .entry(name.to_string())
-            .or_default()
-            .down_since
-            .get_or_insert_with(Instant::now);
     }
 
     pub fn ever_connected(&self, name: &str) -> bool {
-        self.health.lock().unwrap().get(name).is_some_and(|h| h.attempts > 0 || h.down_since.is_some())
-            && self.get(name).is_none()
+        self.seen.lock().unwrap().contains(name)
     }
-
-    /// Returns how long the environment has been down and how many automatic
-    /// repairs were attempted, if it is down.
-    pub fn downtime(&self, name: &str) -> Option<(Duration, u32)> {
-        if self.get(name).is_some() {
-            return None;
-        }
-        let health = self.health.lock().unwrap();
-        let h = health.get(name)?;
-        Some((h.down_since?.elapsed(), h.attempts))
-    }
-
-    pub fn record_attempt(&self, name: &str) {
-        let mut health = self.health.lock().unwrap();
-        let h = health.entry(name.to_string()).or_default();
-        h.attempts += 1;
-        h.down_since = Some(Instant::now());
-    }
-
     pub fn forget(&self, name: &str) {
         self.conns.lock().unwrap().remove(name);
-        self.health.lock().unwrap().remove(name);
+        self.seen.lock().unwrap().remove(name);
     }
 
     pub async fn wait_connected(&self, name: &str, timeout: Duration) -> Option<Arc<Conn>> {
-        self.wait_reconnected(name, None, timeout).await
-    }
-
-    /// Waits for a connection other than generation `old`.
-    pub async fn wait_reconnected(
-        &self,
-        name: &str,
-        old: Option<u64>,
-        timeout: Duration,
-    ) -> Option<Arc<Conn>> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(c) = self.get(name)
-                && Some(c.generation) != old
-            {
+            if let Some(c) = self.get(name) {
                 return Some(c);
             }
             if Instant::now() >= deadline {

@@ -8,13 +8,12 @@ publish.workspace = true
 [dependencies]
 agent-proto.workspace = true
 anyhow.workspace = true
-async-trait.workspace = true
 axum.workspace = true
-bollard.workspace = true
 clap.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -23,4 +22,7 @@ uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 sandboxrs-windows = "0.1.1"
+tempfile = "3"
+
+[dev-dependencies]
 tempfile = "3"

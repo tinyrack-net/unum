@@ -238,6 +238,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
     _scroll.addListener(_onScroll);
     _open = widget.conversationId;
+    _loading = _open != null;
     _connect();
   }
 
@@ -315,12 +316,17 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     return widget.session.project(pid);
   }
 
+  /// Only user scrolling should interrupt a return to the newest message.
   void _onScroll() {
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
-    if (pos.userScrollDirection == ScrollDirection.idle) return;
-    final follow = pos.extentAfter <= 1;
-    if (follow != _followBottom) setState(() => _followBottom = follow);
+    final atBottom = pos.extentAfter < 48;
+    final byUser = pos.userScrollDirection != ScrollDirection.idle;
+    if (atBottom && !_followBottom) {
+      setState(() => _followBottom = true);
+    } else if (!atBottom && _followBottom && byUser) {
+      setState(() => _followBottom = false);
+    }
   }
 
   void _scrollToBottom() {
@@ -841,6 +847,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       if (items.isNotEmpty) children.add(SizedBox(height: _gap(items.last, null)));
       children.add(TRChatResponse(footer: progress));
     }
+    // A drag that starts on an activity button must not extend a selection
+    // into unrelated messages. Keep each message and result selectable.
     return ListView(
       controller: _scroll,
       padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge),

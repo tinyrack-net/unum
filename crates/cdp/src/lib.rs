@@ -27,7 +27,7 @@ pub struct Cdp {
     tx: mpsc::UnboundedSender<String>,
     pending: Pending,
     next: Arc<AtomicU64>,
-    events: broadcast::Sender<Value>,
+    events: broadcast::WeakSender<Value>,
 }
 
 /// Default time a command may take.
@@ -44,15 +44,17 @@ impl Cdp {
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let pending: Pending = Arc::default();
         let (events, _) = broadcast::channel(1024);
-        tokio::spawn(async move {
+        let writer = tokio::spawn(async move {
             while let Some(text) = rx.recv().await {
                 if sink.send(Message::Text(text.into())).await.is_err() {
                     break;
                 }
             }
+            let _ = sink.close().await;
         });
         let p = pending.clone();
-        let ev = events.clone();
+        let ev = events;
+        let events = ev.downgrade();
         tokio::spawn(async move {
             while let Some(Ok(msg)) = stream.next().await {
                 let Message::Text(text) = msg else { continue };
@@ -72,6 +74,7 @@ impl Cdp {
                     let _ = ev.send(v);
                 }
             }
+            writer.abort();
             // The socket closed: fail everything still waiting.
             for (_, tx) in p.lock().await.drain() {
                 let _ = tx.send(Err(anyhow!("the browser connection closed")));
@@ -89,7 +92,10 @@ impl Cdp {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
         let msg = json!({"id": id, "method": method, "params": params});
-        self.tx.send(msg.to_string()).map_err(|_| anyhow!("the browser connection closed"))?;
+        if self.tx.send(msg.to_string()).is_err() {
+            self.pending.lock().await.remove(&id);
+            bail!("the browser connection closed");
+        }
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(r)) => r.with_context(|| method.to_string()),
             Ok(Err(_)) => bail!("the browser connection closed"),
@@ -100,8 +106,12 @@ impl Cdp {
         }
     }
 
+    pub fn disconnected(&self) -> bool {
+        self.events.upgrade().is_none()
+    }
+
     pub fn events(&self) -> broadcast::Receiver<Value> {
-        self.events.subscribe()
+        self.events.upgrade().map(|s| s.subscribe()).unwrap_or_else(|| broadcast::channel(1).1)
     }
 
     /// Evaluates an expression and returns its JSON value.
@@ -120,26 +130,47 @@ impl Cdp {
     }
 }
 
-/// The CDP HTTP endpoint's first page target websocket, creating a page when
-/// there is none. Chromium only accepts an IP or `localhost` as the Host of
-/// its debugging endpoint, so a host name is resolved to its address first.
-pub async fn page_ws(http: &str) -> Result<String> {
-    let http = resolve(http).await?;
-    let http = http.as_str();
-    let client = reqwest_like::Client::new();
-    let list: Value = client.get_json(&format!("{http}/json/list")).await?;
-    if let Some(ws) = list
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|t| t.get("type").and_then(Value::as_str) == Some("page"))
-        .and_then(|t| t.get("webSocketDebuggerUrl").and_then(Value::as_str))
-    {
-        return Ok(fix_host(ws, http));
+/// One browser websocket owns exactly one incognito context. Chromium disposes it
+/// on disconnect, including hub crashes and cancelled or failed session setup.
+pub struct BrowserContext {
+    browser: Cdp,
+    id: String,
+}
+
+impl BrowserContext {
+    pub async fn open(http: &str) -> Result<(Self, Cdp)> {
+        let http = resolve(http).await?;
+        let version: Value = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()?
+            .get(format!("{http}/json/version"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let ws = version["webSocketDebuggerUrl"].as_str().context("no browser websocket")?;
+        let browser = Cdp::connect(&fix_host(ws, &http)).await?;
+        let result = browser.call("Target.createBrowserContext", json!({"disposeOnDetach":true})).await?;
+        let id = result["browserContextId"].as_str().context("missing browser context")?.to_owned();
+        browser.call("Browser.setDownloadBehavior", json!({"behavior":"deny","browserContextId":id})).await?;
+        let target =
+            browser.call("Target.createTarget", json!({"url":"about:blank","browserContextId":id})).await?;
+        let page = target["targetId"].as_str().context("missing page target")?;
+        let addr = http.trim_start_matches("http://");
+        let cdp = Cdp::connect(&format!("ws://{addr}/devtools/page/{page}")).await?;
+        Ok((Self { browser, id }, cdp))
     }
-    let t: Value = client.put_json(&format!("{http}/json/new?about:blank")).await?;
-    let ws = t.get("webSocketDebuggerUrl").and_then(Value::as_str).context("no page target")?;
-    Ok(fix_host(ws, http))
+
+    pub async fn cookies(&self) -> Result<Value> {
+        self.browser.call("Storage.getCookies", json!({"browserContextId":self.id})).await
+    }
+
+    pub async fn dispose(&self) -> Result<()> {
+        self.browser.call("Target.disposeBrowserContext", json!({"browserContextId":self.id})).await?;
+        Ok(())
+    }
 }
 
 /// `http://name:port` -> `http://ip:port`.
@@ -162,38 +193,6 @@ fn fix_host(ws: &str, http: &str) -> String {
     match ws.split_once("/devtools/") {
         Some((_, path)) => format!("ws://{host}/devtools/{path}"),
         None => ws.to_string(),
-    }
-}
-
-/// The CDP JSON endpoints.
-mod reqwest_like {
-    use std::time::Duration;
-
-    use anyhow::{Context, Result, bail};
-    use serde_json::Value;
-
-    pub struct Client(reqwest::Client);
-
-    impl Client {
-        pub fn new() -> Self {
-            Self(reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("http client"))
-        }
-
-        async fn request(&self, method: reqwest::Method, url: &str) -> Result<Value> {
-            let r = self.0.request(method, url).send().await.with_context(|| format!("connect {url}"))?;
-            if !r.status().is_success() {
-                bail!("{url}: {}", r.status());
-            }
-            r.json().await.context("bad JSON from the browser")
-        }
-
-        pub async fn get_json(&self, url: &str) -> Result<Value> {
-            self.request(reqwest::Method::GET, url).await
-        }
-
-        pub async fn put_json(&self, url: &str) -> Result<Value> {
-            self.request(reqwest::Method::PUT, url).await
-        }
     }
 }
 

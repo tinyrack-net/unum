@@ -20,7 +20,7 @@ pub struct Hello {
     pub mode: AccessMode,
     pub capabilities: Vec<Capability>,
     /// Absolute directories the agent may touch. Empty means unrestricted
-    /// (sandboxes); "My Computer" always sends at least one root.
+    /// within the OS account, including on an opted-in desktop.
     pub roots: Vec<String>,
     pub os: String,
     pub hostname: String,
@@ -43,22 +43,10 @@ pub enum HubToEnvd {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     Exec(ExecRequest),
-    ReadFile {
-        path: String,
-        max_bytes: Option<u64>,
-    },
-    WriteFile {
-        path: String,
-        content: String,
-    },
-    ListDir {
-        path: String,
-    },
-    Stat {
-        path: String,
-    },
-    /// Recovery L0: kill every process envd started.
-    KillAll,
+    ReadFile { path: String, max_bytes: Option<u64> },
+    WriteFile { path: String, content: String },
+    ListDir { path: String },
+    Stat { path: String },
     Status,
 }
 
@@ -103,7 +91,7 @@ pub enum OpValue {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecResult {
-    /// `None` when the process was killed (timeout or KillAll).
+    /// None when the process was killed.
     pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,

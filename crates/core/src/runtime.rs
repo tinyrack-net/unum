@@ -6,7 +6,7 @@ use crate::{
 };
 use agent_proto::{
     client::RequestKind,
-    runtime::{BrowserGrant, BrowserStep, Execution, Fetch, Frame, Grant, Output},
+    runtime::{Execution, Fetch, Frame, Grant, Output},
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -100,14 +100,13 @@ impl Resources {
     }
     pub async fn app_info(&self, name: &str) -> Result<Value> {
         let app: App = serde_json::from_slice(&self.read("apps", name).await?)?;
-        Ok(json!({"name":name,"script":app.script,"stored_keys":app.storage.len(),"runs":app.runs}))
+        Ok(json!({"name":name,"script":app.script,"stored_keys":app.storage.len()}))
     }
     pub async fn remove_app(&self, name: &str, reset: bool) -> Result<()> {
         let _guard = self.apps.lock().await;
         if reset {
             let mut app: App = serde_json::from_slice(&self.read("apps", name).await?)?;
             app.storage.clear();
-            app.runs.clear();
             self.write("apps", name, serde_json::to_vec(&app)?).await?;
         } else {
             self.store.delete(&key("apps", name)?).await?;
@@ -130,7 +129,6 @@ pub fn specs() -> Vec<ToolSpec> {
     let names = json!({"type":"array","items":string});
     let request = json!({"type":"object","properties":{"url":string,"credential":string},"required":["url"],"additionalProperties":false});
     let mut run = json!({"code":string,"read":names,"write":names,"fetch":{"type":"array","items":request},"args":{"type":"object"}});
-    run["browser"] = json!({"type":"object","properties":{"url":string,"interact":{"type":"boolean"},"origins":names,"cdn":names,"post":names,"login":{"type":"object","properties":{"account":string,"url":string,"username":string,"password":string,"verification":string,"code":string},"required":["account","url","username","password"],"additionalProperties":false}},"required":["url"],"additionalProperties":false});
     run["tests"] = string.clone();
     let mut save = run.clone();
     save["name"] = string.clone();
@@ -138,8 +136,6 @@ pub fn specs() -> Vec<ToolSpec> {
     run["skill"] = string.clone();
     run["script"] = string.clone();
     let mut dry = run.clone();
-    run["record_browser"] = json!({"type":"boolean"});
-    dry["replay"] = json!({"type":"array","items":{"type":"object"}});
     dry["inputs"] = json!({"type":"object","additionalProperties":string});
     dry["responses"] = json!({"type":"object","additionalProperties":{"type":"object","properties":{"status":{"type":"integer"},"body":string},"required":["status","body"]}});
     dry["storage"] = json!({"type":"object"});
@@ -179,29 +175,12 @@ struct Script {
     read: Vec<String>,
     write: Vec<String>,
     fetch: Vec<Grant>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    browser: Option<BrowserGrant>,
     args: Value,
 }
 #[derive(Serialize, Deserialize)]
 struct App {
     script: Script,
     storage: BTreeMap<String, Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    runs: Vec<Value>,
-}
-impl App {
-    fn add_run(&mut self, entry: Value) -> Result<Vec<u8>> {
-        self.runs.insert(0, entry);
-        self.runs.truncate(10);
-        loop {
-            let bytes = serde_json::to_vec(self)?;
-            if bytes.len() <= 1024 * 1024 || self.runs.is_empty() {
-                return Ok(bytes);
-            }
-            self.runs.pop();
-        }
-    }
 }
 async fn allowed(turn: &Turn<'_>, name: &str) -> Result<Decision> {
     let current = turn.store.policy().await?;
@@ -214,16 +193,8 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<()> {
         "runtime_run" => {
             let s = &arguments["script"];
             format!(
-                "Read: {} · Write: {} · HTTPS scopes: {}. Browser grants: {}. GET/HEAD may run within scope. Other methods may require separate approval. {}",
-                s["read"],
-                s["write"],
-                s["fetch"],
-                s["browser"],
-                if arguments["record_browser"] == true {
-                    "Browser steps and extracted data will be recorded in chat."
-                } else {
-                    ""
-                }
+                "Read: {} · Write: {} · HTTPS scopes: {}. GET/HEAD may run within scope. Other methods may require separate approval.",
+                s["read"], s["write"], s["fetch"]
             )
         }
         "fetch" => format!(
@@ -232,13 +203,6 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<()> {
             arguments["url"].as_str().unwrap_or_default(),
             if arguments["credential"].is_string() { " with Vault authentication" } else { "" }
         ),
-        "browser_login" => format!(
-            "Send saved sign-in {} to {} for this run only. The app may read account pages.",
-            arguments["account"], arguments["destination"]
-        ),
-        "browser_submit" | "browser_upload" | "browser_download" => {
-            format!("{}: review the exact destination and data before continuing.", name)
-        }
         "app_save" => "Install or replace this app? Replacement clears its private storage.".to_string(),
         _ => format!("{name}: review this one-time request and its data access"),
     };
@@ -304,14 +268,11 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
             data.as_object_mut().context("app")?.remove("name");
             let script: Script = serde_json::from_value(data)?;
             ensure!(!script.code.is_empty(), "missing code");
-            if let Some(g) = &script.browser {
-                preset::validate(g)?;
-            }
             let _guard = r.apps.lock().await;
             r.write(
                 "apps",
                 field(args, "name")?,
-                serde_json::to_vec(&App { script, storage: Default::default(), runs: vec![] })?,
+                serde_json::to_vec(&App { script, storage: Default::default() })?,
             )
             .await?;
             json!("installed")
@@ -334,8 +295,7 @@ fn in_scope(grant: &Grant, url: &reqwest::Url) -> bool {
         && (base.path() == url.path() || (base.path().ends_with('/') && url.path().starts_with(base.path())))
         && (base.query().is_none() || base.query() == url.query())
 }
-mod preset;
-async fn exchange(turn: &Turn<'_>, req: &Execution, s: &Script, browser: &mut preset::Run) -> Result<Output> {
+async fn exchange(turn: &Turn<'_>, req: &Execution, s: &Script) -> Result<Output> {
     use tokio_tungstenite::tungstenite::Message;
     let mut socket = turn.hub.live(req).await?;
     // Conservative information flow: once a guest could have observed private
@@ -362,12 +322,6 @@ async fn exchange(turn: &Turn<'_>, req: &Execution, s: &Script, browser: &mut pr
                     )
                 };
                 json!({"body":bytes})
-            }
-            Frame::Browser(ref step) | Frame::Tab { ref step, .. } => {
-                let tab = if let Frame::Tab { tab, .. } = frame { tab } else { 0 };
-                let value = browser.step(turn, s, tab, step, sensitive).await?;
-                sensitive = true;
-                json!({"value":value})
             }
             Frame::Fetch(mut f) => {
                 let decision = allowed(turn, "fetch").await?;
@@ -432,7 +386,7 @@ async fn run(
     // Extract fixtures before resolving saved code. Never copy live grants or state into a simulation.
     let mock = if dry {
         let mut fixtures = json!({"code":""});
-        for k in ["inputs", "responses", "storage", "tests", "replay"] {
+        for k in ["inputs", "responses", "storage", "tests"] {
             if let Some(v) = obj.remove(k) {
                 fixtures[k] = v;
             }
@@ -441,7 +395,6 @@ async fn run(
     } else {
         None
     };
-    let record = !dry && obj.remove("record_browser").is_some_and(|v| v == true);
     let app_name = obj.remove("app");
     let mut original = None;
     let mut app = if let Some(name) = &app_name {
@@ -475,7 +428,7 @@ async fn run(
             ensure!(!obj.contains_key("code"), "choose code or a script");
             obj.insert("code".into(), json!(f.content));
         }
-        App { script: serde_json::from_value(data.clone())?, storage: Default::default(), runs: vec![] }
+        App { script: serde_json::from_value(data.clone())?, storage: Default::default() }
     };
     let s = &app.script;
     ensure!(
@@ -513,14 +466,8 @@ async fn run(
         key("files", file)?;
     }
     let args = data.get("args").unwrap_or(&s.args);
-    if let Some(g) = &s.browser {
-        preset::validate(g)?;
-        ensure!(!record || g.login.is_none(), "cannot record a delegated session");
-        ask |= allowed(turn, "browser_open").await? == Decision::Ask;
-    }
-    if ask || record {
-        approve(turn, "runtime_run", json!({"app":app_name,"script":s,"args":args,"record_browser":record}))
-            .await?;
+    if ask {
+        approve(turn, "runtime_run", json!({"app":app_name,"script":s,"args":args})).await?;
     }
     let mut req = Execution {
         live: true,
@@ -530,7 +477,6 @@ async fn run(
         args: args.clone(),
         storage: std::mem::take(&mut app.storage),
         responses: Default::default(),
-        replay: Vec::new(),
     };
     for name in &s.read {
         let meta = r.store.head(&key("files", name)?).await?;
@@ -541,40 +487,12 @@ async fn run(
         }
     }
     ensure!(serde_json::to_vec(&req)?.len() <= 2 * 1024 * 1024, "snapshot too large");
-    let mut browser = preset::Run::new(record);
-    let budget = if s.browser.is_some() { 720 } else { 145 };
-    let start = std::time::Instant::now();
-    let execution =
-        tokio::time::timeout(std::time::Duration::from_secs(budget), exchange(turn, &req, s, &mut browser))
-            .await
-            .map_err(|_| {
-                turn.conv.cancel_requests();
-                anyhow::anyhow!("live execution timed out")
-            })
-            .and_then(|v| v);
-    let success = execution.as_ref().is_ok_and(|out| out.error.is_none());
-    let entry = json!({"time":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),"ms":start.elapsed().as_millis(),"ok":success,"steps":browser.trace,"recorded":record});
-    if !success
-        && s.browser.is_some()
-        && let Some(name) = app_name.as_ref().and_then(Value::as_str)
-    {
-        // Failed runs may update metadata only. Never persist simulated or partial state.
-        let _guard = r.apps.lock().await;
-        let bytes = r.read("apps", name).await?;
-        if Some(&bytes) == original.as_ref() {
-            let mut previous: App = serde_json::from_slice(&bytes)?;
-            r.write("apps", name, previous.add_run(entry.clone())?).await?;
-        }
-    }
-    let mut out = execution?;
-    for (name, data) in std::mem::take(&mut browser.downloads) {
-        ensure!(
-            !out.files.contains_key(&name) && !out.binary_files.contains_key(&name),
-            "duplicate download target"
-        );
-        out.binary_files.insert(name, data);
-    }
-    let replay = browser.finish();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(145), exchange(turn, &req, s))
+        .await
+        .map_err(|_| {
+            turn.conv.cancel_requests();
+            anyhow::anyhow!("live execution timed out")
+        })??;
     if let Some(error) = out.error {
         bail!("{error}")
     }
@@ -589,8 +507,7 @@ async fn run(
         let _guard = r.apps.lock().await;
         ensure!(Some(r.read("apps", name).await?) == original, "app changed during execution");
         app.storage = out.storage;
-        let bytes =
-            if app.script.browser.is_some() { app.add_run(entry)? } else { serde_json::to_vec(&app)? };
+        let bytes = serde_json::to_vec(&app)?;
         r.write("apps", name, bytes).await?;
     }
     for (k, v) in binary {
@@ -599,9 +516,6 @@ async fn run(
     for (k, v) in &out.files {
         r.write("files", k, v.as_bytes().to_vec()).await?;
     }
-    let mut response = json!({"result":out.result,"log":out.log,"files":out.files.keys().chain(out.binary_files.keys()).collect::<Vec<_>>()});
-    if let Some(tape) = replay {
-        response["replay"] = json!(tape);
-    }
+    let response = json!({"result":out.result,"log":out.log,"files":out.files.keys().chain(out.binary_files.keys()).collect::<Vec<_>>()});
     Ok(response.to_string())
 }

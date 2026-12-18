@@ -9,6 +9,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:tinyrack_ui/tinyrack_ui.dart' show TRSwitch;
+
 import 'package:agent_app/main.dart';
 import 'package:agent_app/src/device/this_computer.dart';
 import 'package:agent_app/src/session.dart';
@@ -82,6 +84,14 @@ void main() {
     // Whatever happens, do not leave envd running.
     addTearDown(() => session.device.computer?.stop());
     await t.pumpWidget(AgentApp(session: session..boot()));
+    await _until(t, () => session.stage == AppStage.computer);
+    expect(session.stage, AppStage.computer);
+    await t.pumpAndSettle();
+    final computer = session.device.computer!;
+    expect(computer.enabled, isFalse);
+    await t.tap(find.byType(TRSwitch));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Continue'));
     await _until(t, () => session.stage == AppStage.ready);
     expect(session.stage, AppStage.ready);
 
@@ -93,8 +103,9 @@ void main() {
     expect(online.map((d) => (d as Map)['name']), contains('Test PC'));
 
     // Settings → This device.
-    session.device.computer!.log.clear();
     await t.tap(find.text('Settings'));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('This device').first);
     await t.pumpAndSettle();
     await t.tap(find.text('This device').first);
     await t.pumpAndSettle();
@@ -107,18 +118,25 @@ void main() {
       reason: 'envd is bundled next to the app (${ThisComputer.envdPath})',
     );
 
-    // Register (the folder picker is the OS dialog; set up through the model).
-    final computer = session.device.computer!;
-    await computer.register(name: 'test-pc', readWrite: false, roots: [root]);
-    final feature = session.device.link.features.firstWhere((f) => f.id == 'this_computer');
-    await session.device.link.set(feature, true);
+    expect(find.byType(TRSwitch), findsNWidgets(3));
+    expect(find.text('Add folder'), findsNothing);
+    final name = computer.name!;
     await _until(t, () => computer.state == EnvdState.running, seconds: 30);
     expect(computer.state, EnvdState.running, reason: computer.log.join('\n'));
 
     final envs = await _get('/api/envs', token) as List;
-    final env = envs.cast<Map>().firstWhere((e) => e['name'] == 'test-pc');
+    final env = envs.cast<Map>().firstWhere((e) => e['name'] == name);
     expect(env['state'], 'connected');
-    expect(env['mode'], 'read_only');
+    expect(env['mode'], 'read_write');
+    expect(env['roots'], isEmpty);
+    if (Platform.isWindows) {
+      final drives = await session.api.envDirs(name, '');
+      expect(drives, contains(Directory(root).absolute.path.substring(0, 3)));
+      expect(
+        await session.api.envDirs(name, Directory(root).parent.path),
+        contains(Directory(root).uri.pathSegments.reversed.firstWhere((s) => s.isNotEmpty)),
+      );
+    }
 
     // The agent reads the file through the mock LLM.
     final ws = await WebSocket.connect('${base.replaceFirst('http', 'ws')}/ws?token=$token');
@@ -128,7 +146,7 @@ void main() {
         'type': 'user_message',
         // jsonEncode: Windows paths have backslashes.
         'text':
-            '@call env_read_file ${jsonEncode({'env': 'test-pc', 'path': '$root${Platform.pathSeparator}note.txt'})} '
+            '@call env_read_file ${jsonEncode({'env': name, 'path': '$root${Platform.pathSeparator}note.txt'})} '
             '@say {{last}}',
       }),
     );
@@ -144,20 +162,12 @@ void main() {
     await ws.close();
     expect(text.toString(), contains('desktop-marker-42'), reason: 'events: $events');
 
-    // Read-write: the mode is changed here only, and envd restarts with it.
-    await computer.update(readWrite: true);
-    await _until(t, () => computer.state == EnvdState.running, seconds: 30);
-    final env2 = (await _get('/api/envs', token) as List).cast<Map>().firstWhere(
-      (e) => e['name'] == 'test-pc',
-    );
-    expect(env2['mode'], 'read_write');
-
-    // Turning it off disconnects; removing deletes it on the server.
-    await session.device.link.set(feature, false);
-    await _until(t, () => computer.state == EnvdState.off);
-    await computer.unregister();
-    final envs3 = await _get('/api/envs', token) as List;
-    expect(envs3.cast<Map>().where((e) => e['name'] == 'test-pc'), isEmpty);
+    await computer.setEnabled(false);
+    expect(computer.state, EnvdState.off);
+    await computer.setEnabled(true);
+    await _until(t, () => computer.state == EnvdState.running);
+    expect(computer.name, name);
+    await computer.setEnabled(false);
     await t.pumpAndSettle();
   });
 }

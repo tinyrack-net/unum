@@ -172,9 +172,24 @@ async def desktop(page: Page):
     check(await wait_text(page, "mock-other", 5), "reload restores the pinned model")
     check(await wait_text(page, "Stopped", 15, exact=True) or await wait_text(page, "computing", 5), "reload restores the transcript")
 
-    await type_into(page, "@say PONG")
+    # Make the last reply taller than the viewport. Its copy action sits
+    # below the text, so finding the reply alone wouldn't verify the offset.
+    await type_into(page, "@slow 0 history*800 PONG")
     await page.keyboard.press("Enter")
-    check(await wait_text(page, "PONG", 90), "the restored conversation continues")
+    copy = sem(page).get_by_role("button", name="Copy message").last
+    await copy.wait_for(timeout=5000)
+    check(await wait_text(page, "PONG", 5), "the restored conversation continues")
+    await page.reload()
+    await ready(page)
+    await copy.wait_for(timeout=3000)
+    # Flutter's semantics overlay reports coordinates in the full document.
+    # Check the painted transcript instead: scrolling down must be a no-op.
+    await page.mouse.move(800, 400)
+    clip = {"x": 290, "y": 80, "width": 920, "height": 550}
+    before = await page.screenshot(clip=clip)
+    await page.mouse.wheel(0, 2000)
+    await page.wait_for_timeout(300)
+    check(before == await page.screenshot(clip=clip), "reload already shows the end of a long reply")
 
     await button(page, "New chat")
     check(path(page) == "/" and await has(page, "How can I help?"), "new chat starts empty")

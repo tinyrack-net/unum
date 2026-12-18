@@ -13,9 +13,7 @@ agent-proto = { path = "crates/proto" }
 cdp = { path = "crates/cdp" }
 
 anyhow = "1.0.105"
-async-trait = "0.1.92"
 axum = { version = "0.8.9", features = ["ws"] }
-bollard = "0.22.0"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 futures = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream", "form"] }

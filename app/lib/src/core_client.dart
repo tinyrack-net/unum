@@ -186,24 +186,20 @@ class EnvInfo {
   EnvInfo.fromJson(Map<String, dynamic> j)
     : name = j['name'] as String,
       provider = j['provider'] as String,
-      runtime = j['runtime'] as String?,
       state = j['state'] as String,
       mode = j['mode'] as String,
       capabilities = (j['capabilities'] as List).cast<String>(),
       roots = (j['roots'] as List).cast<String>(),
-      snapshots = (j['snapshots'] as List).cast<String>(),
       hostname = j['hostname'] as String?,
       os = j['os'] as String?;
 
   final String name;
   final String provider;
   final String? os;
-  final String? runtime;
   final String state;
   final String mode;
   final List<String> capabilities;
   final List<String> roots;
-  final List<String> snapshots;
   final String? hostname;
 }
 
@@ -409,7 +405,6 @@ class CoreApi {
     String? apiKey,
     required String model,
     required String deviceName,
-    required bool createSandbox,
     PutLlmProvider? provider,
   }) async {
     final body = await _json(
@@ -425,7 +420,6 @@ class CoreApi {
           else
             'llm': {'base_url': baseUrl, 'api_key': ?apiKey, 'model': model},
           'device_name': deviceName,
-          'create_sandbox': createSandbox,
         }),
       ),
     ) as Map<String, dynamic>;
@@ -887,17 +881,12 @@ class CoreApi {
     return (body as List).map((e) => EnvInfo.fromJson(e as Map<String, dynamic>)).toList();
   }
 
-  Future<List<String>> runtimes() async {
-    final body = await _json(_http.get(config.http('/api/runtimes'), headers: _headers));
-    return (body as List).cast<String>();
-  }
-
-  Future<CreatedEnv> createEnv({required String name, required String provider, String? runtime}) async {
+  Future<CreatedEnv> createEnv({required String name, required String provider}) async {
     final body = await _json(
       _http.post(
         config.http('/api/envs'),
         headers: _headers,
-        body: jsonEncode({'name': name, 'provider': provider, 'runtime': ?runtime}),
+        body: jsonEncode({'name': name, 'provider': provider}),
       ),
     ) as Map<String, dynamic>;
     return CreatedEnv(
@@ -908,17 +897,6 @@ class CoreApi {
 
   Future<void> deleteEnv(String name) =>
       _json(_http.delete(config.http('/api/envs/$name'), headers: _headers));
-
-  Future<String> repairEnv(String name, String level) async {
-    final body = await _json(
-      _http.post(
-        config.http('/api/envs/$name/repair'),
-        headers: _headers,
-        body: jsonEncode({'level': level}),
-      ),
-    ) as Map<String, dynamic>;
-    return body['summary'] as String;
-  }
 
   Future<Object?> _json(Future<http.Response> request) async {
     final http.Response resp;

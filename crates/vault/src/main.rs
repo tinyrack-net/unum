@@ -46,7 +46,7 @@ struct Args {
     /// data directory.
     #[arg(long, env = "VAULT_DATABASE_URL", hide_env_values = true)]
     database_url: Option<String>,
-    /// 32-byte master key file. Created on first start when missing.
+    /// Existing 32-byte master key file. Only the default local key is auto-created.
     #[arg(long, env = "VAULT_KEY_FILE")]
     key_file: Option<PathBuf>,
     /// Bearer token core uses to call the vault.
@@ -77,8 +77,10 @@ async fn main() -> Result<()> {
         )
         .init();
     let args = Args::parse();
-    let key_file = args.key_file.clone().unwrap_or_else(|| args.data_dir.join("master.key"));
-    let sealer = Sealer::from_key_file(&key_file)?;
+    let sealer = match &args.key_file {
+        Some(path) => Sealer::from_key_file(path, false)?,
+        None => Sealer::from_key_file(&args.data_dir.join("master.key"), true)?,
+    };
     let url = args
         .database_url
         .clone()
@@ -108,7 +110,6 @@ async fn main() -> Result<()> {
         .route("/oauth/start", post(oauth_start))
         .route("/oauth/finish", post(oauth_finish))
         .route("/browser/fill", post(browser::fill))
-        .route("/browser/public", post(fetch::public_page))
         .route("/browser/state", get(browser::get_state).put(browser::put_state))
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(args.listen).await?;

@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sandbox}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: sandbox}}
+  template:
+    metadata: {labels: {app: sandbox}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: sandbox
+          image: agent-sandbox:dev
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: ENVD_NAME, value: sandbox-1}
+            - {name: ENVD_HUB_URL, value: 'ws://env-hub:7100'}
+            - {name: ENVD_TOKEN, valueFrom: {secretKeyRef: {name: agent-pairing, key: token}}}
+          volumeMounts:
+            - {name: workspace, mountPath: /workspace}
+      volumes:
+        - {name: workspace, emptyDir: {}}

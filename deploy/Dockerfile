@@ -54,7 +54,6 @@ COPY --from=web-builder /out/web /srv/web
 ENV CORE_WEB_DIR=/srv/web CORE_DATA_DIR=/data
 RUN mkdir -p /data && chown 65532:65532 /data
 USER 65532:65532
-VOLUME /data
 ENTRYPOINT ["agent-core"]
 
 FROM runtime-base AS vault
@@ -62,15 +61,14 @@ COPY --from=builder /out/agent-vault /usr/local/bin/agent-vault
 ENV VAULT_DATA_DIR=/data
 RUN mkdir -p /data && chown 65532:65532 /data
 USER 65532:65532
-VOLUME /data
 ENTRYPOINT ["agent-vault"]
 
 FROM runtime-base AS env-hub
 COPY --from=builder /out/agent-runtime /usr/local/bin/agent-runtime
-RUN apt-get update && apt-get install -y --no-install-recommends golang-github-containers-common \
- && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/env-hub /usr/local/bin/env-hub
-# Needs the Docker socket; runs as root inside its own container.
+ENV HUB_DATA_DIR=/data
+RUN mkdir -p /data && chown 65532:65532 /data
+USER 65532:65532
 ENTRYPOINT ["env-hub"]
 
 FROM runtime-base AS browser-hub
@@ -78,7 +76,7 @@ COPY --from=builder /out/browser-hub /usr/local/bin/browser-hub
 USER 65532:65532
 ENTRYPOINT ["browser-hub"]
 
-# Browser image env-hub starts for browser-hub. Stateless: read-only root,
+# Fixed Chromium service. Stateless: read-only root,
 # profile on tmpfs.
 FROM debian:bookworm-slim AS browser
 RUN apt-get update \

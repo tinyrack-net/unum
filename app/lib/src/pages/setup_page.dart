@@ -38,7 +38,7 @@ class _Summary extends StatelessWidget {
   }
 }
 
-/// First-run setup: setup code -> admin password -> LLM -> first sandbox.
+/// First-run setup: code, password, model, review.
 class SetupPage extends StatefulWidget {
   const SetupPage({
     required this.config,
@@ -73,7 +73,6 @@ class _SetupPageState extends State<SetupPage> {
     model: widget.status.llmDefaults.model,
     serverHasKey: widget.status.llmDefaults.hasKey,
   );
-  bool _createSandbox = true;
   String? _error;
   bool _busy = false;
 
@@ -169,7 +168,6 @@ class _SetupPageState extends State<SetupPage> {
         apiKey: _llm.apiKeyOrNull,
         model: _llm.model.text.trim(),
         deviceName: defaultDeviceName(context.l10n),
-        createSandbox: _createSandbox,
         provider: _llm.provider,
       );
       if (mounted) widget.onDone(token);
@@ -223,7 +221,7 @@ class _SetupPageState extends State<SetupPage> {
     context.l10n.setupWelcomeHint,
     context.l10n.setupPasswordHint,
     context.l10n.setupProviderHint,
-    context.l10n.setupReviewHint,
+    'Check your model and API before finishing setup.',
   ];
 
   List<Widget> _body() => switch (_step) {
@@ -314,34 +312,6 @@ class _SetupPageState extends State<SetupPage> {
           (context.l10n.modelName, _llm.model.text),
           ('API', _llm.baseUrl.text),
         ],
-      ),
-      TRCard(
-        padding: TRCardPadding.md,
-        child: Row(
-          spacing: TRSpacing.medium,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: TRSpacing.extraSmall,
-                children: [
-                  TRText(context.l10n.setupSandbox, weight: TRTextWeight.medium),
-                  TRText(
-                    context.l10n.setupSandboxHint,
-                    variant: TRTextVariant.bodySm,
-                    color: TRTextColor.muted,
-                  ),
-                ],
-              ),
-            ),
-            TRSwitch(
-              checked: _createSandbox,
-              disabled: _busy,
-              onCheckedChange: (v) => setState(() => _createSandbox = v),
-              semanticLabel: context.l10n.setupSandbox,
-            ),
-          ],
-        ),
       ),
     ],
   };

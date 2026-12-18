@@ -78,7 +78,8 @@ pids=()
 run_bg() { local name=$1; shift; ( exec 9>&-; "$@" ) >"$OUT/$name.log" 2>&1 & pids+=("$!:$name"); }
 run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build -p envd && cargo build --release -p envd'
 run_bg flutter bash -c 'cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && flutter test'
-run_bg images docker compose -f deploy/compose.yaml --profile build build
+export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)"
+run_bg images docker compose -f deploy/compose.yaml build
 # The desktop integration test app, built while the images build. Linux
 # only here; Windows runs on the Windows host (scripts/desktop-windows.ps1).
 if [[ " ${ORDER[*]} " == *" desktop-linux "* ]]; then
@@ -93,14 +94,12 @@ fi
 
 # ---------------------------------------------------------------------------
 # 2. One stack per suite.
-# Stack n: ports 17n00 (core) .. ; networks 10.240.n.0/24 and browser
-# networks 10.241.n.0/24.
+# Stack n: ports 17n00 (core) .. ; networks 10.240.n.0/24.
 stack_env() {
   local n=$1
   cat <<EOF
 STACK=t$n
 NET=10.240.$n
-BROWSER_POOL=10.241.$n.0/24
 AGENT_BIND=127.0.0.1
 AGENT_PORT=$((17000 + n * 10))
 HUB_PORT=$((17001 + n * 10))
@@ -112,29 +111,23 @@ EOF
 
 # Removes everything of $STACK (also what a crashed or kept run left).
 clean_stack() {
-  # Sandboxes and browsers first: they hold the stack's networks.
-  docker ps -aq --filter "label=$STACK.env" | xargs -r docker rm -f >/dev/null 2>&1
-  docker ps -aq --filter "label=$STACK.browser" | xargs -r docker rm -f >/dev/null 2>&1
   timeout 60 "$@" down -v --remove-orphans -t 2 >/dev/null 2>&1
-  for net in $(docker network ls -q --filter "label=$STACK.browser"); do docker network rm "$net" >/dev/null 2>&1; done
   docker network rm "$STACK-sandbox" >/dev/null 2>&1
-  docker volume ls -q --filter "label=$STACK.env" | xargs -r docker volume rm >/dev/null 2>&1
-  docker images -q "$STACK-snapshot/*" | xargs -r docker rmi -f >/dev/null 2>&1
   return 0
 }
 
 run_suite() {
   local n=$1 suite=$2 id=$3
+  export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)"
   local envf="$OUT/$id.env" log="$OUT/$id.log"
   # Each stack gets its own copy of deploy/.env pointed at its mock LLM.
   stack_env "$n" >"$envf.vars"
   set -a; source "$envf.vars"; set +a
   {
-    grep -vE '^(LLM_|AGENT_|HUB_PORT|STACK|HUB_BROWSER_EXTRA_HOSTS)' deploy/.env
+    grep -vE '^(LLM_|AGENT_|HUB_PORT|STACK)' deploy/.env
     echo "LLM_BASE_URL=http://host.docker.internal:$MOCK_LLM_PORT/v1"
     echo "LLM_API_KEY=mock"
     echo "LLM_MODEL=mock-model"
-    echo "HUB_BROWSER_EXTRA_HOSTS=host.docker.internal:host-gateway"
     cat "$envf.vars"
   } >"$envf"
   export ENV_FILE="$PWD/$envf"
@@ -155,7 +148,7 @@ run_suite() {
   clean_stack "${compose[@]}"
   {
     echo "stack $STACK on $BASE"
-    "${compose[@]}" up -d --wait --wait-timeout 120 core vault env-hub browser-hub 2>&1 | tail -3
+    "${compose[@]}" up -d --wait --wait-timeout 120 core vault env-hub browser-hub sandbox 2>&1 | tail -3
     for _ in $(seq 120); do curl -sf "$BASE/api/status" >/dev/null && break; sleep 0.5; done
     eval "${SUITES[$suite]}" || status=$?
   } >"$log" 2>&1

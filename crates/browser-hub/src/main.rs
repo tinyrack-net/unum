@@ -1,7 +1,6 @@
 //! browser-hub: drives stateless browsers for the agent.
 //!
-//! * Each session is a fresh Chromium container started by env-hub (the only
-//!   component with the Docker socket). Nothing is kept in it.
+//! * Each session owns a disposable context on an operator-run Chromium.
 //! * Sign-in state is per site (registrable domain) and sealed in the vault:
 //!   it is loaded the moment the browser first requests a page of that site
 //!   (the request waits for it) and saved back after every action.
@@ -43,11 +42,8 @@ struct Args {
     /// Token core uses.
     #[arg(long, env = "BROWSER_HUB_TOKEN", hide_env_values = true)]
     api_token: String,
-    #[arg(long, env = "HUB_URL", default_value = "http://env-hub:7100")]
-    hub_url: String,
-    /// Token for env-hub's browser endpoints.
-    #[arg(long, env = "HUB_BROWSER_TOKEN", hide_env_values = true)]
-    hub_token: String,
+    #[arg(long, env = "BROWSER_CDP_URL", default_value = "http://browser:9222")]
+    cdp_url: String,
     #[arg(long, env = "VAULT_URL", default_value = "http://vault:7200")]
     vault_url: String,
     /// Token for the vault's browser endpoints.
@@ -77,16 +73,13 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let app = Arc::new(App {
         token: args.api_token.clone(),
-        services: Arc::new(Services::new(&args.hub_url, &args.hub_token, &args.vault_url, &args.vault_token)),
+        services: Arc::new(Services::new(&args.cdp_url, &args.vault_url, &args.vault_token)),
         sessions: Mutex::default(),
     });
     tokio::spawn(reaper(app.clone(), Duration::from_secs(args.idle_secs)));
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/sessions", post(open))
-        .route("/presets", post(open_preset))
-        .route("/presets/{id}", post(preset_step))
-        .route("/presets/{id}/transfer", post(preset_transfer))
         .route("/sessions/{id}", axum::routing::delete(close))
         .route("/sessions/{id}/handoff", post(handoff))
         .route("/sessions/{id}/viewer/{device}", post(viewer))
@@ -146,17 +139,14 @@ fn authorize(app: &App, headers: &HeaderMap) -> Result<(), ApiError> {
     }
 }
 
-async fn session(app: &App, id: Uuid) -> Result<Arc<Session>, ApiError> {
-    let s = lookup(app, id).await?;
-    if s.is_preset() {
-        return Err(ApiError(StatusCode::FORBIDDEN, "isolated session".into()));
-    }
-    Ok(s)
-}
 async fn lookup(app: &App, id: Uuid) -> Result<Arc<Session>, ApiError> {
-    app.sessions
-        .lock()
-        .await
+    // Core already reopens an expired session on 404. Treat a Chromium
+    // restart the same way without retrying an action in flight.
+    let mut sessions = app.sessions.lock().await;
+    if sessions.get(&id).is_some_and(|s| s.disconnected()) {
+        sessions.remove(&id);
+    }
+    sessions
         .get(&id)
         .cloned()
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such browser session".into()))
@@ -173,36 +163,6 @@ async fn open(State(app): State<AppState>, headers: HeaderMap) -> Result<Json<Se
     Ok(Json(SessionInfo { id }))
 }
 
-async fn open_preset(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Json(grant): Json<agent_proto::runtime::BrowserGrant>,
-) -> Result<Json<SessionInfo>, ApiError> {
-    authorize(&app, &headers)?;
-    let s = Session::preset(app.services.clone(), grant).await?;
-    let id = s.id;
-    app.sessions.lock().await.insert(id, Arc::new(s));
-    Ok(Json(SessionInfo { id }))
-}
-async fn preset_step(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<Uuid>,
-    Json(step): Json<agent_proto::runtime::BrowserStep>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&app, &headers)?;
-    let s = lookup(&app, id).await?;
-    Ok(Json(s.step(step).await?))
-}
-async fn preset_transfer(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<Uuid>,
-    Json(action): Json<agent_proto::runtime::PresetAction>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    authorize(&app, &headers)?;
-    Ok(Json(lookup(&app, id).await?.transfer(action).await?))
-}
 async fn close(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -244,7 +204,7 @@ async fn act(
     Json(action): Json<Action>,
 ) -> Result<Json<PageView>, ApiError> {
     authorize(&app, &headers)?;
-    Ok(Json(session(&app, id).await?.act(action).await?))
+    Ok(Json(lookup(&app, id).await?.act(action).await?))
 }
 
 async fn screenshot(
@@ -253,7 +213,7 @@ async fn screenshot(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Screenshot>, ApiError> {
     authorize(&app, &headers)?;
-    Ok(Json(session(&app, id).await?.screenshot().await?))
+    Ok(Json(lookup(&app, id).await?.screenshot().await?))
 }
 
 async fn login_form(
@@ -262,7 +222,7 @@ async fn login_form(
     Path(id): Path<Uuid>,
 ) -> Result<Json<LoginForm>, ApiError> {
     authorize(&app, &headers)?;
-    Ok(Json(session(&app, id).await?.login_form().await?))
+    Ok(Json(lookup(&app, id).await?.login_form().await?))
 }
 
 async fn login(
@@ -272,5 +232,5 @@ async fn login(
     Json(req): Json<LoginRequest>,
 ) -> Result<Json<PageView>, ApiError> {
     authorize(&app, &headers)?;
-    Ok(Json(session(&app, id).await?.login(req.secret, req.sealed_code).await?))
+    Ok(Json(lookup(&app, id).await?.login(req.secret, req.sealed_code).await?))
 }

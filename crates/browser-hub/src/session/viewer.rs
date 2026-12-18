@@ -32,9 +32,6 @@ impl Session {
 
     pub async fn handoff(&self) -> Result<Handoff> {
         let _busy = self.agent_lock().await?;
-        if self.is_preset() {
-            self.check_handoff().await?;
-        }
         let origin = self.viewer_origin().await?;
         self.verification.lock().unwrap().take();
         let key = SecretKey::generate(&mut OsRng);
@@ -78,16 +75,8 @@ impl Session {
         if !matches!(command.action, ViewerAction::Frame) {
             ensure!(origin == command.origin, "site changed; refresh before continuing");
         }
-        if self.is_preset() {
-            self.check_handoff().await?;
-            ensure!(
-                !matches!(command.action, ViewerAction::Text { .. } | ViewerAction::Key { .. }),
-                "Public preset: use pointer only, no credentials"
-            );
-        }
-        let check_focus = !self.is_preset()
-            && (matches!(command.action, ViewerAction::Click { .. })
-                || matches!(&command.action, ViewerAction::Key { key } if key == "Tab"));
+        let check_focus = matches!(command.action, ViewerAction::Click { .. })
+            || matches!(&command.action, ViewerAction::Key { key } if key == "Tab");
         match command.action {
             ViewerAction::Frame => {}
             ViewerAction::Return => {

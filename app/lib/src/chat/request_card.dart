@@ -10,7 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
-import 'activity.dart' show describeAction, repairAction;
+import 'activity.dart' show describeAction;
 import '../mcp_connect.dart';
 
 import 'package:url_launcher/url_launcher.dart';
@@ -235,7 +235,6 @@ class _ApprovalCard extends StatelessWidget {
     final args = request.arguments;
     final pending = state is RequestPending;
     final env = args is Map && args['env'] is String ? args['env'] as String : null;
-    final repair = request.tool == 'env_repair' && args is Map ? args['level'] : null;
     final schedule = request.tool.startsWith('schedule_');
     final title =
         (schedule
@@ -250,11 +249,9 @@ class _ApprovalCard extends StatelessWidget {
               }
             : null) ??
         request.action ??
-        repairAction(repair, context.l10n) ??
         switch (request.tool) {
           'env_exec' => context.l10n.requestRunCommand,
           'env_write_file' => context.l10n.requestWriteFile,
-          'env_snapshot' => context.l10n.requestSaveSnapshot,
           'skill_write' => context.l10n.requestSaveSkill,
           'skill_delete' => context.l10n.requestDeleteSkill,
           'skill_install' => context.l10n.requestInstallSkill,
@@ -277,9 +274,6 @@ class _ApprovalCard extends StatelessWidget {
           'files_write' ||
           'fetch' ||
           'device_location' ||
-          'browser_submit' ||
-          'browser_upload' ||
-          'browser_download' ||
           'browser_request_help' ||
           'browser_open' ||
           'browser_back' ||
@@ -289,21 +283,10 @@ class _ApprovalCard extends StatelessWidget {
           'browser_close' => describeAction(request.tool, args, messages: context.l10n).label,
           _ => request.tool.replaceAll('_', ' '),
         };
-    final impact = switch (repair) {
-      'kill_processes' => context.l10n.requestThisStopsEveryProcessStartedByAGENT,
-      'restart' => context.l10n.requestRunningProcessesWillStopFilesOnDisk,
-      'rollback' => context.l10n.requestThisRestoresTheSystemFromASnapshot,
-      'rebuild' => context.l10n.requestThisRemovesInstalledPackagesAndSystemChanges,
-      _ => null,
-    };
     final target = env == null
         ? title
         : context.l10n.requestActionInEnvironment((title).toString(), (env).toString());
-    final destructive =
-        repair == 'rollback' ||
-        repair == 'rebuild' ||
-        request.tool == 'skill_delete' ||
-        request.tool == 'schedule_delete';
+    final destructive = request.tool == 'skill_delete' || request.tool == 'schedule_delete';
     Widget? body;
     if (pending) {
       // Show the literal shell input, including newlines. With cwd, stdin or
@@ -325,62 +308,48 @@ class _ApprovalCard extends StatelessWidget {
           ),
         ),
       );
-      final simpleRepair =
-          (repair == 'kill_processes' || repair == 'restart') &&
-          env != null &&
-          args is Map &&
-          args.length == 2;
-      body = simpleRepair
-          ? TRCollapsible(trigger: Text(context.l10n.requestRequestDetails), content: preview)
-          : preview;
+      body = preview;
     }
     return TRChatRequestCard(
       maxWidth: TRMeasurements.overlayWidthMd,
       icon: schedule ? LucideIcons.calendarClock : LucideIcons.shieldQuestionMark,
       intent: destructive ? TRIntent.danger : TRIntent.warning,
       title: pending ? '$target?' : target,
-      description:
-          impact ??
-          switch (request.tool) {
-            'env_write_file' => context.l10n.requestAnExistingFileAtThisPathWill,
-            'env_exec' when env != null => null,
-            'skill_delete' => context.l10n.requestThisRemovesASavedSkill,
-            'browser_click' ||
-            'browser_press' ||
-            'browser_type' => context.l10n.requestThisMaySubmitInformationOrChangeSomething,
-            'app_save' => context.l10n.approvalAppInstall,
-            'browser_login' when args is Map && args.containsKey('destination') =>
-              context.l10n.approvalBrowserLogin(args['account'].toString(), args['destination'].toString()),
-            'browser_submit' || 'browser_upload' || 'browser_download' => context.l10n.approvalTransfer,
-            'runtime_run' when args is Map && args['script'] is Map => [
-              context.l10n.approvalRuntime(
-                jsonEncode(args['script']['read']),
-                jsonEncode(args['script']['write']),
-                jsonEncode(args['script']['fetch']),
-              ),
-              if (args['script']['browser'] != null)
-                context.l10n.approvalBrowser(jsonEncode(args['script']['browser'])),
-              if (args['record_browser'] == true) context.l10n.approvalRecording,
-            ].join(' '),
-            'fetch' when args is Map && args['url'] is String =>
-              (args['credential'] is String
-                  ? context.l10n.approvalSendAuthenticated
-                  : context.l10n.approvalSend)(args['method']?.toString() ?? 'GET', args['url'] as String),
-            'files_read' ||
-            'files_write' ||
-            'files_list' ||
-            'app_list' ||
-            'dry_run' => context.l10n.approvalAccess,
-            _ =>
-              request.action == null
-                  ? null
-                  : switch (request.summary) {
-                      'This service describes the action as read-only.' => context.l10n.approvalReadOnly,
-                      'This may change data or send information outside AGENT. Review the details before allowing it.' =>
-                        context.l10n.approvalExternal,
-                      _ => request.summary,
-                    },
-          },
+      description: switch (request.tool) {
+        'env_write_file' => context.l10n.requestAnExistingFileAtThisPathWill,
+        'env_exec' when env != null => null,
+        'skill_delete' => context.l10n.requestThisRemovesASavedSkill,
+        'browser_click' ||
+        'browser_press' ||
+        'browser_type' => context.l10n.requestThisMaySubmitInformationOrChangeSomething,
+        'app_save' => context.l10n.approvalAppInstall,
+        'runtime_run' when args is Map && args['script'] is Map => [
+          context.l10n.approvalRuntime(
+            jsonEncode(args['script']['read']),
+            jsonEncode(args['script']['write']),
+            jsonEncode(args['script']['fetch']),
+          ),
+        ].join(' '),
+        'fetch' when args is Map && args['url'] is String =>
+          (args['credential'] is String ? context.l10n.approvalSendAuthenticated : context.l10n.approvalSend)(
+            args['method']?.toString() ?? 'GET',
+            args['url'] as String,
+          ),
+        'files_read' ||
+        'files_write' ||
+        'files_list' ||
+        'app_list' ||
+        'dry_run' => context.l10n.approvalAccess,
+        _ =>
+          request.action == null
+              ? null
+              : switch (request.summary) {
+                  'This service describes the action as read-only.' => context.l10n.approvalReadOnly,
+                  'This may change data or send information outside AGENT. Review the details before allowing it.' =>
+                    context.l10n.approvalExternal,
+                  _ => request.summary,
+                },
+      },
       resolvedLabel: pending ? null : _resolved(context.l10n, state, approvals: true),
       resolvedIcon: state is RequestApproved ? LucideIcons.check : LucideIcons.ban,
       body: body,

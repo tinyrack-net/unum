@@ -3,7 +3,7 @@
 //! * [`envd`]: env-hub <-> envd (the daemon inside every execution environment)
 //! * [`hub`]: core <-> env-hub control API
 //! * [`client`]: Flutter client <-> core
-//! * [`browser`]: browser sessions (env-hub, browser-hub, vault)
+//! * [`browser`]: browser sessions (browser-hub, vault)
 //! * [`vault`]: core <-> vault (sealed secrets)
 //! * [`skills`]: skills shared by core and the client
 //! * [`mcp`]: remote MCP servers
@@ -32,8 +32,6 @@ pub enum Capability {
     Exec,
     FsRead,
     FsWrite,
-    Snapshot,
-    Rebuild,
     Browser,
 }
 

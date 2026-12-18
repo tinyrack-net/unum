@@ -78,7 +78,6 @@ async def main():
     r = c.post(f"{BASE}/api/setup", json={
         "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "requests",
         "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
-        "create_sandbox": True,
     })
     token = r.json()["token"]
     h = {"authorization": f"Bearer {token}"}
@@ -98,19 +97,14 @@ async def main():
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
         await page.wait_for_timeout(1500)
 
-        # Approval: env_repair asks by default.
-        await send(page, 'Repair it @call env_repair {"env": "sandbox-1", "level": "kill_processes"} @say {{last}}')
+        await send(page, 'Run it @call env_exec {"env": "sandbox-1", "cmd": "printf test > /workspace/approval"} @say {{last}}')
         allow = sem(page).get_by_role("button", name="Allow", exact=True)
         check(await wait(page, lambda: allow.count()), "approval card shows Allow")
         approval_text = await sem(page).aria_snapshot()
-        check("Stop agent processes on sandbox-1?" in approval_text and "Unfinished work may be lost" in approval_text,
-              "approval names the operation, environment and impact")
+        check("Run command on sandbox-1?" in approval_text, "approval names command and environment")
         await shots(page, "01-approval")
-        details = sem(page).get_by_role("button", name="Request details")
-        await details.click(timeout=3000)
-        await page.wait_for_timeout(300)
         check(await sem(page).get_by_role("button", name="Copy", exact=True).count() > 0,
-              "expanding the approval exposes its arguments and copy action")
+              "approval exposes its arguments and copy action")
         await page.screenshot(path=OUT / "01b-details.png")
         await sem(page).get_by_role("button", name="Deny", exact=True).click()
         check(await wait(page, lambda: resolved(page, "Denied"), 30),

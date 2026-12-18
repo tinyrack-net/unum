@@ -1,19 +1,15 @@
 # Overlay for test stacks (scripts/test.sh). Several stacks run side by side
 # on one Docker host, more than Docker's default address pools hold, so each
-# stack takes its networks from its own /24 (NET, e.g. 10.240.3) and env-hub
-# carves browser networks from BROWSER_POOL.
+# stack takes its networks from its own /24 (NET, e.g. 10.240.3).
 services:
-  browser-hub:
-    volumes: ["../scripts/fixtures/catalog.html:/test/catalog.html:ro"]
-  env-hub:
-    environment:
-      HUB_BROWSER_SUBNET_POOL: ${BROWSER_POOL:?}
+  browser:
+    extra_hosts: ["host.docker.internal:host-gateway"]
 networks:
   control: { ipam: { config: [{ subnet: "${NET:?}.0/27" }] } }
   secrets: { ipam: { config: [{ subnet: "${NET:?}.32/27" }] } }
   vault-egress: { ipam: { config: [{ subnet: "${NET:?}.64/27" }] } }
   browsing: { ipam: { config: [{ subnet: "${NET:?}.96/27" }] } }
-  browser-env: { ipam: { config: [{ subnet: "${NET:?}.128/27" }] } }
+  cdp: { ipam: { config: [{ subnet: "${NET:?}.128/27" }] } }
   browser-vault: { ipam: { config: [{ subnet: "${NET:?}.160/27" }] } }
   egress: { ipam: { config: [{ subnet: "${NET:?}.192/27" }] } }
   sandbox: { ipam: { config: [{ subnet: "${NET:?}.224/27" }] } }

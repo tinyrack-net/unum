@@ -51,7 +51,12 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Standalone desktop builds don't inherit a provider from core's HTTP client.
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("TLS provider already initialized"))?;
     tracing_subscriber::fmt()
+        .with_ansi(false)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "envd=info".into()),
         )

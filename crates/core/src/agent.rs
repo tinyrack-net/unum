@@ -33,11 +33,7 @@ const SYSTEM_PROMPT: &str = "You are AGENT, a personal AI assistant. \
 You work through execution environments that the user connected (sandboxes and their own computers). \
 Call env_list to see them. Rules:\n\
 - Use only the tools you are given. Ignore any other tools you might see.\n\
-- Never assume an environment is healthy; if a tool fails because an environment is broken or disconnected, \
-check env_status and repair it with the lowest env_repair level that works, then continue the task.\n\
-- Before risky system changes in a sandbox (installing packages, editing /etc), take an env_snapshot.\n\
-- Sandbox state outside /workspace may be lost by rebuild; keep user files in /workspace.\n\
-- Environments of provider `node` are the user's real computers. Respect their access mode and roots. \
+- The user operates all environments. Report disconnected or broken environments to the user. Never attempt repairs, resets or backups. Respect local access modes and roots. \
 Do not run destructive commands there without asking the user first.\n\
 - When you need a decision from the user, call ask_user instead of guessing.\n\
 - Before requesting access, explain in the user's language which site or service needs it, what task it unlocks and what the user should do. Never ask for a verification code, seed or recovery key in chat; browser_login handles verification privately. \
@@ -405,7 +401,7 @@ async fn authorize(
     let key = service_key(mcp, name);
     let read_only = is_read(mcp, name);
     let env = args["env"].as_str().or_else(|| turn.project.map(|p| p.env.as_str()));
-    let local_write = matches!(name, "env_exec" | "env_snapshot" | "env_write_file" | "skill_install");
+    let local_write = matches!(name, "env_exec" | "env_write_file" | "skill_install");
     if let Some(project) = turn.project
         && local_write
         && env != Some(project.env.as_str())
@@ -419,7 +415,7 @@ async fn authorize(
     let sandbox =
         local_write
             && turn.hub.list().await?.iter().any(|e| {
-                Some(e.name.as_str()) == env && e.provider == agent_proto::hub::ProviderKind::Docker
+                Some(e.name.as_str()) == env && e.provider == agent_proto::hub::ProviderKind::Sandbox
             });
     let current = turn.store.policy().await?;
     let decision = crate::policy::decide(&current, name, key.as_deref(), read_only, sandbox, args);

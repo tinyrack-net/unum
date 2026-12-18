@@ -29,7 +29,7 @@ impl Sealer {
     }
 
     /// Loads the master key file, creating it (mode 0600) when missing.
-    pub fn from_key_file(path: &std::path::Path) -> Result<Self> {
+    pub fn from_key_file(path: &std::path::Path, create: bool) -> Result<Self> {
         let key = match std::fs::read(path) {
             Ok(bytes) => {
                 let bytes = Zeroizing::new(bytes);
@@ -40,7 +40,7 @@ impl Sealer {
                 key.copy_from_slice(&bytes);
                 key
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
                 let mut key = [0u8; KEY_LEN];
                 rand::rngs::OsRng.fill_bytes(&mut key);
                 if let Some(dir) = path.parent() {
@@ -97,6 +97,13 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_external_key_is_never_generated() {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        assert!(Sealer::from_key_file(&path, false).is_err());
+        assert!(!path.exists());
+    }
 
     fn sealer() -> Sealer {
         Sealer::new([7u8; KEY_LEN])

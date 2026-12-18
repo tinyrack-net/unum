@@ -61,6 +61,35 @@ struct Stored {
     items: Vec<TranscriptItem>,
 }
 
+impl Stored {
+    // A turn lives in a single server process. Never replay side effects on restart.
+    fn interrupt(&mut self) {
+        const NOTICE: &str = "Server restarted during this turn. Check any side effects before retrying.";
+        for item in self.items.iter_mut().rev() {
+            match item {
+                TranscriptItem::User { .. } => break,
+                TranscriptItem::Request { state, .. } if matches!(state, RequestState::Pending) => {
+                    *state = RequestState::Cancelled
+                }
+                TranscriptItem::Tool { ok, output, .. } if ok.is_none() => {
+                    *ok = Some(false);
+                    *output = Some(NOTICE.into());
+                }
+                _ => {}
+            }
+        }
+        // Complete any unanswered model tool calls so the next request has valid history.
+        if let Some(i) = self.history.iter().rposition(|m| m.role != "tool") {
+            for call in self.history[i].tool_calls.clone() {
+                if !self.history[i + 1..].iter().any(|m| m.tool_call_id.as_ref() == Some(&call.id)) {
+                    self.history.push(Message::tool(call.id, NOTICE));
+                }
+            }
+        }
+        self.items.push(TranscriptItem::Error { message: NOTICE.into() });
+    }
+}
+
 struct State {
     stored: Stored,
     activity: Option<Activity>,
@@ -112,7 +141,7 @@ impl Conversations {
     /// keeping them in memory is simpler than paging.
     pub async fn load(db: Db) -> Result<Self> {
         let rows = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history, items, project_id, scheduled FROM conversations",
+            "SELECT id, title, created_at, updated_at, history, items, project_id, scheduled, running FROM conversations",
         )
         .fetch_all(&db.pool)
         .await?;
@@ -120,7 +149,7 @@ impl Conversations {
         for row in rows {
             match stored_from(&row) {
                 Ok(mut stored) => {
-                    let mut interrupted = stored.items.iter().any(
+                    let mut interrupted = row.try_get::<i64, _>("running")? != 0 || stored.items.iter().any(
                         |item| matches!(item, TranscriptItem::Tool{name,ok:None,..} if name=="subagent_run"),
                     );
                     for item in &mut stored.items {
@@ -133,32 +162,7 @@ impl Conversations {
                         }
                     }
                     if interrupted {
-                        // A restart must not replay work or leave unmatched model tool calls.
-                        for item in &mut stored.items {
-                            match item {
-                                TranscriptItem::Request { state: state @ RequestState::Pending, .. } => {
-                                    *state = RequestState::Cancelled
-                                }
-                                TranscriptItem::Tool { ok, output, .. } if ok.is_none() => {
-                                    *ok = Some(false);
-                                    *output = Some("Interrupted by restart".into());
-                                }
-                                _ => {}
-                            }
-                        }
-                        if let Some(i) = stored.history.iter().rposition(|m| m.role == "assistant") {
-                            let pending: Vec<_> = stored.history[i]
-                                .tool_calls
-                                .iter()
-                                .filter(|call| {
-                                    !stored.history[i + 1..]
-                                        .iter()
-                                        .any(|m| m.tool_call_id.as_ref() == Some(&call.id))
-                                })
-                                .map(|call| Message::tool(call.id.clone(), "Interrupted by restart"))
-                                .collect();
-                            stored.history.extend(pending);
-                        }
+                        stored.interrupt();
                     }
                     let c = Conversation::new(db.clone(), stored);
                     if interrupted {
@@ -431,7 +435,7 @@ impl Conversation {
             return Ok(());
         }
         let _guard = self.save.lock().await;
-        let (summary, history, items, scheduled) = {
+        let (summary, history, items, scheduled, running) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
                 return Ok(());
@@ -448,13 +452,14 @@ impl Conversation {
                     serde_json::to_string(&st.stored.items)?
                 },
                 st.stored.scheduled,
+                i64::from(st.activity.is_some()),
             )
         };
         sqlx::query(
-            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id, scheduled) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id, scheduled, running) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
-             history = excluded.history, items = excluded.items, scheduled=excluded.scheduled",
+             history = excluded.history, items = excluded.items, scheduled = excluded.scheduled, running = excluded.running",
         )
         .bind(summary.id.to_string())
         .bind(&summary.title)
@@ -462,7 +467,9 @@ impl Conversation {
         .bind(summary.updated_at as i64)
         .bind(history)
         .bind(items)
-        .bind(summary.project.map(|p| p.to_string())).bind(i64::from(scheduled))
+        .bind(summary.project.map(|p| p.to_string()))
+        .bind(i64::from(scheduled))
+        .bind(running)
         .execute(&self.db.pool)
         .await
         .context("save conversation")?;

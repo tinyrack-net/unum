@@ -2,7 +2,6 @@ import 'package:agent_app/src/l10n/localization.dart';
 
 import 'dart:io' show Platform;
 
-import 'package:file_selector/file_selector.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -83,14 +82,12 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
                       onChanged: (v) => _toggle(f, v),
                     ),
                   ],
+                  if (device.computer case final computer?) ...[
+                    const TRSeparator(),
+                    _ComputerSwitch(computer: computer),
+                  ],
                 ],
               ),
-            ),
-          if (device.computer case final computer?)
-            _ThisComputerSection(
-              computer: computer,
-              session: widget.session,
-              onError: (e) => setState(() => _error = e),
             ),
         ],
       ),
@@ -169,239 +166,131 @@ class _FeatureRow extends StatelessWidget {
   }
 }
 
-/// Set up this computer as an environment: name, mode and folders. Changing
-/// mode or folders restarts envd with them; they are never changed remotely.
-class _ThisComputerSection extends StatefulWidget {
-  const _ThisComputerSection({required this.computer, required this.session, required this.onError});
-
-  final ThisComputer computer;
+class ComputerOnboarding extends StatefulWidget {
+  const ComputerOnboarding({required this.session, super.key});
   final AppSession session;
-  final ValueChanged<String?> onError;
-
   @override
-  State<_ThisComputerSection> createState() => _ThisComputerSectionState();
+  State<ComputerOnboarding> createState() => _ComputerOnboardingState();
 }
 
-class _ThisComputerSectionState extends State<_ThisComputerSection> {
-  late final _name = TextEditingController(text: _defaultName());
-  bool _readWrite = false;
-  final List<String> _roots = [];
+class _ComputerOnboardingState extends State<ComputerOnboarding> {
+  bool _enabled = false;
   bool _busy = false;
+  String? _error;
 
-  static String _defaultName() {
-    final host = DeviceLinkPlatform.current == 'web' ? 'computer' : Platform.localHostname;
-    final clean = host.toLowerCase().replaceAll(RegExp(r'[^a-z0-9-]'), '-').replaceAll(RegExp('-+'), '-');
-    final trimmed = clean.replaceAll(RegExp(r'^-|-$'), '');
-    return trimmed.isEmpty ? 'my-computer' : trimmed;
+  Future<void> _submit() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.session.chooseComputer(_enabled);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = '$e';
+      });
+    }
   }
 
   @override
-  void dispose() {
-    _name.dispose();
-    super.dispose();
-  }
+  Widget build(BuildContext context) => AuthScaffold(
+    title: context.l10n.computerOnboarding,
+    description: widget.session.config?.baseUrl ?? '',
+    fields: [
+      _ComputerSwitch(
+        computer: widget.session.device.computer!,
+        choice: _enabled,
+        disabled: _busy,
+        onChanged: (value) => setState(() => _enabled = value),
+      ),
+      if (_error != null) ErrorAlert(_error!),
+    ],
+    actions: [
+      TRButton(
+        intent: TRIntent.primary,
+        onPressed: _busy ? null : _submit,
+        child: Text(context.l10n.commonContinue),
+      ),
+    ],
+  );
+}
 
-  Future<void> _run(Future<void> Function() action) async {
-    setState(() => _busy = true);
-    widget.onError(null);
+class _ComputerSwitch extends StatefulWidget {
+  const _ComputerSwitch({required this.computer, this.choice, this.disabled = false, this.onChanged});
+  final ThisComputer computer;
+  final bool? choice;
+  final bool disabled;
+  final ValueChanged<bool>? onChanged;
+  @override
+  State<_ComputerSwitch> createState() => _ComputerSwitchState();
+}
+
+class _ComputerSwitchState extends State<_ComputerSwitch> {
+  bool _busy = false;
+  String? _error;
+
+  Future<void> _toggle(bool value) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
-      await action();
-    } on FeatureException catch (e) {
-      widget.onError(e.message);
+      await widget.computer.setEnabled(value);
     } catch (e) {
-      widget.onError('$e');
+      if (mounted) setState(() => _error = '$e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<String?> _pick() => getDirectoryPath(confirmButtonText: context.l10n.thisAllowThisFolder);
-
   @override
   Widget build(BuildContext context) {
     final c = widget.computer;
-    final s = c.settings;
-    if (s == null) return _setup(c);
-    final colors = context.tinyrackTheme;
-    final (label, variant) = switch (c.state) {
-      EnvdState.running => (context.l10n.requestConnected, TRStatusVariant.success),
-      EnvdState.starting => (context.l10n.chatConnecting, TRStatusVariant.info),
-      EnvdState.failed => (context.l10n.thisNotRunning, TRStatusVariant.danger),
-      EnvdState.off => (context.l10n.mcpOff, TRStatusVariant.neutral),
+    final l = context.l10n;
+    final status = switch (c.state) {
+      EnvdState.running => l.requestConnected,
+      EnvdState.starting => l.chatConnecting,
+      EnvdState.failed => l.thisNotRunning,
+      EnvdState.off => l.mcpOff,
     };
-    return Section(
-      title: context.l10n.deviceComputerName(s.env.toString()),
-      description: context.l10n.thisOnlyTheseFoldersAreOpenToThe,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.medium,
-        children: [
-          Row(
-            spacing: TRSpacing.small,
-            children: [
-              TRBadge(variant: variant, child: Text(label)),
-              if (c.state == EnvdState.failed && c.error != null)
-                Expanded(
-                  child: TRText(
-                    c.error!,
-                    variant: TRTextVariant.bodySm,
-                    color: TRTextColor.muted,
-                    truncate: true,
-                  ),
-                ),
-            ],
-          ),
-          Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
+          child: Row(
             spacing: TRSpacing.medium,
             children: [
-              TRSwitch(
-                checked: s.readWrite,
-                disabled: _busy,
-                onCheckedChange: (v) => _run(() => c.update(readWrite: v)),
-                semanticLabel: context.l10n.thisAllowChangesAndCommands,
-              ),
+              Icon(LucideIcons.monitor, color: context.tinyrackTheme.textMuted),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: TRSpacing.extraSmall,
                   children: [
-                    TRText(context.l10n.thisAllowChangesAndCommands),
+                    TRText(l.thisUseThisComputer),
                     TRText(
-                      context.l10n.thisOffTheAssistantCanOnlyReadFiles,
+                      ThisComputer.bundled ? l.computerFullAccess : l.thisThisBuildOfAGENTDoesNotInclude,
                       variant: TRTextVariant.bodySm,
                       color: TRTextColor.muted,
                     ),
+                    if (widget.choice == null && c.enabled)
+                      TRText('${c.name} · $status', variant: TRTextVariant.bodySm),
                   ],
                 ),
               ),
-            ],
-          ),
-          for (final r in s.roots)
-            Row(
-              spacing: TRSpacing.small,
-              children: [
-                Icon(LucideIcons.folder, size: 18, color: colors.textMuted),
-                Expanded(child: TRText(r, truncate: true)),
-                TRIconButton(
-                  appearance: TRAppearance.ghost,
-                  onPressed: _busy || s.roots.length == 1
-                      ? null
-                      : () => _run(() => c.update(roots: [...s.roots]..remove(r))),
-                  icon: const Icon(LucideIcons.x),
-                  label: context.l10n.deviceRemoveFolder(r.toString()),
-                ),
-              ],
-            ),
-          Wrap(
-            spacing: TRSpacing.small,
-            runSpacing: TRSpacing.small,
-            children: [
-              TRButton(
-                appearance: TRAppearance.outline,
-                leading: const Icon(LucideIcons.folderPlus),
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        final dir = await _pick();
-                        if (dir != null && !s.roots.contains(dir)) {
-                          await _run(() => c.update(roots: [...s.roots, dir]));
-                        }
-                      },
-                child: Text(context.l10n.thisAddFolder),
-              ),
-              TRButton(
-                appearance: TRAppearance.ghost,
-                intent: TRIntent.danger,
-                onPressed: _busy
-                    ? null
-                    : () => _run(() async {
-                        await c.unregister();
-                        final f = widget.session.device.link.features
-                            .where((f) => f.id == 'this_computer')
-                            .firstOrNull;
-                        if (f != null) await widget.session.device.link.set(f, false);
-                      }),
-                child: Text(context.l10n.thisRemoveThisComputer),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _setup(ThisComputer c) {
-    return Section(
-      title: context.l10n.thisSetUpThisComputer,
-      description: context.l10n.thisChooseANameAndTheFoldersThe,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.medium,
-        children: [
-          TRTextField(
-            label: context.l10n.commonName,
-            controller: _name,
-            helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
-          ),
-          Row(
-            spacing: TRSpacing.medium,
-            children: [
               TRSwitch(
-                checked: _readWrite,
-                onCheckedChange: (v) => setState(() => _readWrite = v),
-                semanticLabel: context.l10n.thisAllowChangesAndCommands,
-              ),
-              Expanded(child: TRText(context.l10n.thisAllowChangesAndCommands)),
-            ],
-          ),
-          for (final r in _roots)
-            Row(
-              spacing: TRSpacing.small,
-              children: [
-                const Icon(LucideIcons.folder, size: 18),
-                Expanded(child: TRText(r, truncate: true)),
-                TRIconButton(
-                  appearance: TRAppearance.ghost,
-                  onPressed: () => setState(() => _roots.remove(r)),
-                  icon: const Icon(LucideIcons.x),
-                  label: context.l10n.deviceRemoveFolder(r.toString()),
-                ),
-              ],
-            ),
-          Wrap(
-            spacing: TRSpacing.small,
-            runSpacing: TRSpacing.small,
-            children: [
-              TRButton(
-                appearance: TRAppearance.outline,
-                leading: const Icon(LucideIcons.folderPlus),
-                onPressed: () async {
-                  final dir = await _pick();
-                  if (dir != null && !_roots.contains(dir)) setState(() => _roots.add(dir));
-                },
-                child: Text(context.l10n.thisAddFolder),
-              ),
-              TRButton(
-                intent: TRIntent.primary,
-                loading: _busy,
-                onPressed: _busy || _roots.isEmpty
-                    ? null
-                    : () => _run(() async {
-                        await c.register(
-                          name: _name.text.trim(),
-                          readWrite: _readWrite,
-                          roots: List.of(_roots),
-                        );
-                        final f = widget.session.device.link.features
-                            .where((f) => f.id == 'this_computer')
-                            .firstOrNull;
-                        if (f != null) await widget.session.device.link.set(f, true);
-                      }),
-                child: Text(context.l10n.thisUseThisComputer),
+                checked: widget.choice ?? c.enabled,
+                disabled: !ThisComputer.bundled || widget.disabled || _busy,
+                onCheckedChange: widget.onChanged ?? _toggle,
+                semanticLabel: l.thisUseThisComputer,
               ),
             ],
           ),
-        ],
-      ),
+        ),
+        if ((_error ?? c.error) case final message?) ErrorAlert(message),
+      ],
     );
   }
 }

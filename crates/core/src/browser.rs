@@ -35,8 +35,6 @@ pub struct Browsers {
     token: String,
     /// Conversation -> browser session.
     sessions: Arc<Mutex<HashMap<Uuid, Uuid>>>,
-    // Only while the user has control. Never replace the chat browser.
-    preset_viewers: Arc<std::sync::Mutex<HashMap<Uuid, Uuid>>>,
 }
 
 impl Browsers {
@@ -46,7 +44,6 @@ impl Browsers {
             base: base.trim_end_matches('/').to_string(),
             token,
             sessions: Arc::default(),
-            preset_viewers: Arc::default(),
         }
     }
 
@@ -121,11 +118,7 @@ impl Browsers {
     }
 
     pub async fn viewer(&self, conv: Uuid, device: Uuid, packet: ViewerPacket) -> Result<ViewerReply> {
-        let preset = self.preset_viewers.lock().unwrap().get(&conv).copied();
-        let id = match preset {
-            Some(id) => id,
-            None => *self.sessions.lock().await.get(&conv).context("browser closed")?,
-        };
+        let id = *self.sessions.lock().await.get(&conv).context("browser closed")?;
         let (_, reply) = self
             .send(self.http.post(format!("{}/sessions/{id}/viewer/{device}", self.base)).json(&packet))
             .await?;
@@ -184,89 +177,6 @@ impl Browsers {
                 .send()
                 .await;
         }
-    }
-}
-
-/// Not in the conversation session map: no inherited login, no automatic reopen.
-pub(crate) struct Preset {
-    hub: Browsers,
-    id: Uuid,
-}
-impl Browsers {
-    pub(crate) async fn preset(&self, grant: &agent_proto::runtime::BrowserGrant) -> Result<Preset> {
-        let (_, info) =
-            self.send::<SessionInfo>(self.http.post(format!("{}/presets", self.base)).json(grant)).await?;
-        Ok(Preset { hub: self.clone(), id: info.context("browser presets unavailable")?.id })
-    }
-}
-struct ViewerRoute<'a>(&'a Browsers, Uuid);
-impl Drop for ViewerRoute<'_> {
-    fn drop(&mut self) {
-        self.0.preset_viewers.lock().unwrap().remove(&self.1);
-    }
-}
-impl Preset {
-    pub(crate) async fn help(&self, conv: &Conversation, reason: &str, resume: &str) -> Result<Value> {
-        anyhow::ensure!(
-            !reason.trim().is_empty() && !resume.trim().is_empty() && reason.len() + resume.len() <= 1000,
-            "give a short reason and resume plan"
-        );
-        let (_, info) = self
-            .hub
-            .send::<Handoff>(self.hub.http.post(format!("{}/sessions/{}/handoff", self.hub.base, self.id)))
-            .await?;
-        let info = info.context("preset closed")?;
-        self.hub.preset_viewers.lock().unwrap().insert(conv.id, self.id);
-        let _route = ViewerRoute(&self.hub, conv.id);
-        let answer = tokio::time::timeout(
-            Duration::from_secs(540),
-            conv.ask(RequestKind::BrowserHelp {
-                conversation: conv.id,
-                origin: info.origin,
-                public_key: info.public_key,
-                reason: format!("App (pointer only). Do not enter private information. {reason}"),
-                resume: resume.into(),
-            }),
-        )
-        .await;
-        if !matches!(answer, Ok(Some(Answer::Done))) {
-            conv.cancel_requests();
-            bail!("browser handoff cancelled or expired; do not retry")
-        }
-        Ok(Value::Null)
-    }
-    pub(crate) async fn transfer(
-        &self,
-        step: &agent_proto::runtime::BrowserStep,
-        data: Option<String>,
-    ) -> Result<Value> {
-        let hub = &self.hub;
-        let (_, value) = hub
-            .send(
-                hub.http
-                    .post(format!("{}/presets/{}/transfer", hub.base, self.id))
-                    .json(&agent_proto::runtime::PresetAction { step: step.clone(), data }),
-            )
-            .await?;
-        value.context("preset closed")
-    }
-    pub(crate) async fn step(&self, step: &agent_proto::runtime::BrowserStep) -> Result<Value> {
-        let hub = &self.hub;
-        let (_, value) =
-            hub.send(hub.http.post(format!("{}/presets/{}", hub.base, self.id)).json(step)).await?;
-        value.context("preset closed")
-    }
-}
-impl Drop for Preset {
-    fn drop(&mut self) {
-        let req = self
-            .hub
-            .http
-            .delete(format!("{}/sessions/{}", self.hub.base, self.id))
-            .bearer_auth(&self.hub.token);
-        tokio::spawn(async move {
-            let _ = req.send().await;
-        });
     }
 }
 

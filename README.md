@@ -1,8 +1,7 @@
 # AGENT (working title)
 
 A personal AI assistant whose agent runtime is separated from the
-environments where code runs. A broken environment never takes the agent
-down, and the agent can repair it.
+environments where code runs. You operate the environments; AGENT only connects to them.
 
 Design document: https://notes.winetree94.com/doc/agent-ai-UXkZppJtfh
 
@@ -12,7 +11,8 @@ Design document: https://notes.winetree94.com/doc/agent-ai-UXkZppJtfh
 crates/
   proto/     wire types shared by every component
   core/      agent-core: client gateway (WebSocket + REST) and agent loop
-  env-hub/   execution environment hub: providers, envd endpoint, watchdog, repair
+  env-hub/   envd pairing and operation relay
+  browser-hub/ private CDP sessions on one fixed Chromium service
   envd/      daemon inside every environment (sandbox or "My Computer")
 app/         Flutter client (tinyrack_ui), mobile and desktop
 deploy/      Dockerfile and compose stack for local development
@@ -21,15 +21,24 @@ scripts/     smoke tests
 
 ```text
 Flutter app ──ws/REST──► core ──HTTP──► env-hub ◄──ws (dial-home)── envd (sandbox-1, sandbox-2, …)
-                          │               │ docker.sock                 envd (my-desktop)
-                          └─► LLM API     └─► creates / snapshots / rebuilds containers
+                          ├─► browser-hub ──CDP──► browser (Chromium)
+                          └─► LLM API
 ```
 
-* core never executes generated code. It only talks to env-hub.
+* core never executes generated code. Environment operations go through env-hub.
 * core stores settings, sessions and conversations in SQLite (default, a file
   in the data volume) or Postgres (`DATABASE_URL=postgres://...`, compose
   profile `postgres`). Data from the earlier JSON files is imported once.
-* env-hub is the only component with the Docker socket.
+* No runtime socket is needed. Only browser-hub may reach BROWSER_CDP_URL
+  (default http://browser:9222). Never publish this unauthenticated port.
+  Each chat gets a disposable context, not a separate security sandbox.
+  Closing the session or losing the hub connection disposes its context.
+  Sign-ins deliberately persist across sessions through Vault. Runtime scripts
+  cannot use the browser. Re-save legacy browser apps without browser grants.
+* Compose requires Linux user namespaces and a Chromium-compatible seccomp
+  profile (BROWSER_SECCOMP_PROFILE, default /usr/share/containers/seccomp.json
+  from containers-common). Keep Chromium sandboxing enabled. Restrict browser
+  egress to public sites using host or cluster firewall policies.
 * Sandboxes join the `agent-sandbox` network and cannot reach core.
 * Secrets inside a sandbox are readable by the agent by design. Secrets in
   the vault (logins, API tokens, OAuth tokens) are kept from the agent.
@@ -41,38 +50,91 @@ Flutter app ──ws/REST──► core ──HTTP──► env-hub ◄──ws 
 
 ## Environments
 
-| Provider | What | Capabilities |
-|---|---|---|
-| `docker` | Container started by env-hub. Runtime `runc` or `runsc` (gVisor) per environment. | exec, fs, snapshot, rebuild |
-| `node` | envd running on its own, e.g. your computer. | `--mode read-only`: fs read only. `--mode read-write`: fs read/write + exec. Always limited to `--root` directories. |
+Compose and Kubernetes include one independently deployed envd (sandbox-1).
+Set HUB_INITIAL_TOKEN to a unique random value (openssl rand -hex 32) shared
+only by that envd and the hub. The hub registers it once per database. A name
+collision preserves the existing pairing. Disconnecting revokes the pairing,
+not the process; restarting the hub never recreates it. To reconnect, register
+an external environment in Settings and configure envd with the newly issued
+name and token. Changing the bootstrap token alone does not rotate a pairing.
 
-Recovery ladder (`POST /envs/{name}/repair`): `kill_processes` → `restart` →
-`rollback` (snapshot, keeps `/workspace`) → `rebuild` (base image, keeps
-`/workspace`). The env-hub watchdog walks restart → rollback → rebuild
-automatically when a Docker environment stays down for 30 s.
+On Windows and Linux, **Use this computer** is off until you opt in locally
+at sign-in or in Settings → This device. While signed in and running (including
+in the tray), the app allows file changes in every folder accessible to your OS
+account and command execution as that account. Turning it off stops the local
+daemon and keeps its pairing. The choice is separate for each server.
+
+For standalone envd processes, choose mode and roots locally. You own provisioning, isolation, restarts, backups, resets and removal.
+No environment lifecycle or snapshot tools are available. Compose mounts a
+workspace volume; Kubernetes uses emptyDir (lost on Pod replacement). Supply
+your own volume if needed. Existing Docker containers, images and volumes are
+not adopted or deleted: stop any old sandbox-1 and migrate its files and pairing
+before enabling the bundled one. Do not use compose down -v to upgrade.
 
 ## Install
 
 1. Deploy the server with Docker Compose:
 
    ```bash
-   cp deploy/.env.example deploy/.env   # set HUB_API_TOKEN; LLM_* are optional defaults
-   docker compose -f deploy/compose.yaml --profile build build
+   cp deploy/.env.example deploy/.env   # set unique tokens, including HUB_INITIAL_TOKEN
+   docker compose -f deploy/compose.yaml build
    docker compose -f deploy/compose.yaml up -d
    docker compose -f deploy/compose.yaml logs core | grep "setup code"
    ```
 
 2. Open `http://<host>:7000` in a browser. core serves the Flutter web
    client. The setup wizard asks for the setup code from the logs, an admin
-   password and the LLM connection, and can create the first
-   sandbox.
+   password and the LLM connection.
 
 3. Install the mobile or desktop app (the same Flutter app), enter the same
    server address on first launch and sign in with the admin password. Each
    device gets its own session, revocable in Settings → Devices.
 
-Server state (admin password hash, LLM settings, device sessions) lives in the
-`core-data` volume. The LLM API key is never returned by the API.
+Local Compose stores SQLite databases and objects in core-data, vault-data
+and env-hub-data. The LLM API key is never returned by the API.
+
+### External persistence (no server data volumes)
+
+Use Compose 2.24.4+ with the external overlay, or supply the same settings
+per service in Kubernetes. Run one replica per service. Use three separate
+PostgreSQL databases with distinct roles (each runs its own migrations):
+
+* Core: DATABASE_URL, CORE_FILES_S3_BUCKET (existing bucket), AWS_REGION and
+  AWS credentials; optionally AWS_ENDPOINT for an S3-compatible service.
+* Env Hub: HUB_DATABASE_URL. The registry includes private pairing tokens.
+* Vault: VAULT_DATABASE_URL and VAULT_KEY_FILE pointing to an existing raw
+  32-byte key mounted read-only from a Secret. For Compose set VAULT_KEY_PATH
+  to its absolute host path, readable by UID 65532. Back up this key separately;
+  never regenerate it for an existing vault. An explicit missing key fails startup.
+* Supply stable service tokens from deploy/.env.example, replacing all placeholders.
+  Do not set a fixed setup code in production.
+
+```bash
+docker compose -f deploy/compose.yaml -f deploy/compose.external.yaml up -d
+```
+
+The overlay uses read-only server filesystems. It does not copy SQLite or local
+objects: migrate those before switching. For pre-SQL hub installations mount
+existing envs.json at /data/envs.json for the first hub start against an empty
+DB. Import is transactional and recorded in the DB; archive the old file securely.
+For an existing local Postgres profile create the hub database before enabling it.
+
+A project reads its files and
+skills from its own environment. For Kubernetes see deploy/kubernetes/README.md.
+
+### Backup and restart
+
+For a consistent server backup stop writes (stop core, browser-hub, env-hub and
+vault), dump all three databases with pg_dump, and copy the entire object bucket
+including agent/ prefixes. With local storage copy the stopped services' data
+directories instead. Securely back up the original Vault key and deployment
+secrets separately. Restore to empty databases and a matching bucket, supply the
+same secrets and start one instance per service. Check sign-in, a known file,
+Vault decryption and paired devices before retiring the old deployment. This
+never restores a sandbox filesystem. Do not run both hubs against the same DB.
+
+On restart, unfinished turns are marked interrupted and pending approvals
+cancelled. Inspect side effects before resubmitting; no action is replayed.
 
 ## Language models
 
@@ -127,7 +189,8 @@ Run `scripts/test.sh ui-context` for the mock switch and command flow, or
 
 ```bash
 scripts/test.sh            # everything, in parallel, against a scripted mock LLM
-cargo build -p envd && HUB_API_TOKEN=<token> scripts/smoke.sh   # env-hub alone
+HUB_API_TOKEN=<token> scripts/smoke.sh   # read-only connection check
+scripts/external-check.sh  # disposable Postgres restore and Moto S3 round trip
 ```
 
 `scripts/test.sh` runs the Rust and Flutter checks and builds the images,
@@ -138,8 +201,8 @@ message. See AGENTS.md.
 
 ### gVisor
 
-Install `runsc`, register it in `/etc/docker/daemon.json`, restart Docker,
-then create sandboxes with runtime `runsc` or set `HUB_DEFAULT_RUNTIME=runsc`.
+Configure the runtime on the user-operated sandbox service itself.
+Configure the browser runtime on the browser service itself.
 
 ```json
 { "runtimes": { "runsc": { "path": "/usr/local/bin/runsc" } } }

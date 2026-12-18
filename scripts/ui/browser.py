@@ -156,8 +156,9 @@ async def main():
         await sem(page).get_by_role("textbox", name="Message AGENT").click()
         open_help = json.dumps({"url": f"{SITE}/help"})
         reason = json.dumps({"reason": "Please finish the form.", "resume": "Check the result."})
-        await page.wait_for_function("document.activeElement?.matches('textarea, input')", timeout=3000)
-        await page.keyboard.insert_text(f"@call browser_open {open_help} @call browser_request_help {reason} "
+        # As for sign-in, let Flutter attach its editing element before typing.
+        await page.wait_for_timeout(200)
+        await page.keyboard.type(f"Help @call browser_open {open_help} @call browser_request_help {reason} "
                                  "@say {{out:1}}")
         await page.keyboard.press("Enter")
         assert await wait(page, r"Open browser", 8), (await labels(page))[-12:]

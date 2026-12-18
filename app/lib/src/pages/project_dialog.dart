@@ -52,12 +52,17 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     }
   }
 
+  bool _drivePicker = false;
+
   void _pickEnv(EnvInfo env) {
-    final start = env.roots.isNotEmpty
-        ? env.roots.first
-        : env.provider == 'docker'
-        ? '/workspace'
-        : (env.os == 'windows' ? 'C:\\' : '/');
+    _drivePicker = env.os == 'windows' && env.roots.isEmpty;
+    final start =
+        env.roots.firstOrNull ??
+        (_drivePicker
+            ? ''
+            : env.provider == 'sandbox'
+            ? '/workspace'
+            : '/');
     setState(() => _env = env.name);
     _browse(start);
   }
@@ -65,6 +70,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   bool get _windows => _path.text.contains('\\') && !_path.text.contains('/');
 
   String _join(String base, String name) {
+    if (_drivePicker && base.isEmpty) return name;
     final sep = _windows ? '\\' : '/';
     return base.endsWith(sep) ? '$base$name' : '$base$sep$name';
   }
@@ -73,7 +79,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     final sep = _windows ? '\\' : '/';
     final trimmed = path.endsWith(sep) && path.length > 1 ? path.substring(0, path.length - 1) : path;
     final i = trimmed.lastIndexOf(sep);
-    if (i < 0) return null;
+    if (i < 0) return _drivePicker && trimmed.endsWith(':') ? '' : null;
     if (i == 0) return trimmed == sep ? null : sep;
     final parent = trimmed.substring(0, i);
     // C: -> C:\
@@ -91,11 +97,11 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     });
     try {
       final dirs = await _api.envDirs(env, path);
-      if (mounted && _path.text == path) {
-        setState(() => _dirs = dirs.where((d) => !d.startsWith('.')).toList());
+      if (mounted && _env == env && _path.text == path) {
+        setState(() => _dirs = dirs);
       }
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted && _env == env && _path.text == path) setState(() => _error = e.message);
     }
   }
 
@@ -138,7 +144,10 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
         child: envs == null
             ? const Center(child: TRSpinner())
             : envs.isEmpty
-            ? TRText(context.l10n.projectNoEnvironmentIsConnectedAddASandbox, color: TRTextColor.muted)
+            ? const TRText(
+                'No environment is connected. Connect one in Settings → Environments.',
+                color: TRTextColor.muted,
+              )
             : Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,

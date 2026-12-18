@@ -1,0 +1,117 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: browser-hub}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: browser-hub}}
+  template:
+    metadata: {labels: {app: browser-hub}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: browser-hub
+          image: agent-browser-hub:dev
+          envFrom: [{secretRef: {name: agent-browser-hub}}]
+          env:
+            - {name: BROWSER_CDP_URL, value: 'http://browser:9222'}
+            - {name: VAULT_URL, value: 'http://vault:7200'}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 7300}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: browser-hub}
+spec:
+  selector: {app: browser-hub}
+  ports: [{port: 7300}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: browser}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: browser}}
+  template:
+    metadata: {labels: {app: browser}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {fsGroup: 1000}
+      containers:
+        - name: browser
+          image: agent-browser:dev
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          resources:
+            limits: {memory: 2Gi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: home, mountPath: /home/browser}
+          readinessProbe:
+            exec:
+              command:
+                - bash
+                - -ec
+                - |
+                  exec 3<>/dev/tcp/127.0.0.1/9222
+                  printf 'GET /json/version HTTP/1.1\r\nHost: localhost\r\n\r\n' >&3
+                  grep -qm1 webSocketDebuggerUrl <&3
+            timeoutSeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: 9222}
+            initialDelaySeconds: 10
+      volumes:
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 1Gi}
+        - name: home
+          emptyDir: {medium: Memory, sizeLimit: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: browser}
+spec:
+  selector: {app: browser}
+  ports: [{port: 9222}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: browser-hub-from-core}
+spec:
+  podSelector: {matchLabels: {app: browser-hub}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: core}}}]
+      ports: [{port: 7300}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: browser-isolation}
+spec:
+  podSelector: {matchLabels: {app: browser}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: browser-hub}}}]
+      ports: [{port: 9222}]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4]
+      ports: [{port: 80}, {port: 443}]

@@ -141,21 +141,19 @@ void main() {
     ),
   );
 
-  testWidgets('localized runtime approval keeps scope and recording warnings', (tester) async {
-    for (final (tag, warning) in [('ko', '대화에 기록됩니다'), ('ja', 'チャットに記録されます')]) {
+  testWidgets('localized runtime approval keeps file and HTTPS scope', (tester) async {
+    for (final tag in ['ko', 'ja']) {
       await tester.pumpWidget(
         approval('runtime_run', {
-          'record_browser': true,
           'script': {
-            'browser': {
-              'origins': ['example.test'],
-            },
+            'fetch': [
+              {'url': 'https://example.test'},
+            ],
             'write': ['report.txt'],
           },
         }, locale: Locale(tag)),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining(warning), findsOneWidget);
       expect(find.textContaining('example.test'), findsWidgets);
       expect(find.textContaining('report.txt'), findsWidgets);
     }
@@ -194,17 +192,15 @@ void main() {
     expect(responses.replies, ['chat:req']);
   });
 
-  testWidgets('reviewing a repair does not grant permission', (tester) async {
-    const args = {'env': 'sandbox-1', 'level': 'kill_processes'};
-    await tester.pumpWidget(approval('env_repair', args));
-    expect(find.text('Stop agent processes on sandbox-1?'), findsOneWidget);
-    await tester.tap(find.text('Request details'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code, contains('kill_processes'));
+  testWidgets('reviewing a command does not grant permission', (tester) async {
+    const args = {'env': 'sandbox-1', 'cmd': 'echo test'};
+    await tester.pumpWidget(approval('env_exec', args));
+    expect(find.text('Run command on sandbox-1?'), findsOneWidget);
+    expect(tester.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code, contains('echo test'));
     expect(responses.replies, isEmpty);
     await tester.tap(find.text('Deny'));
     expect(responses.replies, ['deny:req']);
-    await tester.pumpWidget(approval('env_repair', args, state: const RequestDenied()));
+    await tester.pumpWidget(approval('env_exec', args, state: const RequestDenied()));
     await tester.pumpAndSettle();
     expect(find.text('Allow'), findsNothing);
     expect(find.textContaining('Denied'), findsOneWidget);

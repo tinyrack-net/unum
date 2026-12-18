@@ -1,4 +1,4 @@
-//! One browser session: a fresh container, one page, and the sign-in state
+//! One browser session: a private Chromium context, one page, and the sign-in state
 //! of every site it touched.
 
 use std::{
@@ -8,11 +8,10 @@ use std::{
 };
 
 use agent_proto::browser::{
-    Action, BrowserContainer, BrowserState, FillRequest, FillValues, LoginForm, PageView, Screenshot,
-    SiteState,
+    Action, BrowserState, FillRequest, FillValues, LoginForm, PageView, Screenshot, SiteState,
 };
 use anyhow::{Context, Result, anyhow, bail};
-use cdp::Cdp;
+use cdp::{BrowserContext, Cdp};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OnceCell};
 use tracing::{debug, warn};
@@ -32,21 +31,19 @@ const ONE_TAB_JS: &str = r#"(() => {
   }, true);
 })()"#;
 
-/// env-hub and vault endpoints for browsers.
+/// Chromium and vault endpoints for browsers.
 pub struct Services {
     http: reqwest::Client,
-    hub: String,
-    hub_token: String,
+    cdp_url: String,
     vault: String,
     vault_token: String,
 }
 
 impl Services {
-    pub fn new(hub: &str, hub_token: &str, vault: &str, vault_token: &str) -> Self {
+    pub fn new(cdp_url: &str, vault: &str, vault_token: &str) -> Self {
         Self {
             http: reqwest::Client::builder().timeout(Duration::from_secs(60)).build().expect("http client"),
-            hub: hub.trim_end_matches('/').into(),
-            hub_token: hub_token.into(),
+            cdp_url: cdp_url.into(),
             vault: vault.trim_end_matches('/').into(),
             vault_token: vault_token.into(),
         }
@@ -59,20 +56,6 @@ impl Services {
         let status = resp.status();
         let body: Value = resp.json().await.unwrap_or(Value::Null);
         bail!("{}", body.get("error").and_then(Value::as_str).unwrap_or(status.as_str()))
-    }
-
-    async fn create_browser(&self, offline: bool) -> Result<BrowserContainer> {
-        let mut req = self.http.post(format!("{}/browsers", self.hub)).bearer_auth(&self.hub_token);
-        if offline {
-            req = req.header("x-agent-offline", "1");
-        }
-        let r = req.send().await?;
-        Ok(Self::check(r).await?.json().await?)
-    }
-
-    async fn delete_browser(&self, id: Uuid) {
-        let _ =
-            self.http.delete(format!("{}/browsers/{id}", self.hub)).bearer_auth(&self.hub_token).send().await;
     }
 
     async fn state(&self, site: &str) -> Result<BrowserState> {
@@ -135,9 +118,9 @@ fn origin_of(url: &str) -> Option<String> {
 
 /// Shared between the session and its request handler.
 struct Shared {
-    preset: Option<preset::Scope>,
     services: Arc<Services>,
     cdp: Cdp,
+    context: BrowserContext,
     /// Sites whose saved state is in the browser (or being loaded).
     loaded: Mutex<HashMap<String, Arc<OnceCell<()>>>>,
     /// Last saved state per site, to save only what changed.
@@ -150,7 +133,6 @@ struct Shared {
     scripts: Mutex<Vec<String>>,
 }
 
-mod preset;
 mod viewer;
 
 pub struct Session {
@@ -167,38 +149,11 @@ pub struct Session {
 
 impl Session {
     pub async fn open(services: Arc<Services>) -> Result<Self> {
-        Self::start(services, None).await
-    }
-    async fn start(services: Arc<Services>, preset: Option<preset::Scope>) -> Result<Self> {
-        let browser = services.create_browser(preset.is_some()).await?;
-        match Self::attach(services.clone(), &browser, preset).await {
-            Ok(s) => Ok(s),
-            Err(e) => {
-                services.delete_browser(browser.id).await;
-                Err(e)
-            }
-        }
-    }
-
-    async fn attach(
-        services: Arc<Services>,
-        browser: &BrowserContainer,
-        preset: Option<preset::Scope>,
-    ) -> Result<Self> {
-        // Chromium needs a moment to start listening.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let ws = loop {
-            match cdp::page_ws(&browser.cdp_url).await {
-                Ok(ws) => break ws,
-                Err(e) if Instant::now() > deadline => return Err(e.context("the browser did not start")),
-                Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
-            }
-        };
-        let cdp = Cdp::connect(&ws).await?;
+        let (context, cdp) = BrowserContext::open(&services.cdp_url).await?;
         let shared = Arc::new(Shared {
-            preset,
             services,
             cdp: cdp.clone(),
+            context,
             loaded: Mutex::default(),
             saved: Mutex::default(),
             storage: Mutex::default(),
@@ -206,12 +161,12 @@ impl Session {
         });
         // Every request waits until the saved state of its site is loaded.
         let mut events = cdp.events();
-        let handler = shared.clone();
+        let handler = Arc::downgrade(&shared);
         tokio::spawn(async move {
             loop {
                 match events.recv().await {
                     Ok(ev) if ev.get("method").and_then(Value::as_str) == Some("Fetch.requestPaused") => {
-                        let h = handler.clone();
+                        let Some(h) = handler.upgrade() else { break };
                         tokio::spawn(async move { h.on_request(ev["params"].clone()).await });
                     }
                     Ok(_) => {}
@@ -230,10 +185,9 @@ impl Session {
         // No authenticators are attached to this disposable browser. Keep the
         // page interactive so the user can choose another sign-in method.
         cdp.call("WebAuthn.enable", json!({"enableUI": false})).await?;
-        cdp.call("Browser.setDownloadBehavior", json!({"behavior": "deny"})).await.ok();
         cdp.call("Fetch.enable", json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}))
             .await?;
-        let id = browser.id;
+        let id = Uuid::new_v4();
         Ok(Self {
             id,
             shared,
@@ -243,6 +197,10 @@ impl Session {
             busy: Mutex::default(),
             viewer: Mutex::default(),
         })
+    }
+
+    pub fn disconnected(&self) -> bool {
+        self.shared.cdp.disconnected()
     }
 
     pub fn idle_for(&self) -> Duration {
@@ -261,7 +219,9 @@ impl Session {
         {
             warn!(id = %self.id, "could not save browser state: {e:#}");
         }
-        self.shared.services.delete_browser(self.id).await;
+        if let Err(e) = self.shared.context.dispose().await {
+            warn!(id = %self.id, "could not dispose browser context: {e:#}");
+        }
     }
 
     fn mask(&self, s: &str) -> String {
@@ -624,15 +584,6 @@ impl Shared {
     async fn on_request(&self, p: Value) {
         let id = p["requestId"].as_str().unwrap_or_default().to_string();
         let url = p.pointer("/request/url").and_then(Value::as_str).unwrap_or_default();
-        if let Some(scope) = &self.preset {
-            if scope.fulfill(self, &p).await.is_err() {
-                let _ = self
-                    .cdp
-                    .call("Fetch.failRequest", json!({"requestId":id,"errorReason":"BlockedByClient"}))
-                    .await;
-            }
-            return;
-        }
         if let Some(site) = host_of(url).and_then(|h| site_of(&h)) {
             self.ensure_loaded(site).await;
         }
@@ -643,9 +594,6 @@ impl Shared {
     }
 
     async fn ensure_loaded(&self, site: String) {
-        if self.preset.is_some() {
-            return;
-        }
         let cell = self.loaded.lock().await.entry(site.clone()).or_default().clone();
         cell.get_or_init(|| self.load(site)).await;
     }
@@ -713,10 +661,7 @@ impl Shared {
 
     /// Saves every site whose state changed.
     async fn save(&self) -> Result<()> {
-        if self.preset.is_some() {
-            return Ok(());
-        }
-        let cookies = self.cdp.call("Storage.getCookies", json!({})).await?;
+        let cookies = self.context.cookies().await?;
         let mut by_site: HashMap<String, BrowserState> = HashMap::new();
         for c in cookies.get("cookies").and_then(Value::as_array).into_iter().flatten() {
             // Session cookies are kept too: the browser is short-lived, the

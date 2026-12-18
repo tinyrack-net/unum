@@ -1,9 +1,6 @@
 //! Browser sessions.
 //!
-//! * env-hub starts and stops stateless Chromium containers (it is the only
-//!   component with the Docker socket): `POST /browsers`, `DELETE
-//!   /browsers/{id}`.
-//! * browser-hub drives them over CDP and masks secrets in everything it
+//! * browser-hub drives disposable Chromium contexts over CDP and masks secrets in everything it
 //!   returns. core calls browser-hub; the agent never talks CDP.
 //! * Sign-in state (cookies and local storage per site) is sealed in the
 //!   vault between sessions. A browser container holds nothing worth keeping.
@@ -62,15 +59,6 @@ pub struct ViewerFrame {
     pub focus_input: bool,
     pub width: u32,
     pub height: u32,
-}
-
-/// `POST /browsers` (env-hub) response.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrowserContainer {
-    pub id: Uuid,
-    /// CDP HTTP endpoint on the internal browser network, e.g.
-    /// `http://agent-browser-<id>:9222`.
-    pub cdp_url: String,
 }
 
 /// Saved sign-in state of one site (sealed in the vault as a secret of kind

@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: env-hub}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: env-hub}}
+  template:
+    metadata: {labels: {app: env-hub}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: env-hub
+          image: agent-env-hub:dev
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          envFrom: [{secretRef: {name: agent-hub}}]
+          readinessProbe:
+            httpGet: {path: /healthz, port: 7100}
+          env:
+            - {name: HUB_DATABASE_URL, valueFrom: {secretKeyRef: {name: agent-hub, key: HUB_DATABASE_URL}}}
+            - {name: HUB_INITIAL_TOKEN, valueFrom: {secretKeyRef: {name: agent-pairing, key: token}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: env-hub}
+spec:
+  selector: {app: env-hub}
+  ports: [{port: 7100}]

@@ -14,7 +14,7 @@ import 'device/features.dart';
 import 'settings.dart';
 
 /// Where the boot flow stands. The router redirects on it.
-enum AppStage { loading, connect, unreachable, setup, login, ready }
+enum AppStage { loading, connect, unreachable, setup, login, computer, ready }
 
 /// App-wide state: server, sign-in and the conversation list.
 ///
@@ -22,7 +22,7 @@ enum AppStage { loading, connect, unreachable, setup, login, ready }
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
   AppSession({SettingsStore? store}) : _store = store ?? SettingsStore() {
-    device = DeviceFeatures.create(config: () => config, quit: () => DeviceFeatures.quitApp(device));
+    device = DeviceFeatures.create(quit: () => DeviceFeatures.quitApp(device));
   }
 
   final SettingsStore _store;
@@ -51,8 +51,8 @@ class AppSession extends ChangeNotifier {
   /// Picks the server (stored, the page origin on the web, or ask) and
   /// checks what it needs.
   Future<void> boot() async {
-    await device.init();
     final stored = await _store.load();
+    await device.init(stored);
     final origin = webOrigin();
     final c = stored ?? (origin != null ? CoreConfig(baseUrl: origin) : null);
     if (c == null) {
@@ -64,6 +64,7 @@ class AppSession extends ChangeNotifier {
 
   Future<void> open(CoreConfig c) async {
     _attempt++;
+    await device.computer?.signedOut();
     confirmation = null;
     setupTicket = null;
     config = c;
@@ -89,7 +90,7 @@ class AppSession extends ChangeNotifier {
         }
         // Other failures must not block the app; the list retries later.
       }
-      _set(AppStage.ready);
+      _enter(c);
     } on ApiException catch (e) {
       error = e.message;
       _set(webOrigin() != null && c.baseUrl == webOrigin() ? AppStage.unreachable : AppStage.connect);
@@ -187,12 +188,23 @@ class AppSession extends ChangeNotifier {
     await _store.save(c);
     config = c;
     conversations = null;
-    _set(AppStage.ready);
+    _enter(c);
     await refreshConversations();
+  }
+
+  void _enter(CoreConfig c) {
+    device.computer?.signedIn(c);
+    _set(device.computer?.needsConsent == true ? AppStage.computer : AppStage.ready);
+  }
+
+  Future<void> chooseComputer(bool enabled) async {
+    await device.computer!.setEnabled(enabled);
+    if (stage == AppStage.computer) _set(AppStage.ready);
   }
 
   Future<void> signOut() async {
     signedOut = true;
+    await device.computer?.signedOut();
     final c = config!;
     try {
       await CoreApi(c).logout();
@@ -214,6 +226,7 @@ class AppSession extends ChangeNotifier {
   Future<void> changeServer() async {
     _attempt++;
     signedOut = false;
+    await device.computer?.signedOut();
     await _store.clear();
     config = null;
     conversations = null;

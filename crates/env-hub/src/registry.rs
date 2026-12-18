@@ -1,88 +1,145 @@
-//! Persistent environment registry (a JSON file in the data directory).
+//! SQL-backed environment registry. Only the legacy import reads a local file.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use sqlx::{AnyPool, Row, any::AnyPoolOptions};
+use std::{collections::BTreeMap, path::Path};
 
 use agent_proto::hub::ProviderKind;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvRecord {
     pub name: String,
     pub provider: ProviderKind,
-    /// Docker: OCI runtime (`runc`, `runsc`).
-    pub runtime: Option<String>,
-    /// Docker: image used by L4 rebuild.
-    pub base_image: Option<String>,
-    /// Docker: image the container currently runs (base or a snapshot).
-    pub current_image: Option<String>,
     /// Token envd presents when it dials home.
     pub token: String,
-    /// Snapshot labels, oldest first.
-    #[serde(default)]
-    pub snapshots: Vec<String>,
 }
 
 pub struct Registry {
-    path: PathBuf,
-    envs: Mutex<BTreeMap<String, EnvRecord>>,
+    pool: AnyPool,
 }
 
 impl Registry {
-    pub async fn load(path: PathBuf) -> Result<Self> {
-        let envs = match tokio::fs::read(&path).await {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?
+    pub async fn load(dir: &Path, url: Option<&str>) -> Result<Self> {
+        sqlx::any::install_default_drivers();
+        let default_url;
+        let url = match url.filter(|s| !s.is_empty()) {
+            Some(url) => url,
+            None => {
+                tokio::fs::create_dir_all(dir).await?;
+                default_url = format!("sqlite://{}", dir.join("hub.db").display());
+                &default_url
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
         };
-        Ok(Self { path, envs: Mutex::new(envs) })
+        let sqlite = url.starts_with("sqlite:");
+        let url = if sqlite && !url.contains("mode=") {
+            format!("{url}{}mode=rwc", if url.contains('?') { "&" } else { "?" })
+        } else {
+            url.to_owned()
+        };
+        let pool = AnyPoolOptions::new()
+            .max_connections(if sqlite { 1 } else { 5 })
+            .connect(&url)
+            .await
+            .context("connect hub database")?;
+        sqlx::migrate!("./migrations").run(&pool).await?;
+        let registry = Self { pool };
+        registry.import(&dir.join("envs.json")).await?;
+        Ok(registry)
     }
 
-    pub async fn get(&self, name: &str) -> Option<EnvRecord> {
-        self.envs.lock().await.get(name).cloned()
+    async fn import(&self, path: &Path) -> Result<()> {
+        if !tokio::fs::try_exists(path).await? {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        if sqlx::query("INSERT INTO registry_imports (source) VALUES ('envs.json') ON CONFLICT DO NOTHING")
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 0
+        {
+            return Ok(());
+        }
+        let records: BTreeMap<String, EnvRecord> =
+            serde_json::from_slice(&tokio::fs::read(path).await?).context("parse envs.json")?;
+        for (name, rec) in records {
+            validate_name(&name)?;
+            anyhow::ensure!(name == rec.name, "inconsistent environment name in envs.json");
+            sqlx::query("INSERT INTO environments (name, record) VALUES ($1, $2)")
+                .bind(name)
+                .bind(serde_json::to_string(&rec)?)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
-    pub async fn list(&self) -> Vec<EnvRecord> {
-        self.envs.lock().await.values().cloned().collect()
+    pub async fn get(&self, name: &str) -> Result<Option<EnvRecord>> {
+        sqlx::query("SELECT record FROM environments WHERE name = $1")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?
+            .map(|row| Ok(serde_json::from_str(row.try_get("record")?)?))
+            .transpose()
+    }
+
+    pub async fn list(&self) -> Result<Vec<EnvRecord>> {
+        sqlx::query("SELECT record FROM environments ORDER BY name")
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(|row| Ok(serde_json::from_str(row.try_get("record")?)?))
+            .collect()
     }
 
     pub async fn insert(&self, rec: EnvRecord) -> Result<()> {
-        let mut envs = self.envs.lock().await;
-        if envs.contains_key(&rec.name) {
+        if sqlx::query("INSERT INTO environments (name, record) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+            .bind(&rec.name)
+            .bind(serde_json::to_string(&rec)?)
+            .execute(&self.pool)
+            .await?
+            .rows_affected()
+            == 0
+        {
             bail!("environment {} already exists", rec.name);
         }
-        envs.insert(rec.name.clone(), rec);
-        self.save(&envs).await
+        Ok(())
     }
 
-    pub async fn update(&self, name: &str, f: impl FnOnce(&mut EnvRecord)) -> Result<EnvRecord> {
-        let mut envs = self.envs.lock().await;
-        let rec = envs.get_mut(name).with_context(|| format!("environment {name} not found"))?;
-        f(rec);
-        let rec = rec.clone();
-        self.save(&envs).await?;
-        Ok(rec)
+    /// Bootstrap once per database, not once per process. Never take over an existing name.
+    pub async fn seed(&self, token: &str) -> Result<()> {
+        anyhow::ensure!(token.trim().len() >= 32, "HUB_INITIAL_TOKEN must be at least 32 characters");
+        let mut tx = self.pool.begin().await?;
+        if sqlx::query("INSERT INTO registry_imports (source) VALUES ('initial-envd') ON CONFLICT DO NOTHING")
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 1
+        {
+            let rec =
+                EnvRecord { name: "sandbox-1".into(), provider: ProviderKind::Sandbox, token: token.into() };
+            let added =
+                sqlx::query("INSERT INTO environments (name,record) VALUES ($1,$2) ON CONFLICT DO NOTHING")
+                    .bind(&rec.name)
+                    .bind(serde_json::to_string(&rec)?)
+                    .execute(&mut *tx)
+                    .await?;
+            if added.rows_affected() == 0 {
+                tracing::warn!("sandbox-1 already registered; preserving existing pairing");
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
-
-    pub async fn remove(&self, name: &str) -> Result<Option<EnvRecord>> {
-        let mut envs = self.envs.lock().await;
-        let removed = envs.remove(name);
-        self.save(&envs).await?;
-        Ok(removed)
-    }
-
-    async fn save(&self, envs: &BTreeMap<String, EnvRecord>) -> Result<()> {
-        let tmp = self.path.with_extension("json.tmp");
-        tokio::fs::write(&tmp, serde_json::to_vec_pretty(envs)?).await?;
-        tokio::fs::rename(&tmp, &self.path).await?;
+    pub async fn remove(&self, name: &str) -> Result<()> {
+        sqlx::query("DELETE FROM environments WHERE name = $1").bind(name).execute(&self.pool).await?;
         Ok(())
     }
 }
 
-/// Environment names become container and volume names.
+/// Environment names are URL path segments.
 pub fn validate_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 40
@@ -94,18 +151,40 @@ pub fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Snapshot labels become image tags.
-pub fn validate_label(label: &str) -> Result<()> {
-    let ok = !label.is_empty()
-        && label.len() <= 64
-        && label.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && label.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if !ok {
-        bail!("invalid snapshot label {label:?}: use letters, digits, '-', '_' and '.'");
-    }
-    Ok(())
-}
-
 pub fn new_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn import_once_and_reopen_without_local_state() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let rec = EnvRecord { name: "desktop".into(), provider: ProviderKind::Node, token: new_token() };
+        let legacy = dir.join("envs.json");
+        std::fs::write(&legacy, serde_json::to_vec(&BTreeMap::from([(&rec.name, &rec)]))?)?;
+        let db = Registry::load(dir, None).await?;
+        assert_eq!(db.list().await?[0].token, rec.token);
+        assert!(db.insert(rec.clone()).await.is_err());
+        db.remove(&rec.name).await?;
+        db.pool.close().await;
+        let db = Registry::load(dir, None).await?;
+        assert!(db.list().await?.is_empty());
+        db.insert(rec.clone()).await?;
+        db.seed(&new_token()).await?;
+        db.remove("sandbox-1").await?;
+        db.pool.close().await;
+        let fresh = dir.join("empty");
+        let url = format!("sqlite://{}", dir.join("hub.db").display());
+        let db = Registry::load(&fresh, Some(&url)).await?;
+        let saved = db.get(&rec.name).await?.unwrap();
+        assert_eq!(saved.token, rec.token);
+        db.seed(&new_token()).await?;
+        assert!(db.get("sandbox-1").await?.is_none());
+        assert!(!fresh.exists());
+        Ok(())
+    }
 }

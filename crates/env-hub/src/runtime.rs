@@ -66,21 +66,7 @@ async fn relay(ws: &mut WebSocket) -> Result<()> {
             return Ok(());
         }
         ws.send(Message::Text(line.into())).await?;
-        let seconds = if matches!(
-            frame,
-            Frame::Browser(
-                agent_proto::runtime::BrowserStep::Help { .. } | agent_proto::runtime::BrowserStep::Login
-            ) | Frame::Tab {
-                step: agent_proto::runtime::BrowserStep::Help { .. }
-                    | agent_proto::runtime::BrowserStep::Login,
-                ..
-            }
-        ) {
-            600
-        } else {
-            120
-        };
-        let reply: serde_json::Value = serde_json::from_str(&receive(ws, seconds).await?)?;
+        let reply: serde_json::Value = serde_json::from_str(&receive(ws, 120).await?)?;
         input.send(reply.to_string()).await?;
     }
     anyhow::bail!("runtime operation limit")

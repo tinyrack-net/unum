@@ -8,7 +8,7 @@ use agent_proto::{
         LlmModelsRequest, LlmSettingsInput, LlmSettingsView, LoginRequest, ModelSelection, Project,
         PutProject, ServerStatus, SessionView, SetupRequest, TurnModel,
     },
-    hub::{CreateEnvRequest, ProviderKind, RepairRequest},
+    hub::CreateEnvRequest,
     mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
     skills::{PutSkill, Skill, SkillAccess, SkillSource, SkillSummary},
     vault::{PutSecret, SecretInfo},
@@ -106,10 +106,8 @@ pub fn router(app: AppState) -> Router {
         .route("/skills/{id}/enabled", axum::routing::put(set_skill_enabled))
         .route("/skills/{id}/export", get(export_skill))
         .route("/devices", get(list_devices))
-        .route("/runtimes", get(list_runtimes))
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", delete(delete_env))
-        .route("/envs/{name}/repair", post(repair_env))
         .route("/envs/{name}/dir", get(list_env_dir))
         // An unknown API path is an error, not the web client.
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") });
@@ -352,20 +350,6 @@ async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> Ap
         )
         .await?;
     info!(device = %session.name, "first-run setup completed");
-    if req.create_sandbox {
-        let hub = app.hub.clone();
-        tokio::spawn(async move {
-            let req = CreateEnvRequest {
-                name: "sandbox-1".into(),
-                provider: ProviderKind::Docker,
-                runtime: None,
-                image: None,
-            };
-            if let Err(e) = hub.create(&req).await {
-                warn!("could not create the default sandbox: {e:#}");
-            }
-        });
-    }
     let view = session_view(&session, session.id);
     Ok(Json(AuthResponse { token, session: view }))
 }
@@ -512,10 +496,6 @@ async fn put_llm(
 // ---------------------------------------------------------------------------
 // Environments (proxied to env-hub)
 
-async fn list_runtimes(State(app): State<AppState>, _: Authed) -> Result<Response, ApiError> {
-    Ok(Json(app.hub.runtimes().await?).into_response())
-}
-
 async fn list_envs(State(app): State<AppState>, _: Authed) -> Result<Response, ApiError> {
     Ok(Json(app.hub.list().await?).into_response())
 }
@@ -560,15 +540,6 @@ async fn list_env_dir(
         OpResult::Ok { .. } => Err(ApiError::new(StatusCode::BAD_GATEWAY, "unexpected answer")),
         OpResult::Err { message } => Err(ApiError::new(StatusCode::BAD_REQUEST, message)),
     }
-}
-
-async fn repair_env(
-    State(app): State<AppState>,
-    _: Authed,
-    Path(name): Path<String>,
-    Json(req): Json<RepairRequest>,
-) -> Result<Response, ApiError> {
-    Ok(Json(app.hub.repair(&name, &req).await?).into_response())
 }
 
 // ---------------------------------------------------------------------------

@@ -1,10 +1,7 @@
 //! Tools the agent can call. Every tool runs through env-hub; core itself
 //! never executes generated code.
 
-use agent_proto::{
-    envd::{ExecRequest, Op, OpResult, OpValue},
-    hub::{RepairLevel, RepairRequest},
-};
+use agent_proto::envd::{ExecRequest, Op, OpResult, OpValue};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,12 +19,12 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "env_list",
-            "List execution environments with their state, access mode, capabilities, allowed roots and snapshots.",
+            "List connected environments, state, access mode, capabilities and roots.",
             json!({"type": "object", "properties": {}}),
         ),
         spec(
             "env_exec",
-            "Run a shell command in an environment. Requires the exec capability. Sandboxes run Linux with /bin/sh; /workspace persists across repairs.",
+            "Run a shell command in an environment with the exec capability.",
             json!({"type": "object", "properties": {
                 "env": env,
                 "cmd": {"type": "string"},
@@ -55,20 +52,6 @@ pub fn specs() -> Vec<ToolSpec> {
             "env_status",
             "Health and resource usage of an environment (uptime, running processes, load, memory, disk).",
             json!({"type": "object", "properties": {"env": env}, "required": ["env"]}),
-        ),
-        spec(
-            "env_snapshot",
-            "Save the environment's system layer as a snapshot before risky changes (installing packages, editing system files). Requires the snapshot capability.",
-            json!({"type": "object", "properties": {"env": env, "label": {"type": "string", "description": "letters, digits, '-', '_', '.'"}}, "required": ["env", "label"]}),
-        ),
-        spec(
-            "env_repair",
-            "Repair a broken environment. Use the lowest level that fixes the problem. kill_processes: stop runaway commands. restart: restart the environment, keeps disk. rollback: restore the system layer from a snapshot (latest when omitted), keeps /workspace. rebuild: recreate the system from the base image, keeps /workspace; installed packages are lost.",
-            json!({"type": "object", "properties": {
-                "env": env,
-                "level": {"type": "string", "enum": ["kill_processes", "restart", "rollback", "rebuild"]},
-                "snapshot": {"type": "string"}
-            }, "required": ["env", "level"]}),
         ),
     ]
 }
@@ -188,33 +171,6 @@ pub async fn call(hub: &HubClient, name: &str, args: &Value) -> Result<String> {
                     Err(e) => json!({"error": e.to_string()}),
                 };
                 serde_json::to_string_pretty(&json!({"env": info, "status": status}))?
-            }
-            "env_snapshot" => {
-                #[derive(Deserialize)]
-                struct A {
-                    env: String,
-                    label: String,
-                }
-                let a: A = parse(args)?;
-                let info = hub.snapshot(&a.env, &a.label).await?;
-                format!("snapshot {} saved; snapshots: {}", a.label, info.snapshots.join(", "))
-            }
-            "env_repair" => {
-                #[derive(Deserialize)]
-                struct A {
-                    env: String,
-                    level: String,
-                    snapshot: Option<String>,
-                }
-                let a: A = parse(args)?;
-                let level = match a.level.as_str() {
-                    "kill_processes" => RepairLevel::KillProcesses,
-                    "restart" => RepairLevel::Restart,
-                    "rollback" => RepairLevel::Rollback { snapshot: a.snapshot },
-                    "rebuild" => RepairLevel::Rebuild,
-                    other => bail!("unknown repair level {other}"),
-                };
-                hub.repair(&a.env, &RepairRequest { level }).await?.summary
             }
             other => bail!(
                 "unknown tool {other}. Only these tools exist: {}",

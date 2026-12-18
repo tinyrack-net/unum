@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: vault}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: vault}}
+  template:
+    metadata: {labels: {app: vault}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: vault
+          image: agent-vault:dev
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          envFrom: [{secretRef: {name: agent-vault}}]
+          readinessProbe:
+            httpGet: {path: /healthz, port: 7200}
+          env:
+            - {name: VAULT_DATABASE_URL, valueFrom: {secretKeyRef: {name: agent-vault, key: VAULT_DATABASE_URL}}}
+            - {name: VAULT_KEY_FILE, value: /run/keys/master.key}
+          volumeMounts:
+            - {name: key, mountPath: /run/keys, readOnly: true}
+      volumes:
+        - name: key
+          secret: {secretName: agent-master-key}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: vault}
+spec:
+  selector: {app: vault}
+  ports: [{port: 7200}]

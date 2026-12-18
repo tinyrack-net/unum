@@ -35,8 +35,6 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
       ('env_write_file', context.l10n.policyCreateOrReplaceFiles),
       ('env_read_file', context.l10n.policyReadFiles),
       ('env_list_dir', context.l10n.policyBrowseFolders),
-      ('env_snapshot', context.l10n.policySaveSnapshots),
-      ('env_repair', context.l10n.policyStopRestartOrRestoreAWorkspace),
       ('files_list', context.l10n.activityFindSharedFiles),
       ('files_read', context.l10n.activityReadASharedFile),
       ('files_write', context.l10n.activitySaveASharedFile),

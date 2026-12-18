@@ -22,7 +22,7 @@ pub struct State {
     pub mode: AccessMode,
     pub roots: Vec<PathBuf>,
     started: Instant,
-    /// Process group ids of running children, used by KillAll.
+    /// Running child groups reported by status.
     pgids: Mutex<HashSet<u32>>,
 }
 
@@ -70,11 +70,37 @@ impl State {
                 Ok(OpValue::Done)
             }
             Op::ListDir { path } => {
+                // An empty path is the drive picker, not the process working directory.
+                #[cfg(windows)]
+                if path.is_empty() && self.roots.is_empty() {
+                    // SAFETY: GetLogicalDrives takes no pointers and returns a bit mask.
+                    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+                    if mask == 0 {
+                        return Err(std::io::Error::last_os_error().into());
+                    }
+                    let entries = ('A'..='Z')
+                        .enumerate()
+                        .filter(|(i, _)| mask & (1 << i) != 0)
+                        .map(|(_, drive)| DirEntry { name: format!("{drive}:\\"), is_dir: true, size: 0 })
+                        .collect();
+                    return Ok(OpValue::Dir { entries });
+                }
                 let path = self.resolve(&path, false)?;
                 let mut rd = tokio::fs::read_dir(&path).await?;
                 let mut entries = Vec::new();
                 while let Some(e) = rd.next_entry().await? {
-                    let meta = e.metadata().await?;
+                    let meta = match e.metadata().await {
+                        Ok(meta) => meta,
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(e) => return Err(e.into()),
+                    };
                     entries.push(DirEntry {
                         name: e.file_name().to_string_lossy().into_owned(),
                         is_dir: meta.is_dir(),
@@ -88,10 +114,6 @@ impl State {
                 let resolved = self.resolve(&path, false)?;
                 let meta = tokio::fs::metadata(&resolved).await?;
                 Ok(OpValue::Stat(DirEntry { name: path, is_dir: meta.is_dir(), size: meta.len() }))
-            }
-            Op::KillAll => {
-                self.kill_all();
-                Ok(OpValue::Done)
             }
             Op::Status => Ok(OpValue::Status(self.status())),
         }
@@ -181,13 +203,6 @@ impl State {
             timed_out,
             duration_ms: started.elapsed().as_millis() as u64,
         })
-    }
-
-    fn kill_all(&self) {
-        let pgids: Vec<u32> = self.pgids.lock().unwrap().drain().collect();
-        for pgid in pgids {
-            kill_group(pgid);
-        }
     }
 
     fn status(&self) -> EnvdStatus {

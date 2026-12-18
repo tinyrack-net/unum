@@ -1,7 +1,7 @@
 # AGENT server.
 #
 #   cp deploy/.env.example deploy/.env
-#   docker compose -f deploy/compose.yaml --profile build build
+#   docker compose -f deploy/compose.yaml build
 #   docker compose -f deploy/compose.yaml up -d
 #   docker compose -f deploy/compose.yaml logs core | grep "setup code"
 #
@@ -11,16 +11,14 @@
 # Networks:
 #   control   core <-> env-hub. Internal only.
 #   egress    core -> internet (LLM API).
-#   sandbox   sandboxes <-> env-hub (dial-home) and internet. Sandboxes are
-#             attached here by env-hub and can never reach `control`.
+#   sandbox   sandboxes <-> env-hub (dial-home) and internet, not control.
 #   secrets   core <-> vault. Internal only; env-hub and sandboxes are not
 #             on it.
 #   vault-egress  vault -> internet, for requests it sends with a secret.
 #   browsing      core <-> browser-hub. Internal only.
-#   browser-env   browser-hub <-> env-hub (start/stop browsers). Internal.
+#   cdp           private browser-hub <-> Chromium link, with browser egress.
 #   browser-vault browser-hub <-> vault (sign-in values, saved state).
 #                 Internal.
-#   Each browser gets its own network that only browser-hub joins.
 
 # STACK names one stack (default `agent`, the live preview). Tests run
 # several stacks side by side (scripts/test.sh): every container, network,
@@ -66,40 +64,32 @@ services:
   browser-hub:
     image: agent-browser-hub:${AGENT_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: browser-hub }
-    container_name: ${STACK:-agent}-browser-hub
     restart: unless-stopped
     environment:
       BROWSER_HUB_TOKEN: ${BROWSER_HUB_TOKEN:?set BROWSER_HUB_TOKEN in deploy/.env}
-      HUB_URL: http://env-hub:7100
-      HUB_BROWSER_TOKEN: ${HUB_BROWSER_TOKEN:?set HUB_BROWSER_TOKEN in deploy/.env}
+      BROWSER_CDP_URL: http://browser:9222
       VAULT_URL: http://vault:7200
       VAULT_BROWSER_TOKEN: ${VAULT_BROWSER_TOKEN:?set VAULT_BROWSER_TOKEN in deploy/.env}
-    networks: [browsing, browser-env, browser-vault]
-    depends_on: [env-hub, vault]
+    networks: [browsing, cdp, browser-vault]
+    depends_on:
+      vault: {condition: service_started}
+      browser: {condition: service_healthy}
 
   env-hub:
     image: agent-env-hub:${AGENT_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: env-hub }
     restart: unless-stopped
-    env_file: ${ENV_FILE:-.env}
     environment:
+      HUB_API_TOKEN: ${HUB_API_TOKEN:?set HUB_API_TOKEN in deploy/.env}
       HUB_DATA_DIR: /data
-      HUB_SANDBOX_NETWORK: ${STACK:-agent}-sandbox
-      HUB_ENVD_URL: ws://env-hub:7100
-      HUB_PREFIX: ${STACK:-agent}
-      HUB_BROWSER_TOKEN: ${HUB_BROWSER_TOKEN:-}
-      HUB_BROWSER_IMAGE: agent-browser:${AGENT_IMAGE_TAG:-dev}
-      HUB_SANDBOX_IMAGE: agent-sandbox:${AGENT_IMAGE_TAG:-dev}
-      HUB_BROWSER_HUB_CONTAINER: ${STACK:-agent}-browser-hub
-      # Development only: lets browsers open test pages on the host.
-      HUB_BROWSER_EXTRA_HOSTS: ${HUB_BROWSER_EXTRA_HOSTS:-}
+      HUB_DATABASE_URL: ${HUB_DATABASE_URL:-}
+      HUB_INITIAL_TOKEN: ${HUB_INITIAL_TOKEN:?generate with openssl rand -hex 32}
     ports:
       # For "My Computer" envd connecting from other machines.
       - "${AGENT_BIND:-0.0.0.0}:${HUB_PORT:-7100}:7100"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - env-hub-data:/data
-    networks: [control, sandbox, browser-env]
+    networks: [control, sandbox]
 
   # Optional. Used when DATABASE_URL points at it; SQLite needs nothing.
   postgres:
@@ -119,21 +109,49 @@ services:
       interval: 2s
       retries: 30
 
-  # Not a long-running service: builds the default sandbox image that
-  # env-hub starts for new environments.
-  sandbox-image:
+  # Owned by the operator, not by env-hub. Unlinking never stops this service.
+  sandbox:
     image: agent-sandbox:${AGENT_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: sandbox }
-    profiles: [build]
+    restart: unless-stopped
+    networks: [sandbox]
+    environment:
+      ENVD_HUB_URL: ws://env-hub:7100
+      ENVD_NAME: sandbox-1
+      ENVD_TOKEN: ${HUB_INITIAL_TOKEN:?generate with openssl rand -hex 32}
+    volumes: [workspace:/workspace]
 
-  # Not a long-running service: the browser image env-hub starts for
-  # browser-hub.
-  browser-image:
+  # Never publish CDP. Only browser-hub shares this network.
+  browser:
     image: agent-browser:${AGENT_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: browser }
-    profiles: [build]
+    restart: unless-stopped
+    init: true
+    networks: [cdp]
+    read_only: true
+    # containers-common filters chroot by the bounding set. Chromium uses
+    # it inside its user namespace; the non-root process has no effective caps.
+    cap_drop: [ALL]
+    cap_add: [SYS_CHROOT]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=${BROWSER_SECCOMP_PROFILE:-/usr/share/containers/seccomp.json}
+    tmpfs:
+      - /tmp:rw,nosuid,size=1g
+      - /home/browser:rw,nosuid,size=256m,uid=1000,gid=1000
+    shm_size: 512m
+    pids_limit: 1024
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "echo | socat - TCP:127.0.0.1:9223,connect-timeout=1"]
+      interval: 5s
+      start_interval: 1s
+      start_period: 10s
+      timeout: 2s
+      retries: 4
 
 volumes:
+  workspace:
   core-data:
   env-hub-data:
   vault-data:
@@ -147,8 +165,7 @@ networks:
   vault-egress: {}
   browsing:
     internal: true
-  browser-env:
-    internal: true
+  cdp: {}
   browser-vault:
     internal: true
   egress: {}

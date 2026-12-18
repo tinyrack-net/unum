@@ -603,9 +603,6 @@ pub struct SetupRequest {
     pub llm: Option<LlmSettingsInput>,
     pub provider: Option<PutLlmProvider>,
     pub device_name: String,
-    /// Create a default sandbox named `sandbox-1`.
-    #[serde(default)]
-    pub create_sandbox: bool,
 }
 
 /// `POST /api/llm/models`: lists models with the given settings. Requires a

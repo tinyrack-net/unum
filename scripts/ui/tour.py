@@ -297,7 +297,6 @@ async def main():
 
             st = json.load(urllib.request.urlopen(BASE + "/api/status"))
             token = post("/api/setup", {"setup_code": CODE, "password": PASSWORD, "device_name": "tour",
-                                        "create_sandbox": True,
                                         "llm": {"base_url": st["llm_defaults"]["base_url"],
                                                 "model": st["llm_defaults"]["model"]}})["token"]
             await page.goto(BASE + "/")

@@ -4,15 +4,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core_client.dart';
 
-/// One action name for the activity row and its approval card.
-String? repairAction(Object? level, AppLocalizations l) => switch (level) {
-  'kill_processes' => l.requestStopAgentProcesses,
-  'restart' => l.requestRestartEnvironment,
-  'rollback' => l.requestRestoreSnapshot,
-  'rebuild' => l.requestRebuildEnvironment,
-  _ => null,
-};
-
 // Only reviewed phrases belong in collapsed rows. Arguments can contain
 // commands, page input, private URLs and entire generated programs.
 typedef ActionLabel = ({IconData icon, String label});
@@ -58,8 +49,6 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'env_write_file' => (LucideIcons.filePen, l.activitySaveAWorkspaceFile),
     'env_list_dir' => (LucideIcons.folderOpen, l.activityCheckFolderContents),
     'env_status' => (LucideIcons.activity, l.activityCheckWorkspaceHealth),
-    'env_snapshot' => (LucideIcons.camera, l.activityBackUpTheWorkspace),
-    'env_repair' => (LucideIcons.wrench, repairAction(a['level'], l) ?? l.activityRepairTheWorkspace),
     'mcp_add' => (LucideIcons.plug, l.activityConnectAService),
     'skill_read' => (
       LucideIcons.bookOpenText,
@@ -68,9 +57,6 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'skill_install' => (LucideIcons.bookOpenText, l.activityInstallASkill),
     'skill_write' => (LucideIcons.bookOpenText, l.activitySaveASkill),
     'skill_delete' => (LucideIcons.bookOpenText, l.activityDeleteASkill),
-    'browser_submit' => (LucideIcons.globe, l.activitySubmit),
-    'browser_upload' => (LucideIcons.globe, l.activityUpload),
-    'browser_download' => (LucideIcons.globe, l.activityDownload),
     'browser_open' => (LucideIcons.globe, l.activityOpenAWebsite),
     'browser_click' => (LucideIcons.mousePointerClick, l.activitySelectAnItemOnThePage),
     'browser_type' => (LucideIcons.textCursorInput, l.activityEnterInformationOnThePage),

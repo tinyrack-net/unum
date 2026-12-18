@@ -66,32 +66,26 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   }
 
   Future<void> _create() async {
-    final runtimes = await _api.runtimes().catchError((_) => <String>[]);
-    if (!mounted) return;
-    final result = await showTRDialog<_NewEnv>(
+    final result = await showTRDialog<String>(
       context: context,
-      builder: (_) => _CreateDialog(runtimes: runtimes, existing: {...?_envs?.map((e) => e.name)}),
+      builder: (_) => _CreateDialog(existing: {...?_envs?.map((e) => e.name)}),
     );
     if (result == null) return;
-    await _run(result.name, () async {
-      final created = await _api.createEnv(
-        name: result.name,
-        provider: result.provider,
-        runtime: result.runtime,
-      );
+    await _run(result, () async {
+      final created = await _api.createEnv(name: result, provider: 'node');
       final token = created.pairingToken;
       if (token != null && mounted) {
         await showTRDialog<void>(
           context: context,
           barrierDismissible: false,
           builder: (_) => _PairingDialog(
-            env: result.name,
+            env: result,
             token: token,
-            host: Uri.parse(CoreConfig.normalize(widget.config.baseUrl)).host,
+            host: CoreConfig.normalize(widget.config.baseUrl).replaceFirst('http', 'ws'),
           ),
         );
       }
-      return currentMessages.environmentCreated(result.name.toString());
+      return 'Registered $result';
     });
   }
 
@@ -99,12 +93,8 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     final ok = await showTRDialog<bool>(
       context: context,
       builder: (context) => TRDialog(
-        title: Text(context.l10n.commonDeletePrompt(env.name.toString())),
-        description: Text(
-          env.provider == 'node'
-              ? context.l10n.environmentsTheComputerWillBeDisconnectedFilesOn
-              : context.l10n.environmentsTheSandboxItsWorkspaceFilesAndAll,
-        ),
+        title: Text('Disconnect ${env.name}?'),
+        description: const Text('This revokes the pairing. The environment and its files are not deleted.'),
         actions: Row(
           mainAxisAlignment: MainAxisAlignment.end,
           spacing: TRSpacing.small,
@@ -117,7 +107,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
             TRButton(
               intent: TRIntent.danger,
               onPressed: () => Navigator.pop(context, true),
-              child: Text(context.l10n.commonDelete),
+              child: const Text('Disconnect'),
             ),
           ],
         ),
@@ -126,7 +116,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     if (ok != true) return;
     await _run(env.name, () async {
       await _api.deleteEnv(env.name);
-      return currentMessages.environmentDeleted(env.name.toString());
+      return 'Disconnected ${env.name}';
     });
   }
 
@@ -154,7 +144,10 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
         ],
       ),
       children: [
-        TRText(context.l10n.environmentsPlacesWhereTheAgentRunsCodeSandboxes, color: TRTextColor.muted),
+        const TRText(
+          'Connect an environment running envd. You manage its files, backups and resets.',
+          color: TRTextColor.muted,
+        ),
         if (_error != null) ErrorAlert(_error!),
         if (envs == null)
           const Padding(
@@ -164,13 +157,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
         else if (envs.isEmpty)
           _Empty(onAdd: _create)
         else
-          for (final env in envs)
-            _EnvCard(
-              env: env,
-              busy: _busy == env.name,
-              onRepair: (level, label) => _run(env.name, () => _api.repairEnv(env.name, level)),
-              onDelete: () => _delete(env),
-            ),
+          for (final env in envs) _EnvCard(env: env, busy: _busy == env.name, onDelete: () => _delete(env)),
       ],
     );
   }
@@ -194,9 +181,9 @@ class _Empty extends StatelessWidget {
         spacing: TRSpacing.medium,
         children: [
           Icon(LucideIcons.server, size: 28, color: colors.textMuted),
-          TRText(context.l10n.environmentsNoEnvironmentsYet, variant: TRTextVariant.headingSm),
-          TRText(
-            context.l10n.environmentsAddASandboxSoTheAgentHas,
+          const TRText('No environments yet', variant: TRTextVariant.headingSm),
+          const TRText(
+            'Connect an environment to run code.',
             color: TRTextColor.muted,
             align: TRTextAlign.center,
           ),
@@ -212,11 +199,10 @@ class _Empty extends StatelessWidget {
 }
 
 class _EnvCard extends StatelessWidget {
-  const _EnvCard({required this.env, required this.busy, required this.onRepair, required this.onDelete});
+  const _EnvCard({required this.env, required this.busy, required this.onDelete});
 
   final EnvInfo env;
   final bool busy;
-  final void Function(String level, String label) onRepair;
   final VoidCallback onDelete;
 
   @override
@@ -226,13 +212,10 @@ class _EnvCard extends StatelessWidget {
     final (stateColor, stateLabel) = switch (env.state) {
       'connected' => (colors.successForeground, context.l10n.environmentsOnline),
       'starting' => (colors.warningForeground, context.l10n.environmentsStarting),
-      'repairing' => (colors.warningForeground, context.l10n.environmentsRepairing),
       _ => (colors.dangerForeground, context.l10n.environmentsOffline),
     };
     final meta = <String>[
-      isNode
-          ? context.l10n.environmentsComputer
-          : context.l10n.environmentSandboxRuntime(env.runtime ?? 'docker'),
+      isNode ? 'Computer' : 'Sandbox',
       if (env.hostname != null && isNode) env.hostname!,
       if (env.mode == 'read_only')
         context.l10n.environmentsReadOnly
@@ -280,42 +263,20 @@ class _EnvCard extends StatelessWidget {
                   icon: const Icon(LucideIcons.ellipsis),
                   label: context.l10n.environmentActions(env.name.toString()),
                   menuChildren: [
-                    if (!isNode) ...[
-                      TRMenuItem(
-                        leadingIcon: const Icon(LucideIcons.rotateCcw),
-                        onPressed: () => onRepair('restart', context.l10n.environmentsRestart),
-                        child: Text(context.l10n.environmentsRestart),
-                      ),
-                      if (env.snapshots.isNotEmpty)
-                        TRMenuItem(
-                          leadingIcon: const Icon(LucideIcons.history),
-                          onPressed: () => onRepair('rollback', context.l10n.environmentsRollBack),
-                          child: Text(context.l10n.environmentRollbackTarget(env.snapshots.last.toString())),
-                        ),
-                      TRMenuItem(
-                        leadingIcon: const Icon(LucideIcons.hammer),
-                        onPressed: () => onRepair('rebuild', context.l10n.environmentsRebuild),
-                        child: Text(context.l10n.environmentsRebuildKeepsWorkspace),
-                      ),
-                      const TRMenuSeparator(),
-                    ],
                     TRMenuItem(
-                      leadingIcon: const Icon(LucideIcons.trash2),
+                      leadingIcon: const Icon(LucideIcons.unlink),
                       onPressed: onDelete,
-                      child: Text(context.l10n.commonDelete),
+                      child: const Text('Disconnect'),
                     ),
                   ],
                 ),
             ],
           ),
-          if (env.roots.isNotEmpty || env.snapshots.isNotEmpty)
+          if (env.roots.isNotEmpty)
             Wrap(
               spacing: TRSpacing.small,
               runSpacing: TRSpacing.small,
-              children: [
-                for (final r in env.roots) _Chip(icon: LucideIcons.folder, label: r),
-                for (final s in env.snapshots) _Chip(icon: LucideIcons.camera, label: s),
-              ],
+              children: [for (final r in env.roots) _Chip(icon: LucideIcons.folder, label: r)],
             ),
         ],
       ),
@@ -371,17 +332,8 @@ class _Chip extends StatelessWidget {
   }
 }
 
-class _NewEnv {
-  const _NewEnv(this.name, this.provider, this.runtime);
-  final String name;
-  final String provider;
-  final String? runtime;
-}
-
 class _CreateDialog extends StatefulWidget {
-  const _CreateDialog({required this.runtimes, required this.existing});
-
-  final List<String> runtimes;
+  const _CreateDialog({required this.existing});
   final Set<String> existing;
 
   @override
@@ -390,20 +342,14 @@ class _CreateDialog extends StatefulWidget {
 
 class _CreateDialogState extends State<_CreateDialog> {
   final _name = TextEditingController();
-  String _provider = 'docker';
-  String? _runtime;
   String? _nameError;
 
   static final _valid = RegExp(r'^[a-z0-9][a-z0-9-]{0,39}$');
 
   @override
-  void initState() {
-    super.initState();
-    var i = 1;
-    while (widget.existing.contains('sandbox-$i')) {
-      i++;
-    }
-    _name.text = 'sandbox-$i';
+  void dispose() {
+    _name.dispose();
+    super.dispose();
   }
 
   void _submit() {
@@ -417,12 +363,11 @@ class _CreateDialogState extends State<_CreateDialog> {
       setState(() => _nameError = error);
       return;
     }
-    Navigator.pop(context, _NewEnv(name, _provider, _provider == 'docker' ? _runtime : null));
+    Navigator.pop(context, name);
   }
 
   @override
   Widget build(BuildContext context) {
-    final runtimes = widget.runtimes.where((r) => !r.contains('.')).toList();
     return TRDialog(
       title: Text(context.l10n.environmentsAddEnvironment),
       content: Column(
@@ -430,29 +375,6 @@ class _CreateDialogState extends State<_CreateDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.large,
         children: [
-          Row(
-            spacing: TRSpacing.small,
-            children: [
-              Expanded(
-                child: _TypeOption(
-                  icon: LucideIcons.box,
-                  title: context.l10n.environmentsSandbox,
-                  subtitle: context.l10n.environmentsIsolatedContainer,
-                  selected: _provider == 'docker',
-                  onTap: () => setState(() => _provider = 'docker'),
-                ),
-              ),
-              Expanded(
-                child: _TypeOption(
-                  icon: LucideIcons.laptop,
-                  title: context.l10n.environmentsComputer,
-                  subtitle: context.l10n.environmentsYourOwnMachine,
-                  selected: _provider == 'node',
-                  onTap: () => setState(() => _provider = 'node'),
-                ),
-              ),
-            ],
-          ),
           TRTextField(
             label: context.l10n.commonName,
             controller: _name,
@@ -461,14 +383,6 @@ class _CreateDialogState extends State<_CreateDialog> {
             onChanged: (_) => setState(() => _nameError = null),
             onSubmitted: (_) => _submit(),
           ),
-          if (_provider == 'docker' && runtimes.length > 1)
-            TRSelect<String>(
-              label: context.l10n.environmentsRuntime,
-              placeholder: context.l10n.environmentsServerDefault,
-              helperText: context.l10n.environmentsRunscGVisorGivesStrongerIsolationWhenInstalled,
-              items: [for (final r in runtimes) TRSelectItem(value: r, label: r)],
-              onValueChange: (v) => setState(() => _runtime = v),
-            ),
         ],
       ),
       actions: Row(
@@ -480,64 +394,8 @@ class _CreateDialogState extends State<_CreateDialog> {
             onPressed: () => Navigator.pop(context),
             child: Text(context.l10n.commonCancel),
           ),
-          TRButton(
-            intent: TRIntent.primary,
-            onPressed: _submit,
-            child: Text(context.l10n.environmentsCreate),
-          ),
+          TRButton(intent: TRIntent.primary, onPressed: _submit, child: const Text('Register')),
         ],
-      ),
-    );
-  }
-}
-
-class _TypeOption extends StatelessWidget {
-  const _TypeOption({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.tinyrackTheme;
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: '$title, $subtitle',
-      excludeSemantics: true,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: TRMotion.fast,
-            padding: const EdgeInsets.all(TRSpacing.medium),
-            decoration: BoxDecoration(
-              color: selected ? colors.surfaceSelected : colors.surface,
-              border: Border.all(color: selected ? colors.focus : colors.border, width: selected ? 2 : 1),
-              borderRadius: const BorderRadius.all(TRRadii.large),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: TRSpacing.extraSmall,
-              children: [
-                Icon(icon, size: 18, color: colors.text),
-                const SizedBox(height: TRSpacing.extraSmall),
-                TRText(title, weight: TRTextWeight.medium),
-                TRText(subtitle, variant: TRTextVariant.caption, color: TRTextColor.muted),
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -553,7 +411,7 @@ class _PairingDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final command =
-        'ENVD_HUB_URL=ws://$host:7100 ENVD_NAME=$env ENVD_TOKEN=$token \\\n'
+        'ENVD_HUB_URL=$host ENVD_NAME=$env ENVD_TOKEN=$token '
         '  envd --mode read-only --root ~/Documents';
     return TRDialog(
       title: Text(context.l10n.environmentsConnectYourComputer),

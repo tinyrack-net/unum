@@ -616,9 +616,7 @@
   "locationTheAssistantMayAskWhereThisDevice": "The assistant may ask where this device is, while the app is open.",
   "locationLocationServicesAreOffOnThisDevice": "Location services are off on this device.",
   "locationLocationPermissionIsBlockedAllowItFor": "Location permission is blocked. Allow it for AGENT in the system settings.",
-  "thisChooseAtLeastOneFolderTheAssistant": "Choose at least one folder the assistant may use.",
   "thisTheServerDidNotReturnAPairing": "The server did not return a pairing token.",
-  "thisKeepAtLeastOneFolder": "Keep at least one folder.",
   "deviceEnvdStopped": "envd stopped (exit {code})",
   "@deviceEnvdStopped": {
     "placeholders": {
@@ -628,9 +626,9 @@
     }
   },
   "thisUseThisComputer": "Use this computer",
-  "thisTheAssistantCanWorkInFoldersYou": "The assistant can work in folders you choose on this computer, while AGENT runs.",
+  "computerOnboarding": "Allow access to this computer?",
+  "computerFullAccess": "While AGENT runs, the assistant can read, change and delete files in all folders your account can access and run commands as you. Turn this off in Settings → This device.",
   "thisThisBuildOfAGENTDoesNotInclude": "This build of AGENT does not include envd.",
-  "thisSetUpThisComputerBelowFirst": "Set up this computer below first.",
   "windowMinimize": "Minimize",
   "windowRestore": "Restore",
   "windowMaximize": "Maximize",
@@ -1092,7 +1090,7 @@
   "skillsNoFiles": "No files.",
   "skillsPath": "Path",
   "skillsRemoveFile": "Remove file",
-  "thisThisAppHasNoDeviceFeaturesHere": "This app has no device features here. On a phone the assistant can ask for its location; on a computer it can work in folders you choose.",
+  "thisThisAppHasNoDeviceFeaturesHere": "This app has no device features on this platform.",
   "deviceCapabilities": "What the assistant may use on this {kind}, only while AGENT runs here. Changes take effect at once.",
   "@deviceCapabilities": {
     "placeholders": {
@@ -1106,31 +1104,7 @@
   "devicePhone": "phone",
   "deviceComputer": "computer",
   "thisNotAvailableOnThisDevice": "Not available on this device.",
-  "thisAllowThisFolder": "Allow this folder",
   "thisNotRunning": "Not running",
-  "deviceComputerName": "This computer as \"{name}\"",
-  "@deviceComputerName": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "thisOnlyTheseFoldersAreOpenToThe": "Only these folders are open to the assistant. Turn \"Use this computer\" off to close them all.",
-  "thisAllowChangesAndCommands": "Allow changes and commands",
-  "thisOffTheAssistantCanOnlyReadFiles": "Off: the assistant can only read files. On: it can also write files and run commands.",
-  "deviceRemoveFolder": "Remove {folder}",
-  "@deviceRemoveFolder": {
-    "placeholders": {
-      "folder": {
-        "type": "String"
-      }
-    }
-  },
-  "thisAddFolder": "Add folder",
-  "thisRemoveThisComputer": "Remove this computer",
-  "thisSetUpThisComputer": "Set up this computer",
-  "thisChooseANameAndTheFoldersThe": "Choose a name and the folders the assistant may use. You can change them later.",
   "vaultDeleteConsequences": "The assistant can no longer use this credential for {host}. It will ask you again when it needs it.",
   "@vaultDeleteConsequences": {
     "placeholders": {
@@ -1269,101 +1243,8 @@
   "homeContent": "Page content",
   "browserBackspace": "Backspace",
   "browserEnter": "Enter",
-  "activitySubmit": "Submit a form",
-  "activityUpload": "Upload a shared file",
-  "activityDownload": "Download a shared file",
-  "appsRuns": "Browser runs",
-  "appsHistoryHint": "Last 10 live executions. Inputs, page content and credentials are not saved here.",
   "appsNoRuns": "No runs yet.",
   "appsCompleted": "Completed",
-  "appsSuccess": "OK",
-  "appsRunHeader": "{state} · {time} · {duration} ms",
-  "@appsRunHeader": {
-    "placeholders": {
-      "state": {
-        "type": "String"
-      },
-      "time": {
-        "type": "String"
-      },
-      "duration": {
-        "type": "String"
-      }
-    }
-  },
-  "appsRunSummary": "{count, plural, =1{1 step} other{{count} steps}} · {mode}",
-  "@appsRunSummary": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      },
-      "mode": {
-        "type": "String"
-      }
-    }
-  },
-  "appsRecorded": "Recording requested",
-  "appsLive": "Live only",
-  "appsStep": "{index}. Tab {tab} · {operation} · {duration} ms · {result}",
-  "@appsStep": {
-    "placeholders": {
-      "index": {
-        "type": "String"
-      },
-      "tab": {
-        "type": "String"
-      },
-      "operation": {
-        "type": "String"
-      },
-      "duration": {
-        "type": "String"
-      },
-      "result": {
-        "type": "String"
-      }
-    }
-  },
-  "approvalBrowser": "Browser grants: {grants}.",
-  "@approvalBrowser": {
-    "placeholders": {
-      "grants": {
-        "type": "String"
-      }
-    }
-  },
-  "approvalRecording": "Browser steps and extracted data will be recorded in chat.",
-  "approvalBrowserLogin": "Send saved sign-in {account} to {destination} for this run only. The app may read account pages.",
-  "@approvalBrowserLogin": {
-    "placeholders": {
-      "account": {
-        "type": "String"
-      },
-      "destination": {
-        "type": "String"
-      }
-    }
-  },
-  "approvalTransfer": "Review the exact destination and data before continuing.",
-  "operationOpen": "Open",
-  "operationGoto": "Navigate",
-  "operationHelp": "Ask for help",
-  "operationSubmit": "Submit",
-  "operationDownload": "Download",
-  "operationReload": "Reload",
-  "operationBack": "Back",
-  "operationSnapshot": "Snapshot",
-  "operationScreenshot": "Screenshot",
-  "operationRead": "Read",
-  "operationExtract": "Extract",
-  "operationExists": "Check existence",
-  "operationWait": "Wait",
-  "operationWaitUrl": "Wait for URL",
-  "operationClick": "Click",
-  "operationFill": "Fill",
-  "operationSelect": "Select",
-  "operationPress": "Press key",
-  "operationScroll": "Scroll",
   "verifyMethod": "{origin} needs to confirm it’s you. How would you like to verify?",
   "@verifyMethod": {
     "placeholders": {

@@ -21,15 +21,12 @@ class DeviceFeatures {
 
   bool get isEmpty => link.features.isEmpty;
 
-  static DeviceFeatures create({
-    required CoreConfig? Function() config,
-    required Future<void> Function() quit,
-  }) {
+  static DeviceFeatures create({required Future<void> Function() quit}) {
     final features = <PlatformFeature>[];
     ThisComputer? computer;
     if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
-      computer = ThisComputer(config: () => config()!);
-      features.addAll([TrayFeature(onQuit: quit), LaunchAtLoginFeature(), ThisComputerFeature(computer)]);
+      computer = ThisComputer();
+      features.addAll([TrayFeature(onQuit: quit), LaunchAtLoginFeature()]);
     }
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       features.add(LocationFeature());
@@ -37,8 +34,8 @@ class DeviceFeatures {
     return DeviceFeatures._(DeviceLink(features), computer);
   }
 
-  Future<void> init() async {
-    await computer?.load();
+  Future<void> init(CoreConfig? stored) async {
+    await computer?.init(stored);
     await link.init();
   }
 

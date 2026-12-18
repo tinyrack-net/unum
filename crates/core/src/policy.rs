@@ -83,7 +83,7 @@ pub fn decide(
     match name {
         "browser_click" | "browser_type" | "browser_press" => Auto,
         "env_exec" if sandbox && inspection(args) => Auto,
-        "env_write_file" | "skill_install" | "env_snapshot" if sandbox => Auto,
+        "env_write_file" | "skill_install" if sandbox => Auto,
         "notes_write" | "skill_write" | "mcp_add" | "browser_login" | "device_location" => Auto,
         _ => Ask,
     }

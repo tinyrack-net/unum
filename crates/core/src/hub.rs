@@ -2,22 +2,16 @@
 
 use agent_proto::{
     envd::{Op, OpResult},
-    hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, ErrorBody, RepairRequest, SnapshotRequest},
+    hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, ErrorBody},
 };
 use anyhow::{Result, bail};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 
 #[derive(Clone)]
 pub struct HubClient {
     http: reqwest::Client,
     base: String,
     token: String,
-}
-
-#[derive(Debug, serde::Deserialize, Serialize)]
-pub struct RepairResponse {
-    pub summary: String,
-    pub env: EnvInfo,
 }
 
 impl HubClient {
@@ -68,19 +62,6 @@ impl HubClient {
 
     pub async fn op(&self, name: &str, op: &Op) -> Result<OpResult> {
         self.send(self.http.post(self.url(&format!("/envs/{name}/ops"))).json(op)).await
-    }
-
-    pub async fn snapshot(&self, name: &str, label: &str) -> Result<EnvInfo> {
-        let req = SnapshotRequest { label: label.to_string() };
-        self.send(self.http.post(self.url(&format!("/envs/{name}/snapshots"))).json(&req)).await
-    }
-
-    pub async fn repair(&self, name: &str, req: &RepairRequest) -> Result<RepairResponse> {
-        self.send(self.http.post(self.url(&format!("/envs/{name}/repair"))).json(req)).await
-    }
-
-    pub async fn runtimes(&self) -> Result<Vec<String>> {
-        self.send(self.http.get(self.url("/runtimes"))).await
     }
 
     fn url(&self, path: &str) -> String {
