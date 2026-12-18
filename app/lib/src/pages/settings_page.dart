@@ -157,7 +157,6 @@ class SettingsCategoryList extends StatelessWidget {
     listenable: session,
     builder: (context, _) => TRNavigationPane(
       children: [
-        const LanguagePicker(),
         for (final group in _SettingsGroup.values)
           TRNavigationSection(
             label: Semantics(header: true, child: Text(group.label(context.l10n))),

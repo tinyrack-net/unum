@@ -57,6 +57,7 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
           contentMaxWidth: pageMaxWidth,
         ),
         children: [
+          const LanguagePicker(),
           TRText(
             device.isEmpty
                 ? context.l10n.thisThisAppHasNoDeviceFeaturesHere
