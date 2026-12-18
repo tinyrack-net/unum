@@ -8,88 +8,29 @@
 # Then open http://<host>:7000 and finish setup in the browser. Mobile and
 # desktop apps connect to the same address.
 #
-# Networks:
-#   control   core <-> env-hub. Internal only.
-#   egress    core -> internet (LLM API).
-#   sandbox   sandboxes <-> env-hub (dial-home) and internet, not control.
-#   secrets   core <-> vault. Internal only; env-hub and sandboxes are not
-#             on it.
-#   vault-egress  vault -> internet, for requests it sends with a secret.
-#   browsing      core <-> browser-hub. Internal only.
-#   cdp           private browser-hub <-> Chromium link, with browser egress.
-#   browser-vault browser-hub <-> vault (sign-in values, saved state).
-#                 Internal.
-
-# STACK names one stack (default `unum`, the live preview). Tests run
-# several stacks side by side (scripts/test.sh): every container, network,
-# volume and port is derived from it.
+# Networks: only the server joins both the envd and private CDP networks.
 name: ${STACK:-unum}
-
 services:
   core:
-    image: unum-core:${UNUM_IMAGE_TAG:-dev}
-    build: { context: .., dockerfile: deploy/Dockerfile, target: core }
+    image: unum-server:${UNUM_IMAGE_TAG:-dev}
+    build: { context: .., dockerfile: deploy/Dockerfile, target: server }
     restart: unless-stopped
     env_file: ${ENV_FILE:-.env}
     environment:
-      HUB_URL: http://env-hub:7100
-      # Passed through so dev-deploy.sh can switch the backend per run.
       DATABASE_URL: ${DATABASE_URL:-}
-      VAULT_URL: http://vault:7200
-      BROWSER_HUB_URL: http://browser-hub:7300
+      HUB_DATABASE_URL: ${HUB_DATABASE_URL:-}
+      VAULT_DATABASE_URL: ${VAULT_DATABASE_URL:-}
+      HUB_INITIAL_TOKEN: ${HUB_INITIAL_TOKEN:?generate with openssl rand -hex 32}
+      BROWSER_CDP_URL: http://browser:9222
     ports:
       - "${UNUM_BIND:-0.0.0.0}:${UNUM_PORT:-7000}:7000"
     volumes:
       - core-data:/data
-    networks: [control, egress, secrets, browsing]
-    depends_on: [env-hub, vault, browser-hub]
-
-  # Sealed secrets. Only core can reach it. The master key lives in the
-  # vault volume (local development); never mount it anywhere else.
-  vault:
-    image: unum-vault:${UNUM_IMAGE_TAG:-dev}
-    build: { context: .., dockerfile: deploy/Dockerfile, target: vault }
-    restart: unless-stopped
-    env_file: ${ENV_FILE:-.env}
-    environment:
-      VAULT_API_TOKEN: ${VAULT_API_TOKEN:?set VAULT_API_TOKEN in deploy/.env}
-      VAULT_DATABASE_URL: ${VAULT_DATABASE_URL:-}
-      VAULT_BROWSER_TOKEN: ${VAULT_BROWSER_TOKEN:?set VAULT_BROWSER_TOKEN in deploy/.env}
-    volumes:
-      - vault-data:/data
-    networks: [secrets, vault-egress, browser-vault]
-
-  # Drives stateless browsers for the agent. Holds no data; sign-in state is
-  # sealed in the vault.
-  browser-hub:
-    image: unum-browser-hub:${UNUM_IMAGE_TAG:-dev}
-    build: { context: .., dockerfile: deploy/Dockerfile, target: browser-hub }
-    restart: unless-stopped
-    environment:
-      BROWSER_HUB_TOKEN: ${BROWSER_HUB_TOKEN:?set BROWSER_HUB_TOKEN in deploy/.env}
-      BROWSER_CDP_URL: http://browser:9222
-      VAULT_URL: http://vault:7200
-      VAULT_BROWSER_TOKEN: ${VAULT_BROWSER_TOKEN:?set VAULT_BROWSER_TOKEN in deploy/.env}
-    networks: [browsing, cdp, browser-vault]
+      - env-hub-data:/environments
+      - vault-data:/vault
+    networks: [control, cdp, sandbox]
     depends_on:
-      vault: {condition: service_started}
       browser: {condition: service_healthy}
-
-  env-hub:
-    image: unum-env-hub:${UNUM_IMAGE_TAG:-dev}
-    build: { context: .., dockerfile: deploy/Dockerfile, target: env-hub }
-    restart: unless-stopped
-    environment:
-      HUB_API_TOKEN: ${HUB_API_TOKEN:?set HUB_API_TOKEN in deploy/.env}
-      HUB_DATA_DIR: /data
-      HUB_DATABASE_URL: ${HUB_DATABASE_URL:-}
-      HUB_INITIAL_TOKEN: ${HUB_INITIAL_TOKEN:?generate with openssl rand -hex 32}
-    ports:
-      # For "My Computer" envd connecting from other machines.
-      - "${UNUM_BIND:-0.0.0.0}:${HUB_PORT:-7100}:7100"
-    volumes:
-      - env-hub-data:/data
-    networks: [control, sandbox]
 
   # Optional. Used when DATABASE_URL points at it; SQLite needs nothing.
   postgres:
@@ -103,7 +44,7 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-    networks: [control, secrets]
+    networks: [control]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U unum"]
       interval: 2s
@@ -116,12 +57,12 @@ services:
     restart: unless-stopped
     networks: [sandbox]
     environment:
-      ENVD_HUB_URL: ws://env-hub:7100
+      ENVD_HUB_URL: ws://core:7000
       ENVD_NAME: sandbox-1
       ENVD_TOKEN: ${HUB_INITIAL_TOKEN:?generate with openssl rand -hex 32}
     volumes: [workspace:/workspace]
 
-  # Never publish CDP. Only browser-hub shares this network.
+  # Never publish CDP. Only the server shares this network.
   browser:
     image: unum-browser:${UNUM_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: browser }
@@ -158,16 +99,7 @@ volumes:
   postgres-data:
 
 networks:
-  control:
-    internal: true
-  secrets:
-    internal: true
-  vault-egress: {}
-  browsing:
-    internal: true
+  control: {internal: true}
   cdp: {}
-  browser-vault:
-    internal: true
-  egress: {}
   sandbox:
     name: ${STACK:-unum}-sandbox

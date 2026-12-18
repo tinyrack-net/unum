@@ -5,8 +5,8 @@
 //! * Sign-in state (cookies and local storage per site) is sealed in the
 //!   vault between sessions. A browser container holds nothing worth keeping.
 //! * browser-hub is trusted like the browser itself: it handles live
-//!   sessions and the values it types into sign-in forms. It has its own
-//!   vault token that only reaches `/browser/*`.
+//!   sessions and the values it types into sign-in forms. It receives a dedicated
+//!   browser-only Vault capability.
 
 use std::collections::BTreeMap;
 
@@ -104,13 +104,7 @@ pub struct PageView {
     pub verification_key: Option<[u8; 32]>,
 }
 
-/// `POST /sessions` (browser-hub) response: a fresh browser.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionInfo {
-    pub id: Uuid,
-}
-
-/// `POST /sessions/{id}/act` (browser-hub).
+/// An action on the current browser session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
@@ -145,7 +139,7 @@ pub struct Screenshot {
     pub jpeg_base64: String,
 }
 
-/// `POST /sessions/{id}/login` (browser-hub): fill the page's sign-in form
+/// Fill the page's sign-in form
 /// from a vault secret and submit it, through multi-step forms.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoginRequest {
@@ -155,7 +149,7 @@ pub struct LoginRequest {
     pub sealed_code: Option<Vec<u8>>,
 }
 
-/// `GET /sessions/{id}/login_form` (browser-hub): what core needs to pick or
+/// What core needs to pick or
 /// ask for a credential.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoginForm {
@@ -164,7 +158,7 @@ pub struct LoginForm {
     pub needs_code: bool,
 }
 
-/// `POST /browser/fill` (vault, browser token only): the values to type
+/// Request the values to type
 /// into a sign-in form on `origin`. The vault checks that the secret is a
 /// login bound to that origin. Verification codes never come from the vault.
 /// Browser-hub never returns or logs these values.
@@ -180,8 +174,7 @@ pub struct FillValues {
     pub password: Option<String>,
 }
 
-/// `GET /browser/state?site=` / `PUT /browser/state` (vault, browser token
-/// only): sign-in state of one site (registrable domain).
+/// Sign-in state of one site (registrable domain).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SiteState {
     pub site: String,

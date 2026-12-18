@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures::{SinkExt, StreamExt, TryStreamExt};
+use futures::TryStreamExt;
 use object_store::{ObjectStore, aws::AmazonS3Builder, local::LocalFileSystem, path::Path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -154,7 +154,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["url"],
         ),
         (
-            "Run isolated TS body (code), saved app (app), or skill + script. Read runtime skill first.",
+            "Run a TS body in a fresh JS context (code), saved app (app), or skill + script. Read runtime skill first.",
             run,
             vec![],
         ),
@@ -257,7 +257,7 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
                 let dest = save.as_str().context("filename")?;
                 key("files", dest)?;
                 let response = turn.vault.download(&req).await?;
-                let size = r.upload(dest, axum::body::Body::from_stream(response.bytes_stream())).await?;
+                let size = r.upload(dest, response).await?;
                 json!({"file":dest,"bytes":size})
             } else {
                 json!(turn.vault.fetch(&req).await?)
@@ -295,18 +295,22 @@ fn in_scope(grant: &Grant, url: &reqwest::Url) -> bool {
         && (base.path() == url.path() || (base.path().ends_with('/') && url.path().starts_with(base.path())))
         && (base.query().is_none() || base.query() == url.query())
 }
-async fn exchange(turn: &Turn<'_>, req: &Execution, s: &Script) -> Result<Output> {
-    use tokio_tungstenite::tungstenite::Message;
-    let mut socket = turn.hub.live(req).await?;
-    // Conservative information flow: once a guest could have observed private
-    // inputs, even a GET query may transmit data. Never trust a guest's trace.
+async fn exchange(turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output> {
+    // Never trust a guest's trace when deciding if a request can transmit private inputs.
     let mut sensitive = !s.read.is_empty() || !req.storage.is_empty();
+    let (tx, mut calls) = tokio::sync::mpsc::channel::<(Frame, tokio::sync::oneshot::Sender<String>)>(1);
+    let worker = unum_runtime::start(req, move |frame| {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        tx.blocking_send((frame, reply)).ok()?;
+        response.blocking_recv().ok()
+    })?;
     for _ in 0..65 {
-        let msg = socket.next().await.context("runtime disconnected")??;
-        let frame: Frame = serde_json::from_str(msg.to_text()?)?;
+        let Some((frame, respond)) =
+            tokio::time::timeout(std::time::Duration::from_secs(8), calls.recv()).await?
+        else {
+            return Ok(worker.await?);
+        };
         let reply = match frame {
-            Frame::Done(out) => return Ok(*out),
-            Frame::Failed(e) => bail!("{e}"),
             Frame::Read { name, offset, length } => {
                 ensure!(s.read.contains(&name) && length <= 512 * 1024, "unapproved file or invalid length");
                 let path = key("files", &name)?;
@@ -344,7 +348,7 @@ async fn exchange(turn: &Turn<'_>, req: &Execution, s: &Script) -> Result<Output
                 json!(turn.vault.fetch(&f).await?)
             }
         };
-        socket.send(Message::Text(reply.to_string().into())).await?;
+        respond.send(reply.to_string()).map_err(|_| anyhow::anyhow!("runtime disconnected"))?;
     }
     bail!("too many runtime operations")
 }
@@ -446,10 +450,14 @@ async fn run(
         }
         req.args = data.get("args").unwrap_or(&s.args).clone();
         ensure!(serde_json::to_vec(&req)?.len() <= 2 * 1024 * 1024, "snapshot too large");
-        let out = turn.hub.execute(&req).await?;
+        ensure!(!req.live, "dry runs cannot make live requests");
+        let has_tests = !req.tests.trim().is_empty();
+        let out =
+            tokio::time::timeout(std::time::Duration::from_secs(5), unum_runtime::start(req, |_| None)?)
+                .await??;
         let ok = out.error.is_none()
             && out.tests.iter().all(|t| t.error.is_none())
-            && (req.tests.trim().is_empty() || !out.tests.is_empty());
+            && (!has_tests || !out.tests.is_empty());
         return Ok(json!({"dry_run":true,"ok":ok,"output":out}).to_string());
     }
     for (used, tool) in [
@@ -487,7 +495,7 @@ async fn run(
         }
     }
     ensure!(serde_json::to_vec(&req)?.len() <= 2 * 1024 * 1024, "snapshot too large");
-    let out = tokio::time::timeout(std::time::Duration::from_secs(145), exchange(turn, &req, s))
+    let out = tokio::time::timeout(std::time::Duration::from_secs(145), exchange(turn, req, s))
         .await
         .map_err(|_| {
             turn.conv.cancel_requests();

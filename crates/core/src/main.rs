@@ -1,8 +1,4 @@
-//! unum-core: client gateway, agent loop, and the Flutter web client.
-//!
-//! core never executes model-generated code. Everything that touches an
-//! execution environment goes through env-hub, so a broken environment can
-//! never take the agent down.
+//! Unum server. Shell operations go through paired envd; scripts run in fresh QuickJS contexts.
 
 mod agent;
 mod api;
@@ -13,7 +9,6 @@ mod db;
 mod devices;
 mod diagnostics;
 mod features;
-mod hub;
 mod llm;
 mod mcp;
 mod mcp_input;
@@ -27,18 +22,19 @@ mod skills;
 mod store;
 mod subagents;
 mod tools;
-mod vault;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::Result;
 use clap::Parser;
+use env_hub::Environments;
 use tracing::{info, warn};
+use vault::Vault;
 
-use crate::{hub::HubClient, store::Store};
+use crate::store::Store;
 
 #[derive(Debug, Parser)]
-#[command(version, about = "Unum core")]
+#[command(version, about = "Unum server")]
 pub struct Args {
     #[arg(long, env = "CORE_LISTEN", default_value = "0.0.0.0:7000")]
     listen: SocketAddr,
@@ -54,19 +50,22 @@ pub struct Args {
     /// Display name of this server.
     #[arg(long, env = "CORE_SERVER_NAME", default_value = "Unum")]
     server_name: String,
-    #[arg(long, env = "HUB_URL", default_value = "http://env-hub:7100")]
-    hub_url: String,
-    #[arg(long, env = "HUB_API_TOKEN", hide_env_values = true)]
-    hub_token: String,
-    #[arg(long, env = "VAULT_URL", default_value = "http://vault:7200")]
-    vault_url: String,
-    #[arg(long, env = "VAULT_API_TOKEN", hide_env_values = true)]
-    vault_token: String,
-    #[arg(long, env = "BROWSER_HUB_URL", default_value = "http://browser-hub:7300")]
-    browser_hub_url: String,
-    /// Without it the browser tools are not offered.
-    #[arg(long, env = "BROWSER_HUB_TOKEN", hide_env_values = true, default_value = "")]
-    browser_hub_token: String,
+    #[arg(long, env = "HUB_DATA_DIR")]
+    hub_data_dir: Option<PathBuf>,
+    #[arg(long, env = "HUB_DATABASE_URL", hide_env_values = true)]
+    hub_database_url: Option<String>,
+    #[arg(long, env = "HUB_INITIAL_TOKEN", hide_env_values = true)]
+    initial_token: Option<String>,
+    #[arg(long, env = "VAULT_DATA_DIR")]
+    vault_data_dir: Option<PathBuf>,
+    #[arg(long, env = "VAULT_DATABASE_URL", hide_env_values = true)]
+    vault_database_url: Option<String>,
+    #[arg(long, env = "VAULT_KEY_FILE")]
+    vault_key_file: Option<PathBuf>,
+    #[arg(long, env = "BROWSER_CDP_URL")]
+    browser_cdp_url: Option<String>,
+    #[arg(long, env = "BROWSER_IDLE_SECS", default_value_t = 600)]
+    browser_idle_secs: u64,
     /// Defaults for first-run setup. The admin can change them in the client.
     #[arg(long, env = "LLM_BASE_URL", default_value = "https://api.openai.com/v1")]
     pub llm_base_url: String,
@@ -90,8 +89,8 @@ pub struct App {
     pub runtime: Arc<runtime::Resources>,
     pub skills: std::sync::Arc<skills::Skills>,
     pub mcp: mcp::Mcp,
-    pub hub: HubClient,
-    pub vault: vault::VaultClient,
+    pub hub: Environments,
+    pub vault: Vault,
     pub browsers: browser::Browsers,
     pub devices: devices::Devices,
     pub projects: projects::Projects,
@@ -103,10 +102,23 @@ pub struct App {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "unum_core=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "unum_server=info,env_hub=info,browser_hub=info,vault=info".into()),
         )
         .init();
-    let args = Args::parse();
+    let mut args = Args::parse();
+    let hub = Environments::open(
+        args.hub_data_dir.take().unwrap_or_else(|| args.data_dir.join("env-hub")),
+        args.hub_database_url.as_deref(),
+        args.initial_token.take().as_deref(),
+    )
+    .await?;
+    let (vault, browser_vault) = Vault::open(
+        args.vault_data_dir.take().unwrap_or_else(|| args.data_dir.join("vault")),
+        args.vault_database_url.take(),
+        args.vault_key_file.take(),
+    )
+    .await?;
     let database_url = args
         .database_url
         .clone()
@@ -133,19 +145,20 @@ async fn main() -> Result<()> {
         diagnostics: diagnostics::Cache::default(),
         auth,
         detected_windows: Default::default(),
-        hub: HubClient::new(args.hub_url.clone(), args.hub_token.clone()),
-        vault: vault::VaultClient::new(args.vault_url.clone(), args.vault_token.clone()),
+        hub,
+        vault: vault.clone(),
         store,
         conversations,
         runtime: Arc::new(runtime::Resources::new(&args.data_dir)?),
         skills: std::sync::Arc::new(skills::Skills::new(db.clone())),
-        mcp: mcp::Mcp::new(
-            db.clone(),
-            vault::VaultClient::new(args.vault_url.clone(), args.vault_token.clone()),
-        ),
+        mcp: mcp::Mcp::new(db.clone(), vault),
         devices: devices::Devices::default(),
         projects: projects::Projects::new(db.clone()),
-        browsers: browser::Browsers::new(args.browser_hub_url.clone(), args.browser_hub_token.clone()),
+        browsers: browser::Browsers::new(
+            args.browser_cdp_url.take(),
+            browser_vault,
+            std::time::Duration::from_secs(args.browser_idle_secs),
+        ),
         setup_code,
         args,
     });
@@ -161,7 +174,7 @@ async fn main() -> Result<()> {
     tokio::spawn(scheduler::worker(app.clone()));
     let router = api::router(app);
     let listener = tokio::net::TcpListener::bind(listen).await?;
-    info!(addr = %listen, "unum-core listening");
+    info!(addr = %listen, "unum-server listening");
     axum::serve(listener, router).await?;
     Ok(())
 }

@@ -1,10 +1,6 @@
 //! Narrower than MCP proxy: no redirects, proxies or private targets.
-use super::{ApiError, AppState, SecretKind, authorize, origin_of};
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-};
+use super::{ApiError, SecretKind, Vault, origin_of};
+use axum::http::{HeaderMap, StatusCode};
 use std::{net::Ipv4Addr, time::Duration};
 use unum_proto::runtime::{Fetch, FetchResult};
 
@@ -26,13 +22,12 @@ fn denied() -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "fetch unavailable or not permitted".into())
 }
 
-pub(super) async fn get(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<Fetch>,
-) -> Result<Json<FetchResult>, ApiError> {
-    authorize(&app, &headers)?;
-    tokio::time::timeout(Duration::from_secs(20), send(&app, req)).await.map_err(|_| denied())?
+impl Vault {
+    pub async fn fetch(&self, req: &Fetch) -> Result<FetchResult, ApiError> {
+        tokio::time::timeout(Duration::from_secs(20), send(&self.0, req.clone()))
+            .await
+            .map_err(|_| denied())?
+    }
 }
 async fn pinned(raw: &str) -> Result<(reqwest::Url, reqwest::Client), ApiError> {
     let url = reqwest::Url::parse(raw).map_err(|_| denied())?;
@@ -60,36 +55,36 @@ async fn pinned(raw: &str) -> Result<(reqwest::Url, reqwest::Client), ApiError> 
 
     Ok((url, client))
 }
-pub(super) async fn download(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<Fetch>,
-) -> Result<axum::response::Response, ApiError> {
-    authorize(&app, &headers)?;
-    let (response, secret) =
-        tokio::time::timeout(Duration::from_secs(20), request(&app, &req)).await.map_err(|_| denied())??;
-    if !response.status().is_success() {
-        return Err(denied());
+impl Vault {
+    pub async fn download(&self, req: &Fetch) -> Result<axum::body::Body, ApiError> {
+        let (response, secret) = tokio::time::timeout(Duration::from_secs(20), request(&self.0, req))
+            .await
+            .map_err(|_| denied())??;
+        if !response.status().is_success() {
+            return Err(denied());
+        }
+        // Keep the longest possible partial secret in a private suffix across chunks.
+        let needles = secret.as_ref().map(protected).unwrap_or_default();
+        let keep = needles.iter().map(Vec::len).max().unwrap_or(1) - 1;
+        use futures::StreamExt;
+        let mut pending = Vec::new();
+        let stream = response.bytes_stream().map(Some).chain(futures::stream::once(async { None })).map(
+            move |chunk| -> std::io::Result<Vec<u8>> {
+                let eof = chunk.is_none();
+                if let Some(chunk) = chunk {
+                    pending.extend_from_slice(
+                        &chunk.map_err(|_| std::io::Error::other("download interrupted"))?,
+                    );
+                }
+                if contains_secret(&pending, &needles) {
+                    return Err(std::io::Error::other("response rejected"));
+                }
+                let n = if eof { pending.len() } else { pending.len().saturating_sub(keep) };
+                Ok(pending.drain(..n).collect())
+            },
+        );
+        Ok(axum::body::Body::from_stream(stream))
     }
-    // Keep the longest possible partial secret in a private suffix across chunks.
-    let needles = secret.as_ref().map(protected).unwrap_or_default();
-    let keep = needles.iter().map(Vec::len).max().unwrap_or(1) - 1;
-    use futures::StreamExt;
-    let mut pending = Vec::new();
-    let stream = response.bytes_stream().map(Some).chain(futures::stream::once(async { None })).map(
-        move |chunk| -> std::io::Result<Vec<u8>> {
-            let eof = chunk.is_none();
-            if let Some(chunk) = chunk {
-                pending.extend_from_slice(&chunk.map_err(|_| std::io::Error::other("download interrupted"))?);
-            }
-            if contains_secret(&pending, &needles) {
-                return Err(std::io::Error::other("response rejected"));
-            }
-            let n = if eof { pending.len() } else { pending.len().saturating_sub(keep) };
-            Ok(pending.drain(..n).collect())
-        },
-    );
-    Ok(axum::response::Response::new(axum::body::Body::from_stream(stream)))
 }
 fn protected(s: &super::store::Opened) -> Vec<Vec<u8>> {
     [
@@ -197,7 +192,7 @@ async fn request(
     }
     Ok((client.execute(request).await.map_err(|_| denied())?, secret))
 }
-async fn send(app: &super::App, req: Fetch) -> Result<Json<FetchResult>, ApiError> {
+async fn send(app: &super::App, req: Fetch) -> Result<FetchResult, ApiError> {
     let (mut response, secret) = request(app, &req).await?;
     let status = response.status().as_u16();
     let mut data = vec![];
@@ -216,7 +211,7 @@ async fn send(app: &super::App, req: Fetch) -> Result<Json<FetchResult>, ApiErro
     } else {
         String::from_utf8(data).map_err(|_| denied())?
     };
-    Ok(Json(FetchResult { status, body, binary: req.binary }))
+    Ok(FetchResult { status, body, binary: req.binary })
 }
 fn bearer(req: &mut reqwest::Request, value: Option<&String>) -> Result<(), ApiError> {
     let token = value.filter(|v| !v.is_empty()).ok_or_else(denied)?;

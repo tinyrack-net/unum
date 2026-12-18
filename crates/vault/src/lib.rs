@@ -1,0 +1,237 @@
+//! Sealed storage. Only the browser receives the separate sign-in capability.
+mod browser;
+mod fetch;
+mod oauth;
+mod seal;
+mod store;
+use crate::{seal::Sealer, store::Store};
+use anyhow::Result;
+use axum::http::StatusCode;
+pub use browser::BrowserVault;
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use tracing::warn;
+use unum_proto::vault::{ProxyRequest, ProxyResponse, PutSecret, SecretInfo, SecretKind};
+use uuid::Uuid;
+#[derive(Clone)]
+pub struct Vault(Arc<App>);
+struct App {
+    store: Store,
+    http: reqwest::Client,
+    flows: oauth::Flows,
+    /// Serializes refreshes so two requests do not spend one refresh token.
+    refreshing: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{1}")]
+pub struct ApiError(pub StatusCode, String);
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        warn!("vault error: {e:#}");
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "vault error".into())
+    }
+}
+
+fn not_found() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "no such secret".into())
+}
+
+// ---------------------------------------------------------------------------
+fn validate(req: &PutSecret) -> Result<String, ApiError> {
+    let bad = |m: &str| ApiError(StatusCode::BAD_REQUEST, m.into());
+    if req.name.trim().is_empty() {
+        return Err(bad("name is required"));
+    }
+    if req.kind == SecretKind::Login
+        && req.fields.keys().any(|k| !matches!(k.as_str(), "username" | "email" | "user" | "password"))
+    {
+        return Err(bad("only a username and password can be saved for a sign-in"));
+    }
+    if req.fields.is_empty() || req.fields.values().all(|v| v.is_empty()) {
+        return Err(bad("at least one field is required"));
+    }
+    origin_of(&req.origin).ok_or_else(|| bad("origin must be an http(s) URL"))
+}
+
+/// `scheme://host[:port]`, lowercased, or None for anything but http(s).
+fn origin_of(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return None;
+    }
+    Some(url.origin().ascii_serialization())
+}
+
+/// Fills `{field}` placeholders. Unknown placeholders are an error rather than
+/// being sent literally.
+fn render(template: &str, fields: &BTreeMap<String, String>) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let Some(end) = rest[start..].find('}') else { return Err("unclosed placeholder".into()) };
+        let name = &rest[start + 1..start + end];
+        out.push_str(fields.get(name).ok_or_else(|| format!("the secret has no field `{name}`"))?);
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// Opens the secret, checks where it may go, and sends the request.
+async fn proxied(app: &App, req: ProxyRequest) -> Result<reqwest::Response, ApiError> {
+    let bad = |m: String| ApiError(StatusCode::BAD_REQUEST, m);
+    let Some(mut secret) = app.store.open(req.secret).await? else { return Err(not_found()) };
+    // The secret only goes to the origin it was stored for.
+    let target = origin_of(&req.url).ok_or_else(|| bad("url must be an http(s) URL".into()))?;
+    if target != secret.origin {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            format!("this secret is bound to {} and cannot be sent to {target}", secret.origin),
+        ));
+    }
+    let mut secret_headers = req.secret_headers.clone();
+    if secret.kind == SecretKind::OAuth {
+        // Tokens are bound to the MCP server URL, not just its origin.
+        if secret.fields.get("resource").is_some_and(|r| !req.url.starts_with(r.trim_end_matches('/'))) {
+            return Err(ApiError(StatusCode::FORBIDDEN, "this token is for another server".into()));
+        }
+        if oauth::needs_refresh(&secret.fields) {
+            let _guard = app.refreshing.lock().await;
+            // Another request may have refreshed while this one waited.
+            if let Some(fresh) = app.store.open(req.secret).await? {
+                secret = fresh;
+            }
+            if oauth::needs_refresh(&secret.fields) {
+                oauth::refresh(&app.http, &mut secret.fields)
+                    .await
+                    .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, format!("{e:#}")))?;
+                app.store.update_fields(req.secret, secret.kind, &secret.fields).await?;
+            }
+        }
+        secret_headers.entry("Authorization".into()).or_insert_with(|| "Bearer {access_token}".into());
+    }
+    let method = reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|_| bad("bad method".into()))?;
+    let mut builder = app.http.request(method, &req.url);
+    for (k, v) in &req.headers {
+        builder = builder.header(k, v);
+    }
+    for (k, template) in &secret_headers {
+        let value = render(template, &secret.fields).map_err(bad)?;
+        builder = builder.header(k, value);
+    }
+    if let Some(body) = req.body {
+        builder = builder.body(body);
+    }
+    app.store.record_use(req.secret, "proxy", &req.url).await?;
+    builder.send().await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("request failed: {e}")))
+}
+
+impl Vault {
+    pub async fn open(
+        data_dir: PathBuf,
+        database_url: Option<String>,
+        key_file: Option<PathBuf>,
+    ) -> Result<(Self, BrowserVault)> {
+        let sealer = match &key_file {
+            Some(path) => Sealer::from_key_file(path, false)?,
+            None => Sealer::from_key_file(&data_dir.join("master.key"), true)?,
+        };
+        let url = database_url
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| format!("sqlite://{}", data_dir.join("vault.db").display()));
+        let store = Store::connect(&url, sealer).await?;
+        let app = Arc::new(App {
+            store,
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(120))
+                // A redirect to another origin would carry the secret headers
+                // there; the caller follows redirects itself if it wants to.
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+            flows: oauth::Flows::default(),
+            refreshing: tokio::sync::Mutex::new(()),
+        });
+        Ok((Self(app.clone()), BrowserVault(app)))
+    }
+    pub async fn list(&self) -> Result<Vec<SecretInfo>, ApiError> {
+        Ok(self.0.store.list().await?)
+    }
+    pub async fn info(&self, id: Uuid) -> Result<SecretInfo, ApiError> {
+        self.0.store.info(id).await?.ok_or_else(not_found)
+    }
+    pub async fn create(&self, req: &PutSecret) -> Result<SecretInfo, ApiError> {
+        let origin = validate(req)?;
+        Ok(self.0.store.create(req.kind, req.name.trim(), &origin, &req.fields).await?)
+    }
+    pub async fn replace(&self, id: Uuid, req: &PutSecret) -> Result<SecretInfo, ApiError> {
+        let origin = validate(req)?;
+        self.0.store.replace(id, req.kind, req.name.trim(), &origin, &req.fields).await?.ok_or_else(not_found)
+    }
+    pub async fn delete(&self, id: Uuid) -> Result<(), ApiError> {
+        if self.0.store.delete(id).await? { Ok(()) } else { Err(not_found()) }
+    }
+    pub async fn proxy_stream(
+        &self,
+        req: &ProxyRequest,
+    ) -> Result<(ProxyResponse, reqwest::Response), ApiError> {
+        let resp = proxied(&self.0, req.clone()).await?;
+        let status = resp.status().as_u16();
+        let headers: BTreeMap<String, String> = resp
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
+            .collect();
+        Ok((ProxyResponse { status, headers, body: String::new() }, resp))
+    }
+    pub async fn proxy(&self, req: &ProxyRequest) -> Result<ProxyResponse, ApiError> {
+        let (mut info, resp) = self.proxy_stream(req).await?;
+        info.body = resp.text().await.unwrap_or_default();
+        Ok(info)
+    }
+    pub async fn oauth_start(&self, req: &oauth::StartRequest) -> Result<oauth::StartResponse, ApiError> {
+        self.0.flows.start(req.clone()).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))
+    }
+    pub async fn oauth_finish(&self, f: &oauth::FinishRequest) -> Result<SecretInfo, ApiError> {
+        let app = &self.0;
+        let flow = app.flows.take(&f.state).ok_or_else(|| {
+            ApiError(StatusCode::BAD_REQUEST, "this sign-in expired or was already used".into())
+        })?;
+        let fields = oauth::finish(&app.http, &flow, f)
+            .await
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+        let origin = origin_of(&flow.req.resource)
+            .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "bad resource".into()))?;
+        let info = match flow.req.replace {
+            Some(id) => app
+                .store
+                .replace(id, SecretKind::OAuth, &flow.req.name, &origin, &fields)
+                .await?
+                .ok_or_else(not_found)?,
+            None => app.store.create(SecretKind::OAuth, &flow.req.name, &origin, &fields).await?,
+        };
+        app.store.record_use(info.id, "oauth", &flow.req.resource).await?;
+        Ok(info)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origins_are_normalized() {
+        assert_eq!(origin_of("https://GitHub.com/login?x=1").as_deref(), Some("https://github.com"));
+        assert_eq!(origin_of("http://localhost:8080/").as_deref(), Some("http://localhost:8080"));
+        assert_eq!(origin_of("https://example.com:443/").as_deref(), Some("https://example.com"));
+        assert_eq!(origin_of("file:///etc/passwd"), None);
+        assert_eq!(origin_of("not a url"), None);
+    }
+
+    #[test]
+    fn renders_templates_and_rejects_unknown_fields() {
+        let fields = BTreeMap::from([("token".to_string(), "abc".to_string())]);
+        assert_eq!(render("Bearer {token}", &fields).unwrap(), "Bearer abc");
+        assert!(render("Bearer {nope}", &fields).is_err());
+        assert!(render("Bearer {token", &fields).is_err());
+    }
+}

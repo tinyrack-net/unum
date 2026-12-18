@@ -1,6 +1,5 @@
 //! Endpoint-bound transport shared by model discovery and inference.
-use crate::{store::Provider, vault::VaultClient};
-use futures::StreamExt;
+use crate::{Vault, store::Provider};
 use reqwest::{Client, RequestBuilder, header::HeaderMap, redirect::Policy};
 use std::time::Duration;
 use unum_proto::vault::ProxyRequest;
@@ -12,7 +11,7 @@ pub(super) struct Transport {
     headers: HeaderMap,
     bearer: Option<String>,
     key_header: Option<&'static str>,
-    proxy: Option<(VaultClient, uuid::Uuid, std::collections::BTreeMap<String, String>)>,
+    proxy: Option<(Vault, uuid::Uuid, std::collections::BTreeMap<String, String>)>,
 }
 
 impl Transport {
@@ -41,7 +40,7 @@ impl Transport {
         }
     }
 
-    pub(super) fn provider(p: &Provider, vault: &VaultClient, session: uuid::Uuid) -> Self {
+    pub(super) fn provider(p: &Provider, vault: &Vault, session: uuid::Uuid) -> Self {
         let mut t = if p.preset == "bifrost" {
             Self::legacy(p.base_url.clone(), None)
         } else {
@@ -111,15 +110,14 @@ impl Transport {
                 Ok(std::str::from_utf8(bytes)?.to_owned())
             })
             .transpose()?;
-        let (head, prefix, rest) = vault
-            .stream_parts(&ProxyRequest {
+        let (head, rest) = vault
+            .proxy_stream(&ProxyRequest {
                 secret: *id,
                 method: req.method().to_string(),
                 url: req.url().to_string(),
                 headers,
                 secret_headers: templates.clone(),
                 body,
-                stream: true,
             })
             .await?;
         // Only forward the upstream content type, never cookies or authentication headers.
@@ -127,7 +125,7 @@ impl Transport {
         if let Some(mime) = head.headers.get("content-type") {
             response = response.header("content-type", mime);
         }
-        let stream = futures::stream::iter([Ok(axum::body::Bytes::from(prefix))]).chain(rest.bytes_stream());
+        let stream = rest.bytes_stream();
         Ok(response.body(reqwest::Body::wrap_stream(stream))?.into())
     }
 

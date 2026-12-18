@@ -2,24 +2,13 @@
 # requires-python = ">=3.11"
 # dependencies = ["httpx>=0.27"]
 # ///
-"""Checks the vault directly, from inside the `secrets` network.
-
-    scripts/vault-check.sh
-
-The vault is only reachable on the internal `secrets` network, so the
-wrapper runs this inside a container attached to it. Covers what
-core's REST API does not expose: the proxy injects a secret only into
-requests to its own origin, never follows a redirect with it, and the
-database holds no plaintext.
-"""
-
+"""Test the sealed vault directly; check authentication against the real server."""
 import os
 import sys
-
 import httpx
+from module_check import client
 
-BASE = os.environ.get("VAULT_URL", "http://vault:7200")
-H = {"authorization": f"Bearer {os.environ['VAULT_API_TOKEN']}"}
+BASE = os.environ["BASE"] + "/api/vault"
 SECRET = "pl41ntext-must-not-leak-77"
 fails = 0
 
@@ -34,7 +23,10 @@ c = httpx.Client(timeout=60)
 check(c.get(f"{BASE}/secrets").status_code == 401, "no token: 401")
 check(c.get(f"{BASE}/secrets", headers={"authorization": "Bearer wrong"}).status_code == 401, "wrong token: 401")
 
-s = c.post(f"{BASE}/secrets", headers=H, json={
+c = client()
+BASE = ""
+H = {}
+s = c.post("/secrets", json={
     "kind": "api_token", "name": "Echo", "origin": "https://postman-echo.com",
     "fields": {"token": SECRET},
 }).json()

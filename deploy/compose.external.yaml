@@ -14,31 +14,14 @@ services:
       AWS_ACCESS_KEY_ID:
       AWS_SECRET_ACCESS_KEY:
       AWS_SESSION_TOKEN:
-      HUB_API_TOKEN: ${HUB_API_TOKEN:?set hub token}
-      VAULT_API_TOKEN: ${VAULT_API_TOKEN:?set vault token}
-      BROWSER_HUB_TOKEN: ${BROWSER_HUB_TOKEN:?set browser token}
       LLM_BASE_URL:
       LLM_MODEL:
       LLM_API_KEY:
-  vault:
-    env_file: !reset []
-    read_only: true
-    volumes: !reset []
-    environment:
+      HUB_DATABASE_URL: ${HUB_DATABASE_URL:?set hub PostgreSQL URL}
       VAULT_DATABASE_URL: ${VAULT_DATABASE_URL:?set vault PostgreSQL URL}
       VAULT_KEY_FILE: /run/secrets/vault_key
     secrets: [vault_key]
-  env-hub:
-    read_only: true
-    volumes: !reset []
-    networks: [hub-egress]
-    environment:
-      HUB_DATABASE_URL: ${HUB_DATABASE_URL:?set hub PostgreSQL URL}
-      HUB_API_TOKEN: ${HUB_API_TOKEN:?set hub token}
-  browser-hub:
-    read_only: true
+
 secrets:
   vault_key:
     file: ${VAULT_KEY_PATH:?set path to existing vault key}
-networks:
-  hub-egress: {}

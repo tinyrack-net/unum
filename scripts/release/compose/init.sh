@@ -10,7 +10,7 @@ tmp=$(mktemp .env.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 while IFS= read -r line; do
   case "$line" in
-    HUB_API_TOKEN=|VAULT_API_TOKEN=|BROWSER_HUB_TOKEN=|VAULT_BROWSER_TOKEN=|HUB_INITIAL_TOKEN=)
+    HUB_INITIAL_TOKEN=)
       token=$(openssl rand -hex 32)
       line="$line$token" ;;
   esac

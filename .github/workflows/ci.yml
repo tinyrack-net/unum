@@ -96,7 +96,7 @@ jobs:
         with:
           name: web
           path: out/web
-      - name: Build and smoke-test six native Linux images
+      - name: Build and smoke-test three native Linux images
         env:
           REVISION: ${{ github.sha }}
         run: bash scripts/release/images.sh build ${{ matrix.arch }}

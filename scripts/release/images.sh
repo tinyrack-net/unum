@@ -6,7 +6,7 @@ registry=ghcr.io/tinyrack-net
 bake=(docker buildx bake -f deploy/images.hcl)
 plan=$("${bake[@]}" --print)
 mapfile -t images < <(jq -r '.target | keys[]' <<<"$plan")
-[[ ${#images[@]} == 6 ]]
+[[ ${images[*]} == "browser sandbox server" ]]
 
 case ${1:-} in
   build)

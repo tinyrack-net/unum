@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Rebuild and redeploy the local stack on http://localhost:7000 with fresh data.
 #
-#   scripts/dev-deploy.sh            # core only (web client + API)
-#   scripts/dev-deploy.sh --all      # also env-hub and the sandbox image
+#   scripts/dev-deploy.sh            # server (all roles + web client)
+#   scripts/dev-deploy.sh --all      # also Chromium and sandbox images
 #   DB=postgres scripts/dev-deploy.sh  # use the compose Postgres instead of SQLite
 #
 # The server comes up unconfigured with the fixed setup code from
@@ -20,7 +20,7 @@ if [[ "${DB:-sqlite}" == "postgres" ]]; then
 fi
 
 grep -q '^CORE_SETUP_CODE=' deploy/.env || echo 'CORE_SETUP_CODE=DEV-SETUP' >>deploy/.env
-for t in HUB_INITIAL_TOKEN BROWSER_HUB_TOKEN VAULT_BROWSER_TOKEN; do
+for t in HUB_INITIAL_TOKEN; do
   if ! grep -q "^$t=." deploy/.env; then
     sed -i "/^$t=$/d" deploy/.env
     echo "$t=$(openssl rand -hex 32)" >>deploy/.env
@@ -33,11 +33,11 @@ password=${DEV_PASSWORD:-00000000}
 if [[ "${1:-}" == "--all" ]]; then
   "${compose[@]}" build --quiet
 else
-  "${compose[@]}" build --quiet core vault browser-hub
+  "${compose[@]}" build --quiet core
 fi
 
 # Reset server data only. Leave the operator's workspace volume alone.
-"${compose[@]}" down >/dev/null 2>&1
+"${compose[@]}" down --remove-orphans >/dev/null 2>&1
 docker compose -f deploy/compose.yaml --profile postgres down >/dev/null 2>&1
 docker volume rm unum_core-data unum_env-hub-data unum_vault-data unum_postgres-data >/dev/null 2>&1 || true
 if [[ "${DB:-sqlite}" == "postgres" ]]; then

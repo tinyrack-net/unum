@@ -1,39 +1,5 @@
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: browser-hub}
-spec:
-  replicas: 1
-  strategy: {type: Recreate}
-  selector: {matchLabels: {app: browser-hub}}
-  template:
-    metadata: {labels: {app: browser-hub}}
-    spec:
-      automountServiceAccountToken: false
-      enableServiceLinks: false
-      containers:
-        - name: browser-hub
-          image: unum-browser-hub:dev
-          envFrom: [{secretRef: {name: unum-browser-hub}}]
-          env:
-            - {name: BROWSER_CDP_URL, value: 'http://browser:9222'}
-            - {name: VAULT_URL, value: 'http://vault:7200'}
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL]}
-          readinessProbe:
-            httpGet: {path: /healthz, port: 7300}
----
-apiVersion: v1
-kind: Service
-metadata: {name: browser-hub}
-spec:
-  selector: {app: browser-hub}
-  ports: [{port: 7300}]
----
-apiVersion: apps/v1
-kind: Deployment
 metadata: {name: browser}
 spec:
   replicas: 1
@@ -88,22 +54,12 @@ spec:
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: browser-hub-from-core}
-spec:
-  podSelector: {matchLabels: {app: browser-hub}}
-  policyTypes: [Ingress]
-  ingress:
-    - from: [{podSelector: {matchLabels: {app: core}}}]
-      ports: [{port: 7300}]
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
 metadata: {name: browser-isolation}
 spec:
   podSelector: {matchLabels: {app: browser}}
   policyTypes: [Ingress, Egress]
   ingress:
-    - from: [{podSelector: {matchLabels: {app: browser-hub}}}]
+    - from: [{podSelector: {matchLabels: {app: core}}}]
       ports: [{port: 9222}]
   egress:
     - to:

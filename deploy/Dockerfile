@@ -15,9 +15,9 @@ COPY crates ./crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
     find crates -type f -exec touch {} + \
- && cargo build --release --locked -p unum-runtime -p unum-core -p env-hub -p envd -p vault -p browser-hub \
+ && cargo build --release --locked -p unum-core -p envd \
  && mkdir -p /out \
- && cp target/release/unum-runtime target/release/unum-core target/release/env-hub target/release/envd target/release/unum-vault target/release/browser-hub /out/
+ && cp target/release/unum-server target/release/envd /out/
 
 # ---------------------------------------------------------------------------
 # Flutter web client (same app as mobile/desktop)
@@ -55,33 +55,13 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-FROM runtime-base AS core
-COPY --from=builder /out/unum-core /usr/local/bin/unum-core
+FROM runtime-base AS server
+COPY --from=builder /out/unum-server /usr/local/bin/
 COPY --from=web-files /out/web /srv/web
-ENV CORE_WEB_DIR=/srv/web CORE_DATA_DIR=/data
-RUN mkdir -p /data && chown 65532:65532 /data
+ENV CORE_WEB_DIR=/srv/web CORE_DATA_DIR=/data VAULT_DATA_DIR=/vault HUB_DATA_DIR=/environments
+RUN mkdir -p /data /vault /environments && chown 65532:65532 /data /vault /environments
 USER 65532:65532
-ENTRYPOINT ["unum-core"]
-
-FROM runtime-base AS vault
-COPY --from=builder /out/unum-vault /usr/local/bin/unum-vault
-ENV VAULT_DATA_DIR=/data
-RUN mkdir -p /data && chown 65532:65532 /data
-USER 65532:65532
-ENTRYPOINT ["unum-vault"]
-
-FROM runtime-base AS env-hub
-COPY --from=builder /out/unum-runtime /usr/local/bin/unum-runtime
-COPY --from=builder /out/env-hub /usr/local/bin/env-hub
-ENV HUB_DATA_DIR=/data
-RUN mkdir -p /data && chown 65532:65532 /data
-USER 65532:65532
-ENTRYPOINT ["env-hub"]
-
-FROM runtime-base AS browser-hub
-COPY --from=builder /out/browser-hub /usr/local/bin/browser-hub
-USER 65532:65532
-ENTRYPOINT ["browser-hub"]
+ENTRYPOINT ["unum-server"]
 
 # Fixed Chromium service. Stateless: read-only root,
 # profile on tmpfs.

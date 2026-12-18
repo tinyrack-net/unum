@@ -77,7 +77,7 @@ failed=()
 step "checks and builds"
 pids=()
 run_bg() { local name=$1; shift; ( exec 9>&-; "$@" ) >"$OUT/$name.log" 2>&1 & pids+=("$!:$name"); }
-run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build -p envd && cargo build --release -p envd'
+run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --example module_check && cargo build -p envd && cargo build --release -p envd'
 run_bg flutter bash -c 'cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && flutter test'
 export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)"
 run_bg images docker compose -f deploy/compose.yaml build
@@ -103,7 +103,6 @@ STACK=unum-t$n
 NET=10.241.$n
 UNUM_BIND=127.0.0.1
 UNUM_PORT=$((27000 + n * 10))
-HUB_PORT=$((27001 + n * 10))
 MOCK_LLM_PORT=$((27002 + n * 10))
 MCP_TEST_PORT=$((27003 + n * 10))
 TEST_SITE_PORT=$((27004 + n * 10))
@@ -149,7 +148,7 @@ run_suite() {
   clean_stack "${compose[@]}"
   {
     echo "stack $STACK on $BASE"
-    "${compose[@]}" up -d --wait --wait-timeout 120 core vault env-hub browser-hub sandbox 2>&1 | tail -3
+    "${compose[@]}" up -d --wait --wait-timeout 120 core sandbox 2>&1 | tail -3
     for _ in $(seq 120); do curl -sf "$BASE/api/status" >/dev/null && break; sleep 0.5; done
     eval "${SUITES[$suite]}" || status=$?
   } >"$log" 2>&1

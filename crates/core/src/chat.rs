@@ -27,7 +27,7 @@ use unum_proto::{
 };
 use uuid::Uuid;
 
-use crate::{db::Db, hub::HubClient, llm::LlmClient, llm::Message, vault::VaultClient};
+use crate::{Environments, Vault, db::Db, llm::LlmClient, llm::Message};
 
 /// How a request was answered, as the agent loop sees it. Credential values
 /// never appear here: they went to the vault and only the id comes back.
@@ -735,7 +735,7 @@ impl Conversation {
 
     /// Answers a pending request. Credential values go to the vault here and
     /// are dropped; only the new secret id is kept.
-    pub async fn respond(&self, vault: &VaultClient, id: Uuid, response: RequestResponse) -> Result<()> {
+    pub async fn respond(&self, vault: &Vault, id: Uuid, response: RequestResponse) -> Result<()> {
         let request = self.with(|st| {
             st.stored.items.iter().rev().find_map(|item| match item {
                 TranscriptItem::Request { id: rid, request, state: RequestState::Pending } if *rid == id => {
@@ -849,7 +849,7 @@ pub struct TurnDeps {
     pub session: Option<Uuid>,
     pub instructions: unum_proto::instructions::Instructions,
     pub server: Arc<crate::App>,
-    pub hub: HubClient,
+    pub hub: Environments,
     pub llm: LlmClient,
     pub policy: crate::policy::Policy,
     pub runtime: Arc<crate::runtime::Resources>,
@@ -859,7 +859,7 @@ pub struct TurnDeps {
     pub mcp: crate::mcp::Mcp,
     pub mcp_access: unum_proto::mcp::McpAccess,
     pub browsers: crate::browser::Browsers,
-    pub vault: crate::vault::VaultClient,
+    pub vault: vault::Vault,
     pub devices: crate::devices::Devices,
     pub project: Option<unum_proto::client::Project>,
 }

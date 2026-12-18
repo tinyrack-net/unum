@@ -93,11 +93,7 @@ impl LlmClient {
     pub fn window_key(&self, id: &str) -> String {
         format!("{}:{}:{}", self.provider_id, self.binding, id)
     }
-    pub fn provider(
-        p: &crate::store::Provider,
-        vault: &crate::vault::VaultClient,
-        session: uuid::Uuid,
-    ) -> Self {
+    pub fn provider(p: &crate::store::Provider, vault: &vault::Vault, session: uuid::Uuid) -> Self {
         Self {
             transport: Transport::provider(p, vault, session),
             model: p.model.clone(),

@@ -19,7 +19,7 @@ spec:
             capabilities: {drop: [ALL]}
           env:
             - {name: ENVD_NAME, value: sandbox-1}
-            - {name: ENVD_HUB_URL, value: 'ws://env-hub:7100'}
+            - {name: ENVD_HUB_URL, value: 'ws://core:7000'}
             - {name: ENVD_TOKEN, valueFrom: {secretKeyRef: {name: unum-pairing, key: token}}}
           volumeMounts:
             - {name: workspace, mountPath: /workspace}

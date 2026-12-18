@@ -1,8 +1,8 @@
-//! core <-> vault protocol (HTTP + bearer token, internal network only).
+//! Vault metadata and origin-bound operations.
 //!
 //! The vault holds sealed secrets. Callers receive opaque ids and metadata;
 //! plaintext never crosses this API. A secret is only ever opened inside the
-//! vault, to fill a browser field (planned) or to send a request on the
+//! vault, to fill a browser field or to send a request on the
 //! caller's behalf ([`ProxyRequest`]).
 
 use std::collections::BTreeMap;
@@ -53,7 +53,7 @@ pub struct PutSecret {
     pub fields: BTreeMap<String, String>,
 }
 
-/// `POST /proxy`: the vault sends an HTTP request to the secret's origin
+/// The vault sends an HTTP request to the secret's origin
 /// with headers built from the secret, and returns the response. The caller
 /// never sees the header values.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,10 +71,6 @@ pub struct ProxyRequest {
     pub secret_headers: BTreeMap<String, String>,
     #[serde(default)]
     pub body: Option<String>,
-    /// Pass the response through as it arrives: one JSON line with status
-    /// and headers ([`ProxyResponse`] with an empty body), then the raw body.
-    #[serde(default)]
-    pub stream: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,12 +80,7 @@ pub struct ProxyResponse {
     pub body: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VaultError {
-    pub error: String,
-}
-
-/// `POST /oauth/start` (vault): begin an authorization code flow. The vault
+/// Begin an authorization code flow. The vault
 /// keeps the PKCE verifier; only the URL to open comes back.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OAuthStart {

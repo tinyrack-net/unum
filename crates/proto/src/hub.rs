@@ -1,4 +1,4 @@
-//! core <-> env-hub control API (HTTP + JSON, bearer token).
+//! Environment registry and pairing types.
 
 use serde::{Deserialize, Serialize};
 

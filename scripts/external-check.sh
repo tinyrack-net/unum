@@ -3,14 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Reserve the last test subnet for this standalone stack.
-export STACK="unum-external-check-$$" NET=10.241.255 UNUM_BIND=127.0.0.1 UNUM_PORT=0 HUB_PORT=0
+export STACK="unum-external-check-$$" NET=10.241.255 UNUM_BIND=127.0.0.1 UNUM_PORT=0
 export POSTGRES_PASSWORD=unum DATABASE_URL=postgres://unum:unum@postgres/unum
 export HUB_DATABASE_URL=postgres://unum:unum@postgres/hub VAULT_DATABASE_URL=postgres://unum:unum@postgres/vault
 export CORE_FILES_S3_BUCKET=test AWS_REGION=us-east-1 AWS_ALLOW_HTTP=true
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
 export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)"
-export HUB_API_TOKEN="$(openssl rand -hex 24)" VAULT_API_TOKEN="$(openssl rand -hex 24)"
-export BROWSER_HUB_TOKEN="$(openssl rand -hex 24)" VAULT_BROWSER_TOKEN="$(openssl rand -hex 24)"
 tmp=$(mktemp -d)
 export VAULT_KEY_PATH="$tmp/key"
 compose=(docker compose --env-file /dev/null -f deploy/compose.yaml -f deploy/compose.test.yaml -f deploy/compose.external.yaml -f "$tmp/test.yaml" --profile postgres)
@@ -38,14 +36,13 @@ openssl rand 32 >"$VAULT_KEY_PATH"
 chmod 444 "$VAULT_KEY_PATH"
 "${compose[@]}" up -d --wait postgres sandbox
 start() {
-  "${compose[@]}" up -d --timeout 1 --no-deps --force-recreate core vault env-hub browser-hub browser
-  hub=http://$("${compose[@]}" port env-hub 7100)
+  "${compose[@]}" up -d --timeout 1 --no-deps --force-recreate core browser
   core=http://$("${compose[@]}" port core 7000)
-  for url in "$core/api/status" "$hub/healthz"; do
+  for url in "$core/api/status"; do
     for _ in {1..40}; do curl -fs "$url" >/dev/null && break; sleep .1; done
     curl -fsS "$url" >/dev/null
   done
-  for service in core vault browser-hub env-hub; do
+  for service in core; do
     docker inspect "$("${compose[@]}" ps -q "$service")" | python3 -c 'import json,sys
 c=json.load(sys.stdin)[0]
 assert c["HostConfig"]["ReadonlyRootfs"] and c["State"]["Running"] and not c["RestartCount"]
@@ -53,24 +50,22 @@ assert not any(m["Type"] == "volume" for m in c["Mounts"])'
   done
 }
 start
-auth=(-H "Authorization: Bearer $HUB_API_TOKEN")
-curl -fsS "${auth[@]}" --json '{"name":"desktop","provider":"node"}' "$hub/envs" >/dev/null
-curl -fsS "${auth[@]}" -X DELETE "$hub/envs/sandbox-1"
 token=$(curl -fsS --json '{"setup_code":"TEST-ONLY","password":"00000000","device_name":"test","llm":{"base_url":"https://invalid.example/v1","model":"test"}}' "$core/api/setup" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
 user=(-H "Authorization: Bearer $token")
+curl -fsS "${user[@]}" --json '{"name":"desktop","provider":"node"}' "$core/api/envs" >/dev/null
+curl -fsS "${user[@]}" -X DELETE "$core/api/envs/sandbox-1"
 curl -fsS "${user[@]}" -X PUT --data-binary 'round-trip' "$core/api/files/probe.txt"
 pg() { "${compose[@]}" exec -T postgres psql -U unum -d unum -At -v ON_ERROR_STOP=1 -c "$1"; }
 pg "INSERT INTO conversations(id,title,created_at,updated_at,history,items,running) VALUES ('00000000-0000-4000-8000-000000000000','test',1,1,'[]','[]',1)"
 # Restore the three databases into new databases; retain the external bucket and key.
-"${compose[@]}" stop -t 1 core vault env-hub browser-hub
+"${compose[@]}" stop -t 1 core
 for db in unum hub vault; do
   pg "CREATE DATABASE restored_$db"
   "${compose[@]}" exec -T postgres pg_dump -U unum "$db" | "${compose[@]}" exec -T postgres psql -U unum -v ON_ERROR_STOP=1 -d "restored_$db" >/dev/null
 done
 export DATABASE_URL=postgres://unum:unum@postgres/restored_unum HUB_DATABASE_URL=postgres://unum:unum@postgres/restored_hub VAULT_DATABASE_URL=postgres://unum:unum@postgres/restored_vault
 start
-curl -fsS "${auth[@]}" "$hub/envs/desktop" | python3 -c 'import json,sys; assert json.load(sys.stdin)["name"] == "desktop"'
-test "$(curl -s -o /dev/null -w '%{http_code}' "${auth[@]}" "$hub/envs/sandbox-1")" = 404
+curl -fsS "${user[@]}" "$core/api/envs" | python3 -c 'import json,sys; names={e["name"] for e in json.load(sys.stdin)}; assert "desktop" in names and "sandbox-1" not in names'
 test -n "$("${compose[@]}" ps -q sandbox)"
 test "$(curl -fsS "${user[@]}" "$core/api/files/probe.txt")" = round-trip
 "${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc 'SELECT running,items FROM conversations' | grep -q '^0|.*Server restarted'

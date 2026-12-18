@@ -17,8 +17,8 @@ use uuid::Uuid;
 use unum_proto::skills::SkillAccess;
 
 use crate::{
+    Environments,
     chat::{Answer, Conversation},
-    hub::HubClient,
     llm::{FunctionSpec, LlmClient, ToolSpec},
     mcp_tools,
     policy::{Decision, Policy},
@@ -53,7 +53,7 @@ pub struct Turn<'a> {
     pub instructions: &'a unum_proto::instructions::Instructions,
     pub server: &'a crate::App,
     pub conv: &'a Conversation,
-    pub hub: &'a HubClient,
+    pub hub: &'a Environments,
     pub llm: &'a LlmClient,
     pub policy: Policy,
     pub runtime: &'a crate::runtime::Resources,
@@ -63,7 +63,7 @@ pub struct Turn<'a> {
     pub mcp: &'a crate::mcp::Mcp,
     pub mcp_access: unum_proto::mcp::McpAccess,
     pub browsers: &'a crate::browser::Browsers,
-    pub vault: &'a crate::vault::VaultClient,
+    pub vault: &'a vault::Vault,
     pub devices: &'a crate::devices::Devices,
     /// The project of a project conversation; None for a global one.
     pub project: Option<&'a unum_proto::client::Project>,

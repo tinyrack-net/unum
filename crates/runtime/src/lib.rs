@@ -1,5 +1,4 @@
-//! No filesystem, network, module loader or host bindings. The child receives
-//! a snapshot and returns a proposal; only core may commit approved outputs.
+//! In-process QuickJS. Each call gets a new engine and only the explicit host bindings.
 use anyhow::{Result, anyhow, ensure};
 use oxc::{
     allocator::Allocator,
@@ -11,78 +10,10 @@ use oxc::{
 };
 use rquickjs::{CatchResultExt, Context, Promise, Runtime};
 use std::{
-    io::{BufRead, Read, Write},
     path::Path,
     time::{Duration, Instant},
 };
 use unum_proto::runtime::{Execution, Output};
-
-#[cfg(target_os = "linux")]
-fn isolate() -> Result<()> {
-    use libc::*;
-    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
-    for (resource, n) in [(RLIMIT_AS, 256 * 1024 * 1024), (RLIMIT_CPU, 3), (RLIMIT_CORE, 0)] {
-        // SAFETY: valid limits for this single-use child only.
-        ensure!(
-            unsafe { setrlimit(resource, &rlimit { rlim_cur: n, rlim_max: n }) } == 0,
-            "resource limits unavailable"
-        );
-    }
-    let calls = [
-        SYS_read,
-        SYS_write,
-        SYS_close,
-        SYS_brk,
-        SYS_mmap,
-        SYS_mremap,
-        SYS_mprotect,
-        SYS_munmap,
-        SYS_madvise,
-        SYS_futex,
-        SYS_clock_gettime,
-        SYS_rt_sigreturn,
-        SYS_rt_sigprocmask,
-        SYS_sigaltstack,
-        SYS_exit,
-        SYS_exit_group,
-        SYS_getrandom,
-        SYS_sched_yield,
-        SYS_getpid,
-        SYS_gettid,
-        SYS_writev,
-    ];
-    let filter: BpfProgram = SeccompFilter::new(
-        calls.into_iter().map(|c| (c, vec![])).collect(),
-        SeccompAction::Errno(EPERM as u32),
-        SeccompAction::Allow,
-        std::env::consts::ARCH.try_into()?,
-    )?
-    .try_into()?;
-    seccompiler::apply_filter(&filter)?;
-    Ok(())
-}
-#[cfg(windows)]
-fn isolate() -> Result<()> {
-    use windows_sys::Win32::{
-        Foundation::CloseHandle,
-        Security::{GetTokenInformation, TOKEN_QUERY, TokenIsAppContainer},
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
-    };
-    let mut token = std::ptr::null_mut();
-    let (mut flag, mut len) = (0u32, 0u32);
-    // SAFETY: query our own token into a DWORD and close the owned handle.
-    unsafe {
-        ensure!(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0, "token unavailable");
-        let ok = GetTokenInformation(token, TokenIsAppContainer, (&raw mut flag).cast(), 4, &mut len);
-        CloseHandle(token);
-        ensure!(ok != 0 && flag == 1, "AppContainer required");
-    }
-    Ok(())
-}
-#[cfg(not(any(target_os = "linux", windows)))]
-fn isolate() -> Result<()> {
-    anyhow::bail!("OS isolation unavailable on this platform")
-}
 
 fn compile(source: &str) -> Result<String> {
     let alloc = Allocator::default();
@@ -102,7 +33,10 @@ fn compile(source: &str) -> Result<String> {
     }
     Ok(Codegen::new().build(&program).code)
 }
-fn execute(req: Execution) -> Result<Output> {
+fn execute(
+    req: Execution,
+    host: impl Fn(unum_proto::runtime::Frame) -> Option<String> + 'static,
+) -> Result<Output> {
     let (prefix, rest) = include_str!("bootstrap.js").split_once("/*SCRIPT*/").unwrap();
     let (middle, suffix) = rest.split_once("/*TESTS*/").unwrap();
     let src = format!("{prefix}{}{middle}{}{suffix}", req.code, req.tests);
@@ -129,16 +63,10 @@ fn execute(req: Execution) -> Result<Output> {
                 Function::new(ctx.clone(), move |s: String| -> Option<String> {
                     let begin = Instant::now();
                     let frame: unum_proto::runtime::Frame = serde_json::from_str(&s).ok()?;
-                    if !matches!(
-                        frame,
-                        unum_proto::runtime::Frame::Fetch(_) | unum_proto::runtime::Frame::Read { .. }
-                    ) {
+                    if s.len() > 2 * 1024 * 1024 {
                         return None;
                     }
-                    println!("{}", serde_json::to_string(&frame).ok()?);
-                    std::io::stdout().flush().ok()?;
-                    let mut line = String::new();
-                    std::io::stdin().lock().take(2 * 1024 * 1024).read_line(&mut line).ok()?;
+                    let line = host(frame)?;
                     paused.set(paused.get() + begin.elapsed());
                     Some(line)
                 })?,
@@ -153,17 +81,23 @@ fn execute(req: Execution) -> Result<Output> {
         Ok(serde_json::from_str(&out)?)
     })
 }
-fn main() -> Result<()> {
-    isolate()?;
-    let mut input = Vec::new();
-    std::io::stdin().lock().take(2 * 1024 * 1024 + 2).read_until(b'\n', &mut input)?;
-    if input.last() == Some(&b'\n') {
-        input.pop();
-    }
-    ensure!(input.len() <= 2 * 1024 * 1024, "input too large");
-    let req: Execution = serde_json::from_slice(&input)?;
-    let live = req.live;
-    let out = execute(req).unwrap_or_else(|err| Output {
+
+/// Bound concurrency even when the caller disconnects or times out.
+pub fn start(
+    req: Execution,
+    host: impl Fn(unum_proto::runtime::Frame) -> Option<String> + Send + 'static,
+) -> Result<tokio::task::JoinHandle<Output>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let permit = SLOTS.try_acquire().map_err(|_| anyhow!("runtime busy"))?;
+    Ok(tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        run(req, host)
+    }))
+}
+
+/// Host calls are supplied by env-hub only for live runs.
+pub fn run(req: Execution, host: impl Fn(unum_proto::runtime::Frame) -> Option<String> + 'static) -> Output {
+    execute(req, host).unwrap_or_else(|err| Output {
         log: String::new(),
         tests: vec![],
         trace: vec![],
@@ -172,11 +106,5 @@ fn main() -> Result<()> {
         binary_files: Default::default(),
         files: Default::default(),
         storage: Default::default(),
-    });
-    if live {
-        println!("{}", serde_json::to_string(&unum_proto::runtime::Frame::Done(Box::new(out)))?);
-    } else {
-        println!("{}", serde_json::to_string(&out)?);
-    }
-    Ok(())
+    })
 }

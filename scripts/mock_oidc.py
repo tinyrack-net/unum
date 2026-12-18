@@ -117,9 +117,8 @@ def urlopen_redirect(url):
 def run(mode, subject='owner'):
     env = dict(os.environ, CORE_LISTEN=origin.split('//')[1], CORE_PUBLIC_URL=origin, CORE_AUTH_MODE=mode,
                CORE_OIDC_CLIENT_ID='unum', CORE_OIDC_ALLOWED_SUBJECT=subject, CORE_OIDC_ISSUER=issuer,
-               CORE_OIDC_CLIENT_SECRET_FILE=secret, CORE_SETUP_CODE='MOCK-CODE', HUB_API_TOKEN='mock',
-               VAULT_API_TOKEN='mock', CORE_WEB_DIR='app/build/web', CORE_DATA_DIR=tmp, DATABASE_URL=os.getenv('OIDC_TEST_DATABASE_URL', 'sqlite://'+tmp+'/test.db'))
-    proc = subprocess.Popen(['target/debug/unum-core'], env=env, stdout=subprocess.DEVNULL)
+               CORE_OIDC_CLIENT_SECRET_FILE=secret, CORE_SETUP_CODE='MOCK-CODE', CORE_WEB_DIR='app/build/web', CORE_DATA_DIR=tmp, DATABASE_URL=os.getenv('OIDC_TEST_DATABASE_URL', 'sqlite://'+tmp+'/test.db'))
+    proc = subprocess.Popen(['target/debug/unum-server'], env=env, stdout=subprocess.DEVNULL)
     for _ in range(100):
         assert proc.poll() is None, 'core exited'
         try:

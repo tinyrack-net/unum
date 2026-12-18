@@ -2,8 +2,7 @@
 
 **Your one and only agent.**
 
-A personal AI assistant whose agent runtime is separated from the
-environments where code runs. You operate the environments; Unum only connects to them.
+A personal AI assistant. Unum runs scripts in-process; shell and local file operations require an environment you connect.
 
 Design document: https://notes.winetree94.com/doc/agent-ai-UXkZppJtfh
 
@@ -46,7 +45,9 @@ the executable into the app before signing. No second Cargo build is needed.
 ```text
 crates/
   proto/     wire types shared by every component
-  core/      unum-core: client gateway (WebSocket + REST) and agent loop
+  core/      unum-server: client gateway, agent loop and module wiring
+  runtime/   isolated QuickJS contexts (library, not an OS sandbox)
+  vault/     sealed credentials and origin-bound requests
   env-hub/   envd pairing and operation relay
   browser-hub/ private CDP sessions on one fixed Chromium service
   envd/      daemon inside every environment (sandbox or "My Computer")
@@ -56,17 +57,21 @@ scripts/     smoke tests
 ```
 
 ```text
-Flutter app ──ws/REST──► core ──HTTP──► env-hub ◄──ws (dial-home)── envd (sandbox-1, sandbox-2, …)
-                          ├─► browser-hub ──CDP──► browser (Chromium)
-                          └─► LLM API
+Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox or My Computer)
+                           ├─► Chromium via private CDP (optional)
+                           └─► LLM API
 ```
 
-* core never executes generated code. Environment operations go through env-hub.
+* One process hosts core, environments, Vault, browser sessions and the script
+  engine. These are logical boundaries, not separate OS sandboxes. A native
+  engine failure can affect the whole server. Each script gets a fresh QuickJS
+  engine with memory, stack and execution limits. Only approved host calls are
+  available; no shell, native modules, filesystem or sockets are exposed.
 * core stores settings, sessions and conversations in SQLite (default, a file
   in the data volume) or Postgres (`DATABASE_URL=postgres://...`, compose
   profile `postgres`). Data from the earlier JSON files is imported once.
-* No runtime socket is needed. Only browser-hub may reach BROWSER_CDP_URL
-  (default http://browser:9222). Never publish this unauthenticated port.
+* No runtime socket is needed. Only the browser module drives BROWSER_CDP_URL
+  (Compose sets http://browser:9222; unset disables browser tools). Never publish this unauthenticated port.
   Each chat gets a disposable context, not a separate security sandbox.
   Closing the session or losing the hub connection disposes its context.
   Sign-ins deliberately persist across sessions through Vault. Runtime scripts
@@ -75,14 +80,21 @@ Flutter app ──ws/REST──► core ──HTTP──► env-hub ◄──ws 
   profile (BROWSER_SECCOMP_PROFILE, default /usr/share/containers/seccomp.json
   from containers-common). Keep Chromium sandboxing enabled. Restrict browser
   egress to public sites using host or cluster firewall policies.
-* Sandboxes join the `unum-sandbox` network and cannot reach core.
-* Secrets inside a sandbox are readable by the agent by design. Secrets in
-  the vault (logins, API tokens, OAuth tokens) are kept from the agent.
-* The vault (`crates/vault`) seals every value with AES-256-GCM under a master
-  key only it holds, and sits on the internal `secrets` network that only core
-  joins. Its API returns ids and metadata, never values; it opens a secret
-  only to act with it (`POST /proxy` sends a request to the secret's own
-  origin, never following redirects). `scripts/vault-check.sh` verifies this.
+* The sandbox connects to the authenticated server on port 7000. Its pairing
+  token is not a user session. Keep secrets out of the sandbox.
+* Vault seals credentials with AES-256-GCM. The agent gets metadata and can
+  request origin-bound operations, not raw credentials. Only the browser module
+  receives the capability to fill a sign-in and save site state.
+
+### Upgrading from separate services
+
+Back up all data, then stop the previous server processes before switching.
+Remove obsolete env-hub, vault and browser-hub containers/deployments, not their
+volumes. Keep the same Compose project, pairing token, databases and Vault key.
+The server mounts core-data, env-hub-data and vault-data at /data, /environments
+and /vault respectively. Update standalone envd URLs from port 7100 to the
+server address (7000 by default). Remove old internal API tokens and URLs.
+Chromium and envd remain separate operator-run workloads.
 
 ## Environments
 
@@ -124,7 +136,7 @@ To build from source instead:
 1. Deploy the server with Docker Compose:
 
    ```bash
-   cp deploy/.env.example deploy/.env   # set unique tokens, including HUB_INITIAL_TOKEN
+   cp deploy/.env.example deploy/.env   # set a unique HUB_INITIAL_TOKEN
    docker compose -f deploy/compose.yaml build
    docker compose -f deploy/compose.yaml up -d
    docker compose -f deploy/compose.yaml logs core | grep "setup code"
@@ -154,7 +166,7 @@ PostgreSQL databases with distinct roles (each runs its own migrations):
   32-byte key mounted read-only from a Secret. For Compose set VAULT_KEY_PATH
   to its absolute host path, readable by UID 65532. Back up this key separately;
   never regenerate it for an existing vault. An explicit missing key fails startup.
-* Supply stable service tokens from deploy/.env.example, replacing all placeholders.
+* Keep HUB_INITIAL_TOKEN stable.
   Do not set a fixed setup code in production.
 
 ```bash
@@ -163,7 +175,7 @@ docker compose -f deploy/compose.yaml -f deploy/compose.external.yaml up -d
 
 The overlay uses read-only server filesystems. It does not copy SQLite or local
 objects: migrate those before switching. For pre-SQL hub installations mount
-existing envs.json at /data/envs.json for the first hub start against an empty
+existing envs.json at /environments/envs.json for the first hub start against an empty
 DB. Import is transactional and recorded in the DB; archive the old file securely.
 For an existing local Postgres profile create the hub database before enabling it.
 
@@ -172,8 +184,7 @@ skills from its own environment. For Kubernetes see deploy/kubernetes/README.md.
 
 ### Backup and restart
 
-For a consistent server backup stop writes (stop core, browser-hub, env-hub and
-vault), dump all three databases with pg_dump, and copy the entire object bucket
+For a consistent server backup stop writes (stop unum-server), dump all three databases with pg_dump, and copy the entire object bucket
 including unum/ prefixes. With local storage copy the stopped services' data
 directories instead. Securely back up the original Vault key and deployment
 secrets separately. Restore to empty databases and a matching bucket, supply the
@@ -188,7 +199,7 @@ cancelled. Inspect side effects before resubmitting; no action is replayed.
 
 Choose a preset in setup or **Settings → Language model → Add provider**.
 The preset selects the protocol even when you override the API base URL.
-Use a URL reachable from the server and Vault containers, not the address of
+Use a URL reachable from the server, not the address of
 an app on the phone. For local servers, localhost refers to the container.
 
 | Preset | Protocol | Key field |
@@ -237,7 +248,7 @@ Run `scripts/test.sh ui-context` for the mock switch and command flow, or
 
 ```bash
 scripts/test.sh            # everything, in parallel, against a scripted mock LLM
-HUB_API_TOKEN=<token> scripts/smoke.sh   # read-only connection check
+UNUM_TOKEN=<session> scripts/smoke.sh   # read-only connection check
 scripts/external-check.sh  # disposable Postgres restore and Moto S3 round trip
 ```
 
@@ -261,6 +272,6 @@ Configure the browser runtime on the browser service itself.
 Create a `node` environment in the app, then run envd with the pairing token:
 
 ```bash
-ENVD_HUB_URL=ws://127.0.0.1:7100 ENVD_NAME=my-desktop ENVD_TOKEN=<token> \
+ENVD_HUB_URL=ws://127.0.0.1:7000 ENVD_NAME=my-desktop ENVD_TOKEN=<token> \
   envd --mode read-only --root ~/Documents
 ```

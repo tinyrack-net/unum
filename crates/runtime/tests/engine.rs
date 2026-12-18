@@ -1,31 +1,20 @@
-#![cfg(target_os = "linux")]
-use serde_json::json;
-use std::{
-    io::Write,
-    process::{Command, Output, Stdio},
-};
-fn run(code: &str) -> Output {
+use serde_json::{Value, json};
+fn run(code: &str) -> Value {
     run_tests(code, "")
 }
-fn run_tests(code: &str, tests: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_unum-runtime"))
-        .env_clear()
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+fn run_tests(code: &str, tests: &str) -> Value {
     let req = json!({"code":code,"tests":tests,"inputs":{"a":"ok"},"responses":{"https://example.org/":{"status":200,"body":"42"}}});
-    child.stdin.take().unwrap().write_all(req.to_string().as_bytes()).unwrap();
-    child.wait_with_output().unwrap()
+    serde_json::to_value(unum_runtime::run(serde_json::from_value(req).unwrap(), |_| {
+        panic!("unexpected host call")
+    }))
+    .unwrap()
 }
 #[test]
 fn isolated_ts() {
     let o = run(
         r#"const x:number=await (await fetch('https://example.org/')).json();await files.writeText('b',await files.readText('a'));await storage.set('x',x);return [typeof process,typeof require,typeof Deno,x]"#,
     );
-    assert!(o.status.success(), "{:?}", o);
-    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let v = o;
     assert_eq!(v["result"], json!(["undefined", "undefined", "undefined", 42]));
     assert_eq!(v["files"]["b"], "ok");
     assert_eq!(v["storage"]["x"], 42);
@@ -34,11 +23,12 @@ fn isolated_ts() {
 fn denies_ambient_access() {
     for code in ["await files.readText('private')", "await fetch('https://not-approved.example/')"] {
         let out = run(code);
-        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let v = out;
         assert!(v["error"].as_str().unwrap().contains("Missing"));
     }
     let out = run("while(true){}");
-    assert!(!out.status.success() || String::from_utf8_lossy(&out.stdout).contains("interrupted"));
+    assert!(out["error"].as_str().unwrap().contains("interrupted"));
+    assert_eq!(run("return 7")["result"], 7);
 }
 #[test]
 fn test_report() {
@@ -46,9 +36,15 @@ fn test_report() {
         "console.debug({x:4});await files.writeText('out','preview');return 4;",
         "test('bad',()=>assert(false,'wrong'));test('good',async()=>assert(await files.readText('out')==='preview'&&result===4));",
     );
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v = out;
     assert!(v["tests"][0]["error"].as_str().unwrap().contains("wrong"));
     assert_eq!(v["tests"][1]["name"], "good");
     assert!(v["tests"][1]["error"].is_null());
     assert_eq!(v["trace"], json!(["write out", "read out"]));
+}
+
+#[test]
+fn fresh_globals() {
+    run("globalThis.leftover = 42;");
+    assert_eq!(run("return typeof globalThis.leftover")["result"], "undefined");
 }

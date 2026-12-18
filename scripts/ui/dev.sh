@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Local UI dev loop: build the Flutter web client and serve it from a local
-# unum-core that talks to the env-hub of the compose stack.
+# standalone unum-server.
 #
 #   scripts/ui/dev.sh build     # flutter build web (profile, source maps)
 #   scripts/ui/dev.sh start     # (re)start core on :7002 with a fresh data dir
 #   scripts/ui/dev.sh stop
 #
-# Needs deploy/.env (HUB_API_TOKEN, LLM_*) and the compose env-hub on :7100.
+# Needs deploy/.env (LLM_*).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$HOME/.local/share/mise/shims:$HOME/.cargo/bin:$PATH"
@@ -28,8 +28,8 @@ case "${1:-}" in
     rm -rf "$DATA"; mkdir -p "$DATA"
     set -a; source deploy/.env; set +a
     CORE_LISTEN=127.0.0.1:$PORT CORE_DATA_DIR=$DATA CORE_WEB_DIR=app/build/web \
-      HUB_URL=http://127.0.0.1:7100 RUST_LOG=unum_core=info \
-      nohup target/debug/unum-core >.tmp/ui-core.log 2>&1 &
+      HUB_INITIAL_TOKEN= RUST_LOG=unum_server=info \
+      nohup target/debug/unum-server >.tmp/ui-core.log 2>&1 &
     echo $! >$PIDFILE
     for _ in $(seq 50); do curl -sf "http://127.0.0.1:$PORT/healthz" >/dev/null && break; sleep 0.1; done
     sed -n 's/.*setup code \([A-Z0-9-]*\).*/\1/p' .tmp/ui-core.log | tail -1 >.tmp/ui-core.code

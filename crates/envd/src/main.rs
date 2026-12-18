@@ -28,7 +28,7 @@ enum Mode {
 #[derive(Debug, Parser)]
 #[command(version, about = "Unum execution environment daemon")]
 struct Args {
-    /// env-hub base URL, e.g. ws://env-hub:7100
+    /// Server base URL, e.g. ws://core:7000
     #[arg(long, env = "ENVD_HUB_URL")]
     hub_url: String,
     /// Environment name registered in env-hub.

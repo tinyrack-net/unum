@@ -6,7 +6,7 @@ automation: selectors are visible labels, and failures print the tree.
 
 ```bash
 scripts/ui/dev.sh build    # flutter build web --profile (source maps)
-scripts/ui/dev.sh start    # local unum-core on :7002, fresh data, prints setup code
+scripts/ui/dev.sh start    # local unum-server on :7002, fresh data, prints setup code
 uv run scripts/ui/tour.py http://127.0.0.1:7002 <setup-code> out/ [--chat]
 uv run scripts/ui/probe.py http://127.0.0.1:7002 shot.png dark 1280x800
 scripts/ui/dev.sh stop
@@ -18,7 +18,7 @@ Every screen is saved at desktop (1280x800) and mobile (390x844), dark and
 light. It fails on page errors, console errors, and near-black pixels on a
 dark background (invisible text).
 
-`dev.sh start` needs `deploy/.env` and the compose env-hub on `:7100`.
+`dev.sh start` needs `deploy/.env`.
 
 Widget-level behavior (keyboard handling, IME composition) is covered by
 `flutter test` in `app/test`.

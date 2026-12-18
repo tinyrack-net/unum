@@ -13,116 +13,83 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use unum_proto::{
-    browser::{
-        Action, Handoff, LoginForm, LoginRequest, PageView, Screenshot, SessionInfo, ViewerPacket,
-        ViewerReply,
-    },
+    browser::{Action, LoginForm, PageView, Screenshot, ViewerPacket, ViewerReply},
     client::{CredentialField, RequestKind},
     vault::SecretKind,
 };
 use uuid::Uuid;
 
 use crate::{
+    Vault,
     chat::{Answer, Conversation},
     llm::{FunctionSpec, ToolSpec},
-    vault::VaultClient,
 };
 
+use browser_hub::{Services, Session};
 #[derive(Clone)]
 pub struct Browsers {
-    http: reqwest::Client,
-    base: String,
-    token: String,
-    /// Conversation -> browser session.
-    sessions: Arc<Mutex<HashMap<Uuid, Uuid>>>,
+    services: Option<Arc<Services>>,
+    sessions: Arc<Mutex<HashMap<Uuid, Arc<Session>>>>,
 }
-
 impl Browsers {
-    pub fn new(base: String, token: String) -> Self {
-        Self {
-            http: reqwest::Client::builder().timeout(Duration::from_secs(120)).build().expect("http client"),
-            base: base.trim_end_matches('/').to_string(),
-            token,
-            sessions: Arc::default(),
+    pub fn new(cdp: Option<String>, vault: ::vault::BrowserVault, idle: Duration) -> Self {
+        let this = Self {
+            services: cdp.filter(|url| !url.is_empty()).map(|url| Arc::new(Services::new(url, vault))),
+            sessions: Default::default(),
+        };
+        if this.configured() {
+            let sessions = this.sessions.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    let stale: Vec<_> = sessions
+                        .lock()
+                        .await
+                        .extract_if(|_, s| s.idle_for() > idle || s.disconnected())
+                        .map(|(_, s)| s)
+                        .collect();
+                    for s in stale {
+                        s.close().await;
+                    }
+                }
+            });
         }
+        this
     }
-
     pub fn configured(&self) -> bool {
-        !self.token.is_empty()
+        self.services.is_some()
     }
-
-    async fn send<T: serde::de::DeserializeOwned>(
-        &self,
-        req: reqwest::RequestBuilder,
-    ) -> Result<(u16, Option<T>)> {
-        let resp = req.bearer_auth(&self.token).send().await.context("the browser service is unreachable")?;
-        let status = resp.status().as_u16();
-        if status == 404 {
-            return Ok((404, None));
-        }
-        if !resp.status().is_success() {
-            let v: Value = resp.json().await.unwrap_or(Value::Null);
-            bail!("{}", v.get("error").and_then(Value::as_str).unwrap_or("browser error"));
-        }
-        Ok((status, Some(resp.json().await.context("invalid browser response")?)))
+    async fn existing(&self, conv: Uuid) -> Result<Arc<Session>> {
+        self.sessions.lock().await.get(&conv).filter(|s| !s.disconnected()).cloned().context("browser closed")
     }
-
-    async fn session(&self, conv: Uuid) -> Result<Uuid> {
-        let mut s = self.sessions.lock().await;
-        if let Some(id) = s.get(&conv) {
-            return Ok(*id);
+    async fn session(&self, conv: Uuid) -> Result<(Arc<Session>, bool)> {
+        let mut sessions = self.sessions.lock().await;
+        if let Some(s) = sessions.get(&conv)
+            && !s.disconnected()
+        {
+            return Ok((s.clone(), false));
         }
-        let (_, info) = self.send::<SessionInfo>(self.http.post(format!("{}/sessions", self.base))).await?;
-        let id = info.context("could not start a browser")?.id;
-        s.insert(conv, id);
-        Ok(id)
+        let services = self.services.clone().context("browser not configured")?;
+        let session =
+            Arc::new(tokio::time::timeout(Duration::from_secs(120), Session::open(services)).await??);
+        let replaced = sessions.insert(conv, session.clone()).is_some();
+        Ok((session, replaced))
     }
-
-    /// Calls a session endpoint; a session browser-hub closed (idle) is
-    /// replaced by a new one once, which starts on about:blank.
-    async fn call<T: serde::de::DeserializeOwned>(
-        &self,
-        conv: Uuid,
-        req: impl Fn(Uuid) -> reqwest::RequestBuilder,
-    ) -> Result<(T, bool)> {
-        let id = self.session(conv).await?;
-        match self.send::<T>(req(id)).await? {
-            (_, Some(v)) => Ok((v, false)),
-            _ => {
-                self.sessions.lock().await.remove(&conv);
-                let id = self.session(conv).await?;
-                let (_, v) = self.send::<T>(req(id)).await?;
-                Ok((v.context("the browser was closed")?, true))
-            }
-        }
-    }
-
     pub async fn act(&self, conv: Uuid, action: &Action) -> Result<(PageView, bool)> {
-        self.call(conv, |id| self.http.post(format!("{}/sessions/{id}/act", self.base)).json(action)).await
+        let (session, replaced) = self.session(conv).await?;
+        Ok((session.act(action.clone()).await?, replaced))
     }
-
     pub async fn screenshot(&self, conv: Uuid) -> Result<Screenshot> {
-        Ok(self.call(conv, |id| self.http.post(format!("{}/sessions/{id}/screenshot", self.base))).await?.0)
+        self.session(conv).await?.0.screenshot().await
     }
-
     async fn login_form(&self, conv: Uuid) -> Result<LoginForm> {
-        Ok(self.call(conv, |id| self.http.get(format!("{}/sessions/{id}/login_form", self.base))).await?.0)
+        self.session(conv).await?.0.login_form().await
     }
-
     async fn login(&self, conv: Uuid, secret: Uuid, sealed_code: Option<Vec<u8>>) -> Result<PageView> {
-        let body = LoginRequest { secret, sealed_code };
-        Ok(self
-            .call(conv, |id| self.http.post(format!("{}/sessions/{id}/login", self.base)).json(&body))
-            .await?
-            .0)
+        self.session(conv).await?.0.login(secret, sealed_code).await
     }
-
     pub async fn viewer(&self, conv: Uuid, device: Uuid, packet: ViewerPacket) -> Result<ViewerReply> {
-        let id = *self.sessions.lock().await.get(&conv).context("browser closed")?;
-        let (_, reply) = self
-            .send(self.http.post(format!("{}/sessions/{id}/viewer/{device}", self.base)).json(&packet))
-            .await?;
-        reply.context("browser closed")
+        self.existing(conv).await?.viewer(device, packet).await
     }
 
     async fn help(&self, conv: &Conversation, args: &Value) -> Result<String> {
@@ -135,10 +102,8 @@ impl Browsers {
                 .context("give a short reason and resume plan")
         };
         let (reason, resume) = (field("reason")?, field("resume")?);
-        let id = *self.sessions.lock().await.get(&conv.id).context("open a website first")?;
-        let handoff =
-            self.send::<Handoff>(self.http.post(format!("{}/sessions/{id}/handoff", self.base))).await;
-        let Ok((_, Some(h))) = handoff else {
+        let session = self.existing(conv.id).await.context("open a website first")?;
+        let Ok(h) = session.handoff().await else {
             self.close(conv.id).await;
             bail!("could not hand over this page; open the website first")
         };
@@ -156,26 +121,16 @@ impl Browsers {
             bail!("the user cancelled or the handoff expired; stop and do not retry")
         }
         // Never reinterpret losing the original session as success.
-        let (_, v) = self
-            .send::<PageView>(
-                self.http.post(format!("{}/sessions/{id}/act", self.base)).json(&Action::Snapshot),
-            )
-            .await?;
-        Ok(format!(
-            "Control returned. Verify the outcome before continuing.\n{}",
-            render(&v.context("browser closed")?, false)
-        ))
+        let current = self.existing(conv.id).await?;
+        anyhow::ensure!(Arc::ptr_eq(&session, &current), "browser closed");
+        let v = session.act(Action::Snapshot).await?;
+        Ok(format!("Control returned. Verify the outcome before continuing.\n{}", render(&v, false)))
     }
 
     pub async fn close(&self, conv: Uuid) {
-        let id = self.sessions.lock().await.remove(&conv);
-        if let Some(id) = id {
-            let _ = self
-                .http
-                .delete(format!("{}/sessions/{id}", self.base))
-                .bearer_auth(&self.token)
-                .send()
-                .await;
+        let session = self.sessions.lock().await.remove(&conv);
+        if let Some(s) = session {
+            s.close().await;
         }
     }
 }
@@ -276,7 +231,7 @@ fn render(v: &PageView, reopened: bool) -> String {
 
 pub async fn call(
     browsers: &Browsers,
-    vault: &VaultClient,
+    vault: &Vault,
     conv: &Conversation,
     name: &str,
     args: &Value,
@@ -394,12 +349,7 @@ fn methods(view: &PageView) -> Vec<(Method, u32)> {
     options
 }
 
-async fn login(
-    browsers: &Browsers,
-    vault: &VaultClient,
-    conv: &Conversation,
-    args: &Value,
-) -> Result<String> {
+async fn login(browsers: &Browsers, vault: &Vault, conv: &Conversation, args: &Value) -> Result<String> {
     #[derive(Deserialize)]
     struct A {
         #[serde(default)]

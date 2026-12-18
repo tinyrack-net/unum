@@ -119,10 +119,7 @@ pub fn router(app: AppState) -> Router {
         .route("/oauth/callback", get(oauth_callback))
         .route("/ws", get(ws_handler))
         .route(unum_proto::device::DEVICE_PATH, get(device_ws))
-        // envd of a "My Computer" environment may dial the server address the
-        // app already knows; core relays the socket to env-hub unchanged
-        // (env-hub checks the environment token).
-        .route(unum_proto::envd::ENVD_PATH, get(envd_relay))
+        .merge(app.hub.routes())
         .nest("/api", api)
         .fallback_service(web)
         // Native and web clients may be served from another origin. Auth is
@@ -139,6 +136,12 @@ pub struct ApiError(StatusCode, String);
 impl ApiError {
     fn new(status: StatusCode, msg: impl ToString) -> Self {
         Self(status, msg.to_string())
+    }
+}
+
+impl From<::vault::ApiError> for ApiError {
+    fn from(e: ::vault::ApiError) -> Self {
+        Self(e.0, e.to_string())
     }
 }
 
@@ -502,7 +505,7 @@ async fn put_llm(
 }
 
 // ---------------------------------------------------------------------------
-// Environments (proxied to env-hub)
+// Paired environments
 
 async fn list_envs(State(app): State<AppState>, _: Authed) -> Result<Response, ApiError> {
     Ok(Json(app.hub.all().await?).into_response())
@@ -910,72 +913,6 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
 }
 
 // ---------------------------------------------------------------------------
-// envd relay
-
-async fn envd_relay(
-    State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
-    axum::extract::RawQuery(query): axum::extract::RawQuery,
-    ws: WebSocketUpgrade,
-) -> Result<Response, ApiError> {
-    use tokio_tungstenite::tungstenite::{self as tg, client::IntoClientRequest};
-    let auth = headers
-        .get("authorization")
-        .cloned()
-        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "environment token required"))?;
-    let base = app.args.hub_url.replacen("http", "ws", 1);
-    let url = format!(
-        "{}{}?{}",
-        base.trim_end_matches('/'),
-        unum_proto::envd::ENVD_PATH,
-        query.unwrap_or_default()
-    );
-    let mut req = url.into_client_request().map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
-    req.headers_mut().insert("authorization", auth);
-    // Connect first, so a wrong token is a 401 here too.
-    let (hub, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| match e {
-        tg::Error::Http(r) if r.status().is_client_error() => ApiError::new(
-            StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::UNAUTHORIZED),
-            "invalid environment or token",
-        ),
-        e => ApiError::new(StatusCode::BAD_GATEWAY, format!("env-hub: {e}")),
-    })?;
-    Ok(ws.on_upgrade(move |socket| async move {
-        let (mut c_sink, mut c_stream) = socket.split();
-        let (mut h_sink, mut h_stream) = hub.split();
-        let up = async {
-            while let Some(Ok(m)) = c_stream.next().await {
-                let m = match m {
-                    Message::Text(t) => tg::Message::text(t.as_str()),
-                    Message::Binary(b) => tg::Message::binary(b),
-                    Message::Ping(p) => tg::Message::Ping(p),
-                    Message::Pong(p) => tg::Message::Pong(p),
-                    Message::Close(_) => break,
-                };
-                if h_sink.send(m).await.is_err() {
-                    break;
-                }
-            }
-        };
-        let down = async {
-            while let Some(Ok(m)) = h_stream.next().await {
-                let m = match m {
-                    tg::Message::Text(t) => Message::Text(t.as_str().into()),
-                    tg::Message::Binary(b) => Message::Binary(b),
-                    tg::Message::Ping(p) => Message::Ping(p),
-                    tg::Message::Pong(p) => Message::Pong(p),
-                    tg::Message::Close(_) => break,
-                    tg::Message::Frame(_) => continue,
-                };
-                if c_sink.send(m).await.is_err() {
-                    break;
-                }
-            }
-        };
-        tokio::select! { _ = up => {}, _ = down => {} }
-    }))
-}
-
 /// Forwards a conversation's live events to one socket.
 fn follow(
     mut events: tokio::sync::broadcast::Receiver<CoreToClient>,

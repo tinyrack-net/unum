@@ -28,7 +28,7 @@ use unum_proto::{
 };
 use uuid::Uuid;
 
-use crate::{chat::Conversation, db::Db, vault::VaultClient};
+use crate::{Vault, chat::Conversation, db::Db};
 
 pub const MODERN: &str = "2026-07-28";
 const LEGACY: &str = "2025-11-25";
@@ -101,7 +101,7 @@ impl HttpReply {
 #[derive(Clone)]
 pub struct Mcp {
     db: Db,
-    vault: VaultClient,
+    vault: Vault,
     http: reqwest::Client,
     /// For MCP calls: no overall timeout (a call may wait for the user), only
     /// a connect and read-idle limit.
@@ -158,7 +158,7 @@ fn origin(u: &reqwest::Url) -> String {
 }
 
 impl Mcp {
-    pub fn new(db: Db, vault: VaultClient) -> Self {
+    pub fn new(db: Db, vault: Vault) -> Self {
         Self {
             db,
             vault,
@@ -436,7 +436,6 @@ impl Mcp {
                         headers,
                         secret_headers,
                         body: Some(body.to_string()),
-                        stream: true,
                     })
                     .await
                     .map_err(|e| {
@@ -444,7 +443,7 @@ impl Mcp {
                         if m.contains("connect again") || m.contains("expired") {
                             anyhow!("auth: {m}")
                         } else {
-                            e
+                            e.into()
                         }
                     })?;
                 Ok(HttpReply {

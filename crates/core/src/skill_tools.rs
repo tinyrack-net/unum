@@ -11,7 +11,7 @@ use unum_proto::{
 };
 
 use crate::{
-    hub::HubClient,
+    Environments,
     llm::{FunctionSpec, ToolSpec},
     skills::Skills,
 };
@@ -92,7 +92,7 @@ struct NameArg {
 
 pub async fn call(
     skills: &Skills,
-    hub: &HubClient,
+    hub: &Environments,
     access: SkillAccess,
     name: &str,
     args: &Value,

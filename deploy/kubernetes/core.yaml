@@ -12,7 +12,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: core
-          image: unum-core:dev
+          image: unum-server:dev
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -21,10 +21,18 @@ spec:
           readinessProbe:
             httpGet: {path: /api/status, port: 7000}
           env:
-            - {name: HUB_URL, value: 'http://env-hub:7100'}
-            - {name: VAULT_URL, value: 'http://vault:7200'}
+            - {name: BROWSER_CDP_URL, value: 'http://browser:9222'}
+            - {name: HUB_DATABASE_URL, valueFrom: {secretKeyRef: {name: unum-hub, key: HUB_DATABASE_URL}}}
+            - {name: HUB_INITIAL_TOKEN, valueFrom: {secretKeyRef: {name: unum-pairing, key: token}}}
+            - {name: VAULT_DATABASE_URL, valueFrom: {secretKeyRef: {name: unum-vault, key: VAULT_DATABASE_URL}}}
+            - {name: VAULT_KEY_FILE, value: /run/keys/master.key}
             - {name: CORE_FILES_S3_BUCKET, valueFrom: {secretKeyRef: {name: unum-core, key: CORE_FILES_S3_BUCKET}}}
             - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: unum-core, key: DATABASE_URL}}}
+          volumeMounts:
+            - {name: key, mountPath: /run/keys, readOnly: true}
+      volumes:
+        - name: key
+          secret: {secretName: unum-master-key}
 ---
 apiVersion: v1
 kind: Service

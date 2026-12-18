@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "unum-core"
+name = "unum-server"
 path = "src/main.rs"
 
 [dependencies]
@@ -27,7 +27,10 @@ serde_json.workspace = true
 sha2 = "0.10"
 sqlx.workspace = true
 tokio.workspace = true
-tokio-tungstenite.workspace = true
+unum-runtime = { path = "../runtime" }
+env-hub = { path = "../env-hub" }
+browser-hub = { path = "../browser-hub" }
+vault = { path = "../vault" }
 tower-http = { version = "0.6", features = ["fs", "cors"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

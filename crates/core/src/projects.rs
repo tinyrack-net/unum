@@ -21,7 +21,7 @@ use unum_proto::{
 };
 use uuid::Uuid;
 
-use crate::{db::Db, hub::HubClient};
+use crate::{Environments, db::Db};
 
 /// The instructions file is cut to this size in the system prompt.
 const MAX_INSTRUCTIONS: usize = 32 * 1024;
@@ -95,7 +95,7 @@ impl Projects {
     }
 
     /// Creates a project after checking the folder exists in the environment.
-    pub async fn create(&self, hub: &HubClient, req: &PutProject) -> Result<Project> {
+    pub async fn create(&self, hub: &Environments, req: &PutProject) -> Result<Project> {
         let name = req.name.trim();
         if name.is_empty() || name.chars().count() > 80 {
             bail!("the name must be 1 to 80 characters");
@@ -174,14 +174,14 @@ pub struct ProjectContext {
     pub skills: Vec<FolderSkill>,
 }
 
-async fn read(hub: &HubClient, env: &str, path: &str) -> Option<String> {
+async fn read(hub: &Environments, env: &str, path: &str) -> Option<String> {
     match hub.op(env, &Op::ReadFile { path: path.into(), max_bytes: Some(MAX_INSTRUCTIONS as u64) }).await {
         Ok(OpResult::Ok { value: OpValue::File { content, .. } }) => Some(content),
         _ => None,
     }
 }
 
-async fn dirs(hub: &HubClient, env: &str, path: &str) -> Vec<String> {
+async fn dirs(hub: &Environments, env: &str, path: &str) -> Vec<String> {
     match hub.op(env, &Op::ListDir { path: path.into() }).await {
         Ok(OpResult::Ok { value: OpValue::Dir { entries } }) => {
             entries.into_iter().filter(|e| e.is_dir).map(|e| e.name).collect()
@@ -210,7 +210,7 @@ pub fn front_matter(md: &str) -> BTreeMap<String, String> {
 }
 
 impl ProjectContext {
-    pub async fn load(hub: &HubClient, project: &Project) -> Self {
+    pub async fn load(hub: &Environments, project: &Project) -> Self {
         let mut ctx = ProjectContext::default();
         for file in ["AGENTS.md", "CLAUDE.md"] {
             let path = join(&project.path, file);
@@ -286,7 +286,7 @@ pub fn nested_candidates(project_root: &str, path: &str) -> Vec<String> {
     out
 }
 
-pub async fn nested_instructions(hub: &HubClient, project: &Project, path: &str) -> Vec<(String, String)> {
+pub async fn nested_instructions(hub: &Environments, project: &Project, path: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for candidate in nested_candidates(&project.path, path) {
         if candidate == path {

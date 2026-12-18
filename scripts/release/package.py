@@ -13,7 +13,7 @@ import envd
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / 'deploy'
-IMAGES = ('core', 'vault', 'env-hub', 'browser-hub', 'browser', 'sandbox')
+IMAGES = ('server', 'browser', 'sandbox')
 
 
 def resolve(name, commit):
@@ -69,14 +69,16 @@ def verify(directory, images):
         subprocess.run(['sh', 'init.sh'], cwd=copy, check=True)
         tokens = [line.split('=', 1)[1] for line in (copy / '.env').read_text().splitlines()
                   if re.fullmatch(r'[A-Z_]+_TOKEN=[0-9a-f]{64}', line)]
-        if len(set(tokens)) != 5 or (copy / '.env').stat().st_mode & 0o077:
-            raise ValueError('Expected five distinct private installation tokens')
+        if len(tokens) != 1 or (copy / '.env').stat().st_mode & 0o077:
+            raise ValueError('Expected one private pairing token')
         config = json.loads(subprocess.check_output([
             'docker', 'compose', '--profile', 'postgres', 'config', '--format', 'json',
         ], cwd=copy))
         services = config['services']
+        refs = {'core': images['server']}
+        refs.update(browser=images['browser'], sandbox=images['sandbox'])
         if any('build' in item for item in services.values()) or any(
-                services[name]['image'] != ref for name, ref in images.items()):
+                services[name]['image'] != ref for name, ref in refs.items()):
             raise ValueError('Compose must use prebuilt images for all Unum services')
     yaml = subprocess.check_output(['kubectl', '--context', 'offline', 'kustomize',
                                     str(directory / 'kubernetes')], text=True)

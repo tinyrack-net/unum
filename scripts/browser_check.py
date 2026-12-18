@@ -3,10 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["httpx", "pynacl", "pyotp"]
 # ///
-"""Checks browser-hub and the vault's browser endpoints directly.
-
-Runs inside the compose network (see scripts/browser-check.sh), with
-scripts/browser_test_site.py on the host at :8810.
+"""Checks the browser and Vault modules using a disposable local fixture.
 
 * a page opens and is read as text and elements
 * typing into a password field is refused; text typed into the echo page is
@@ -29,11 +26,9 @@ import json
 import uuid
 from nacl.public import Box, PrivateKey, PublicKey, SealedBox
 
-HUB = "http://browser-hub:7300"
-VAULT = "http://vault:7200"
-SITE = os.environ.get("TEST_SITE_URL", "http://host.docker.internal:8810")
-hub = httpx.Client(base_url=HUB, headers={"authorization": f"Bearer {os.environ['BROWSER_HUB_TOKEN']}"}, timeout=120)
-vault = httpx.Client(base_url=VAULT, headers={"authorization": f"Bearer {os.environ['VAULT_API_TOKEN']}"}, timeout=30)
+from module_check import client
+SITE = os.environ["TEST_SITE_URL"]
+hub = vault = client()
 fails = 0
 
 
@@ -54,7 +49,7 @@ def ref(view, name):
     return next(e["ref"] for e in view["elements"] if name.lower() in e["name"].lower())
 
 
-stats = lambda: httpx.get(f"{SITE}/stats").json()["logins"]  # noqa: E731
+stats = lambda: httpx.get(os.environ["TEST_SITE_LOCAL"] + "/stats").json()["logins"]  # noqa: E731
 
 check(vault.post("/secrets", json={"kind": "login", "name": "Legacy", "origin": SITE,
                                   "fields": {"totp": "not-a-code"}}).status_code == 400,
@@ -63,9 +58,8 @@ secret = vault.post("/secrets", json={"kind": "login", "name": "Test site", "ori
                                       "fields": {"username": "ada", "password": "s3cret-Pa55"}}).json()["id"]
 other = vault.post("/secrets", json={"kind": "login", "name": "Other", "origin": "https://example.com",
                                      "fields": {"username": "x", "password": "other-pass"}}).json()["id"]
-check(vault.post("/browser/fill", json={"secret": secret, "origin": SITE}).status_code == 401,
-      "core's vault token cannot read sign-in values")
-
+check(httpx.post(os.environ["BASE"] + "/api/vault/browser/fill").status_code != 200,
+      "no public endpoint for browser fill")
 sid = hub.post("/sessions").json()["id"]
 v = act(sid, action="navigate", url=SITE + "/")
 check(v.get("title") == "Test site" and any(e["name"] == "My account" for e in v["elements"]), "page read")
@@ -167,7 +161,7 @@ v = act(sid, action="navigate", url=SITE + "/account")
 check("Signed in as" not in v.get("text", ""), "deleting the saved state signs out")
 hub.delete(f"/sessions/{sid}")
 
-check(hub.post('/presets', json={}).status_code == 404, 'no preset endpoint')
+check(httpx.post(os.environ['BASE'] + '/api/presets', json={}).status_code != 200, 'no preset endpoint')
 
 for s in (secret, other):
     vault.delete(f"/secrets/{s}")

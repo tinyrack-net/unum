@@ -1,0 +1,282 @@
+//! Registers user-operated envd connections.
+
+mod conn;
+mod registry;
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use anyhow::{Result, bail};
+use axum::{
+    Json, Router,
+    extract::{
+        Query, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+
+use futures::{SinkExt, StreamExt};
+use serde::Deserialize;
+use tokio::sync::mpsc;
+use tracing::{info, warn};
+use unum_proto::{
+    AccessMode, Capability,
+    envd::{EnvdToHub, ExecRequest, Op, OpResult},
+    hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, EnvState, ErrorBody, ProviderKind},
+};
+
+use crate::{
+    conn::Conns,
+    registry::{EnvRecord, Registry},
+};
+
+#[derive(Clone)]
+pub struct Environments(AppState);
+
+struct App {
+    registry: Registry,
+    conns: Conns,
+    pairing: tokio::sync::Mutex<()>,
+}
+
+type AppState = Arc<App>;
+
+impl App {
+    fn info(&self, rec: &EnvRecord) -> EnvInfo {
+        let conn = self.conns.get(&rec.name);
+        let state = if conn.is_some() {
+            EnvState::Connected
+        } else if self.conns.ever_connected(&rec.name) {
+            EnvState::Disconnected
+        } else {
+            EnvState::Starting
+        };
+        let capabilities = conn.as_ref().map(|c| c.hello.capabilities.clone()).unwrap_or_default();
+        EnvInfo {
+            enabled: rec.enabled,
+            name: rec.name.clone(),
+            provider: rec.provider,
+            state,
+            mode: conn.as_ref().map(|c| c.hello.mode).unwrap_or(AccessMode::ReadWrite),
+            capabilities,
+            roots: conn.as_ref().map(|c| c.hello.roots.clone()).unwrap_or_default(),
+            os: conn.as_ref().map(|c| c.hello.os.clone()),
+            hostname: conn.as_ref().map(|c| c.hello.hostname.clone()),
+        }
+    }
+
+    async fn record(&self, name: &str) -> Result<EnvRecord, ApiError> {
+        self.registry
+            .get(name)
+            .await?
+            .ok_or_else(|| ApiError::not_found(format!("environment {name} not found")))
+    }
+}
+
+impl Environments {
+    pub async fn open(
+        data_dir: PathBuf,
+        database_url: Option<&str>,
+        initial_token: Option<&str>,
+    ) -> Result<Self> {
+        let registry = Registry::load(&data_dir, database_url).await?;
+        if let Some(token) = initial_token.filter(|s| !s.is_empty()) {
+            registry.seed(token).await?;
+        }
+        Ok(Self(Arc::new(App { registry, conns: Conns::default(), pairing: tokio::sync::Mutex::new(()) })))
+    }
+    pub fn routes<S: Clone + Send + Sync + 'static>(&self) -> Router<S> {
+        Router::new().route(unum_proto::envd::ENVD_PATH, get(envd_connect)).with_state(self.0.clone())
+    }
+    pub async fn list(&self) -> Result<Vec<EnvInfo>> {
+        Ok(self.all().await?.into_iter().filter(|e| e.enabled).collect())
+    }
+    pub async fn all(&self) -> Result<Vec<EnvInfo>> {
+        Ok(self.0.registry.list().await?.iter().map(|r| self.0.info(r)).collect())
+    }
+    pub async fn get(&self, name: &str) -> Result<EnvInfo> {
+        let rec = self.0.record(name).await?;
+        anyhow::ensure!(rec.enabled, "environment is disabled");
+        Ok(self.0.info(&rec))
+    }
+    pub async fn create(&self, req: &CreateEnvRequest) -> Result<CreateEnvResponse> {
+        let app = &self.0;
+
+        registry::validate_name(&req.name).map_err(ApiError::bad_request)?;
+        let token = registry::new_token();
+        if req.provider != ProviderKind::Node {
+            return Err(ApiError::bad_request("only external envd pairing is supported").into());
+        }
+        let rec = EnvRecord {
+            enabled: true,
+            name: req.name.clone(),
+            provider: ProviderKind::Node,
+            token: token.clone(),
+        };
+        app.registry.insert(rec.clone()).await.map_err(ApiError::bad_request)?;
+        Ok(CreateEnvResponse { env: app.info(&rec), pairing_token: Some(token) })
+    }
+    pub async fn set_enabled(&self, name: &str, body: &unum_proto::hub::EnvEnabled) -> Result<EnvInfo> {
+        let app = &self.0;
+
+        let _guard = app.pairing.lock().await;
+        let mut rec = app.record(name).await?;
+        rec.enabled = body.enabled;
+        app.registry.update(&rec).await?;
+        Ok(app.info(&rec))
+    }
+    pub async fn delete(&self, name: &str) -> Result<()> {
+        let app = &self.0;
+
+        let _guard = app.pairing.lock().await;
+        app.record(name).await?;
+        app.registry.remove(name).await?;
+        app.conns.forget(name);
+        Ok(())
+    }
+    pub async fn op(&self, name: &str, op: &Op) -> Result<OpResult> {
+        let app = &self.0;
+
+        let rec = app.record(name).await?;
+        let disabled = || ApiError(StatusCode::FORBIDDEN, format!("environment {name} is disabled"));
+        if !rec.enabled {
+            return Err(disabled().into());
+        }
+        let conn = match app.conns.get(name) {
+            Some(c) => c,
+            None => app.conns.wait_connected(name, Duration::from_secs(15)).await.ok_or_else(|| {
+                ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("environment {name} is not connected; check its status or repair it"),
+                )
+            })?,
+        };
+        // Waiting for a connection may outlive a disable or a re-pairing.
+        let current = app.record(name).await?;
+        if !current.enabled || current.token != rec.token {
+            return Err(disabled().into());
+        }
+        let required = match op {
+            Op::Exec(_) => Some(Capability::Exec),
+            Op::WriteFile { .. } => Some(Capability::FsWrite),
+            Op::ReadFile { .. } | Op::ListDir { .. } | Op::Stat { .. } => Some(Capability::FsRead),
+            Op::Status => None,
+        };
+        if let Some(cap) = required
+            && !conn.hello.capabilities.contains(&cap)
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                format!("environment {} does not allow {cap:?} (mode {:?})", rec.name, conn.hello.mode),
+            )
+            .into());
+        }
+        let timeout = match op {
+            Op::Exec(e) => {
+                e.timeout_sec.unwrap_or(ExecRequest::DEFAULT_TIMEOUT_SEC).min(ExecRequest::MAX_TIMEOUT_SEC)
+                    + 15
+            }
+            _ => 30,
+        };
+        conn.call(op.clone(), Duration::from_secs(timeout)).await
+    }
+}
+#[derive(Debug, thiserror::Error)]
+#[error("{1}")]
+struct ApiError(StatusCode, String);
+
+impl ApiError {
+    fn not_found(msg: String) -> Self {
+        Self(StatusCode::NOT_FOUND, msg)
+    }
+    fn bad_request(msg: impl ToString) -> Self {
+        Self(StatusCode::BAD_REQUEST, msg.to_string())
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(ErrorBody { error: self.1 })).into_response()
+    }
+}
+
+// envd endpoint
+
+#[derive(Deserialize)]
+struct ConnectQuery {
+    name: String,
+}
+
+async fn envd_connect(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ConnectQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let rec = app.record(&q.name).await?;
+    let expected = format!("Bearer {}", rec.token);
+    if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
+        return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid environment token".into()));
+    }
+    Ok(ws.on_upgrade(move |socket| async move {
+        if let Err(e) = envd_session(app, rec, socket).await {
+            warn!("envd session ended: {e:#}");
+        }
+    }))
+}
+
+async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Result<()> {
+    let (mut sink, mut stream) = socket.split();
+    let hello = match stream.next().await {
+        Some(Ok(Message::Text(t))) => match serde_json::from_str::<EnvdToHub>(&t)? {
+            EnvdToHub::Hello(h) => h,
+            _ => bail!("expected hello"),
+        },
+        _ => bail!("connection closed before hello"),
+    };
+    if hello.env_name != rec.name {
+        bail!("envd announced {} but authenticated as {}", hello.env_name, rec.name);
+    }
+    info!(env = %rec.name, mode = ?hello.mode, os = %hello.os, "envd connected");
+
+    let (tx, mut rx) = mpsc::channel(64);
+    let conn = {
+        let _guard = app.pairing.lock().await;
+        if !app.registry.get(&rec.name).await?.is_some_and(|r| r.token == rec.token) {
+            bail!("pairing removed");
+        }
+        app.conns.register(&rec.name, hello, tx)
+    };
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            let text = serde_json::to_string(&msg)?;
+            sink.send(Message::Text(text.into())).await?;
+        }
+        anyhow::Ok(())
+    });
+
+    while let Some(msg) = stream.next().await {
+        let text = match msg {
+            Ok(Message::Text(t)) => t,
+            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(_) => continue,
+        };
+        match serde_json::from_str::<EnvdToHub>(&text) {
+            Ok(EnvdToHub::Response { id, result }) => conn.complete(id, result),
+            Ok(EnvdToHub::Hello(_)) => warn!(env = %rec.name, "duplicate hello"),
+            Err(e) => warn!(env = %rec.name, "bad frame: {e}"),
+        }
+    }
+    writer.abort();
+    app.conns.unregister(&rec.name, conn.generation);
+    info!(env = %rec.name, "envd disconnected");
+    Ok(())
+}

@@ -1,7 +1,7 @@
 variable "REVISION" { default = "local" }
 
 variable "IMAGES" {
-  default = ["core", "env-hub", "browser-hub", "vault", "sandbox", "browser"]
+  default = ["server", "sandbox", "browser"]
 }
 
 group "default" {

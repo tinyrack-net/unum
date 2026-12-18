@@ -31,65 +31,22 @@ const ONE_TAB_JS: &str = r#"(() => {
   }, true);
 })()"#;
 
-/// Chromium and vault endpoints for browsers.
 pub struct Services {
-    http: reqwest::Client,
     cdp_url: String,
-    vault: String,
-    vault_token: String,
+    vault: vault::BrowserVault,
 }
-
 impl Services {
-    pub fn new(cdp_url: &str, vault: &str, vault_token: &str) -> Self {
-        Self {
-            http: reqwest::Client::builder().timeout(Duration::from_secs(60)).build().expect("http client"),
-            cdp_url: cdp_url.into(),
-            vault: vault.trim_end_matches('/').into(),
-            vault_token: vault_token.into(),
-        }
+    pub fn new(cdp_url: String, vault: vault::BrowserVault) -> Self {
+        Self { cdp_url, vault }
     }
-
-    async fn check(resp: reqwest::Response) -> Result<reqwest::Response> {
-        if resp.status().is_success() {
-            return Ok(resp);
-        }
-        let status = resp.status();
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        bail!("{}", body.get("error").and_then(Value::as_str).unwrap_or(status.as_str()))
-    }
-
     async fn state(&self, site: &str) -> Result<BrowserState> {
-        let r = self
-            .http
-            // `site` is a checked host name (letters, digits, dots, dashes).
-            .get(format!("{}/browser/state?site={site}", self.vault))
-            .bearer_auth(&self.vault_token)
-            .send()
-            .await?;
-        Ok(Self::check(r).await?.json().await?)
+        Ok(self.vault.get_state(site).await?)
     }
-
     async fn save_state(&self, site: &str, state: &BrowserState) -> Result<()> {
-        let r = self
-            .http
-            .put(format!("{}/browser/state", self.vault))
-            .bearer_auth(&self.vault_token)
-            .json(&SiteState { site: site.into(), state: state.clone() })
-            .send()
-            .await?;
-        Self::check(r).await?;
-        Ok(())
+        Ok(self.vault.put_state(SiteState { site: site.into(), state: state.clone() }).await?)
     }
-
     async fn fill_values(&self, secret: Uuid, origin: &str) -> Result<FillValues> {
-        let r = self
-            .http
-            .post(format!("{}/browser/fill", self.vault))
-            .bearer_auth(&self.vault_token)
-            .json(&FillRequest { secret, origin: origin.into() })
-            .send()
-            .await?;
-        Ok(Self::check(r).await?.json().await?)
+        Ok(self.vault.fill(FillRequest { secret, origin: origin.into() }).await?)
     }
 }
 

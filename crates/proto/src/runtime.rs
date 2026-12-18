@@ -1,4 +1,4 @@
-//! Isolated one-shot runtime. Only explicit inputs cross the process boundary.
+//! Per-run snapshots, host calls and proposed outputs for QuickJS.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 fn get() -> String {
@@ -18,8 +18,6 @@ pub struct Grant {
 pub enum Frame {
     Fetch(Fetch),
     Read { name: String, offset: u64, length: u64 },
-    Done(Box<Output>),
-    Failed(String),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

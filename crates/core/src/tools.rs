@@ -1,5 +1,4 @@
-//! Tools the agent can call. Every tool runs through env-hub; core itself
-//! never executes generated code.
+//! Environment tools call paired envd connections, never a local shell.
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
@@ -7,7 +6,7 @@ use serde_json::{Value, json};
 use unum_proto::envd::{ExecRequest, Op, OpResult, OpValue};
 
 use crate::{
-    hub::HubClient,
+    Environments,
     llm::{FunctionSpec, ToolSpec},
 };
 
@@ -65,7 +64,7 @@ struct EnvArg {
     env: String,
 }
 
-pub async fn call(hub: &HubClient, name: &str, args: &Value) -> Result<String> {
+pub async fn call(hub: &Environments, name: &str, args: &Value) -> Result<String> {
     let out =
         match name {
             "env_list" => serde_json::to_string_pretty(&hub.list().await?)?,
