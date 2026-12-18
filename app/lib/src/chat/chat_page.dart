@@ -20,6 +20,7 @@ import 'commands.dart';
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, KeyEvent;
 
 import 'chat_markdown.dart';
+import 'streaming_reply.dart';
 import 'request_card.dart';
 import 'model_picker.dart';
 
@@ -118,6 +119,42 @@ class _NoticeItem extends _Item {
 
 enum _Link { connecting, online, offline }
 
+class _TranscriptController extends ScrollController {
+  _TranscriptController(this.follow) : super(keepScrollOffset: false);
+
+  final bool Function() follow;
+
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) => _TranscriptPosition(physics: physics, context: context, oldPosition: oldPosition, follow: follow);
+}
+
+class _TranscriptPosition extends ScrollPositionWithSingleContext {
+  _TranscriptPosition({
+    required super.physics,
+    required super.context,
+    super.oldPosition,
+    required this.follow,
+  }) : super(keepScrollOffset: false);
+
+  final bool Function() follow;
+
+  // Resolve the bottom during layout, including the very first layout when
+  // ScrollPhysics.adjustPositionForNewDimensions isn't called yet. Returning
+  // false remeasures the lazy rows at the corrected offset before paint.
+  @override
+  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    if (follow() && !isScrollingNotifier.value && maxScrollExtent.isFinite && pixels != maxScrollExtent) {
+      correctPixels(maxScrollExtent);
+      return false;
+    }
+    return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+  }
+}
+
 /// One conversation (or a new chat when [conversationId] is null).
 ///
 /// The page owns one socket for its lifetime. Switching conversations sends
@@ -142,7 +179,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   final _items = <_Item>[];
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
-  final _scroll = ScrollController();
+  late final _scroll = _TranscriptController(() => _followBottom);
   bool _running = false;
   TurnActivity? _activity;
   bool _loading = false;
@@ -272,45 +309,22 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     return widget.session.project(pid);
   }
 
-  /// Following stops only when the user scrolls away. Content growing under
-  /// an animation that aims at an old bottom (events that arrive within one
-  /// frame, a card that lays out taller) must not count as scrolling away.
   void _onScroll() {
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
-    final atBottom = pos.maxScrollExtent - pos.pixels < 48;
-    final byUser = pos.userScrollDirection != ScrollDirection.idle;
-    if (atBottom && !_followBottom) {
-      setState(() => _followBottom = true);
-    } else if (!atBottom && _followBottom && byUser) {
-      setState(() => _followBottom = false);
-    }
+    if (pos.userScrollDirection == ScrollDirection.idle) return;
+    final follow = pos.extentAfter <= 1;
+    if (follow != _followBottom) setState(() => _followBottom = follow);
   }
 
-  void _scrollToBottom({bool animate = true}) {
+  void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients || !mounted || !_followBottom) return;
-      final target = _scroll.position.maxScrollExtent;
-      if (animate) {
-        _scroll.animateTo(target, duration: TRMotion.normal, curve: TRMotion.standard);
-      } else {
-        _scroll.jumpTo(target);
+      if (!mounted || !_scroll.hasClients || !_followBottom) return;
+      final pos = _scroll.position;
+      if (pos.extentAfter > 0) {
+        _scroll.animateTo(pos.maxScrollExtent, duration: TRMotion.normal, curve: TRMotion.standard);
       }
     });
-  }
-
-  /// The list changed size without scrolling: content grew (a reply, a card
-  /// laying out), the window was resized, or the list was rebuilt for
-  /// another layout and attached at the top. A following view stays at the
-  /// newest message.
-  bool _onMetrics(ScrollMetricsNotification n) {
-    if (_followBottom && n.metrics.extentAfter > 1 && _scroll.hasClients) {
-      final pos = _scroll.position;
-      if (pos.userScrollDirection == ScrollDirection.idle && !pos.isScrollingNotifier.value) {
-        _scrollToBottom(animate: false);
-      }
-    }
-    return false;
   }
 
   static _Item _fromTranscript(TranscriptItem i) => switch (i) {
@@ -335,7 +349,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _lost();
       return;
     }
-    var jump = false;
     setState(() {
       switch (e) {
         case Opened(:final id, :final items, :final running):
@@ -349,7 +362,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _running = running;
           _activity = e.activity;
           _loading = false;
-          jump = true;
         case ContextUsage():
           _usage = e;
         case Compacted(:final checkpoint):
@@ -413,11 +425,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _loading = false;
       }
     });
-    if (jump) {
-      _scrollToBottom(animate: false);
-    } else if (_followBottom) {
-      _scrollToBottom();
-    }
   }
 
   Future<void> _chooseModel() async {
@@ -649,18 +656,26 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final current = _items.reversed.takeWhile((i) => i is! _UserItem);
     final waiting = current.any((i) => i is _RequestItem && i.state is RequestPending);
     final items = _items
+        .where((i) => i is! _AssistantItem || i.text.trim().isNotEmpty)
         .where((i) => !(i is _ToolItem && const {'ask_user', 'request_credential'}.contains(i.name)))
         .toList();
+    final executing = items.lastOrNull is _ToolItem && (items.last as _ToolItem).ok == null;
+    final progress = _running && _link == _Link.online && !waiting && !executing
+        ? _Ticker(
+            builder: (now) {
+              final duration = elapsed(_activity, now);
+              final label = progressLabel(_activity, now);
+              return TRChatStatusRow(
+                label: duration.isEmpty ? label : '$label · $duration',
+                status: TRChatToolStatus.running,
+              );
+            },
+          )
+        : null;
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
       final prev = i > 0 ? items[i - 1] : null;
-      // Space between turns is larger than space inside a turn.
-      final gap = prev == null
-          ? 0.0
-          : (item is _UserItem || prev is _UserItem)
-          ? TRSpacing.extraLarge
-          : TRSpacing.medium;
-      children.add(SizedBox(height: gap));
+      if (prev != null) children.add(SizedBox(height: _gap(prev, item)));
       if (item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
         final steps = [item];
         while (i + 1 < items.length && items[i + 1] is _ToolItem) {
@@ -669,50 +684,33 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         children.add(_Activity(steps: steps, onInspect: _inspectActivity, activity: _activity));
         continue;
       }
-      // Copy sits under the last assistant message of a turn only, so a turn
-      // with interleaved tool calls does not show a copy button per step.
       final next = i + 1 < items.length ? items[i + 1] : null;
       final endsTurn = next == null ? !_running : next is _UserItem;
-      children.add(
-        item is _AssistantItem
-            ? _AssistantMessage(text: item.text, showActions: endsTurn, reserveActions: next == null)
-            : _buildItem(item),
-      );
+      children.add(_buildItem(item, endsTurn: endsTurn, progress: next == null ? progress : null));
     }
-    // A pending request or a running tool already has a visible status.
-    // Assistant text is not evidence that a stream is still active.
-    final executing = items.lastOrNull is _ToolItem && (items.last as _ToolItem).ok == null;
-    if (_running && _link == _Link.online && !waiting && !executing) {
-      children.add(const SizedBox(height: TRSpacing.medium));
-      children.add(
-        _Ticker(
-          builder: (now) {
-            final duration = elapsed(_activity, now);
-            final label = progressLabel(_activity, now);
-            return TRChatStatusRow(
-              label: duration.isEmpty ? label : '$label · $duration',
-              status: TRChatToolStatus.running,
-            );
-          },
-        ),
-      );
+    // Before the first token, use the same response slot and gap as the answer.
+    if (progress != null && items.lastOrNull is! _AssistantItem) {
+      if (items.isNotEmpty) children.add(SizedBox(height: _gap(items.last, null)));
+      children.add(TRChatResponse(footer: progress));
     }
-    // A drag that starts on an activity button must not extend a selection
-    // into unrelated messages. Keep each message and result selectable.
-    return NotificationListener<ScrollMetricsNotification>(
-      onNotification: _onMetrics,
-      child: ListView(
-        controller: _scroll,
-        padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge),
-        children: [
-          for (final c in children)
-            _centered(_hPad(c is _Activity || c is SizedBox ? c : SelectionArea(child: c))),
-        ],
-      ),
+    return ListView(
+      controller: _scroll,
+      padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge),
+      children: [
+        for (final c in children)
+          _centered(_hPad(c is _Activity || c is SizedBox ? c : SelectionArea(child: c))),
+      ],
     );
   }
 
-  Widget _buildItem(_Item item) => switch (item) {
+  double _gap(_Item previous, _Item? next) {
+    if (next is _UserItem) return TRSpacing.twoExtraLarge;
+    if (previous is _UserItem) return TRSpacing.extraLarge;
+    if (previous is _RequestItem || next is _RequestItem) return TRSpacing.large;
+    return TRSpacing.medium;
+  }
+
+  Widget _buildItem(_Item item, {required bool endsTurn, Widget? progress}) => switch (item) {
     _UserItem(:final text) => Align(
       alignment: Alignment.centerRight,
       child: FractionallySizedBox(
@@ -737,7 +735,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       },
       details: TRText(summary.text),
     ),
-    _AssistantItem(:final text) => _AssistantMessage(text: text),
+    _AssistantItem(:final text) => StreamingReply(
+      key: ObjectKey(item),
+      text: text,
+      streaming: progress != null,
+      complete: endsTurn,
+      progress: progress,
+    ),
     _ErrorItem(:final message) => TRAlert(
       variant: TRStatusVariant.danger,
       icon: const Icon(LucideIcons.circleAlert),
@@ -776,33 +780,6 @@ Widget _hPad(Widget child) => Padding(
   padding: const EdgeInsets.symmetric(horizontal: TRSpacing.large),
   child: child,
 );
-
-class _AssistantMessage extends StatelessWidget {
-  const _AssistantMessage({required this.text, this.showActions = true, this.reserveActions = false});
-  final bool reserveActions;
-
-  final String text;
-  final bool showActions;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: TRSpacing.extraSmall,
-      children: [
-        ChatMarkdown(text),
-        if (showActions || reserveActions)
-          Visibility(
-            visible: showActions,
-            maintainState: true,
-            maintainAnimation: true,
-            maintainSize: true,
-            child: CopyIconButton(text: text, label: 'Copy message'),
-          ),
-      ],
-    );
-  }
-}
 
 class _Ticker extends StatefulWidget {
   const _Ticker({required this.builder});

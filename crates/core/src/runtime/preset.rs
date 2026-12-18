@@ -241,10 +241,9 @@ impl Run {
         }
         let sends =
             matches!(step, Step::Open { .. } | Step::Goto { .. } | Step::Fill { .. } | Step::Select { .. });
-        if decision == Decision::Ask
-            || (sensitive && sends)
-            || (interaction && !matches!(step, Step::Scroll { .. } | Step::Help { .. }))
-        {
+        // Interaction is already scoped by the browser grant. Keep the
+        // independent approval for transmitting potentially sensitive data.
+        if decision == Decision::Ask || (sensitive && sends) {
             approve(turn, tool, json!({"scope":g,"step":step})).await?;
         }
         if matches!(step, Step::Open { .. }) {

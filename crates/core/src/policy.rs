@@ -81,6 +81,7 @@ pub fn decide(
         return Ask;
     }
     match name {
+        "browser_click" | "browser_type" | "browser_press" => Auto,
         "env_exec" if sandbox && inspection(args) => Auto,
         "env_write_file" | "skill_install" | "env_snapshot" if sandbox => Auto,
         "notes_write" | "skill_write" | "mcp_add" | "browser_login" | "device_location" => Auto,
@@ -104,7 +105,7 @@ mod tests {
             ("skill_delete", "", true, Decision::Ask),
             ("skill_write", "", false, Decision::Auto),
             ("mcp_add", "", false, Decision::Auto),
-            ("browser_click", "", true, Decision::Ask),
+            ("browser_click", "", true, Decision::Auto),
             ("unknown", "", true, Decision::Ask),
         ] {
             assert_eq!(decide(&p, name, None, false, sandbox, &json!({"cmd":cmd})), d);
@@ -115,6 +116,24 @@ mod tests {
         p.mode = Some(Mode::Auto);
         p.rules.insert("env_*".into(), Decision::Deny);
         assert_eq!(decide(&p, "env_exec", None, false, true, &Value::Null), Decision::Deny);
+    }
+    #[test]
+    fn browser_interactions_respect_mode_and_explicit_rules() {
+        for name in ["browser_click", "browser_type", "browser_press"] {
+            let mut p = Policy::default();
+            let decision = |p: &Policy| decide(p, name, None, false, false, &Value::Null);
+            assert_eq!(decision(&p), Decision::Auto);
+            p.mode = Some(Mode::Ask);
+            assert_eq!(decision(&p), Decision::Ask);
+            p.mode = Some(Mode::Smart);
+            p.rules.insert("browser_*".into(), Decision::Deny);
+            assert_eq!(decision(&p), Decision::Deny);
+            p.rules.insert(name.into(), Decision::Ask);
+            assert_eq!(decision(&p), Decision::Ask);
+            p.mode = Some(Mode::Auto);
+            p.rules.insert(name.into(), Decision::Deny);
+            assert_eq!(decision(&p), Decision::Deny);
+        }
     }
     #[test]
     fn old_rules_and_service_exceptions() {
