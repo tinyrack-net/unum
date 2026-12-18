@@ -23,7 +23,9 @@ class ThisComputer extends ChangeNotifier {
 
   late SharedPreferences _prefs;
   CoreConfig? _config;
-  String get _key => 'device.this_computer.full.${CoreConfig.normalize(_config!.baseUrl)}';
+  String get _key => _config!.local
+      ? 'device.this_computer.local'
+      : 'device.this_computer.full.${CoreConfig.normalize(_config!.baseUrl)}';
   bool? _choice;
   bool get needsConsent => bundled && _choice == null;
   bool get enabled => _choice == true;

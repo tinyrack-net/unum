@@ -23,6 +23,25 @@ bump the version in both `Cargo.toml` and `app/pubspec.yaml`.
   directly installable app. It requires a valid iOS signing identity and a
   provisioning profile covering the device. The macOS Developer ID certificate
   cannot be used for this. Neither build is submitted to a store.
+||||||| parent of e19213e (Bundle a Docker-free desktop server with independent hosting, sharing and browser settings)
+
+### Desktop server (Linux and Windows)
+
+With Flutter and Rust installed, run `scripts/desktop-build.sh` on Linux or
+`scripts/desktop-build.ps1` on Windows. The bundle includes unum-server,
+its web client and envd, not Docker or Chromium. Choose **Run a server on
+this computer** or connect to a remote URL. First-run setup receives the
+one-time code directly from the child. Set an admin password and model.
+The app stores server data in the application support directory under
+`server`. Back up that directory while the app is stopped, including the Vault key.
+
+Hosting listens on 127.0.0.1:7117 by default. Settings → This device can
+share the server over HTTP on all IPv4 interfaces (trusted networks only),
+or connect a dedicated Chromium CDP endpoint such as http://127.0.0.1:9222.
+Do not publish CDP. Saving restarts the server and interrupts active work.
+Shell access requires separate local consent. Closing hides the window by
+default; quitting the app stops both children. Sign-out stops local shell
+access, not hosting. Change server to stop hosting and select a remote URL.
 
 ### Standalone envd and desktop reuse
 

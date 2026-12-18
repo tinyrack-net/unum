@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../device/feature.dart';
+import 'local_server_settings.dart';
 import '../device/this_computer.dart';
 import '../session.dart';
 import '../settings.dart';
@@ -58,6 +59,7 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
         ),
         children: [
           const LanguagePicker(),
+          if (widget.session.config?.local == true) LocalServerSettings(session: widget.session),
           TRText(
             device.isEmpty
                 ? context.l10n.thisThisAppHasNoDeviceFeaturesHere

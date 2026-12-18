@@ -7,9 +7,10 @@ import '../widgets.dart';
 
 /// First screen of the native apps: where is your Unum server?
 class ConnectPage extends StatefulWidget {
-  const ConnectPage({required this.onConnect, this.initialUrl, this.error, super.key});
+  const ConnectPage({required this.onConnect, this.onLocal, this.initialUrl, this.error, super.key});
 
   final Future<void> Function(String url) onConnect;
+  final Future<void> Function()? onLocal;
   final String? initialUrl;
   final String? error;
 
@@ -35,14 +36,22 @@ class _ConnectPageState extends State<ConnectPage> {
   Widget build(BuildContext context) {
     return AuthScaffold(
       title: context.l10n.authConnect,
-      description: context.l10n.authAddressHint,
+      description: widget.onLocal == null ? context.l10n.authAddressHint : context.l10n.desktopChoice,
       fields: [
+        if (widget.onLocal != null) ...[
+          TRButton(
+            intent: TRIntent.primary,
+            onPressed: _busy ? null : widget.onLocal,
+            child: Text(context.l10n.desktopStart),
+          ),
+          const TRSeparator(),
+        ],
         TRTextField(
           label: context.l10n.authAddress,
           placeholder: 'https://unum.example.com',
           controller: _url,
           keyboardType: TextInputType.url,
-          autofocus: true,
+          autofocus: widget.onLocal == null,
           onSubmitted: (_) => _submit(),
         ),
         if (widget.error != null) ErrorAlert(widget.error!, title: context.l10n.authConnectionFailed),
@@ -52,7 +61,7 @@ class _ConnectPageState extends State<ConnectPage> {
           intent: TRIntent.primary,
           loading: _busy,
           onPressed: _busy ? null : _submit,
-          child: Text(context.l10n.commonContinue),
+          child: Text(widget.onLocal == null ? context.l10n.commonContinue : context.l10n.authConnect),
         ),
       ],
     );

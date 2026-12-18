@@ -13,6 +13,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart' show TRSwitch;
 
 import 'package:unum_app/main.dart';
 import 'package:unum_app/src/device/this_computer.dart';
+import 'package:unum_app/src/device/local_server.dart';
+import 'package:flutter/widgets.dart' show EditableText;
 import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -173,6 +175,46 @@ void main() {
     await _until(t, () => computer.state == EnvdState.running);
     expect(computer.name, name);
     await computer.setEnabled(false);
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('local server onboarding never opts into the shell or sharing', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    final tmp = await Directory.systemTemp.createTemp('unum-local-');
+    addTearDown(() => tmp.delete(recursive: true));
+    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final server = LocalServer(directory: tmp, port: socket.port);
+    await socket.close();
+    expect(server.bundled, isTrue);
+    addTearDown(server.stop);
+    final session = AppSession(localServer: server);
+    await t.pumpWidget(UnumApp(session: session..boot()));
+    await _until(t, () => session.stage == AppStage.connect);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Run a server on this computer'));
+    await _until(t, () => session.stage == AppStage.setup);
+    await t.pumpAndSettle();
+    expect(find.text('Create a password'), findsOneWidget);
+    expect(server.shared, isFalse);
+    expect(server.browser, isEmpty);
+    expect(session.device.computer!.enabled, isFalse);
+    for (final f in [find.byType(EditableText).first, find.byType(EditableText).last]) {
+      await t.enterText(f, 'desktop-test-only');
+    }
+    for (final label in ['Continue', 'Continue', 'Finish setup']) {
+      await t.tap(find.text(label));
+      await t.pumpAndSettle();
+    }
+    await _until(t, () => session.stage == AppStage.computer);
+    expect(session.stage, AppStage.computer);
+    await session.chooseComputer(false);
+    expect(session.stage, AppStage.ready);
+    expect(session.device.computer!.state, EnvdState.off);
+    await session.configureServer(false, 'http://127.0.0.1:9222');
+    expect(session.stage, AppStage.ready);
+    expect(server.browser, 'http://127.0.0.1:9222');
+    await session.changeServer();
+    expect(server.running, isFalse);
     await t.pumpAndSettle();
   });
 }

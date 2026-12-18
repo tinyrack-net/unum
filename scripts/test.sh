@@ -78,13 +78,13 @@ step "checks and builds"
 pids=()
 run_bg() { local name=$1; shift; ( exec 9>&-; "$@" ) >"$OUT/$name.log" 2>&1 & pids+=("$!:$name"); }
 run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --example module_check && cargo build -p envd && cargo build --release -p envd'
-run_bg flutter bash -c 'cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && flutter test'
+run_bg flutter bash -c 'cargo build -p unum-core && export UNUM_TEST_SERVER="$PWD/target/debug/unum-server" && cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && flutter test'
 export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)"
 run_bg images docker compose -f deploy/compose.yaml build
 # The desktop integration test app, built while the images build. Linux
 # only here; Windows runs on the Windows host (scripts/desktop-windows.ps1).
 if [[ " ${ORDER[*]} " == *" desktop-linux "* ]]; then
-  run_bg desktop-build bash -c 'cargo build --release -p envd && cd app && flutter build linux --debug -t integration_test/desktop_test.dart'
+  run_bg desktop-build bash -c 'cargo build --release -p envd && cargo build -p unum-core && export UNUM_SERVER="$PWD/target/debug/unum-server" && cd app && flutter build linux --debug -t integration_test/desktop_test.dart'
 fi
 for p in "${pids[@]}"; do
   if wait "${p%%:*}"; then echo "ok   ${p#*:}"; else echo "FAIL ${p#*:} (see $OUT/${p#*:}.log)"; failed+=("${p#*:}"); fi

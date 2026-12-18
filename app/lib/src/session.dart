@@ -12,6 +12,7 @@ import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 
 import 'core_client.dart';
 import 'device/features.dart';
+import 'device/local_server.dart';
 import 'settings.dart';
 
 /// Where the boot flow stands. The router redirects on it.
@@ -22,8 +23,8 @@ enum AppStage { loading, connect, unreachable, setup, login, computer, ready }
 /// The router listens to it, so signing in or out moves to the right route
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
-  AppSession({SettingsStore? store}) : _store = store ?? SettingsStore() {
-    device = DeviceFeatures.create(quit: () => DeviceFeatures.quitApp(device));
+  AppSession({SettingsStore? store, LocalServer? localServer}) : _store = store ?? SettingsStore() {
+    device = DeviceFeatures.create(localServer: localServer, quit: () => DeviceFeatures.quitApp(device));
   }
 
   final SettingsStore _store;
@@ -81,11 +82,62 @@ class AppSession extends ChangeNotifier {
       _set(AppStage.connect);
       return;
     }
+    if (c.local) return startLocal();
+    await open(c);
+  }
+
+  Future<void> startLocal() async {
+    _set(AppStage.loading);
+    final server = device.server;
+    try {
+      if (server == null || !server.bundled) throw StateError('Server not installed');
+      server.onUnexpectedExit = _serverStopped;
+      if (!server.running) await server.start();
+      final saved = await _store.load();
+      final c = CoreConfig(
+        baseUrl: server.url,
+        local: true,
+        token: saved?.local == true && saved?.baseUrl == server.url && server.setupCode == null
+            ? saved?.token
+            : null,
+      );
+      await _store.save(c);
+      await open(c);
+    } catch (_) {
+      await server?.stop();
+      _serverStopped();
+    }
+  }
+
+  void _serverStopped() {
+    device.computer?.signedOut();
+    _attempt++;
+    config = null;
+    error = currentMessages.desktopFailure;
+    _set(AppStage.connect);
+  }
+
+  Future<void> configureServer(bool share, String browser) async {
+    final c = config!;
+    if (!c.local) throw StateError('Not a local server');
+    final server = device.server!;
+    _set(AppStage.loading);
+    await device.computer?.signedOut();
+    try {
+      await server.configure(share, browser);
+    } catch (_) {
+      if (!server.running) return _serverStopped();
+      await open(c);
+      error = currentMessages.desktopFailure;
+      notifyListeners();
+      return;
+    }
     await open(c);
   }
 
   Future<void> open(CoreConfig c) async {
-    _attempt++;
+    if (c.local && device.server?.running != true) return _serverStopped();
+    final opening = ++_attempt;
     await device.computer?.signedOut();
     confirmation = null;
     setupTicket = null;
@@ -98,6 +150,7 @@ class AppSession extends ChangeNotifier {
     _set(AppStage.loading);
     try {
       final s = await CoreApi(c).status();
+      if (opening != _attempt) return;
       status = s;
       if (_callback != null && !_handledCallback) {
         _handledCallback = true;
@@ -122,8 +175,9 @@ class AppSession extends ChangeNotifier {
       } else {
         await _forgetDeveloper();
       }
-      _enter(c);
+      if (opening == _attempt) _enter(c);
     } on ApiException catch (e) {
+      if (opening != _attempt) return;
       error = e.message;
       _set(webOrigin() != null && c.baseUrl == webOrigin() ? AppStage.unreachable : AppStage.connect);
     }
@@ -208,6 +262,7 @@ class AppSession extends ChangeNotifier {
   }
 
   Future<void> connect(String url) async {
+    await device.server?.stop();
     final c = CoreConfig(baseUrl: CoreConfig.normalize(url));
     await _store.save(c);
     await open(c);
@@ -216,6 +271,7 @@ class AppSession extends ChangeNotifier {
   Future<void> signedIn(String token) async {
     confirmation = null;
     signedOut = false;
+    if (config!.local) device.server?.setupCode = null;
     setupTicket = null;
     final c = config!.withToken(token);
     await _store.save(c);
@@ -266,6 +322,7 @@ class AppSession extends ChangeNotifier {
     _attempt++;
     signedOut = false;
     await device.computer?.signedOut();
+    await device.server?.stop();
     await _store.clear();
     config = null;
     conversations = null;

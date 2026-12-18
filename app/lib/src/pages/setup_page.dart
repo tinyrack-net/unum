@@ -47,10 +47,12 @@ class SetupPage extends StatefulWidget {
     required this.onDone,
     this.onChangeServer,
     this.setupTicket,
+    this.localCode,
     super.key,
   });
 
   final String? setupTicket;
+  final String? localCode;
   final CoreConfig config;
   final ServerStatus status;
   final ValueChanged<String> onDone;
@@ -61,11 +63,14 @@ class SetupPage extends StatefulWidget {
 }
 
 class _SetupPageState extends State<SetupPage> {
-  int _step = 0;
+  late final int _first = widget.localCode == null ? 0 : 1;
+  late int _step = _first;
   String _permissionMode = 'auto';
   // `?setup_code=...` in the page URL pre-fills the code, so a link from the
   // operator opens setup ready to continue.
-  late final _code = TextEditingController(text: Uri.base.queryParameters['setup_code'] ?? '');
+  late final _code = TextEditingController(
+    text: widget.localCode ?? Uri.base.queryParameters['setup_code'] ?? '',
+  );
   // `?password=...` pre-fills both password fields. Local development only:
   // the live preview link carries it so a fresh deploy is one click away.
   late final _password = TextEditingController(text: Uri.base.queryParameters['password'] ?? '');
@@ -183,18 +188,20 @@ class _SetupPageState extends State<SetupPage> {
   Widget build(BuildContext context) {
     return AuthScaffold(
       maxWidth: 720,
-      step: widget.status.oidcOnly ? (_step == 0 ? 0 : _step - 1, 3) : (_step, _titles.length),
+      step: widget.status.oidcOnly
+          ? (_step == 0 ? 0 : _step - 1, 3)
+          : (_step - _first, _titles.length - _first),
       title: _titles[_step],
       description: _descriptions[_step],
       fields: [..._body(), if (_step >= 2 && _error != null) ErrorAlert(_error!)],
       actions: [
-        if (_step == 0 && widget.onChangeServer != null)
+        if (_step == _first && widget.onChangeServer != null)
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: _busy ? null : widget.onChangeServer,
             child: Text(context.l10n.authChangeServer),
           ),
-        if (_step > 0)
+        if (_step > _first)
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: _busy

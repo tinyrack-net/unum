@@ -8,13 +8,14 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// A server address plus, once signed in, a session token.
 class CoreConfig {
-  const CoreConfig({required this.baseUrl, this.token});
+  const CoreConfig({required this.baseUrl, this.token, this.local = false});
+  final bool local;
 
   /// e.g. `http://127.0.0.1:7000`
   final String baseUrl;
   final String? token;
 
-  CoreConfig withToken(String? token) => CoreConfig(baseUrl: baseUrl, token: token);
+  CoreConfig withToken(String? token) => CoreConfig(baseUrl: baseUrl, token: token, local: local);
 
   Uri http(String path) => Uri.parse('${normalize(baseUrl)}$path');
 

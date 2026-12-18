@@ -10,6 +10,8 @@ git fetch -q origin 2>&1 | Out-Null
 git checkout -q --detach $Commit 2>&1 | Out-Null
 if ((git rev-parse HEAD) -ne $Commit) { "FAIL windows checkout is not at $Commit (push first)"; exit 1 }
 cmd /c 'cargo build --release -p envd 2>&1' | Select -Last 1 | Out-Null; Need 'envd build'
+cmd /c 'cargo build -p unum-core 2>&1' | Select -Last 1 | Out-Null; Need 'server build'
+$env:UNUM_SERVER = (Resolve-Path target/debug/unum-server.exe).Path
 Set-Location app
 flutter pub get 2>&1 | Out-Null
 cmd /c 'flutter build windows --debug -t integration_test/desktop_test.dart 2>&1' | Select -Last 2 | Out-Null; Need 'app build'

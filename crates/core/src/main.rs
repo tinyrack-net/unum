@@ -38,6 +38,9 @@ use crate::store::Store;
 pub struct Args {
     #[arg(long, env = "CORE_LISTEN", default_value = "0.0.0.0:7000")]
     listen: SocketAddr,
+    /// Desktop child: report readiness on stdout and exit on parent EOF.
+    #[arg(long)]
+    desktop: bool,
     #[arg(long, env = "CORE_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
     /// `sqlite:///path/core.db` or `postgres://...`. Defaults to a SQLite file
@@ -110,6 +113,21 @@ async fn serve() -> Result<()> {
         )
         .init();
     let mut args = Args::parse();
+    let desktop = args.desktop;
+    // Lock before opening databases: a second app must not run recovery or jobs.
+    let _guard = if desktop {
+        std::fs::create_dir_all(&args.data_dir)?;
+        let file = std::fs::File::create(args.data_dir.join("server.lock"))?;
+        file.try_lock()?;
+        std::thread::spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            std::process::exit(0);
+        });
+        Some(file)
+    } else {
+        None
+    };
+    let listener = tokio::net::TcpListener::bind(args.listen).await?;
     let hub = Environments::open(
         args.data_dir.join("environments"),
         args.hub_database_url.as_deref(),
@@ -132,7 +150,11 @@ async fn serve() -> Result<()> {
         Some(code) if !code.is_empty() => code.to_uppercase(),
         _ => store::new_setup_code(),
     };
-    if !store.is_configured().await {
+    let needs_setup = !store.is_configured().await;
+    if desktop && needs_setup {
+        anyhow::ensure!(args.listen.ip().is_loopback(), "finish setup locally before enabling sharing");
+    }
+    if !desktop && needs_setup {
         warn!("this server is not set up yet. Open the web client and enter setup code {setup_code}");
     }
     if !args.web_dir.join("index.html").exists() {
@@ -168,10 +190,15 @@ async fn serve() -> Result<()> {
             cleanup.diagnostics.expire();
         }
     });
-    let listen = app.args.listen;
+    let setup_for_app = app.setup_code.clone();
+    let listen = listener.local_addr()?;
     tokio::spawn(scheduler::worker(app.clone()));
     let router = api::router(app);
-    let listener = tokio::net::TcpListener::bind(listen).await?;
+    if desktop {
+        use std::io::Write;
+        println!("UNUM_READY {}", if needs_setup { setup_for_app.as_str() } else { "-" });
+        std::io::stdout().flush()?;
+    }
     info!(addr = %listen, "unum-server listening");
     axum::serve(listener, router).await?;
     Ok(())

@@ -11,17 +11,23 @@ import 'core_client.dart';
 /// platform keychain together with the vault work.
 class SettingsStore {
   static const _urlKey = 'core.url';
+  static const _localKey = 'core.local';
   static const _tokenKey = 'core.token';
 
   Future<CoreConfig?> load() async {
     final prefs = await SharedPreferences.getInstance();
     final url = prefs.getString(_urlKey);
     if (url == null) return null;
-    return CoreConfig(baseUrl: url, token: prefs.getString(_tokenKey));
+    return CoreConfig(
+      baseUrl: url,
+      token: prefs.getString(_tokenKey),
+      local: prefs.getBool(_localKey) ?? false,
+    );
   }
 
   Future<void> save(CoreConfig config) async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_localKey, config.local);
     await prefs.setString(_urlKey, config.baseUrl);
     final token = config.token;
     if (token == null) {
@@ -34,6 +40,7 @@ class SettingsStore {
   Future<void> clear() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_urlKey);
+    await prefs.remove(_localKey);
     await prefs.remove(_tokenKey);
   }
 }
