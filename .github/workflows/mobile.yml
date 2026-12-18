@@ -40,9 +40,10 @@ jobs:
           channel: stable
       - working-directory: app
         run: flutter pub get --enforce-lockfile
+      # Let release builds regenerate plugin registrants without dev-only plugins.
       - if: matrix.platform == 'android'
         working-directory: app
-        run: flutter build apk --release --no-pub
+        run: flutter build apk --release
       - name: Sign and verify universal APK
         if: matrix.platform == 'android'
         env:
@@ -53,7 +54,8 @@ jobs:
         run: bash scripts/release/android.sh
       - if: matrix.platform == 'ios'
         working-directory: app
-        run: flutter build ios --release --no-codesign --no-pub
+        run: flutter build ios --release --no-codesign
+      - run: git diff --exit-code -- app/pubspec.lock
       - name: Package unsigned iOS device build for re-signing
         if: matrix.platform == 'ios'
         run: bash scripts/release/ios.sh
