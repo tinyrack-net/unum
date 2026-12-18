@@ -20,6 +20,7 @@ import 'commands.dart';
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, KeyEvent;
 
 import 'chat_markdown.dart';
+import 'streaming_reply.dart';
 import 'request_card.dart';
 import 'model_picker.dart';
 
@@ -734,9 +735,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       },
       details: TRText(summary.text),
     ),
-    _AssistantItem(:final text) => TRChatResponse(
-      body: ChatMarkdown(text),
-      footer: endsTurn ? CopyIconButton(text: text, label: 'Copy message') : progress,
+    _AssistantItem(:final text) => StreamingReply(
+      key: ObjectKey(item),
+      text: text,
+      streaming: progress != null,
+      complete: endsTurn,
+      progress: progress,
     ),
     _ErrorItem(:final message) => TRAlert(
       variant: TRStatusVariant.danger,
