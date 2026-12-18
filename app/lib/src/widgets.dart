@@ -193,7 +193,13 @@ class PageBody extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TRUiDensityScope(controlSize: TRUiSize.sm, child: header),
+        // Match the navigation pane's large controls when the panes sit side by side.
+        TRUiDensityScope(
+          controlSize: TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact
+              ? TRUiSize.sm
+              : TRUiSize.lg,
+          child: header,
+        ),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: TRSpacing.large, vertical: TRSpacing.extraLarge),
