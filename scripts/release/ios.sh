@@ -11,7 +11,7 @@ plist="$app/Info.plist"
 [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "${VERSION:?}" ]]
 [[ $(plutil -extract DTPlatformName raw "$plist") == iphoneos ]]
 exe=$(plutil -extract CFBundleExecutable raw "$plist")
-lipo -verify_arch arm64 "$app/$exe"
+lipo "$app/$exe" -verify_arch arm64
 test ! -e "$app/embedded.mobileprovision"
 ipa="out/mobile/unum-$VERSION-ios-unsigned.ipa"
 ditto -c -k --keepParent --norsrc "$work/Payload" "$ipa"
