@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'src/device/desktop.dart';
+import 'src/device/window_frame.dart';
 import 'src/router.dart';
 import 'src/session.dart';
 
@@ -61,7 +62,10 @@ class _AgentAppState extends State<AgentApp> {
       routerConfig: _router,
       // One step above the design system's default: every field, select and
       // button is lg (40 px), so rows of mixed controls keep one height.
-      builder: (context, child) => TRUiDensityScope(controlSize: TRUiSize.lg, child: child!),
+      builder: (context, child) => TRUiDensityScope(
+        controlSize: TRUiSize.lg,
+        child: DesktopFrame(child: child!),
+      ),
     );
   }
 }
