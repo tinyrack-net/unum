@@ -20,6 +20,7 @@ mod mcp_tools;
 mod policy;
 mod projects;
 mod runtime;
+mod scheduler;
 mod skill_tools;
 mod skills;
 mod store;
@@ -143,6 +144,7 @@ async fn main() -> Result<()> {
     });
 
     let listen = app.args.listen;
+    tokio::spawn(scheduler::worker(app.clone()));
     let router = api::router(app);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     info!(addr = %listen, "agent-core listening");

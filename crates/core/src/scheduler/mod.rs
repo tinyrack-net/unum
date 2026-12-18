@@ -1,0 +1,450 @@
+mod calendar;
+mod executor;
+#[cfg(test)]
+mod tests;
+pub(crate) mod tools;
+use crate::{App, db::Db};
+use agent_proto::schedules::*;
+use anyhow::{Context, Result, bail, ensure};
+use calendar::Calendar;
+use serde_json::json;
+use sqlx::{Any, Row, Transaction};
+use std::sync::Arc;
+use uuid::Uuid;
+fn now() -> i64 {
+    crate::chat::now() as i64
+}
+fn decode(row: &sqlx::any::AnyRow) -> Result<Definition> {
+    Ok(serde_json::from_str(&row.try_get::<String, _>("definition")?)?)
+}
+pub async fn settings(db: &Db) -> Result<Settings> {
+    let r = sqlx::query("SELECT enabled,access_mode FROM scheduler_settings WHERE id=1")
+        .fetch_one(&db.pool)
+        .await?;
+    Ok(Settings {
+        enabled: r.try_get::<i64, _>(0)? != 0,
+        access: serde_json::from_value(json!(r.try_get::<String, _>(1)?))?,
+    })
+}
+pub async fn configure(db: &Db, s: &Settings) -> Result<()> {
+    sqlx::query("UPDATE scheduler_settings SET enabled=$1,access_mode=$2 WHERE id=1")
+        .bind(i64::from(s.enabled))
+        .bind(serde_json::to_value(s.access)?.as_str().unwrap())
+        .execute(&db.pool)
+        .await?;
+    Ok(())
+}
+pub async fn list(db: &Db) -> Result<Vec<Task>> {
+    let rows = sqlx::query(
+        "SELECT t.*,  \
+                 (SELECT state \
+                 FROM scheduled_runs \
+                 WHERE task_id=t.id \
+                 ORDER BY CASE \
+                 WHEN state IN ('queued', 'running') \
+                 THEN 0 \
+                 ELSE 1 END,  sequence DESC \
+                 LIMIT 1) AS last_state,  \
+                 (SELECT count(*) \
+                 FROM scheduled_runs \
+                 WHERE task_id=t.id AND unread=1) AS unread \
+                 FROM scheduled_tasks t \
+                 ORDER BY created_at DESC",
+    )
+    .fetch_all(&db.pool)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(Task {
+                id: r.try_get::<String, _>("id")?.parse()?,
+                definition: decode(r)?,
+                revision: r.try_get("revision")?,
+                state: r.try_get("state")?,
+                next_at: r.try_get("next_at")?,
+                occurrences: r.try_get("occurrences")?,
+                last_state: r.try_get("last_state")?,
+                unread: r.try_get("unread")?,
+            })
+        })
+        .collect()
+}
+pub async fn history(db: &Db, id: Uuid, offset: i64) -> Result<Vec<Run>> {
+    let rows = sqlx::query(
+        "SELECT * FROM scheduled_runs WHERE task_id=$1 ORDER BY sequence DESC LIMIT 30 OFFSET $2",
+    )
+    .bind(id.to_string())
+    .bind(offset.max(0))
+    .fetch_all(&db.pool)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(Run {
+                id: r.try_get::<String, _>("id")?.parse()?,
+                revision: r.try_get("revision")?,
+                manual: r.try_get::<Option<i64>, _>("slot")?.is_none(),
+                scheduled_at: r.try_get("scheduled_at")?,
+                state: r.try_get("state")?,
+                started_at: r.try_get("started_at")?,
+                finished_at: r.try_get("finished_at")?,
+                result: r.try_get("result")?,
+                conversation: r.try_get("conversation")?,
+            })
+        })
+        .collect()
+}
+pub fn preview(t: &Trigger) -> Result<Vec<i64>> {
+    let c = Calendar::parse(t)?;
+    let mut from = now();
+    let mut out = vec![];
+    for _ in 0..t.count.unwrap_or(3).min(3) {
+        let Some(at) = c.next(from)? else { break };
+        out.push(at);
+        from = at + 1;
+    }
+    ensure!(!out.is_empty(), "Choose a future schedule");
+    Ok(out)
+}
+pub async fn validate(app: &App, d: &mut Definition) -> Result<i64> {
+    ensure!(!d.name.trim().is_empty() && d.name.len() <= 256, "Enter a task name");
+    ensure!(
+        (1..=60).contains(&d.timeout_minutes.unwrap_or(15))
+            && (0..=525600).contains(&d.grace_minutes.unwrap_or(60)),
+        "Invalid timeout or grace period"
+    );
+    if let Some(id) = d.project_id {
+        ensure!(app.projects.get(id).await?.is_some(), "Project unavailable");
+    }
+    let text = match &mut d.action {
+        Action::Agent { prompt, model } => {
+            ensure!(
+                model.as_ref().is_none_or(|m| !m.trim().is_empty()
+                    && m.len() <= 512
+                    && !m.chars().any(char::is_control)),
+                "Invalid model"
+            );
+            prompt
+        }
+        Action::Reminder { message } => message,
+        Action::App { name, args, digest } => {
+            ensure!(
+                d.project_id.is_none() && args.is_object() && args.to_string().len() <= 32768,
+                "Apps require global scope and JSON object arguments"
+            );
+            let script = &app.runtime.app_info(name).await?["script"];
+            *digest = Some(crate::runtime::script_digest(script));
+            name
+        }
+    };
+    ensure!(!text.trim().is_empty() && text.len() <= 32768, "Enter instructions (up to 32 KiB)");
+    Ok(preview(&d.trigger)?[0])
+}
+pub async fn create(db: &Db, d: &Definition, next: i64) -> Result<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO scheduled_tasks(id, definition, state, revision, next_at, created_at, updated_at) \
+                 VALUES($1, $2, 'active', 1, $3, $4, $5)",
+    )
+    .bind(id.to_string())
+    .bind(serde_json::to_string(d)?)
+    .bind(next)
+    .bind(now())
+    .bind(now())
+    .execute(&db.pool)
+    .await?;
+    Ok(id)
+}
+async fn enqueue(
+    tx: &mut Transaction<'_, Any>,
+    id: &str,
+    revision: i64,
+    d: &Definition,
+    at: i64,
+    manual: bool,
+    skip: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO scheduled_runs(id, task_id, revision, definition, scheduled_at, slot, state, result, finished_at) \
+                     VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(id)
+    .bind(revision)
+    .bind(serde_json::to_string(d)?)
+    .bind(at)
+    .bind((!manual).then_some(at))
+    .bind(if skip.is_some() { "skipped" } else { "queued" })
+    .bind(skip.unwrap_or(""))
+    .bind(skip.map(|_|now()))
+    .execute(&mut **tx).await?;
+    Ok(())
+}
+pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
+    let db = &app.store.db;
+    let key = id.to_string();
+    let op = req.operation.as_str();
+    let edited = if op == "edit" {
+        let d = req.definition.as_mut().context("Missing definition")?;
+        let previous_digest = match &d.action {
+            Action::App { digest, .. } => digest.clone(),
+            _ => None,
+        };
+        let next = validate(app, d).await?;
+        if let Action::App { digest, .. } = &d.action
+            && previous_digest.is_some()
+        {
+            ensure!(*digest == previous_digest, "App changed. Review its new version first.");
+        }
+        Some((serde_json::to_string(d)?, next))
+    } else {
+        None
+    };
+    let mut tx = db.pool.begin().await?;
+    let r = sqlx::query("SELECT * FROM scheduled_tasks WHERE id=$1 AND revision=$2")
+        .bind(&key)
+        .bind(req.revision)
+        .fetch_optional(&mut *tx)
+        .await?
+        .context("Task changed. Refresh and try again.")?;
+    let d = decode(&r)?;
+    if let Some(edit) = &req.definition {
+        ensure!(edit.project_id == d.project_id, "Duplicate this task to change its scope");
+    }
+    let state = r.try_get::<String, _>("state")?;
+    let busy = sqlx::query(
+        "SELECT state,conversation FROM scheduled_runs WHERE task_id=$1 AND state IN ('running','queued')",
+    )
+    .bind(&key)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let mut cleanup = vec![];
+    if op == "delete" {
+        cleanup = sqlx::query_scalar::<_, String>(
+            "SELECT c.id \
+                 FROM conversations c \
+                 JOIN scheduled_runs r ON c.id=r.conversation \
+                 WHERE r.task_id=$1 \
+                 AND c.scheduled=1",
+        )
+        .bind(&key)
+        .fetch_all(&mut *tx)
+        .await?;
+    }
+    if op == "stop" {
+        let busy = busy.context("Not running")?;
+        if let Some(cid) = busy.try_get::<Option<String>, _>("conversation")? {
+            tx.commit().await?;
+            app.conversations.get(cid.parse()?).await.context("Already stopped")?.stop();
+            return Ok(());
+        }
+        ensure!(
+            sqlx::query(
+                "UPDATE scheduled_runs \
+                 SET state='cancelled', finished_at=$1 \
+                 WHERE task_id=$2 \
+                 AND state='queued'"
+            )
+            .bind(now())
+            .bind(&key)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1,
+            "Starting, try again"
+        );
+    } else if op == "read" {
+        sqlx::query("UPDATE scheduled_runs SET unread=0 WHERE task_id=$1")
+            .bind(&key)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        ensure!(busy.is_none(), "Stop the current run first");
+        let changed = match op {
+            "run" => {
+                ensure!(
+                    sqlx::query_scalar::<_, i64>("SELECT enabled FROM scheduler_settings WHERE id=1")
+                        .fetch_one(&mut *tx)
+                        .await?
+                        == 1,
+                    "Scheduled tasks are disabled"
+                );
+                enqueue(&mut tx, &key, req.revision, &d, now(), true, None).await?;
+                1
+            }
+            "delete" => sqlx::query("DELETE FROM scheduled_tasks WHERE id=$1 AND revision=$2")
+                .bind(&key)
+                .bind(req.revision)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected(),
+            "edit" => {
+                let (data, next) = edited.unwrap();
+                sqlx::query(
+                    "UPDATE scheduled_tasks \
+                                 SET definition=$1, next_at=$2, state=$3, occurrences=0, failures=0, revision=revision+1, updated_at=$4 \
+                                 WHERE id=$5 \
+                                 AND revision=$6",
+                )
+                .bind(data)
+                .bind(next)
+                .bind(if state == "paused" { "paused" } else { "active" })
+                .bind(now())
+                .bind(&key)
+                .bind(req.revision)
+                .execute(&mut *tx).await?.rows_affected()
+            }
+            "pause" | "resume" => {
+                let pause = op == "pause";
+                ensure!(state != "completed" && pause == (state == "active"), "Invalid task state");
+                let next = if pause { r.try_get("next_at")? } else { preview(&d.trigger)?[0] };
+                sqlx::query(
+                    "UPDATE scheduled_tasks \
+                 SET state=$1, next_at=$2, revision=revision+1, failures=0, updated_at=$3 \
+                 WHERE id=$4 \
+                 AND revision=$5",
+                )
+                .bind(if pause { "paused" } else { "active" })
+                .bind(next)
+                .bind(now())
+                .bind(&key)
+                .bind(req.revision)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+            }
+            _ => bail!("Unknown operation"),
+        };
+        ensure!(changed == 1, "Task changed")
+    }
+    tx.commit().await?;
+    for cid in cleanup {
+        app.conversations.delete_scheduled(cid.parse()?).await?;
+    }
+    Ok(())
+}
+fn expired(d: &Definition, at: i64, time: i64) -> bool {
+    let grace = d.grace_minutes.map(|m| m * 60).unwrap_or(match d.action {
+        Action::Reminder { .. } if d.trigger.frequency == Frequency::Once => i64::MAX,
+        Action::App { .. } => 60,
+        _ => 3600,
+    });
+    // Small tolerance for the polling interval, even with missed runs disabled.
+    time - at > grace.max(5)
+}
+async fn collect(db: &Db, time: i64) -> Result<()> {
+    let rows = sqlx::query(
+        "SELECT * FROM scheduled_tasks WHERE state='active' AND next_at<=$1 ORDER BY next_at LIMIT 100",
+    )
+    .bind(time)
+    .fetch_all(&db.pool)
+    .await?;
+    for r in rows {
+        let d = decode(&r)?;
+        let id = r.try_get::<String, _>("id")?;
+        let revision = r.try_get("revision")?;
+        let first = r.try_get("next_at")?;
+        let (at, n, next) = Calendar::parse(&d.trigger)?.due(first, time, r.try_get("occurrences")?)?;
+        let mut tx = db.pool.begin().await?;
+        if sqlx::query(
+            "UPDATE scheduled_tasks \
+                 SET next_at=$1, state=$2, occurrences=occurrences+$3 \
+                 WHERE id=$4 \
+                 AND revision=$5 AND next_at=$6 \
+                 AND state='active'",
+        )
+        .bind(next.unwrap_or(0))
+        .bind(if next.is_some() { "active" } else { "completed" })
+        .bind(n)
+        .bind(&id)
+        .bind(revision)
+        .bind(first)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            == 0
+        {
+            continue;
+        }
+        let busy =
+            sqlx::query("SELECT id FROM scheduled_runs WHERE task_id=$1 AND state IN ('running','queued')")
+                .bind(&id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .is_some();
+        let skip = if busy {
+            Some("Previous run still active")
+        } else if expired(&d, at, time) {
+            Some("Missed execution window")
+        } else {
+            None
+        };
+        enqueue(&mut tx, &id, revision, &d, at, false, skip).await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+async fn recover(db: &Db) -> Result<()> {
+    sqlx::query(
+        "UPDATE scheduled_runs \
+                     SET state='interrupted', finished_at=$1, unread=1, result='Server restarted. Check for partial effects before retrying.' \
+                     WHERE state='running'",
+    )
+    .bind(now())
+    .execute(&db.pool).await?;
+    Ok(())
+}
+pub async fn worker(app: Arc<App>) {
+    let db = &app.store.db;
+    let mut jobs = tokio::task::JoinSet::new();
+    let mut started = false;
+    loop {
+        let tick: Result<()> = async {
+            if !started {
+                recover(db).await?;
+                started = true;
+            }
+            while let Some(r) = jobs.try_join_next() {
+                r??;
+            }
+            if !settings(db).await?.enabled {
+                return Ok(());
+            }
+            collect(db, now()).await?;
+            while jobs.len() < 3 {
+                let Some(row) = sqlx::query(
+                    "SELECT * FROM scheduled_runs WHERE state='queued' ORDER BY scheduled_at LIMIT 1",
+                )
+                .fetch_optional(&db.pool)
+                .await?
+                else {
+                    break;
+                };
+                let id = row.try_get::<String, _>("id")?;
+                let task = row.try_get::<String, _>("task_id")?;
+                let d = decode(&row)?;
+                if let Some(at)=row.try_get::<Option<i64>,_>("slot")? && expired(&d,at,now()) {
+                    sqlx::query("UPDATE scheduled_runs SET state='skipped', result='Missed execution window', finished_at=$1 WHERE id=$2 AND state='queued'")
+                        .bind(now()).bind(&id).execute(&db.pool).await?;
+                    continue;
+                }
+                if sqlx::query(
+                    "UPDATE scheduled_runs SET state='running',started_at=$1 WHERE id=$2 AND state='queued'",
+                )
+                .bind(now())
+                .bind(&id)
+                .execute(&db.pool)
+                .await?
+                .rows_affected()
+                    == 1
+                {
+                    jobs.spawn(executor::run(app.clone(), id, task, d));
+                }
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = tick {
+            tracing::error!("scheduler: {e:#}")
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+}

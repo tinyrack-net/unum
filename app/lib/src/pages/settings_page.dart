@@ -16,6 +16,7 @@ import 'provider_dialog.dart';
 import 'apps_page.dart';
 import 'files_page.dart';
 import 'notes_page.dart';
+import 'schedules_page.dart';
 import 'skills_page.dart';
 import 'this_device_page.dart';
 import 'vault_page.dart';
@@ -36,6 +37,12 @@ enum SettingsCategory {
   mcp(_SettingsGroup.assistant, LucideIcons.plug, 'MCP services', 'Connect tools and services'),
   apps(_SettingsGroup.features, LucideIcons.blocks, 'Apps', 'Manage apps created by your assistant'),
   notes(_SettingsGroup.features, LucideIcons.notebook, 'Notes', 'Manage saved notes and assistant access'),
+  scheduledTasks(
+    _SettingsGroup.features,
+    LucideIcons.calendarClock,
+    'Scheduled tasks',
+    'Manage recurring and one-time tasks',
+  ),
   vault(_SettingsGroup.features, LucideIcons.lockKeyhole, 'Vault', 'Manage saved sign-ins and credentials'),
   files(_SettingsGroup.workspace, LucideIcons.folder, 'Files', 'Files shared with the assistant'),
   environments(
@@ -218,6 +225,7 @@ class SettingsCategoryPage extends StatelessWidget {
       ),
       SettingsCategory.apps => AppsSettings(session: session, leading: leading),
       SettingsCategory.files => FilesSettings(session: session, leading: leading),
+      SettingsCategory.scheduledTasks => SchedulesPage(session: session, leading: leading),
       SettingsCategory.notes => NotesPage(session: session, leading: leading),
       SettingsCategory.skills => SkillsSettings(session: session, leading: leading),
       SettingsCategory.mcp => McpSettings(session: session, leading: leading),

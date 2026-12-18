@@ -32,6 +32,15 @@ ActionLabel describeAction(String name, Object? args) {
     'device_location' => (LucideIcons.mapPin, 'Check your location'),
     'env_list' => (LucideIcons.server, 'Find available workspaces'),
     'env_exec' => (LucideIcons.squareTerminal, 'Run a workspace command'),
+    'schedule_list' ||
+    'schedule_get' ||
+    'schedule_history' => (LucideIcons.calendarClock, 'Check scheduled tasks'),
+    'schedule_create' => (LucideIcons.calendarClock, 'Schedule a task'),
+    'schedule_run' => (LucideIcons.calendarClock, 'Run a scheduled task'),
+    'schedule_update' ||
+    'schedule_pause' ||
+    'schedule_resume' ||
+    'schedule_delete' => (LucideIcons.calendarClock, 'Manage a scheduled task'),
     'notes_search' => (LucideIcons.notebook, 'Search saved notes'),
     'notes_read' => (LucideIcons.notebook, 'Read a note'),
     'notes_write' => (LucideIcons.notebook, 'Save a note'),

@@ -993,6 +993,73 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
         check((await ch.open(cid))["type"] == "error", "opening a deleted conversation reports an error")
 
 
+async def schedule_checks(c, token, h):
+    url = BASE + '/api/schedules'
+    trigger = dict(frequency='weekly', weekdays=[1, 3], date='2026-01-01', time='09:00', timezone='Asia/Seoul')
+    definition = dict(name='Morning report', action=dict(type='agent', prompt='@say report-ready'),
+                      trigger=trigger, notify='always')
+    check((await c.get(url)).status_code == 401, 'schedules require sign in')
+    times = (await c.post(url + '/preview', headers=h, json=trigger)).json()
+    check(len(times) == 3 and times[0] < times[1], 'next three runs')
+    _, events = await chat(token, script(call('schedule_create', {'definition': definition}), '@say done'),
+                           on_request=lambda e: {'type': 'approve'})
+    check(any(e['type'] == 'request' and e['request']['tool'] == 'schedule_create' for e in events),
+          'chat confirms task creation')
+    task = (await c.get(url, headers=h)).json()['tasks'][0]
+    item = url + '/' + task['id']
+    async def change(op, revision=1, **data):
+        return await c.post(item, headers=h, json=dict(operation=op, revision=revision, **data))
+    async def result(revision):
+        for _ in range(60):
+            runs = (await c.get(item, headers=h)).json()
+            if runs and runs[0]['revision'] == revision and runs[0]['state'] not in ('queued', 'running'):
+                return runs[0]
+            await asyncio.sleep(.1)
+        raise AssertionError('scheduled run did not finish')
+    check((await change('run')).is_success, 'manual dispatch')
+    run = await result(1)
+    check(run['state'] == 'succeeded' and run['result'] == 'report-ready', 'agent returns scheduled result')
+    check(all(x['id'] != run['conversation'] for x in (await c.get(BASE + '/api/conversations', headers=h)).json()),
+          'scheduled conversation hidden until follow-up')
+    check((await c.get(url, headers=h)).json()['tasks'][0]['next_at'] == task['next_at'], 'manual runs keep schedule')
+    check((await change('pause')).is_success and not (await change('resume')).is_success, 'stale edit rejected')
+    definition['action']['prompt'] = '@call ask_user {"question":"Proceed?","options":["yes","no"]}'
+    check((await change('edit', 2, definition=definition)).is_success, 'update paused schedule')
+    await change('run', 3)
+    check((await result(3))['state'] == 'needs_attention', 'unattended request never waits for approval')
+    definition['action'] = dict(type='reminder', message='Remember')
+    await change('edit', 3, definition=definition)
+    await change('run', 4)
+    check((await result(4))['result'] == 'Remember', 'reminder without a model')
+    policy_url = BASE + '/api/settings/policy'
+    policy = (await c.get(policy_url, headers=h)).json()
+    async def install(value):
+        app = dict(name='scheduled-test', code=f'return {value};', tests='', args={}, read=[], write=[], fetch=[])
+        _, events = await chat(token, script(call('app_save', app), '@say done'), on_request=lambda _: {'type':'approve'})
+        check('installed' in outputs(events), 'install scheduled app')
+    await install(42)
+    definition['action'] = dict(type='app', name='scheduled-test', args={})
+    await change('edit', 4, definition=definition)
+    saved = await c.put(policy_url, headers=h, json={**policy, 'rules':{**policy['rules'], 'runtime_run':'auto'}})
+    saved.raise_for_status()
+    try:
+        await change('run', 5)
+        app_run = await result(5)
+        check(app_run['state'] == 'succeeded' and '42' in app_run['result'], 'scheduled app returns result')
+        await install(43)
+        await change('run', 5)
+        for _ in range(60):
+            runs = (await c.get(item, headers=h)).json()
+            if runs[0]['id'] != app_run['id'] and runs[0]['state'] not in ('running', 'queued'):
+                break
+            await asyncio.sleep(.1)
+        check('App changed' in runs[0]['result'], 'app replacement requires review')
+    finally:
+        (await c.put(policy_url, headers=h, json={**policy, 'revision':saved.json()['revision']})).raise_for_status()
+        await c.delete(BASE + '/api/apps/scheduled-test', headers=h)
+    check((await change('delete', 5)).is_success, 'delete schedule')
+
+
 async def note_checks(c, token, h):
     settings = BASE + '/api/settings/features'
     async def access(level):
@@ -1094,6 +1161,7 @@ async def main():
         sandbox = c.post(f"{BASE}/api/envs", headers=h, json={"name": ENV, "provider": "docker"})
         # Sections that need no sandbox start while it boots.
         await note_checks(c, token, h)
+        await schedule_checks(c, token, h)
         independent = asyncio.gather(
             runtime_checks(c, token, h), conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
             browser_checks(c, token, h), device_checks(c, token, h), node_checks(c, token, h),
@@ -1120,4 +1188,5 @@ async def main():
     sys.exit(len(fails))
 
 
-asyncio.run(main())
+if __name__ == '__main__':
+    asyncio.run(main())

@@ -53,6 +53,7 @@ const CANCELLED: &str = "Cancelled by the user.";
 
 /// What a turn can use.
 pub struct Turn<'a> {
+    pub server: &'a crate::App,
     pub conv: &'a Conversation,
     pub hub: &'a HubClient,
     pub llm: &'a LlmClient,
@@ -131,6 +132,7 @@ pub async fn run(turn: &Turn<'_>, command: Option<&agent_proto::client::ChatComm
     specs.extend(mcp.specs.iter().cloned());
     let features = crate::features::Prepared::prepare(&turn.store.features().await?, &turn.policy);
     specs.extend(features.specs());
+    let schedule_hint = crate::scheduler::tools::prepare(turn, &mut specs).await?;
     let mut system = format!(
         "{SYSTEM_PROMPT}{}{}{}{}{}",
         match (turn.project, &project_ctx) {
@@ -143,6 +145,7 @@ pub async fn run(turn: &Turn<'_>, command: Option<&agent_proto::client::ChatComm
         mcp_tools::prompt_section(&mcp)
     );
     system.push_str(&features.instructions());
+    system.push_str(&schedule_hint);
     let mcp = &mcp;
     specs.retain(|s| {
         let name = s.function.name;
@@ -236,8 +239,19 @@ pub async fn run(turn: &Turn<'_>, command: Option<&agent_proto::client::ChatComm
                 Ok(o) => (true, o),
                 Err(e) => (false, format!("error: {e:#}")),
             };
-            conv.tool_finished(id, &call.id, ok, output).await;
+            conv.tool_finished(id, &call.id, ok, output.clone()).await;
+            if !ok && conv.unattended() {
+                for rest in calls {
+                    let id = Uuid::new_v4();
+                    conv.tool_started(id, &rest.function.name, &Value::Null);
+                    conv.tool_finished(id, &rest.id, false, CANCELLED.into()).await;
+                }
+                bail!("{output}");
+            }
         }
+    }
+    if conv.unattended() {
+        bail!("Reached step limit");
     }
     conv.on_text(&format!("Stopped after {MAX_STEPS} steps."));
     conv.commit_partial().await;
@@ -259,6 +273,9 @@ async fn call_tool(
     name: &str,
     args: &Value,
 ) -> Result<String> {
+    if name.starts_with("schedule_") {
+        return crate::scheduler::tools::call(turn, name, args).await;
+    }
     if crate::runtime::is_tool(name) {
         anyhow::ensure!(turn.project.is_none(), "runtime unavailable in projects");
         return crate::runtime::call(turn, name, args).await;

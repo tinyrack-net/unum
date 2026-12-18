@@ -42,6 +42,7 @@ use crate::{
 mod providers;
 type AppState = Arc<App>;
 mod note_api;
+mod schedules;
 
 pub fn router(app: AppState) -> Router {
     let web = ServeDir::new(&app.args.web_dir).fallback(ServeFile::new(app.args.web_dir.join("index.html")));
@@ -58,6 +59,10 @@ pub fn router(app: AppState) -> Router {
         .route("/conversations", get(list_conversations))
         .route("/conversations/{id}", delete(delete_conversation))
         .route("/settings/features", get(note_api::settings).put(note_api::configure))
+        .route("/schedules", get(schedules::index).post(schedules::create).put(schedules::configure))
+        .route("/schedules/unread", get(schedules::unread))
+        .route("/schedules/preview", post(schedules::preview))
+        .route("/schedules/{id}", get(schedules::history).post(schedules::change))
         .route("/notes/search", post(note_api::search))
         .route("/notes", post(note_api::write))
         .route("/notes/{id}", get(note_api::read).delete(note_api::delete))
@@ -703,6 +708,7 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                 let route =
                     TurnModel { provider, model: llm.model.clone(), pinned, context_window: override_window };
                 let deps = chat::TurnDeps {
+                    server: app.clone(),
                     hub: app.hub.clone(),
                     llm,
                     runtime: app.runtime.clone(),
