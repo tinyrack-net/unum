@@ -46,7 +46,7 @@ the executable into the app before signing. No second Cargo build is needed.
 crates/
   proto/     wire types shared by every component
   core/      unum-server: client gateway, agent loop and module wiring
-  runtime/   isolated QuickJS contexts (library, not an OS sandbox)
+  runtime/   JavaScript worker (one QuickJS process per run)
   vault/     sealed credentials and origin-bound requests
   env-hub/   envd pairing and operation relay
   browser-hub/ private CDP sessions on one fixed Chromium service
@@ -62,10 +62,11 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox o
                            └─► LLM API
 ```
 
-* One process hosts core, environments, Vault, browser sessions and the script
-  engine. These are logical boundaries, not separate OS sandboxes. A native
-  engine failure can affect the whole server. Each script gets a fresh QuickJS
-  engine with memory, stack and execution limits. Only approved host calls are
+* One process hosts core, environments, Vault and browser sessions. Each script
+  runs in a disposable child of the same binary (`unum-server runtime`), using
+  plain JavaScript. Process separation contains engine crashes, not OS access.
+  The parent limits time and message size and authorizes host calls. QuickJS
+  also limits memory, stack and execution time. Only approved host calls are
   available; no shell, native modules, filesystem or sockets are exposed.
 * core stores settings, sessions and conversations in SQLite (default, a file
   in the data volume) or Postgres (`DATABASE_URL=postgres://...`, compose

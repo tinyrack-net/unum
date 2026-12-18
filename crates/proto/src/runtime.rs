@@ -1,6 +1,11 @@
 //! Per-run snapshots, host calls and proposed outputs for QuickJS.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[derive(Serialize, Deserialize, Debug)]
+pub enum WorkerMessage {
+    Call(Frame),
+    Done(Box<Output>),
+}
 fn get() -> String {
     "GET".into()
 }

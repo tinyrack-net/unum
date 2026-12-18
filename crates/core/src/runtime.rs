@@ -13,8 +13,11 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 use unum_proto::{
     client::RequestKind,
-    runtime::{Execution, Fetch, Frame, Grant, Output},
+    runtime::{Execution, Fetch, Frame, Grant, Output, WorkerMessage},
 };
+
+mod worker;
+use worker::Worker;
 
 pub struct Resources {
     store: Arc<dyn ObjectStore>,
@@ -141,7 +144,7 @@ pub fn specs() -> Vec<ToolSpec> {
     dry["storage"] = json!({"type":"object"});
     let forms = [
         (
-            "Debug TS or saved app with mock inputs, responses and storage only. Optional tests: test('name',()=>assert(result===42)). Never commits.",
+            "Debug JavaScript or saved app with mock inputs, responses and storage only. Optional tests: test('name',()=>assert(result===42)). Never commits.",
             dry,
             vec![],
         ),
@@ -154,12 +157,12 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["url"],
         ),
         (
-            "Run a TS body in a fresh JS context (code), saved app (app), or skill + script. Read runtime skill first.",
+            "Run a plain JavaScript async function body (code), saved app (app), or skill + script. Read runtime skill first.",
             run,
             vec![],
         ),
         (
-            "Install or replace a TS app with fixed grants. Resets private storage.",
+            "Install or replace a JavaScript app with fixed grants. Resets private storage.",
             save,
             vec!["name", "code"],
         ),
@@ -298,17 +301,11 @@ fn in_scope(grant: &Grant, url: &reqwest::Url) -> bool {
 async fn exchange(turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output> {
     // Never trust a guest's trace when deciding if a request can transmit private inputs.
     let mut sensitive = !s.read.is_empty() || !req.storage.is_empty();
-    let (tx, mut calls) = tokio::sync::mpsc::channel::<(Frame, tokio::sync::oneshot::Sender<String>)>(1);
-    let worker = unum_runtime::start(req, move |frame| {
-        let (reply, response) = tokio::sync::oneshot::channel();
-        tx.blocking_send((frame, reply)).ok()?;
-        response.blocking_recv().ok()
-    })?;
+    let mut worker = Worker::start(req).await?;
     for _ in 0..65 {
-        let Some((frame, respond)) =
-            tokio::time::timeout(std::time::Duration::from_secs(8), calls.recv()).await?
-        else {
-            return Ok(worker.await?);
+        let frame = match worker.next().await? {
+            WorkerMessage::Done(out) => return Ok(*out),
+            WorkerMessage::Call(frame) => frame,
         };
         let reply = match frame {
             Frame::Read { name, offset, length } => {
@@ -348,7 +345,7 @@ async fn exchange(turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output>
                 json!(turn.vault.fetch(&f).await?)
             }
         };
-        respond.send(reply.to_string()).map_err(|_| anyhow::anyhow!("runtime disconnected"))?;
+        worker.send(serde_json::to_vec(&reply)?).await?;
     }
     bail!("too many runtime operations")
 }
@@ -452,9 +449,9 @@ async fn run(
         ensure!(serde_json::to_vec(&req)?.len() <= 2 * 1024 * 1024, "snapshot too large");
         ensure!(!req.live, "dry runs cannot make live requests");
         let has_tests = !req.tests.trim().is_empty();
-        let out =
-            tokio::time::timeout(std::time::Duration::from_secs(5), unum_runtime::start(req, |_| None)?)
-                .await??;
+        let WorkerMessage::Done(out) = Worker::start(req).await?.next().await? else {
+            bail!("unexpected host call during dry run")
+        };
         let ok = out.error.is_none()
             && out.tests.iter().all(|t| t.error.is_none())
             && (!has_tests || !out.tests.is_empty());

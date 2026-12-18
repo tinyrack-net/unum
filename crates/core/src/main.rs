@@ -98,8 +98,15 @@ pub struct App {
     pub setup_code: String,
 }
 
+fn main() -> Result<()> {
+    if std::env::args_os().skip(1).eq(["runtime"]) {
+        return unum_runtime::worker();
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

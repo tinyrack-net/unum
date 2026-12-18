@@ -397,7 +397,7 @@
   "appsTheCodeTestsAndPrivateDataWill": "コード、テスト、非公開データを削除します。共有ファイルは保持されます。",
   "appsRefreshApps": "アプリを更新",
   "appsInstalledApps": "インストール済みのアプリ",
-  "appsAskTheAssistantToCreateAndTest": "アシスタントに TypeScript アプリの作成とテストを依頼できます。本番実行には権限設定が適用されます。",
+  "appsAskTheAssistantToCreateAndTest": "アシスタントに JavaScript アプリの作成とテストを依頼できます。本番実行には権限設定が適用されます。",
   "appsNoMiniAppsInstalled": "インストール済みのアプリはありません。",
   "appsPrivateStorage": "非公開ストレージ：キー {count}件",
   "appsUninstall": "アンインストール",

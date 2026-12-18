@@ -160,7 +160,7 @@ class _AppsState extends State<AppsSettings> {
             ),
           ),
           const Section(
-            title: 'TypeScript',
+            title: 'JavaScript',
             child: LoadingRegion(
               child: Column(
                 children: [LoadingLine(.5), LoadingLine(.75), LoadingLine(.62), LoadingLine(.32)],
@@ -195,7 +195,7 @@ class _AppsState extends State<AppsSettings> {
               }),
             ),
           ),
-          Section(title: 'TypeScript', child: SelectableText(script['code'] as String)),
+          Section(title: 'JavaScript', child: SelectableText(script['code'] as String)),
           Section(
             title: context.l10n.appsTests,
             child: SelectableText(

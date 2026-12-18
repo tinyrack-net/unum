@@ -454,7 +454,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check('unknown field' in await invoke('app_save', {'name':'legacy','code':'return 1','browser':{}}),
           'removed browser grants are rejected, not silently downgraded')
     app = {"name": "count", "read": ["sample.txt"], "write": ["sample.txt"],
-           "code": "const n:number=(await storage.get('n')??0)+1; await storage.set('n',n); "
+           "code": "const n=(await storage.get('n')??0)+1; await storage.set('n',n); "
                    "await files.writeText('sample.txt', (await files.readText('sample.txt'))+n); return n;",
            "tests": "test('count',()=>assert(result===1))"}
     check("installed" in await invoke("app_save", app), "save app with tests")

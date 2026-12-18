@@ -1,46 +1,39 @@
-//! In-process QuickJS. Each call gets a new engine and only the explicit host bindings.
+//! Single-use JavaScript worker. Only the worker initializes QuickJS.
 use anyhow::{Result, anyhow, ensure};
-use oxc::{
-    allocator::Allocator,
-    codegen::Codegen,
-    parser::Parser,
-    semantic::SemanticBuilder,
-    span::SourceType,
-    transformer::{TransformOptions, Transformer},
-};
 use rquickjs::{CatchResultExt, Context, Promise, Runtime};
 use std::{
-    path::Path,
+    io::{BufRead, Read, Write},
     time::{Duration, Instant},
 };
-use unum_proto::runtime::{Execution, Output};
+use unum_proto::runtime::{Execution, Frame, Output, WorkerMessage};
+const LIMIT: u64 = 2 * 1024 * 1024;
 
-fn compile(source: &str) -> Result<String> {
-    let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, source, SourceType::ts()).parse();
-    if let Some(d) = parsed.diagnostics.first() {
-        let offset = d.labels.first().map(|l| l.offset()).unwrap_or(0);
-        let line = source.as_bytes().iter().take(offset as usize).filter(|b| **b == b'\n').count();
-        let snippet = source.lines().nth(line).unwrap_or("").chars().take(150).collect::<String>();
-        return Err(anyhow!("{d} (combined source line {}): {snippet}", line + 1));
-    }
-    let mut program = parsed.program;
-    let semantic = SemanticBuilder::new().build(&program);
-    let transformed = Transformer::new(&alloc, Path::new("script.ts"), &TransformOptions::default())
-        .build_with_scoping(semantic.semantic.into_scoping(), &mut program);
-    if let Some(d) = transformed.diagnostics.first() {
-        return Err(anyhow!("{d}"));
-    }
-    Ok(Codegen::new().build(&program).code)
+fn read_line() -> Result<String> {
+    let mut line = String::new();
+    std::io::stdin().lock().take(LIMIT + 2).read_line(&mut line)?;
+    ensure!(line.ends_with('\n') && line.len() as u64 <= LIMIT + 1, "invalid worker input");
+    Ok(line)
 }
-fn execute(
-    req: Execution,
-    host: impl Fn(unum_proto::runtime::Frame) -> Option<String> + 'static,
-) -> Result<Output> {
+fn send(message: WorkerMessage) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &message)?;
+    stdout.write_all(b"\n")?;
+    stdout.flush()?;
+    Ok(())
+}
+pub fn worker() -> Result<()> {
+    let req = serde_json::from_str(&read_line()?)?;
+    let out = run(req, |frame| {
+        send(WorkerMessage::Call(frame)).ok()?;
+        read_line().ok()
+    });
+    send(WorkerMessage::Done(Box::new(out)))
+}
+
+fn execute(req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> Result<Output> {
     let (prefix, rest) = include_str!("bootstrap.js").split_once("/*SCRIPT*/").unwrap();
     let (middle, suffix) = rest.split_once("/*TESTS*/").unwrap();
-    let src = format!("{prefix}{}{middle}{}{suffix}", req.code, req.tests);
-    let js = compile(&src)?;
+    let js = format!("{prefix}{}{middle}{}{suffix}", req.code, req.tests);
     let engine = Runtime::new()?;
     engine.set_memory_limit(32 * 1024 * 1024);
     engine.set_max_stack_size(512 * 1024);
@@ -62,7 +55,7 @@ fn execute(
                 "hostCall",
                 Function::new(ctx.clone(), move |s: String| -> Option<String> {
                     let begin = Instant::now();
-                    let frame: unum_proto::runtime::Frame = serde_json::from_str(&s).ok()?;
+                    let frame: Frame = serde_json::from_str(&s).ok()?;
                     if s.len() > 2 * 1024 * 1024 {
                         return None;
                     }
@@ -82,21 +75,7 @@ fn execute(
     })
 }
 
-/// Bound concurrency even when the caller disconnects or times out.
-pub fn start(
-    req: Execution,
-    host: impl Fn(unum_proto::runtime::Frame) -> Option<String> + Send + 'static,
-) -> Result<tokio::task::JoinHandle<Output>> {
-    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-    let permit = SLOTS.try_acquire().map_err(|_| anyhow!("runtime busy"))?;
-    Ok(tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        run(req, host)
-    }))
-}
-
-/// Host calls are supplied by env-hub only for live runs.
-pub fn run(req: Execution, host: impl Fn(unum_proto::runtime::Frame) -> Option<String> + 'static) -> Output {
+pub fn run(req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> Output {
     execute(req, host).unwrap_or_else(|err| Output {
         log: String::new(),
         tests: vec![],

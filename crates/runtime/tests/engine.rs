@@ -10,9 +10,9 @@ fn run_tests(code: &str, tests: &str) -> Value {
     .unwrap()
 }
 #[test]
-fn isolated_ts() {
+fn isolated_js() {
     let o = run(
-        r#"const x:number=await (await fetch('https://example.org/')).json();await files.writeText('b',await files.readText('a'));await storage.set('x',x);return [typeof process,typeof require,typeof Deno,x]"#,
+        r#"const x=await (await fetch('https://example.org/')).json();await files.writeText('b',await files.readText('a'));await storage.set('x',x);return [typeof process,typeof require,typeof Deno,x]"#,
     );
     let v = o;
     assert_eq!(v["result"], json!(["undefined", "undefined", "undefined", 42]));
@@ -41,6 +41,11 @@ fn test_report() {
     assert_eq!(v["tests"][1]["name"], "good");
     assert!(v["tests"][1]["error"].is_null());
     assert_eq!(v["trace"], json!(["write out", "read out"]));
+}
+
+#[test]
+fn rejects_type_annotations() {
+    assert!(run("const n: number = 1; return n")["error"].is_string());
 }
 
 #[test]

@@ -677,7 +677,7 @@
   "appsTheCodeTestsAndPrivateDataWill": "The code, tests and private data will be deleted. Shared files are kept.",
   "appsRefreshApps": "Refresh apps",
   "appsInstalledApps": "Installed apps",
-  "appsAskTheAssistantToCreateAndTest": "Ask the assistant to create and test a TypeScript app. Live runs follow your permission settings.",
+  "appsAskTheAssistantToCreateAndTest": "Ask the assistant to create and test a JavaScript app. Live runs follow your permission settings.",
   "appsNoMiniAppsInstalled": "No apps installed.",
   "appsPrivateStorage": "Private storage: {count} keys",
   "@appsPrivateStorage": {

@@ -397,7 +397,7 @@
   "appsTheCodeTestsAndPrivateDataWill": "코드, 테스트 및 비공개 데이터가 삭제됩니다. 공유 파일은 유지됩니다.",
   "appsRefreshApps": "앱 새로고침",
   "appsInstalledApps": "설치된 앱",
-  "appsAskTheAssistantToCreateAndTest": "도우미에게 TypeScript 앱 제작과 테스트를 요청하세요. 실제 실행에는 권한 설정이 적용됩니다.",
+  "appsAskTheAssistantToCreateAndTest": "도우미에게 JavaScript 앱 제작과 테스트를 요청하세요. 실제 실행에는 권한 설정이 적용됩니다.",
   "appsNoMiniAppsInstalled": "설치된 앱이 없습니다.",
   "appsPrivateStorage": "비공개 저장소: 키 {count}개",
   "appsUninstall": "제거",

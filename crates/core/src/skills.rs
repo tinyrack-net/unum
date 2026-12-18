@@ -24,7 +24,7 @@ fn builtins() -> impl Iterator<Item = Skill> {
         (
             1,
             "runtime",
-            "Run or debug isolated TypeScript without a development environment.",
+            "Run or debug JavaScript without a development environment.",
             include_str!("../skills/runtime.md"),
         ),
         (
