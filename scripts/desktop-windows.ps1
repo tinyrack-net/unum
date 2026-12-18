@@ -17,6 +17,7 @@ $env:AGENT_TEST_BASE = $Base
 $env:AGENT_TEST_ROOT = "$env:TEMP\agent-desktop-test"
 $log = "$env:TEMP\agent-desktop-test-$PID.log"
 $p = Start-Process -FilePath build\windows\x64\runner\Debug\agent.exe -PassThru -NoNewWindow -RedirectStandardOutput $log
-if (-not $p.WaitForExit(120000)) { $p.Kill(); 'FAIL desktop test: no result within 120 s' }
+if (-not $p.WaitForExit(120000)) { $p.Kill(); 'FAIL desktop test: no result within 120 s'; exit 1 }
 Get-Content $log | Select-String -Pattern '^(ok|FAIL)|Expected|Actual|reason|Exception' | % { $_.Line }
+if (-not (Select-String -Path $log -Pattern '^ok   desktop test' -Quiet)) { 'FAIL desktop test: missing success marker'; exit 1 }
 exit $p.ExitCode
