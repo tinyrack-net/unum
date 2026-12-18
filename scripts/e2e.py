@@ -380,6 +380,16 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     def requests(ev):
         return [x['request'] for x in ev if x['type'] == 'request']
 
+    # Run policy mutations only after the concurrent browser checks have finished.
+    await save('smart', {'browser_click': 'ask'})
+    catalog_url=f'{BASE}/api/apps/catalog'
+    _,denied=await chat(token,script(call('runtime_run',{'app':'catalog'}),'@say done'),on_request=lambda e:{'type':'approve' if e['request']['tool']=='runtime_run' else 'deny'})
+    history=(await c.get(catalog_url,headers=h)).json()['runs']
+    check('not approved' in outputs(denied) and not history[0]['ok'] and not history[0]['steps'][-1]['ok'], 'denied step shown in failed run')
+    check([r['tool'] for r in requests(denied)] == ['runtime_run', 'browser_click'],
+          'explicit click approval overrides Smart')
+    check((await c.delete(f"{BASE}/api/apps/catalog",headers=h)).is_success,'remove browser preset')
+
     write = script(call('env_write_file', {'env': ENV, 'path': '/workspace/permission-check', 'content': 'ok'}), '@say {{last}}')
     await save('ask', {})
     _, ev = await chat(token, write)
@@ -461,7 +471,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     _,events=await chat(token,script(call('runtime_run',{'app':'catalog','record_browser':True}), '@say done'),on_request=allow_browser)
     live=outputs(events)
     check('Apple' in live and '/catalog/a' in live and '"price":"15"' in live and 'not-a-real-password' not in live, 'isolated Chromium extraction, blocked POST and path: '+live[:160])
-    check(approvals==['runtime_run','browser_click'], 'separate approval for interaction: '+str(approvals))
+    check(approvals==['runtime_run'], 'approved browser grant covers ordinary clicks: '+str(approvals))
     if '"replay"' in live:
         tape=json.loads(live)['replay']
         check('"ok":true' in await invoke('dry_run',{'app':'catalog','replay':tape}), 'replay saved crawler without browser')
@@ -469,14 +479,10 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     catalog_url=f'{BASE}/api/apps/catalog'
     history=(await c.get(catalog_url,headers=h)).json()['runs']
     check(len(history)==1 and history[0]['ok'] and history[0]['steps'][-1]['op']=='extract' and 'Apple' not in json.dumps(history), 'browser history is metadata only, dry runs not persisted')
-    _,denied=await chat(token,script(call('runtime_run',{'app':'catalog'}),'@say done'),on_request=lambda e:{'type':'approve' if e['request']['tool']=='runtime_run' else 'deny'})
-    history=(await c.get(catalog_url,headers=h)).json()['runs']
-    check('not approved' in outputs(denied) and not history[0]['ok'] and not history[0]['steps'][-1]['ok'], 'denied step shown in failed run')
     check((await c.post(catalog_url+'/reset',headers=h)).is_success and not (await c.get(catalog_url,headers=h)).json()['runs'], 'reset clears browser history')
     help_req={'browser':crawl['browser'],'code':"const p=await browser.open('https://fixture.invalid/catalog/');await p.requestHelp({reason:'Pick a product',resume:'Check selection'});return 'must not resume'"}
     _,handoff=await chat(token,script(call('runtime_run',help_req),'@say done'),on_request=lambda e: {'type':'approve' if e['request']['kind']=='approval' else 'dismiss'})
     check(any(e['type']=='request' and e['request']['kind']=='browser_help' and e['request']['origin']=='https://fixture.invalid' for e in handoff) and 'handoff cancelled' in outputs(handoff),'cancel isolated handoff without continuing script')
-    check((await c.delete(f"{BASE}/api/apps/catalog",headers=h)).is_success,'remove browser preset')
     tabs={'browser':{'url':scope,'origins':['https://other.invalid'],'cdn':['https://assets.invalid']},
           'code':"const p=await browser.open('https://fixture.invalid/catalog/');const q=await browser.newPage('https://other.invalid/');await p.waitForSelector('#assets');const r=[browser.pages().length,await q.getByText('Another page').text(),await p.getByRole('button',{name:'Refresh'}).text()];await q.close();return [...r,browser.pages().length];"}
     tab_result=await invoke('runtime_run',tabs)
@@ -722,6 +728,8 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
 
     _, ev = await chat(token, script(call("browser_open", {"url": f"{SITE}/echo"}),
                                      call("browser_type", {"ref": 2, "text": "x"}), "@say {{last}}"), on_request=lambda e: {"type": "approve"})
+    check(not any(e['type'] == 'request' and e['request'].get('tool') == 'browser_type' for e in ev),
+          'Smart does not prompt for browser typing')
     check("password field" in answer(ev), "typing into a password field is refused")
 
     before = httpx.get(f"{SITE_LOCAL}/stats").json()["logins"]
