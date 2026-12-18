@@ -64,7 +64,7 @@ automatically when a Docker environment stays down for 30 s.
 
 2. Open `http://<host>:7000` in a browser. core serves the Flutter web
    client. The setup wizard asks for the setup code from the logs, an admin
-   password and the LLM (any OpenAI-compatible API), and can create the first
+   password and the LLM connection, and can create the first
    sandbox.
 
 3. Install the mobile or desktop app (the same Flutter app), enter the same
@@ -74,8 +74,36 @@ automatically when a Docker environment stays down for 30 s.
 Server state (admin password hash, LLM settings, device sessions) lives in the
 `core-data` volume. The LLM API key is never returned by the API.
 
-When the LLM endpoint is a Bifrost gateway, core asks Bifrost not to inject its
-own MCP tools; AGENT only uses its `env_*` tools.
+## Language models
+
+Choose a preset in setup or **Settings → Language model → Add provider**.
+The preset selects the protocol even when you override the API base URL.
+Use a URL reachable from the server and Vault containers, not the address of
+an app on the phone. For local servers, localhost refers to the container.
+
+| Preset | Protocol | Key field |
+| --- | --- | --- |
+| OpenAI · Responses | Responses | Bearer |
+| Anthropic Claude | Messages | x-api-key |
+| Google Gemini | generateContent | x-goog-api-key |
+| OpenCode Go | Chat Completions models only | Bearer; session header automatic |
+| OpenAI · Chat Completions, OpenRouter, Bifrost and OpenAI compatible | Chat Completions | Bearer |
+
+New preset connections store keys and custom header values in Vault. Leave the
+key blank for unauthenticated servers. Editing the name or model keeps credentials;
+replacing credentials replaces the entire set. Server defaults use the original
+settings slot and environment key, only at the configured endpoint. Bifrost and
+legacy connections request an empty gateway MCP selection so AGENT owns its tools.
+
+Use the model button above the composer to pin a provider and model to a chat or
+follow the server default. The next message saves the choice. Changing providers
+sends the existing conversation history, including tool results, to the new
+provider. A removed provider requires explicit reselection. Model listing is
+optional: enter the model ID directly if the endpoint does not support discovery.
+
+Use provider API keys, not consumer session tokens. Direct Claude.ai and ChatGPT
+subscription login is not available. See [Anthropic's authentication policy](https://code.claude.com/docs/en/legal-and-compliance)
+and [Codex authentication](https://developers.openai.com/codex/auth/).
 
 ## Conversation context
 
@@ -88,7 +116,7 @@ At 80% of the available history budget it summarizes older exchanges in bounded
 batches with that same model. Switching models affects the next turn, not
 other idle chats. The original transcript stays available; expand the compact
 marker to inspect the handoff. Summaries can lose details and incur model fees.
-Settings → Language model → Context window overrides provider metadata and
+Chat model → select a connection → Context window overrides provider metadata and
 built-in model limits. Unknown models default to 32,768 tokens. Counts are
 estimates, particularly for models without a matching tokenizer.
 

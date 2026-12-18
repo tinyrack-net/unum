@@ -15,8 +15,8 @@ use std::{
 
 use agent_proto::{
     client::{
-        Activity, ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse, RequestState,
-        TranscriptItem,
+        Activity, ConversationSummary, CoreToClient, ModelSelection, Phase, RequestKind, RequestResponse,
+        RequestState, TranscriptItem, TurnModel,
     },
     vault::PutSecret,
 };
@@ -254,6 +254,26 @@ impl Conversation {
     pub(crate) fn grant(&self, revision: u64, key: String) {
         self.with(|st| st.grants.insert((revision, key)));
     }
+    pub fn selection(&self) -> ModelSelection {
+        self.with(|st| {
+            for item in st.stored.items.iter().rev() {
+                if let TranscriptItem::User { route, .. } = item {
+                    if let Some(route) = route
+                        && route.pinned
+                    {
+                        return ModelSelection::Pinned {
+                            provider: route.provider,
+                            model: route.model.clone(),
+                            context_window: route.context_window,
+                        };
+                    }
+                    break;
+                }
+            }
+            ModelSelection::Default
+        })
+    }
+
     pub fn summary(&self) -> ConversationSummary {
         self.state.lock().unwrap().stored.summary.clone()
     }
@@ -690,6 +710,7 @@ pub async fn start_turn(
     deps: TurnDeps,
     text: String,
     command: Option<agent_proto::client::ChatCommand>,
+    route: TurnModel,
 ) -> Result<()> {
     conv.with(|st| {
         if st.activity.is_some() {
@@ -703,7 +724,7 @@ pub async fn start_turn(
         st.stored.summary.updated_at = now();
         if command.is_none() {
             st.stored.history.push(Message::user(text.clone()));
-            st.stored.items.push(TranscriptItem::User { text });
+            st.stored.items.push(TranscriptItem::User { text, route: Some(route) });
         }
         Ok(())
     })?;

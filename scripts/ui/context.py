@@ -15,7 +15,7 @@ from playwright.async_api import async_playwright
 BASE, CODE, OUT = sys.argv[1:4]
 
 
-async def exercise(token, url):
+async def exercise(token):
     async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token, max_size=None) as ws:
         async def turn(**request):
             await ws.send(json.dumps(request))
@@ -32,14 +32,16 @@ async def exercise(token, url):
         events = await turn(type='user_message', text='Previous work ' + ' foo' * 40000 + ' @say ready')
         cid = next(e['conversation']['id'] for e in events if e['type'] == 'created')
         assert not any(e['type'] == 'compacted' for e in events)
-        httpx.put(BASE + '/api/settings/llm', headers={'authorization': 'Bearer ' + token},
-                  json={'model': 'mock-other', 'base_url': url, 'context_window': 32768}).raise_for_status()
-        events = await turn(type='user_message', text='Continue @say resumed')
+        small = {'mode': 'pinned', 'provider': '00000000-0000-0000-0000-000000000000',
+                 'model': 'mock-other', 'context_window': 32768}
+        events = await turn(type='user_message', selection=small, text='Continue @say resumed')
         marker = next(e['checkpoint'] for e in events if e['type'] == 'compacted')
         assert marker['trigger'] == 'auto' and marker['summary'] == 'Handoff from mock-other'
         assert ''.join(e['text'] for e in events if e['type'] == 'assistant_delta') == 'resumed'
         await turn(type='user_message', text='More work ' + ' bar' * 250 + ' @say done')
-        events = await turn(type='execute_command', command={'name': 'compact', 'instructions': 'keep paths'})
+        events = await turn(type='execute_command', selection={**small, 'model': 'mock-model'},
+                            command={'name': 'compact', 'instructions': 'keep paths'})
+        assert any(e['type'] == 'compacted' and e['checkpoint']['model'] == 'mock-model' for e in events)
         assert any(e['type'] == 'compacted' and e['checkpoint']['trigger'] == 'manual' for e in events)
         assert not any(e['type'] == 'assistant_delta' for e in events)
         await ws.send(json.dumps({'type': 'open', 'id': cid}))
@@ -52,7 +54,7 @@ async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
     token = httpx.post(BASE + '/api/setup', json={'setup_code': CODE, 'password': '00000000',
         'device_name': 'context-test', 'llm': {'base_url': url, 'model': 'mock-model', 'context_window': 131072}}).raise_for_status().json()['token']
-    await exercise(token, url)
+    await exercise(token)
     print('auto, manual, switch, replay OK', flush=True)
     async with async_playwright() as p:
         browser = await p.chromium.launch()

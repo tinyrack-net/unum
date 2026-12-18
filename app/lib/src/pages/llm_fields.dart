@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import 'provider_headers.dart';
 
 /// State shared by the setup wizard and the settings page.
 class LlmFieldsController extends ChangeNotifier {
@@ -11,12 +12,50 @@ class LlmFieldsController extends ChangeNotifier {
       model = TextEditingController(text: model);
 
   final TextEditingController baseUrl;
-  final TextEditingController window = TextEditingController();
   final TextEditingController model;
   final TextEditingController apiKey = TextEditingController();
 
   /// The server already has a key (environment or saved settings).
   final bool serverHasKey;
+  LlmPreset? preset;
+  final headers = <ProviderHeader>[];
+  bool manual = false;
+  int _revision = 0;
+
+  PutLlmProvider? get provider {
+    final p = preset;
+    if (p == null) return null;
+    final values = headerValues(headers);
+    if (values == null) throw const ApiException(400, 'Each header needs a unique name and a value.');
+    return PutLlmProvider(
+      name: p.name,
+      preset: p.id,
+      baseUrl: baseUrl.text.trim(),
+      apiKey: apiKeyOrNull,
+      model: model.text.trim(),
+      headers: values,
+    );
+  }
+
+  void invalidate() {
+    _revision++;
+    models = const [];
+    error = null;
+    notifyListeners();
+  }
+
+  void select(LlmPreset? next, LlmDefaults defaults) {
+    preset = next;
+    apiKey.clear();
+    for (final h in headers) {
+      h.dispose();
+    }
+    headers.clear();
+    baseUrl.text = next?.baseUrl ?? defaults.baseUrl;
+    model.text = next == null ? defaults.model : '';
+    manual = next != null;
+    invalidate();
+  }
 
   List<String> models = const [];
   String? error;
@@ -26,13 +65,24 @@ class LlmFieldsController extends ChangeNotifier {
   String? get apiKeyOrNull => apiKey.text.trim().isEmpty ? null : apiKey.text.trim();
 
   Future<void> loadModels(CoreApi api, {String? setupCode}) async {
+    final revision = _revision;
     loading = true;
     error = null;
     notifyListeners();
     try {
-      models = await api.models(baseUrl: baseUrl.text.trim(), apiKey: apiKeyOrNull, setupCode: setupCode);
+      final options = await api.models(
+        baseUrl: baseUrl.text.trim(),
+        apiKey: apiKeyOrNull,
+        setupCode: setupCode,
+        provider: provider,
+      );
+      if (_revision != revision) return;
+      models = options.toSet().toList();
+      manual = models.isEmpty;
     } on ApiException catch (e) {
+      if (_revision != revision) return;
       models = const [];
+      manual = true;
       error = e.message;
       rethrow;
     } finally {
@@ -45,9 +95,11 @@ class LlmFieldsController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     baseUrl.dispose();
-    window.dispose();
     model.dispose();
     apiKey.dispose();
+    for (final h in headers) {
+      h.dispose();
+    }
     super.dispose();
   }
 }
@@ -118,46 +170,60 @@ class _LlmFieldsState extends State<LlmFields> {
           enabled: widget.enabled,
           controller: c.baseUrl,
           keyboardType: TextInputType.url,
+          onChanged: (_) {
+            c.apiKey.clear();
+            for (final h in c.headers) {
+              h.value.clear();
+            }
+            c.invalidate();
+          },
         ),
         TRTextField(
           label: 'API key',
           controller: c.apiKey,
           obscureText: true,
           enabled: widget.enabled,
-          placeholder: widget.setupCode != null && c.serverHasKey
+          onChanged: (_) => c.invalidate(),
+          placeholder: widget.setupCode != null && c.preset == null && c.serverHasKey
               ? 'Leave blank to use the server key'
               : 'Enter API key',
         ),
+        if (c.preset != null)
+          ProviderHeaders(headers: c.headers, busy: !widget.enabled, onChanged: c.invalidate),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           spacing: TRSpacing.small,
           children: [
             Expanded(
-              child: TRSelect<String>.controlled(
-                label: 'Model',
-                // Fill the row like the text fields above; without a width the
-                // trigger shrinks to the selected name.
-                width: double.infinity,
-                value: current.isEmpty ? null : current,
-                placeholder: c.loading ? 'Loading models…' : 'Choose a model',
-                enabled: widget.enabled && models.isNotEmpty,
-                searchable: true,
-                searchPlaceholder: 'Search models',
-                noResultsText: 'No model matches',
-                presentation: phone
-                    ? const TRSelectPresentation.sheet(maxExtent: 0.85)
-                    : const TRSelectPresentation.layer(),
-                items: [for (final m in models) TRSelectItem(value: m, label: m)],
-                onValueChange: (v) {
-                  if (v != null && v != current) {
-                    setState(() {
-                      c.window.clear();
-                      c.model.text = v;
-                    });
-                  }
-                },
-              ),
+              child: c.manual
+                  ? TRTextField(label: 'Model ID', controller: c.model, enabled: widget.enabled)
+                  : TRSelect<String>.controlled(
+                      label: 'Model',
+                      // Fill the row like the text fields above; without a width the
+                      // trigger shrinks to the selected name.
+                      width: double.infinity,
+                      value: current.isEmpty ? null : current,
+                      placeholder: c.loading ? 'Loading models…' : 'Choose a model',
+                      enabled: widget.enabled && models.isNotEmpty,
+                      searchable: true,
+                      searchPlaceholder: 'Search models',
+                      noResultsText: 'No model matches',
+                      presentation: phone
+                          ? const TRSelectPresentation.sheet(maxExtent: 0.85)
+                          : const TRSelectPresentation.layer(),
+                      items: [for (final m in models) TRSelectItem(value: m, label: m)],
+                      onValueChange: (v) {
+                        if (v != null) setState(() => c.model.text = v);
+                      },
+                    ),
             ),
+            if (widget.setupCode != null && (!c.manual || c.models.isNotEmpty))
+              TRIconButton(
+                label: c.manual ? 'Choose from list' : 'Enter model ID',
+                appearance: TRAppearance.ghost,
+                icon: Icon(c.manual ? LucideIcons.list : LucideIcons.pencil),
+                onPressed: () => setState(() => c.manual = !c.manual),
+              ),
             TRIconButton(
               appearance: TRAppearance.outline,
               label: c.models.isEmpty ? 'Load models' : 'Reload models',
@@ -167,14 +233,6 @@ class _LlmFieldsState extends State<LlmFields> {
             ),
           ],
         ),
-        if (widget.setupCode == null)
-          TRTextField(
-            label: 'Context window (tokens)',
-            placeholder: 'Automatic',
-            enabled: widget.enabled,
-            controller: c.window,
-            keyboardType: TextInputType.number,
-          ),
         if (c.error != null)
           TRAlert(
             variant: TRStatusVariant.warning,

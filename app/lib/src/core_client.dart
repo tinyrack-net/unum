@@ -54,7 +54,11 @@ class LlmDefaults {
   LlmDefaults.fromJson(Map<String, dynamic> j)
     : baseUrl = j['base_url'] as String,
       model = j['model'] as String,
-      hasKey = j['has_key'] as bool;
+      hasKey = j['has_key'] as bool,
+      presets = (j['presets'] as List? ?? [])
+          .map((e) => LlmPreset.fromJson(e as Map<String, dynamic>))
+          .toList();
+  final List<LlmPreset> presets;
 
   final String baseUrl;
   final String model;
@@ -74,7 +78,72 @@ class ServerStatus {
   final LlmDefaults llmDefaults;
 }
 
+class LlmPreset {
+  LlmPreset.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String,
+      name = j['name'] as String,
+      baseUrl = j['base_url'] as String;
+  final String id, name, baseUrl;
+}
+
+class LlmProviderView {
+  final bool legacy;
+  LlmProviderView.fromJson(Map<String, dynamic> j)
+    : legacy = j['legacy'] as bool? ?? j['id'] == '00000000-0000-0000-0000-000000000000',
+      id = j['id'] as String,
+      name = j['name'] as String,
+      preset = j['preset'] as String,
+      baseUrl = j['base_url'] as String,
+      model = j['model'] as String,
+      keySource = j['key_source'] as String,
+      headerNames = (j['header_names'] as List).cast<String>();
+  final String id, name, preset, baseUrl, model, keySource;
+  final List<String> headerNames;
+}
+
+class LlmProviders {
+  LlmProviders.fromJson(Map<String, dynamic> j)
+    : defaultId = j['default_id'] as String,
+      presets = (j['presets'] as List).map((e) => LlmPreset.fromJson(e as Map<String, dynamic>)).toList(),
+      providers = (j['providers'] as List)
+          .map((e) => LlmProviderView.fromJson(e as Map<String, dynamic>))
+          .toList();
+  final String defaultId;
+  final List<LlmPreset> presets;
+  final List<LlmProviderView> providers;
+}
+
+class PutLlmProvider {
+  const PutLlmProvider({
+    required this.name,
+    required this.preset,
+    this.keepCredentials = false,
+    required this.model,
+    this.baseUrl,
+    this.apiKey,
+    this.headers = const {},
+  });
+  final String name, preset, model;
+  final bool keepCredentials;
+  final String? baseUrl, apiKey;
+  final Map<String, String> headers;
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'preset': preset,
+    'keep_credentials': keepCredentials,
+    'model': model,
+    'base_url': ?baseUrl,
+    'api_key': ?apiKey,
+    'headers': headers,
+  };
+}
+
 class LlmSettings {
+  LlmSettings.fromProvider(LlmProviderView provider)
+    : baseUrl = provider.baseUrl,
+      model = provider.model,
+      contextWindow = null,
+      keySource = provider.keySource;
   LlmSettings.fromJson(Map<String, dynamic> j)
     : baseUrl = j['base_url'] as String,
       model = j['model'] as String,
@@ -291,12 +360,24 @@ class CoreApi {
   Future<ServerStatus> status() async =>
       ServerStatus.fromJson(await _json(_http.get(config.http('/api/status'))) as Map<String, dynamic>);
 
-  Future<List<String>> models({required String baseUrl, String? apiKey, String? setupCode}) async {
+  Future<List<String>> models({
+    required String baseUrl,
+    String? apiKey,
+    String? setupCode,
+    PutLlmProvider? provider,
+  }) async {
     final body = await _json(
       _http.post(
         config.http('/api/llm/models'),
         headers: _headers,
-        body: jsonEncode({'base_url': baseUrl, 'api_key': ?apiKey, 'setup_code': ?setupCode}),
+        body: jsonEncode({
+          if (provider == null) ...{
+            'base_url': baseUrl,
+            'api_key': ?apiKey,
+          } else
+            'provider': provider.toJson(),
+          'setup_code': ?setupCode,
+        }),
       ),
     );
     return (body as List).cast<String>();
@@ -311,6 +392,7 @@ class CoreApi {
     required String model,
     required String deviceName,
     required bool createSandbox,
+    PutLlmProvider? provider,
   }) async {
     final body = await _json(
       _http.post(
@@ -319,7 +401,10 @@ class CoreApi {
         body: jsonEncode({
           'setup_code': setupCode,
           'password': password,
-          'llm': {'base_url': baseUrl, 'api_key': ?apiKey, 'model': model},
+          if (provider != null)
+            'provider': provider.toJson()
+          else
+            'llm': {'base_url': baseUrl, 'api_key': ?apiKey, 'model': model},
           'device_name': deviceName,
           'create_sandbox': createSandbox,
         }),
@@ -422,6 +507,31 @@ class CoreApi {
   }
 
   // Settings -------------------------------------------------------------------
+
+  Uri _providers([String suffix = '']) => config.http('/api/settings/providers$suffix');
+  Future<LlmProviders> providers() async =>
+      LlmProviders.fromJson(await _json(_http.get(_providers(), headers: _headers)) as Map<String, dynamic>);
+
+  /// PUT replaces credentials unless keepCredentials is set.
+  Future<LlmProviders> saveProvider(PutLlmProvider provider, {String? id}) async {
+    final body = jsonEncode(provider.toJson());
+    return LlmProviders.fromJson(
+      await _json(
+        id == null
+            ? _http.post(_providers(), headers: _headers, body: body)
+            : _http.put(_providers('/$id'), headers: _headers, body: body),
+      ) as Map<String, dynamic>,
+    );
+  }
+
+  Future<LlmProviders> deleteProvider(String id) async => LlmProviders.fromJson(
+    await _json(_http.delete(_providers('/$id'), headers: _headers)) as Map<String, dynamic>,
+  );
+  Future<LlmProviders> selectProvider(String id) async => LlmProviders.fromJson(
+    await _json(_http.post(_providers('/$id/default'), headers: _headers)) as Map<String, dynamic>,
+  );
+  Future<List<String>> providerModels(String id) async =>
+      (await _json(_http.get(_providers('/$id/models'), headers: _headers)) as List).cast<String>();
 
   Future<LlmSettings> llmSettings() async => LlmSettings.fromJson(
     await _json(_http.get(config.http('/api/settings/llm'), headers: _headers)) as Map<String, dynamic>,
@@ -748,7 +858,10 @@ sealed class TranscriptItem {
   const TranscriptItem();
 
   static TranscriptItem fromJson(Map<String, dynamic> j) => switch (j['type']) {
-    'user' => UserItem(j['text'] as String),
+    'user' => UserItem(
+      j['text'] as String,
+      route: j['route'] == null ? null : TurnModel.fromJson(j['route'] as Map<String, dynamic>),
+    ),
     'compacted' => CompactItem(Checkpoint.fromJson(j['checkpoint'])),
     'summary' => SummaryItem(j['id'] as String, j['text'] as String),
     'assistant' => AssistantItem(j['text'] as String),
@@ -769,8 +882,37 @@ sealed class TranscriptItem {
   };
 }
 
+class TurnModel {
+  const TurnModel(this.provider, this.model, {required this.pinned, this.contextWindow});
+  final int? contextWindow;
+  TurnModel.fromJson(Map<String, dynamic> j)
+    : provider = j['provider'] as String,
+      model = j['model'] as String,
+      contextWindow = j['context_window'] as int?,
+      pinned = j['pinned'] as bool;
+  final String provider, model;
+  final bool pinned;
+}
+
+class ModelSelection {
+  const ModelSelection.server() : provider = null, model = null, contextWindow = null;
+  final int? contextWindow;
+  const ModelSelection.pinned(String id, String value, {this.contextWindow}) : provider = id, model = value;
+  final String? provider, model;
+  Map<String, dynamic> toJson() => provider == null
+      ? {'mode': 'default'}
+      : {'mode': 'pinned', 'provider': provider, 'model': model, 'context_window': ?contextWindow};
+  static ModelSelection restore(List<TranscriptItem> items) {
+    final route = items.reversed.whereType<UserItem>().firstOrNull?.route;
+    return route != null && route.pinned
+        ? ModelSelection.pinned(route.provider, route.model, contextWindow: route.contextWindow)
+        : const ModelSelection.server();
+  }
+}
+
 class UserItem extends TranscriptItem {
-  const UserItem(this.text);
+  const UserItem(this.text, {this.route});
+  final TurnModel? route;
   final String text;
 }
 
@@ -1272,13 +1414,16 @@ class ChatConnection {
   void open(String? id, {String? project}) =>
       _channel?.sink.add(jsonEncode({'type': 'open', 'id': id, 'project': project}));
 
-  void execute(ChatCommand command, String instructions) => _channel?.sink.add(
+  void execute(ChatCommand command, String instructions, ModelSelection selection) => _channel?.sink.add(
     jsonEncode({
       'type': 'execute_command',
+      'selection': selection.toJson(),
       'command': {'name': command.name, if (command == ChatCommand.compact) 'instructions': instructions},
     }),
   );
-  void send(String text) => _channel?.sink.add(jsonEncode({'type': 'user_message', 'text': text}));
+  void send(String text, {ModelSelection? selection}) => _channel?.sink.add(
+    jsonEncode({'type': 'user_message', 'text': text, 'selection': ?selection?.toJson()}),
+  );
 
   void stop() => _channel?.sink.add(jsonEncode({'type': 'stop'}));
 

@@ -29,7 +29,7 @@ fn count(bpe: &tiktoken_rs::CoreBPE, mut s: &str) -> usize {
 }
 
 fn render(mut m: Message) -> String {
-    m.reasoning_content = None;
+    m.strip_private();
     serde_json::to_string(&m).expect("serializable conversation message")
 }
 

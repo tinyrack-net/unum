@@ -5,8 +5,8 @@ use std::{sync::Arc, time::Duration};
 use agent_proto::{
     client::{
         AuthResponse, ChangePasswordRequest, ClientToCore, ConversationSummary, CoreToClient, LlmDefaults,
-        LlmModelsRequest, LlmSettingsInput, LlmSettingsView, LoginRequest, Project, PutProject, ServerStatus,
-        SessionView, SetupRequest,
+        LlmModelsRequest, LlmSettingsInput, LlmSettingsView, LoginRequest, ModelSelection, Project,
+        PutProject, ServerStatus, SessionView, SetupRequest, TurnModel,
     },
     hub::{CreateEnvRequest, ProviderKind, RepairRequest},
     mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
@@ -39,6 +39,7 @@ use crate::{
     store::{LlmSettings, Session},
 };
 
+mod providers;
 type AppState = Arc<App>;
 
 pub fn router(app: AppState) -> Router {
@@ -60,6 +61,10 @@ pub fn router(app: AppState) -> Router {
         .route("/vault/secrets", get(list_secrets).post(create_secret))
         .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
         .route("/settings/llm", get(get_llm).put(put_llm))
+        .route("/settings/providers", get(providers::list).post(providers::create))
+        .route("/settings/providers/{id}", delete(providers::remove).put(providers::replace))
+        .route("/settings/providers/{id}/default", post(providers::select))
+        .route("/settings/providers/{id}/models", get(providers::models))
         .route("/settings/policy", get(get_policy).put(put_policy))
         .route("/settings/skills", get(get_skill_access).put(put_skill_access))
         .route("/settings/mcp", get(get_mcp_access).put(put_mcp_access))
@@ -193,6 +198,7 @@ async fn status(State(app): State<AppState>) -> Json<ServerStatus> {
         version: env!("CARGO_PKG_VERSION").into(),
         configured: app.store.is_configured().await,
         llm_defaults: LlmDefaults {
+            presets: providers::presets(),
             base_url: app.args.llm_base_url.clone(),
             model: app.args.llm_model.clone(),
             has_key: app.args.llm_api_key.as_deref().is_some_and(|k| !k.is_empty()),
@@ -211,10 +217,25 @@ fn check_setup_code(app: &App, code: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+// A blank key means reuse only for the same provider endpoint. Shared
+// gateways can route different paths to unrelated accounts.
+fn same_endpoint(a: &str, b: &str) -> bool {
+    a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
+}
+
+fn server_llm_key<'a>(app: &'a App, base_url: &str) -> Option<&'a str> {
+    app.args
+        .llm_api_key
+        .as_deref()
+        .filter(|key| !key.is_empty() && same_endpoint(base_url, &app.args.llm_base_url))
+}
+
 fn llm_settings(input: LlmSettingsInput, current: Option<&LlmSettings>) -> LlmSettings {
     let api_key = match input.api_key.filter(|k| !k.trim().is_empty()) {
         Some(k) => Some(k.trim().to_string()),
-        None => current.and_then(|c| c.api_key.clone()),
+        None => {
+            current.filter(|c| same_endpoint(&input.base_url, &c.base_url)).and_then(|c| c.api_key.clone())
+        }
     };
     let mut windows = current.map(|s| s.windows.clone()).unwrap_or_default();
     let key = window_key(&input.base_url, &input.model);
@@ -239,16 +260,35 @@ fn window_key(url: &str, model: &str) -> String {
 fn window(s: &LlmSettings) -> Option<usize> {
     s.windows.get(&window_key(&s.base_url, &s.model)).copied()
 }
+#[test]
+fn saved_key_is_bound_to_the_provider_endpoint() {
+    let old = LlmSettings {
+        windows: Default::default(),
+        base_url: "https://example.test/a".into(),
+        model: "one".into(),
+        api_key: Some("test".into()),
+    };
+    let update = |url: &str| {
+        llm_settings(
+            LlmSettingsInput {
+                context_window: None,
+                base_url: url.into(),
+                model: "two".into(),
+                api_key: None,
+            },
+            Some(&old),
+        )
+    };
+    assert_eq!(update("https://example.test/a/").api_key, old.api_key);
+    assert_eq!(update("https://example.test/b").api_key, None);
+    assert_eq!(update("https://other.test/a").api_key, None);
+}
 
 /// LLM client for the stored settings, falling back to the server
 /// environment key when no key was saved.
 pub fn llm_client(app: &App, s: &LlmSettings) -> LlmClient {
-    let key = s.api_key.clone().or_else(|| app.args.llm_api_key.clone());
-    LlmClient::new(s.base_url.clone(), key, s.model.clone()).with_window(
-        window(s).or_else(|| {
-            app.detected_windows.lock().unwrap().get(&window_key(&s.base_url, &s.model)).copied()
-        }),
-    )
+    let key = s.api_key.clone().or_else(|| server_llm_key(app, &s.base_url).map(str::to_owned));
+    LlmClient::new(s.base_url.clone(), key, s.model.clone())
 }
 
 async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> ApiResult<AuthResponse> {
@@ -256,11 +296,25 @@ async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> Ap
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is already set up"));
     }
     check_setup_code(&app, &req.setup_code)?;
-    if req.llm.model.trim().is_empty() {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, "choose a model"));
+    let connections = match (req.llm, req.provider) {
+        (Some(input), None) if !input.model.trim().is_empty() => crate::store::Connections {
+            setup: Some(llm_settings(input, None)),
+            providers: vec![],
+            default_id: Uuid::nil(),
+        },
+        (None, Some(input)) if !input.keep_credentials => {
+            let (mut p, secret) = providers::prepare(Uuid::new_v4(), input)?;
+            if let Some(secret) = secret {
+                p.credential = Some(app.vault.create(&secret).await?.id);
+            }
+            crate::store::Connections { setup: None, default_id: p.id, providers: vec![p] }
+        }
+        _ => return Err(ApiError::new(StatusCode::BAD_REQUEST, "choose one connection and a model")),
+    };
+    if let Err(e) = app.store.setup(&req.password, &connections).await {
+        providers::discard(&app, connections.selected().and_then(|p| p.credential)).await;
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, e));
     }
-    let llm = llm_settings(req.llm, None);
-    app.store.setup(&req.password, llm).await.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
     let (session, token) = app.store.create_session(&req.device_name).await?;
     info!(device = %session.name, "first-run setup completed");
     if req.create_sandbox {
@@ -292,13 +346,25 @@ async fn llm_models(
         }
         check_setup_code(&app, req.setup_code.as_deref().unwrap_or_default())?;
     }
-    let stored = app.store.llm().await;
+    if let Some(mut input) = req.provider {
+        input.model = "discovery".into();
+        let (p, secret) = providers::prepare(Uuid::new_v4(), input)?;
+        let client = LlmClient::provider(&p, &app.vault, Uuid::new_v4()).preview(secret)?;
+        return list_models(&app, client).await.map_err(|e| {
+            ApiError::new(e.0, "Could not list models. Check the URL and credentials or enter a model ID.")
+        });
+    }
+    let stored = if authed.is_some() { app.store.llm().await?.setup } else { None };
     let key = req
         .api_key
         .filter(|k| !k.trim().is_empty())
-        .or_else(|| stored.and_then(|s| s.api_key))
-        .or_else(|| app.args.llm_api_key.clone());
-    let client = LlmClient::new(req.base_url.clone(), key, String::new());
+        .or_else(|| stored.filter(|s| same_endpoint(&req.base_url, &s.base_url)).and_then(|s| s.api_key))
+        .or_else(|| server_llm_key(&app, &req.base_url).map(str::to_owned));
+    let client = LlmClient::new(req.base_url, key, String::new());
+    list_models(&app, client).await
+}
+
+async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
     let models = tokio::time::timeout(Duration::from_secs(20), client.models())
         .await
         .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
@@ -306,7 +372,7 @@ async fn llm_models(
     let mut detected = app.detected_windows.lock().unwrap();
     for (id, n) in &models {
         if let Some(n) = n {
-            detected.insert(window_key(&req.base_url, id), *n);
+            detected.insert(client.window_key(id), *n);
         }
     }
     Ok(Json(models.into_iter().map(|(id, _)| id).collect()))
@@ -370,7 +436,7 @@ async fn delete_session(
 fn llm_view(app: &App, s: &LlmSettings) -> LlmSettingsView {
     let key_source = if s.api_key.is_some() {
         "custom"
-    } else if app.args.llm_api_key.as_deref().is_some_and(|k| !k.is_empty()) {
+    } else if server_llm_key(app, &s.base_url).is_some() {
         "server"
     } else {
         "none"
@@ -384,8 +450,10 @@ fn llm_view(app: &App, s: &LlmSettings) -> LlmSettingsView {
 }
 
 async fn get_llm(State(app): State<AppState>, _: Authed) -> ApiResult<LlmSettingsView> {
-    let s = app.store.llm().await.ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "not set up"))?;
-    Ok(Json(llm_view(&app, &s)))
+    // The old settings API always edits the original setup connection.
+    let c = app.store.llm().await?;
+    let s = c.setup.as_ref().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "use provider settings"))?;
+    Ok(Json(llm_view(&app, s)))
 }
 
 async fn put_llm(
@@ -393,10 +461,14 @@ async fn put_llm(
     _: Authed,
     Json(input): Json<LlmSettingsInput>,
 ) -> ApiResult<LlmSettingsView> {
-    let current = app.store.llm().await;
-    let s = llm_settings(input, current.as_ref());
-    app.store.set_llm(s.clone()).await?;
-    Ok(Json(llm_view(&app, &s)))
+    let _guard = app.store.llm_lock.lock().await;
+    let mut c = app.store.llm().await?;
+    let initial =
+        c.setup.as_mut().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "use provider settings"))?;
+    *initial = llm_settings(input, Some(initial));
+    let view = llm_view(&app, initial);
+    app.store.set_llm(&c).await?;
+    Ok(Json(view))
 }
 
 // ---------------------------------------------------------------------------
@@ -548,9 +620,9 @@ async fn chat_session(app: AppState, socket: WebSocket) {
             }
             Ok(input @ (ClientToCore::UserMessage { .. } | ClientToCore::ExecuteCommand { .. })) => {
                 use agent_proto::client::ChatCommand;
-                let (text, command) = match input {
-                    ClientToCore::UserMessage { text } => (text, None),
-                    ClientToCore::ExecuteCommand { command } => {
+                let (text, command, selection) = match input {
+                    ClientToCore::UserMessage { text, selection } => (text, None, selection),
+                    ClientToCore::ExecuteCommand { command, selection } => {
                         let notice = match command {
                             ChatCommand::Help => Some(
                                 "/compact [focus] — summarize older messages\n/context — show token budget\n/help — list commands\n// — send a literal slash",
@@ -562,14 +634,33 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                             let _ = out_tx.send(CoreToClient::CommandResult { text: text.into() }).await;
                             continue;
                         }
-                        (String::new(), Some(command))
+                        (String::new(), Some(command), selection)
                     }
                     _ => unreachable!(),
                 };
-                let Some(settings) = app.store.llm().await else {
+                let Ok(settings) = app.store.llm().await else {
                     send_error("the server is not set up".into()).await;
                     continue;
                 };
+                let selection = selection
+                    .unwrap_or_else(|| current.as_ref().map_or(ModelSelection::Default, |c| c.selection()));
+                let (provider, requested, override_window) = match selection {
+                    ModelSelection::Default => (settings.default_id, None, None),
+                    ModelSelection::Pinned { provider, model, context_window } => {
+                        let model = model.trim();
+                        if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
+                            send_error("Choose a valid model ID.".into()).await;
+                            continue;
+                        }
+                        (provider, Some(model.to_owned()), context_window)
+                    }
+                };
+                let connection = settings.providers.iter().find(|p| p.id == provider);
+                let initial = settings.setup.as_ref().filter(|_| provider.is_nil());
+                if initial.is_none() && connection.is_none() {
+                    send_error("This provider was removed. Choose another model and resend.".into()).await;
+                    continue;
+                }
                 let conv = match current.clone() {
                     Some(c) => c,
                     None => match app.conversations.create(&text, new_project).await {
@@ -585,9 +676,30 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                         }
                     },
                 };
+                let mut llm = match connection {
+                    Some(p) => LlmClient::provider(p, &app.vault, conv.id),
+                    None => llm_client(&app, initial.expect("validated connection")),
+                };
+                let pinned = requested.is_some();
+                if let Some(model) = requested {
+                    llm.model = model;
+                }
+                let explicit = override_window.or_else(|| {
+                    initial.and_then(|s| s.windows.get(&window_key(&s.base_url, &llm.model)).copied())
+                });
+                if explicit.is_some_and(|n| !(1024..=100_000_000).contains(&n)) {
+                    send_error("Invalid context window".into()).await;
+                    continue;
+                }
+                let selected_window = explicit.or_else(|| {
+                    app.detected_windows.lock().unwrap().get(&llm.window_key(&llm.model)).copied()
+                });
+                llm = llm.with_window(selected_window);
+                let route =
+                    TurnModel { provider, model: llm.model.clone(), pinned, context_window: override_window };
                 let deps = chat::TurnDeps {
                     hub: app.hub.clone(),
-                    llm: llm_client(&app, &settings),
+                    llm,
                     runtime: app.runtime.clone(),
                     store: app.store.clone(),
                     policy: match app.store.policy().await {
@@ -615,7 +727,7 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                         None => None,
                     },
                 };
-                if let Err(e) = chat::start_turn(conv, deps, text, command).await {
+                if let Err(e) = chat::start_turn(conv, deps, text, command, route).await {
                     send_error(format!("{e:#}")).await;
                 }
             }

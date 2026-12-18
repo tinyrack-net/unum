@@ -21,6 +21,7 @@ import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, Ke
 
 import 'chat_markdown.dart';
 import 'request_card.dart';
+import 'model_picker.dart';
 
 sealed class _Item {}
 
@@ -152,6 +153,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   /// The conversation the socket follows. Differs from the route right after
   /// the first message of a new chat, until the router catches up.
   String? _open;
+  ModelSelection _selection = const ModelSelection.server();
+  ModelSelection? _pendingModel;
   ContextUsage? _usage;
   int _selected = 0;
   bool _dismissed = false;
@@ -200,7 +203,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void didUpdateWidget(ChatPage old) {
     super.didUpdateWidget(old);
     final id = widget.conversationId;
-    if (id != _open || (id == null && widget.projectId != old.projectId)) _switchTo(id);
+    if (id != _open || (id == null && widget.projectId != old.projectId)) {
+      _pendingModel = null;
+      _selection = const ModelSelection.server();
+      _switchTo(id);
+    }
   }
 
   @override
@@ -334,6 +341,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         case Opened(:final id, :final items, :final running):
           // Replies to an older `open` are dropped.
           if (id != _open) return;
+          _selection = _pendingModel ?? ModelSelection.restore(items);
           _items
             ..clear()
             ..addAll(items.map(_fromTranscript));
@@ -357,6 +365,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             if (mounted && widget.conversationId == null) context.go(Routes.conversation(conversation.id));
           });
         case TurnActivity():
+          if (!_running || _activity == null) _pendingModel = null;
           _activity = e;
           _running = true;
         case SummaryDelta(:final id, :final text):
@@ -411,8 +420,23 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
+  Future<void> _chooseModel() async {
+    final id = _open;
+    final result = await showTRDialog<ModelSelection>(
+      context: context,
+      builder: (_) => ChatModelPicker(session: widget.session, selection: _selection),
+    );
+    if (mounted && result != null && id == _open) {
+      setState(() {
+        _selection = result;
+        _usage = null;
+        _pendingModel = result;
+      });
+    }
+  }
+
   void _send(String text) {
-    if (_running || _link != _Link.online) return;
+    if (_loading || _running || _link != _Link.online) return;
     final parsed = parseCommand(text);
     if (parsed != null || text == '/') {
       final command = parsed?.command ?? (text == '/' ? ChatCommand.help : null);
@@ -426,7 +450,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         _running = true;
         _followBottom = true;
       });
-      _conn?.execute(command, args);
+      _conn?.execute(command, args, _selection);
       _scrollToBottom();
       return;
     }
@@ -437,7 +461,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _running = true;
       _followBottom = true;
     });
-    _conn?.send(text);
+    _conn?.send(text, selection: _selection);
     _scrollToBottom();
   }
 
@@ -544,6 +568,20 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TRButton(
+                      appearance: TRAppearance.ghost,
+                      uiSize: TRUiSize.sm,
+                      leading: const Icon(LucideIcons.cpu),
+                      onPressed: _running || _loading || secureEntry ? null : _chooseModel,
+                      child: Text(
+                        _selection.model ?? 'Server default',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
                   for (final (i, c) in _choices.indexed)
                     TRButton(
                       appearance: i == _selected ? TRAppearance.outline : TRAppearance.ghost,
@@ -561,7 +599,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                     running: _running,
                     onStop: _stop,
                     // The draft stays editable while the socket reconnects.
-                    sendEnabled: _link == _Link.online,
+                    sendEnabled: _link == _Link.online && !_loading,
                     placeholder: secureEntry
                         ? (_items.whereType<_RequestItem>().any(
                                 (i) => i.state is RequestPending && i.request is BrowserHelpRequest,

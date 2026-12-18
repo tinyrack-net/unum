@@ -12,6 +12,7 @@ import 'home_shell.dart';
 import 'llm_fields.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
+import 'provider_dialog.dart';
 import 'apps_page.dart';
 import 'files_page.dart';
 import 'skills_page.dart';
@@ -245,6 +246,7 @@ class _ModelSettingsState extends State<ModelSettings> {
   late final CoreApi _api = widget.session.api;
   LlmFieldsController? _llm;
   LlmSettings? _saved;
+  LlmProviders? _connections;
   String? _error;
   bool _saving = false;
 
@@ -261,16 +263,22 @@ class _ModelSettingsState extends State<ModelSettings> {
   }
 
   Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
-    final llm = await _api.llmSettings();
+    final connections = await _api.providers();
+    final initial = connections.providers.where((p) => p.legacy).firstOrNull;
+    final llm = initial == null ? null : LlmSettings.fromProvider(initial);
     if (!mounted) return;
     setState(() {
+      _error = null;
+      _connections = connections;
       _saved = llm;
       _llm?.dispose();
-      _llm = LlmFieldsController(
-        baseUrl: llm.baseUrl,
-        model: llm.model,
-        serverHasKey: llm.keySource != 'none',
-      )..window.text = llm.contextWindow?.toString() ?? '';
+      _llm = llm == null
+          ? null
+          : LlmFieldsController(
+              baseUrl: llm.baseUrl,
+              model: llm.model,
+              serverHasKey: llm.keySource != 'none',
+            );
     });
   });
 
@@ -280,75 +288,186 @@ class _ModelSettingsState extends State<ModelSettings> {
     if (llm == null || saved == null) return false;
     return llm.baseUrl.text.trim() != saved.baseUrl ||
         llm.model.text.trim() != saved.model ||
-        llm.window.text.trim() != (saved.contextWindow?.toString() ?? '') ||
         llm.apiKeyOrNull != null;
   }
 
   Future<void> _save() async {
     if (_saving || !_hasChanges) return;
     final llm = _llm!;
-    final value = llm.window.text.trim();
-    final window = int.tryParse(value);
-    if (value.isNotEmpty && (window == null || window < 1024 || window > 100000000)) {
-      snack(context, 'Enter a context window between 1024 and 100000000 tokens.');
-      return;
-    }
     setState(() {
       _saving = true;
       _error = null;
     });
     await _guard(widget.session, (e) => setState(() => _error = e), () async {
       final saved = await _api.saveLlmSettings(
-        contextWindow:
-            window ??
-            (llm.model.text.trim() == _saved?.model && llm.baseUrl.text.trim() == _saved?.baseUrl ? 0 : null),
         baseUrl: llm.baseUrl.text.trim(),
         apiKey: llm.apiKeyOrNull,
         model: llm.model.text.trim(),
       );
       if (!mounted) return;
       llm.apiKey.clear();
-      llm.window.text = saved.contextWindow?.toString() ?? '';
       setState(() => _saved = saved);
       snack(context, 'Saved. New messages use ${saved.model}.');
     });
     if (mounted) setState(() => _saving = false);
   }
 
+  Future<void> _change(Future<LlmProviders> Function() run) async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final result = await run();
+      if (mounted) setState(() => _connections = result);
+    } on ApiException catch (e) {
+      if (e.unauthorized) {
+        await widget.session.unauthorized();
+      } else if (mounted) {
+        setState(() => _error = e.message);
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _edit([LlmProviderView? provider]) async {
+    final result = await showTRDialog<LlmProviders>(
+      context: context,
+      builder: (_) =>
+          ProviderDialog(session: widget.session, presets: _connections!.presets, provider: provider),
+    );
+    if (result != null && mounted) setState(() => _connections = result);
+  }
+
+  Future<void> _remove(LlmProviderView p) async {
+    final ok = await showTRAlertDialog<bool>(
+      context: context,
+      builder: (context) => TRAlertDialog(
+        title: Text('Remove ${p.name}?'),
+        description: const Text('This deletes the connection and its saved key and headers from the vault.'),
+        actions: [
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TRButton(
+            intent: TRIntent.danger,
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && ok == true) await _change(() => _api.deleteProvider(p.id));
+  }
+
+  Widget _providers(LlmProviders c) => Section(
+    title: 'Default provider',
+    description: 'New messages use the selected connection.',
+    child: Column(
+      spacing: TRSpacing.medium,
+      children: [
+        for (final p in c.providers)
+          Row(
+            spacing: TRSpacing.small,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TRText(p.name, weight: TRTextWeight.medium, truncate: true),
+                    TRText(
+                      p.legacy ? _saved!.model : p.model,
+                      color: TRTextColor.muted,
+                      variant: TRTextVariant.bodySm,
+                      truncate: true,
+                    ),
+                  ],
+                ),
+              ),
+              if (p.id == c.defaultId)
+                const TRText('Default', color: TRTextColor.muted)
+              else
+                TRButton(
+                  appearance: TRAppearance.outline,
+                  onPressed: _saving ? null : () => _change(() => _api.selectProvider(p.id)),
+                  child: const Text('Use'),
+                ),
+              if (!p.legacy && !_saving)
+                TRMenu.icon(
+                  label: 'Options for ${p.name}',
+                  icon: const Icon(LucideIcons.ellipsis),
+                  menuChildren: [
+                    TRMenuItem(
+                      leadingIcon: const Icon(LucideIcons.pencil),
+                      onPressed: () => _edit(p),
+                      child: const Text('Edit provider'),
+                    ),
+                    if (p.id != c.defaultId)
+                      TRMenuItem(
+                        leadingIcon: const Icon(LucideIcons.trash2),
+                        onPressed: () => _remove(p),
+                        child: const Text('Remove'),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final llm = _llm;
+    final connections = _connections;
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
         title: const Text('Language model'),
+        actions: [
+          TRButton(
+            intent: TRIntent.primary,
+            leading: const Icon(LucideIcons.plus),
+            onPressed: connections == null || _saving ? null : () => _edit(),
+            child: const Text('Add provider'),
+          ),
+        ],
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
         if (_error != null) ErrorAlert(_error!),
-        Section(
-          title: 'OpenAI-compatible provider',
-          description: switch (_saved?.keySource) {
-            'custom' => 'Uses your saved API key. Leave the key blank to keep it.',
-            'server' => 'Uses the server’s API key. Enter a key to override it.',
-            null => null,
-            _ => 'Enter the provider URL and an API key if required.',
-          },
-          footer: [
-            ListenableBuilder(
-              listenable: Listenable.merge([llm?.baseUrl, llm?.apiKey, llm?.model, llm?.window]),
-              builder: (context, _) => TRButton(
-                intent: TRIntent.primary,
-                loading: _saving,
-                onPressed: _saving || !_hasChanges ? null : _save,
-                child: const Text('Save changes'),
+        if (connections != null) _providers(connections),
+        if (connections == null && _error != null) TRButton(onPressed: _load, child: const Text('Retry')),
+        if (connections == null && _error == null) const Center(child: TRSpinner()),
+        if (connections != null &&
+            connections.providers.any((p) => p.legacy && p.id == connections.defaultId))
+          Section(
+            title: 'Initial connection',
+            description: switch (_saved?.keySource) {
+              'custom' => 'Uses your saved API key. Leave the key blank to keep it.',
+              'server' => 'Uses the server’s API key. Enter a key to override it.',
+              null => null,
+              _ => 'Enter the provider URL and an API key if required.',
+            },
+            footer: [
+              ListenableBuilder(
+                listenable: Listenable.merge([llm?.baseUrl, llm?.apiKey, llm?.model]),
+                builder: (context, _) => TRButton(
+                  intent: TRIntent.primary,
+                  loading: _saving,
+                  onPressed: _saving || !_hasChanges ? null : _save,
+                  child: const Text('Save changes'),
+                ),
               ),
-            ),
-          ],
-          child: llm == null
-              ? const Center(child: TRSpinner())
-              : LlmFields(controller: llm, api: _api, enabled: !_saving),
-        ),
+            ],
+            child: llm == null
+                ? const Center(child: TRSpinner())
+                : LlmFields(controller: llm, api: _api, enabled: !_saving),
+          ),
       ],
     );
   }
