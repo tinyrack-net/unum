@@ -8,7 +8,6 @@ use crate::{AccessMode, Capability};
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
     /// Deployment-provided sandbox. Not selectable by pairing clients.
-    #[serde(alias = "docker")]
     Sandbox,
     Node,
 }

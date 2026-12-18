@@ -11,6 +11,6 @@ docker compose up -d
 docker compose logs core | grep 'setup code'
 ```
 
-Open http://localhost:7000 and enter the setup code. The server port binds to loopback by default. For remote access, use HTTPS with WebSocket forwarding to core. Do not expose the browser or vault.
+Open http://localhost:7000 and enter the setup code. The server port binds to loopback by default. For remote access, use HTTPS with WebSocket forwarding to core. Do not expose the browser.
 
-Keep `.env` private and back it up with your data. The default uses SQLite and named volumes. Before upgrading, back up the data, review changes to `.env.example`, and retain the same `.env` and Compose project name. Stop and remove old env-hub, browser-hub and vault containers before starting the unified server. Existing envd clients should connect to port 7000, not 7100. Never run `docker compose down -v` to upgrade. The bundled sandbox is an operator-managed environment: plan its update separately and preserve its workspace and pairing token. See the repository README for external storage and OIDC configuration.
+Keep `.env` private and back it up with your data. Use a fresh server-data volume. The unified server stores SQLite databases, files and the Vault key there. It does not migrate settings from earlier releases. Keep old volumes and backups separate. Never run `docker compose down -v` to upgrade. The bundled sandbox is an operator-managed environment: plan its update separately and preserve its workspace and pairing token. See the repository README for external storage and OIDC configuration.

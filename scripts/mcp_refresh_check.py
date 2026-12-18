@@ -24,7 +24,7 @@ c = httpx.Client(timeout=60)
 st = c.get(f"{B}/api/status").json()
 tok = c.post(f"{B}/api/setup", json={
     "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "refresh",
-    "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
+    "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
 }).json()["token"]
 h = {"authorization": f"Bearer {tok}"}
 s = c.post(f"{B}/api/mcp", headers=h, json={"title": "OAuth", "url": f"{H}/oauth/mcp", "auth": "oauth"}).json()

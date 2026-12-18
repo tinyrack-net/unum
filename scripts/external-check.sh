@@ -50,7 +50,7 @@ assert not any(m["Type"] == "volume" for m in c["Mounts"])'
   done
 }
 start
-token=$(curl -fsS --json '{"setup_code":"TEST-ONLY","password":"00000000","device_name":"test","llm":{"base_url":"https://invalid.example/v1","model":"test"}}' "$core/api/setup" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+token=$(curl -fsS --json '{"setup_code":"TEST-ONLY","password":"00000000","device_name":"test","provider":{"name":"Test","preset":"custom","base_url":"https://invalid.example/v1","model":"test"}}' "$core/api/setup" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
 user=(-H "Authorization: Bearer $token")
 curl -fsS "${user[@]}" --json '{"name":"desktop","provider":"node"}' "$core/api/envs" >/dev/null
 curl -fsS "${user[@]}" -X DELETE "$core/api/envs/sandbox-1"

@@ -13,10 +13,8 @@ pub fn rule(p: &Policy, name: &str) -> Option<Decision> {
 }
 
 /// Service rules are tied to the connection id, not a reusable display name.
-/// Keep matching old exact names and prefix rules, including explicit denies.
 pub fn override_for(p: &Policy, name: &str, service: Option<&str>) -> Option<Decision> {
-    let Some(key) = service else { return rule(p, name) };
-    p.rules.get(key).or_else(|| p.rules.get(name)).copied().or_else(|| rule(p, key)).or_else(|| rule(p, name))
+    rule(p, service.unwrap_or(name))
 }
 
 // Never infer safety from the first word of arbitrary shell input. Only simple
@@ -51,7 +49,7 @@ pub fn decide(
     if let Some(d) = override_for(p, name, service) {
         return d;
     }
-    let Some(mode) = p.mode else { return if read_only { Auto } else { p.default } };
+    let mode = p.mode;
     if mode == Mode::Auto
         || read_only
         || matches!(
@@ -95,7 +93,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn smart_checks_target_and_effect() {
-        let mut p = Policy { mode: Some(Mode::Smart), ..Default::default() };
+        let mut p = Policy { mode: Mode::Smart, ..Default::default() };
         for (name, cmd, sandbox, d) in [
             ("env_exec", "pwd", true, Decision::Auto),
             ("env_exec", "pwd", false, Decision::Ask),
@@ -110,10 +108,10 @@ mod tests {
         ] {
             assert_eq!(decide(&p, name, None, false, sandbox, &json!({"cmd":cmd})), d);
         }
-        p.mode = Some(Mode::Ask);
+        p.mode = Mode::Ask;
         assert_eq!(decide(&p, "skill_write", None, false, true, &Value::Null), Decision::Ask);
         assert_eq!(decide(&p, "skill_read", None, false, true, &Value::Null), Decision::Auto);
-        p.mode = Some(Mode::Auto);
+        p.mode = Mode::Auto;
         p.rules.insert("env_*".into(), Decision::Deny);
         assert_eq!(decide(&p, "env_exec", None, false, true, &Value::Null), Decision::Deny);
     }
@@ -123,32 +121,28 @@ mod tests {
             let mut p = Policy::default();
             let decision = |p: &Policy| decide(p, name, None, false, false, &Value::Null);
             assert_eq!(decision(&p), Decision::Auto);
-            p.mode = Some(Mode::Ask);
+            p.mode = Mode::Ask;
             assert_eq!(decision(&p), Decision::Ask);
-            p.mode = Some(Mode::Smart);
+            p.mode = Mode::Smart;
             p.rules.insert("browser_*".into(), Decision::Deny);
             assert_eq!(decision(&p), Decision::Deny);
             p.rules.insert(name.into(), Decision::Ask);
             assert_eq!(decision(&p), Decision::Ask);
-            p.mode = Some(Mode::Auto);
+            p.mode = Mode::Auto;
             p.rules.insert(name.into(), Decision::Deny);
             assert_eq!(decision(&p), Decision::Deny);
         }
     }
     #[test]
-    fn old_rules_and_service_exceptions() {
-        let mut p: Policy = serde_json::from_value(
-            json!({"default":"deny","rules":{"mcp__*":"ask","mcp__shop__*":"deny","mcp__shop__get":"auto"}}),
-        )
-        .unwrap();
-        assert_eq!(decide(&p, "env_list", None, false, false, &Value::Null), Decision::Deny);
-        assert_eq!(rule(&p, "mcp__shop__get"), Some(Decision::Auto));
+    fn service_exceptions_use_stable_ids() {
+        let mut p = Policy::default();
+        p.rules.insert("service:123:*".into(), Decision::Deny);
         let name = "mcp__shop__buy";
         let key = "service:123:buy";
         assert_eq!(override_for(&p, name, Some(key)), Some(Decision::Deny));
         p.rules.insert("service:123:*".into(), Decision::Ask);
         p.rules.insert(key.into(), Decision::Auto);
         assert_eq!(override_for(&p, name, Some(key)), Some(Decision::Auto));
-        assert_eq!(override_for(&p, name, Some("service:456:buy")), Some(Decision::Deny));
+        assert_eq!(override_for(&p, name, Some("service:456:buy")), None);
     }
 }

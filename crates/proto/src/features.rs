@@ -16,7 +16,6 @@ pub enum Access {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(default)]
 pub struct FeatureSettings {
     pub notes: Access,
     pub subagents: SubagentSettings,
@@ -29,7 +28,6 @@ impl Default for FeatureSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct SubagentSettings {
     pub enabled: bool,
     pub max_concurrent: u32,

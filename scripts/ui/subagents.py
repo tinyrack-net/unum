@@ -22,7 +22,7 @@ async def main():
         url = (await client.get(BASE + '/api/status')).json()['llm_defaults']['base_url']
         auth = await client.post(BASE + '/api/setup', json={
             'setup_code': CODE, 'password': '00000000', 'device_name': 'subunum-test',
-            'llm': {'base_url': url, 'model': 'mock-model'}, 'create_sandbox': False})
+            "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", 'base_url': url, 'model': 'mock-model'}, 'create_sandbox': False})
         token = auth.raise_for_status().json()['token']
         headers = {'authorization': 'Bearer ' + token}
         policy = (await client.get(BASE+'/api/settings/policy', headers=headers)).raise_for_status().json()

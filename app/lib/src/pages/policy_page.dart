@@ -151,10 +151,10 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
           ],
         );
 
-  Widget rule(String key, String label, {String? description, String? legacy, bool readOnly = false}) {
+  Widget rule(String key, String label, {String? description, bool readOnly = false}) {
     final p = policy!;
     final remembered = 'read:$key';
-    final value = p.rules[key] ?? (readOnly ? p.rules[remembered] : null) ?? p.rules[legacy] ?? 'inherit';
+    final value = p.rules[key] ?? (readOnly ? p.rules[remembered] : null) ?? 'inherit';
     final select = TRSelect<String>.controlled(
       enabled: !saving,
       items: [
@@ -167,7 +167,6 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
         final rules = {...p.rules}
           ..remove(key)
           ..remove(remembered);
-        if (legacy != null) rules.remove(legacy);
         if (v != 'inherit') rules[key] = v;
         save(p.change(rules: rules));
       },
@@ -276,11 +275,6 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: TRSpacing.medium,
               children: [
-                if (p != null && p.mode == null)
-                  TRText(
-                    context.l10n.policyLegacyMode(_labels[p.defaultDecision].toString()),
-                    color: TRTextColor.muted,
-                  ),
                 if (p == null)
                   LoadingRegion(
                     child: Column(
@@ -414,21 +408,18 @@ class _ServicePermissionsState extends State<ServicePermissions> with _PolicyEdi
       );
     }
     final prefix = 'service:${s.id}:';
-    final old = 'mcp__${s.name}__';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         rule(
           '$prefix*',
           context.l10n.policyServicePermission,
-          legacy: '$old*',
           description: context.l10n.policyIndividualActionsOverrideThisSetting,
         ),
         for (final t in s.tools)
           rule(
             '$prefix${utf8.encode(t.name).map((v) => v.toRadixString(16).padLeft(2, '0')).join()}',
             t.name.replaceAll('_', ' '),
-            legacy: '$old${t.name.replaceAll(RegExp('[^a-zA-Z0-9_-]'), '_')}',
             readOnly: t.readOnly,
             description: t.readOnly ? context.l10n.policyReportedAsReadOnly : t.description,
           ),

@@ -58,8 +58,8 @@ RUN apt-get update \
 FROM runtime-base AS server
 COPY --from=builder /out/unum-server /usr/local/bin/
 COPY --from=web-files /out/web /srv/web
-ENV CORE_WEB_DIR=/srv/web CORE_DATA_DIR=/data VAULT_DATA_DIR=/vault HUB_DATA_DIR=/environments
-RUN mkdir -p /data /vault /environments && chown 65532:65532 /data /vault /environments
+ENV CORE_WEB_DIR=/srv/web CORE_DATA_DIR=/data
+RUN mkdir -p /data && chown 65532:65532 /data
 USER 65532:65532
 ENTRYPOINT ["unum-server"]
 

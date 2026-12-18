@@ -142,7 +142,10 @@ async def shot(page: Page, name: str):
         for scheme in ("dark", "light"):
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(450)
-            if size == "wide":
+            if size == "wide" and name == "10-settings-model":
+                row = sem(page).get_by_role("button", name="Options for Server").first
+                assert await row.is_visible()
+            elif size == "wide":
                 field = sem(page).get_by_role("textbox").first
                 bounds = await field.bounding_box(timeout=3000)
                 minimum = {"03-setup-llm": 650, "14-login": 540}.get(name, 900)
@@ -164,18 +167,17 @@ async def settings_part(page: Page):
     await click(page, "Add provider", exact=True)
     await shot(page, "10c-provider-add")
     await click(page, "Cancel", exact=True)
-    # The model picker is the select showing the current model.
-    await sem(page).get_by_role("button", name=re.compile(r"mock-model")).first.click()
+    await click(page, "Options for Server")
+    await click(page, "Edit provider")
+    await click(page, "List saved provider models")
     await page.wait_for_timeout(800)
-    # Resizing a desktop popup to phone width dismisses it. Open the
-    # mobile sheet from its actual settings route instead.
+    # Exercise the same provider editor from the phone settings route below.
     for scheme in ("dark", "light"):
         await page.emulate_media(color_scheme=scheme)
         await page.wait_for_timeout(300)
         await page.screenshot(path=OUT / f"10b-settings-model-picker-desktop-{scheme}.png")
     await page.emulate_media(color_scheme="dark")
-    await page.keyboard.press("Escape")
-    await page.wait_for_timeout(500)
+    await click(page, "Cancel", exact=True)
     await click(page, "Environments")
     await page.wait_for_timeout(1500)
     await shot(page, "11-settings-environments")
@@ -233,7 +235,9 @@ async def settings_part(page: Page):
         await page.emulate_media(color_scheme=scheme)
         await page.wait_for_timeout(350)
         await page.screenshot(path=OUT / f"10d-provider-phone-{scheme}.png")
-    await sem(page).get_by_role("button", name=re.compile(r"mock-model")).first.click(timeout=3000)
+    await click(page, "Options for Server")
+    await click(page, "Edit provider")
+    await click(page, "List saved provider models")
     await page.wait_for_timeout(400)
     for scheme in ("dark", "light"):
         await page.emulate_media(color_scheme=scheme)
@@ -297,7 +301,7 @@ async def main():
 
             st = json.load(urllib.request.urlopen(BASE + "/api/status"))
             token = post("/api/setup", {"setup_code": CODE, "password": PASSWORD, "device_name": "tour",
-                                        "llm": {"base_url": st["llm_defaults"]["base_url"],
+                                        "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"],
                                                 "model": st["llm_defaults"]["model"]}})["token"]
             await page.goto(BASE + "/")
             await page.evaluate(

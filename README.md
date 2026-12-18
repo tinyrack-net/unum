@@ -2,7 +2,7 @@
 
 **Your one and only agent.**
 
-A personal AI assistant. Unum runs scripts in-process; shell and local file operations require an environment you connect.
+A personal AI assistant. Unum runs JavaScript in disposable child processes; shell and local file operations require an environment you connect.
 
 Design document: https://notes.winetree94.com/doc/agent-ai-UXkZppJtfh
 
@@ -70,13 +70,13 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox o
   available; no shell, native modules, filesystem or sockets are exposed.
 * core stores settings, sessions and conversations in SQLite (default, a file
   in the data volume) or Postgres (`DATABASE_URL=postgres://...`, compose
-  profile `postgres`). Data from the earlier JSON files is imported once.
+  profile `postgres`).
 * No runtime socket is needed. Only the browser module drives BROWSER_CDP_URL
   (Compose sets http://browser:9222; unset disables browser tools). Never publish this unauthenticated port.
   Each chat gets a disposable context, not a separate security sandbox.
   Closing the session or losing the hub connection disposes its context.
   Sign-ins deliberately persist across sessions through Vault. Runtime scripts
-  cannot use the browser. Re-save legacy browser apps without browser grants.
+  cannot use the browser.
 * Compose requires Linux user namespaces and a Chromium-compatible seccomp
   profile (BROWSER_SECCOMP_PROFILE, default /usr/share/containers/seccomp.json
   from containers-common). Keep Chromium sandboxing enabled. Restrict browser
@@ -87,15 +87,10 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox o
   request origin-bound operations, not raw credentials. Only the browser module
   receives the capability to fill a sign-in and save site state.
 
-### Upgrading from separate services
+### Fresh installations
 
-Back up all data, then stop the previous server processes before switching.
-Remove obsolete env-hub, vault and browser-hub containers/deployments, not their
-volumes. Keep the same Compose project, pairing token, databases and Vault key.
-The server mounts core-data, env-hub-data and vault-data at /data, /environments
-and /vault respectively. Update standalone envd URLs from port 7100 to the
-server address (7000 by default). Remove old internal API tokens and URLs.
-Chromium and envd remain separate operator-run workloads.
+Use an empty data directory or new databases. The server does not import old
+JSON files or convert previous settings. Keep independent backups before switching.
 
 ## Environments
 
@@ -151,13 +146,13 @@ To build from source instead:
    server address on first launch and sign in with the admin password. Each
    device gets its own session, revocable in Settings → Devices.
 
-Local Compose stores SQLite databases and objects in core-data, vault-data
-and env-hub-data. The LLM API key is never returned by the API.
+Local Compose stores SQLite databases, objects and the Vault key in server-data
+at /data. The LLM API key is never returned by the API.
 
 ### External persistence (no server data volumes)
 
 Use Compose 2.24.4+ with the external overlay, or supply the same settings
-per service in Kubernetes. Run one replica per service. Use three separate
+on the server in Kubernetes. Run a single server replica. Use three separate
 PostgreSQL databases with distinct roles (each runs its own migrations):
 
 * Core: DATABASE_URL, CORE_FILES_S3_BUCKET (existing bucket), AWS_REGION and
@@ -175,10 +170,7 @@ docker compose -f deploy/compose.yaml -f deploy/compose.external.yaml up -d
 ```
 
 The overlay uses read-only server filesystems. It does not copy SQLite or local
-objects: migrate those before switching. For pre-SQL hub installations mount
-existing envs.json at /environments/envs.json for the first hub start against an empty
-DB. Import is transactional and recorded in the DB; archive the old file securely.
-For an existing local Postgres profile create the hub database before enabling it.
+objects. Configure all three database URLs and supply the Vault key separately.
 
 A project reads its files and
 skills from its own environment. For Kubernetes see deploy/kubernetes/README.md.
@@ -186,12 +178,12 @@ skills from its own environment. For Kubernetes see deploy/kubernetes/README.md.
 ### Backup and restart
 
 For a consistent server backup stop writes (stop unum-server), dump all three databases with pg_dump, and copy the entire object bucket
-including unum/ prefixes. With local storage copy the stopped services' data
-directories instead. Securely back up the original Vault key and deployment
+including unum/ prefixes. With local storage copy the stopped server's data
+directory instead. Securely back up the original Vault key and deployment
 secrets separately. Restore to empty databases and a matching bucket, supply the
 same secrets and start one instance per service. Check sign-in, a known file,
 Vault decryption and paired devices before retiring the old deployment. This
-never restores a sandbox filesystem. Do not run both hubs against the same DB.
+never restores a sandbox filesystem. Do not run two servers against the same DB.
 
 On restart, unfinished turns are marked interrupted and pending approvals
 cancelled. Inspect side effects before resubmitting; no action is replayed.
@@ -211,11 +203,11 @@ an app on the phone. For local servers, localhost refers to the container.
 | OpenCode Go | Chat Completions models only | Bearer; session header automatic |
 | OpenAI · Chat Completions, OpenRouter, Bifrost and OpenAI compatible | Chat Completions | Bearer |
 
-New preset connections store keys and custom header values in Vault. Leave the
-key blank for unauthenticated servers. Editing the name or model keeps credentials;
-replacing credentials replaces the entire set. Server defaults use the original
-settings slot and environment key, only at the configured endpoint. Bifrost and
-legacy connections request an empty gateway MCP selection so Unum owns its tools.
+Connections store keys and custom header values in Vault. Leave the key blank
+for unauthenticated servers. Editing the name or model keeps credentials;
+replacing credentials replaces the entire set. The server preset can use the
+environment key at setup only for the configured endpoint. Bifrost requests an
+empty gateway MCP selection so Unum owns its tools.
 
 Use the model button above the composer to pin a provider and model to a chat or
 follow the server default. The next message saves the choice. Changing providers

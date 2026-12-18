@@ -125,7 +125,7 @@ async def provider_checks(c, token, h, llm):
     config = (await c.get(root, headers=h)).json()
     initial = config["default_id"]
     check(config["providers"][0]["id"] == initial and len(config["providers"]) == 1,
-          "old setup becomes the first connection")
+          "setup creates one regular provider")
     base = llm["base_url"].removesuffix("/v1")
     data = {"name": "Test Go", "preset": "opencode-go", "model": "mock-other",
             "base_url": base + "/go", "api_key": "mock-go-key", "headers": {"X-Test-Client": "mock-go-header"}}
@@ -147,10 +147,10 @@ async def provider_checks(c, token, h, llm):
     await c.post(f"{root}/{pid}/default", headers=h)
     try:
         check((await c.delete(f"{root}/{pid}", headers=h)).status_code == 409, "cannot delete default")
-        await c.put(f"{BASE}/api/settings/llm", headers=h, json={"base_url": llm["base_url"], "model": llm["model"]})
+        check((await c.get(f"{BASE}/api/settings/llm", headers=h)).status_code == 404, "old settings API is absent")
         saved = await c.get(root, headers=h)
         check(saved.json()["default_id"] == pid and "mock-go-key" not in saved.text and "mock-go-header" not in saved.text,
-              "legacy settings save preserves selected connection and secrets stay hidden")
+              "preserves selected connection and secrets stay hidden")
         _, ev = await chat(token, "@say 한글 streamed")
         check("한글 streamed" in answer(ev), "Go streams through Vault with required headers and selected model")
     finally:
@@ -956,8 +956,8 @@ async def subagent_checks(c, token, h):
         _, ev = await chat(token, script(task, '@say done'), on_request=approve)
         await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
         check('present' in outputs(ev), 'subagent inherits custom instructions')
-        legacy = (await c.put(url, headers=h, json={'notes': saved['notes']})).raise_for_status().json()
-        check(legacy['subagents']['enabled'], 'legacy note save preserves delegation')
+        updated = (await c.patch(url, headers=h, json={'notes': saved['notes']})).raise_for_status().json()
+        check(updated['subagents']['enabled'], 'note update preserves delegation')
         _, ev = await chat(token, script(delegate('@say first', '@say second'), delegate('@say over'), '@say done'), on_request=approve)
         tools = [e for e in ev if e['type'] == 'tool_result']
         check(len(tools) == 2 and tools[0]['ok'] and not tools[1]['ok'] and 'over' not in outputs(ev), 'shared per-turn delegation budget')
@@ -1105,7 +1105,7 @@ async def schedule_checks(c, token, h):
 async def note_checks(c, token, h):
     settings = BASE + '/api/settings/features'
     async def access(level):
-        (await c.put(settings, headers=h, json={'notes':level})).raise_for_status()
+        (await c.patch(settings, headers=h, json={'notes':level})).raise_for_status()
     async def prompt():
         return answer((await chat(token, '@say {{tools}} {{system}}'))[1])
     url = BASE + '/api/notes'
@@ -1171,21 +1171,23 @@ async def main():
         check(r.status_code == 200 and "mock-other" in r.json(), "discover models before saving a preset with credentials")
         r = await c.post(f"{BASE}/api/setup", json={"setup_code":CODE,"password":PASSWORD,"device_name":"invalid","provider":draft})
         check(r.status_code == 400, "setup rejects empty model without claiming server")
-        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": "WRONG-CODE", "base_url": st["llm_defaults"]["base_url"]})
+        preset = {"name":"Server", "preset":"bifrost", "base_url":st["llm_defaults"]["base_url"], "model":st["llm_defaults"]["model"]}
+        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": "WRONG-CODE", "provider":preset})
         check(r.status_code == 403, "wrong setup code is rejected")
-        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": CODE, "base_url": st["llm_defaults"]["base_url"]})
+        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": CODE, "use_server_key":True, "provider":{**preset, "base_url":preset["base_url"]+"/other"}})
+        check(r.status_code == 400, "server key cannot be used at another endpoint")
+        r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": CODE, "provider":preset, "use_server_key":True})
         check(r.status_code == 200 and r.json() == ["mock-model", "mock-other"], f"models listed ({r.text[:80]})")
         r = await c.post(f"{BASE}/api/setup", json={
+            "provider":preset, "use_server_key":True,
             "setup_code": CODE, "password": PASSWORD, "device_name": "e2e web", "permission_mode": "smart",
-            "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
         })
         if not check(r.status_code == 200, f"setup completed ({r.status_code} {r.text[:200]})"):
             sys.exit(1)
         token = r.json()["token"]
         h = {"authorization": f"Bearer {token}"}
         check((await c.get(f"{BASE}/api/status")).json()["configured"], "server reports configured")
-        r = await c.post(f"{BASE}/api/setup", json={"setup_code": CODE, "password": "x" * 10, "device_name": "x",
-                                                    "llm": {"base_url": "x", "model": "x"}})
+        r = await c.post(f"{BASE}/api/setup", json={"setup_code": CODE, "password": "x" * 10, "device_name": "x", "provider":preset})
         check(r.status_code == 409, "setup cannot run twice")
         check((await c.post(f"{BASE}/api/auth/login", json={"password": "nope", "device_name": "phone"})).status_code == 401,
               "wrong password rejected")
@@ -1193,9 +1195,8 @@ async def main():
         check(r.status_code == 200, "second device signs in")
         phone = r.json()["token"]
         check(len((await c.get(f"{BASE}/api/sessions", headers=h)).json()) == 2, "two device sessions listed")
-
-        llm = (await c.get(f"{BASE}/api/settings/llm", headers=h)).json()
-        check(llm["key_source"] == "server" and "api_key" not in llm, "LLM settings never return the key")
+        llm = (await c.get(f"{BASE}/api/settings/providers", headers=h)).json()["providers"][0]
+        check(llm["key_source"] == "vault" and "api_key" not in llm, "LLM settings never return the key")
         await provider_checks(c, token, h, llm)
         check((await c.get(f"{BASE}/api/envs")).status_code == 401, "API requires a session")
 

@@ -38,7 +38,7 @@ use crate::store::Store;
 pub struct Args {
     #[arg(long, env = "CORE_LISTEN", default_value = "0.0.0.0:7000")]
     listen: SocketAddr,
-    #[arg(long, env = "CORE_DATA_DIR", default_value = "./data/core")]
+    #[arg(long, env = "CORE_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
     /// `sqlite:///path/core.db` or `postgres://...`. Defaults to a SQLite file
     /// in the data directory.
@@ -50,14 +50,10 @@ pub struct Args {
     /// Display name of this server.
     #[arg(long, env = "CORE_SERVER_NAME", default_value = "Unum")]
     server_name: String,
-    #[arg(long, env = "HUB_DATA_DIR")]
-    hub_data_dir: Option<PathBuf>,
     #[arg(long, env = "HUB_DATABASE_URL", hide_env_values = true)]
     hub_database_url: Option<String>,
     #[arg(long, env = "HUB_INITIAL_TOKEN", hide_env_values = true)]
     initial_token: Option<String>,
-    #[arg(long, env = "VAULT_DATA_DIR")]
-    vault_data_dir: Option<PathBuf>,
     #[arg(long, env = "VAULT_DATABASE_URL", hide_env_values = true)]
     vault_database_url: Option<String>,
     #[arg(long, env = "VAULT_KEY_FILE")]
@@ -115,17 +111,14 @@ async fn serve() -> Result<()> {
         .init();
     let mut args = Args::parse();
     let hub = Environments::open(
-        args.hub_data_dir.take().unwrap_or_else(|| args.data_dir.join("env-hub")),
+        args.data_dir.join("environments"),
         args.hub_database_url.as_deref(),
         args.initial_token.take().as_deref(),
     )
     .await?;
-    let (vault, browser_vault) = Vault::open(
-        args.vault_data_dir.take().unwrap_or_else(|| args.data_dir.join("vault")),
-        args.vault_database_url.take(),
-        args.vault_key_file.take(),
-    )
-    .await?;
+    let (vault, browser_vault) =
+        Vault::open(args.data_dir.join("vault"), args.vault_database_url.take(), args.vault_key_file.take())
+            .await?;
     let database_url = args
         .database_url
         .clone()
@@ -133,7 +126,6 @@ async fn serve() -> Result<()> {
         .unwrap_or_else(|| format!("sqlite://{}", args.data_dir.join("core.db").display()));
     let db = db::Db::connect(&database_url).await?;
     let store = Store::new(db.clone());
-    store.import_legacy(&args.data_dir.join("core.json")).await?;
     let auth = api::oidc::Auth::load()?;
     store.apply_auth_policy(auth.password(), auth.identity()).await?;
     let setup_code = match args.setup_code.as_deref().map(str::trim) {
@@ -147,7 +139,6 @@ async fn serve() -> Result<()> {
         warn!(dir = %args.web_dir.display(), "web client not found; only the API is served");
     }
     let conversations = chat::Conversations::load(db.clone()).await?;
-    conversations.import_legacy(&args.data_dir.join("conversations")).await?;
     let app = Arc::new(App {
         diagnostics: diagnostics::Cache::default(),
         auth,

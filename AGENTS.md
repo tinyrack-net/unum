@@ -2,8 +2,10 @@
 
 Read `README.md` for the architecture. Keep these invariants:
 
-* core (`crates/core`) must never execute model-generated code or touch the
-  Docker socket. Everything that runs in an environment goes through env-hub.
+* One unum-server process owns the API, env-hub, Vault and browser modules.
+  Run model-generated JavaScript only in disposable `unum-server runtime`
+  children. The parent authorizes all host calls. This is crash isolation,
+  not a separate OS security boundary. Environment operations go through env-hub.
 * No service mounts a container runtime socket or manages containers.
 * Server persistence must work without PVCs: structured state in SQLite or
   PostgreSQL, objects in local storage or S3, deployment keys supplied by
@@ -65,7 +67,7 @@ scripts/test.sh 'ui-requests*4' # a suite 4 times side by side (flakiness)
   Never use another project's emulator.
 * Debug builds include the Marionette binding (driving the app over the VM
   service, `debugPrint` in its logs); release builds do not.
-* `scripts/smoke.sh` (env-hub alone) is not part of the loop yet.
+* `scripts/smoke.sh` (paired environment status) is not part of the loop yet.
 
 ## Live preview
 
@@ -73,7 +75,7 @@ The user watches progress on http://localhost:7000. After every meaningful
 change (and at the end of every task), redeploy it:
 
 ```bash
-scripts/dev-deploy.sh          # core (web + API); --all also rebuilds env-hub and sandbox
+scripts/dev-deploy.sh          # server (web + API); --all also rebuilds browser and sandbox
 ```
 
 Data is reset on every deploy. `DB=postgres scripts/dev-deploy.sh` runs the

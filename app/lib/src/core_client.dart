@@ -57,9 +57,7 @@ class LlmDefaults {
     : baseUrl = j['base_url'] as String,
       model = j['model'] as String,
       hasKey = j['has_key'] as bool,
-      presets = (j['presets'] as List? ?? [])
-          .map((e) => LlmPreset.fromJson(e as Map<String, dynamic>))
-          .toList();
+      presets = (j['presets'] as List).map((e) => LlmPreset.fromJson(e as Map<String, dynamic>)).toList();
   final List<LlmPreset> presets;
 
   final String baseUrl;
@@ -72,8 +70,8 @@ class ServerStatus {
     : name = j['name'] as String,
       version = j['version'] as String,
       configured = j['configured'] as bool,
-      authMode = j['auth']?['mode'] as String? ?? 'password',
-      oidcName = j['auth']?['display_name'] as String?,
+      authMode = j['auth']['mode'] as String,
+      oidcName = j['auth']['display_name'] as String?,
       llmDefaults = LlmDefaults.fromJson(j['llm_defaults'] as Map<String, dynamic>);
 
   final String name;
@@ -94,10 +92,8 @@ class LlmPreset {
 }
 
 class LlmProviderView {
-  final bool legacy;
   LlmProviderView.fromJson(Map<String, dynamic> j)
-    : legacy = j['legacy'] as bool? ?? j['id'] == '00000000-0000-0000-0000-000000000000',
-      id = j['id'] as String,
+    : id = j['id'] as String,
       name = j['name'] as String,
       preset = j['preset'] as String,
       baseUrl = j['base_url'] as String,
@@ -143,26 +139,6 @@ class PutLlmProvider {
     'api_key': ?apiKey,
     'headers': headers,
   };
-}
-
-class LlmSettings {
-  LlmSettings.fromProvider(LlmProviderView provider)
-    : baseUrl = provider.baseUrl,
-      model = provider.model,
-      contextWindow = null,
-      keySource = provider.keySource;
-  LlmSettings.fromJson(Map<String, dynamic> j)
-    : baseUrl = j['base_url'] as String,
-      model = j['model'] as String,
-      contextWindow = j['context_window'] as int?,
-      keySource = j['key_source'] as String;
-  final int? contextWindow;
-
-  final String baseUrl;
-  final String model;
-
-  /// `custom`, `server` or `none`.
-  final String keySource;
 }
 
 class SessionInfo {
@@ -320,30 +296,18 @@ class McpToolInfo {
   final bool readOnly;
 }
 
-/// A null mode preserves a legacy policy until the user chooses a mode.
 class ToolPolicy {
-  ToolPolicy({required this.rules, required this.defaultDecision, this.mode, this.revision = 0});
+  ToolPolicy({required this.rules, required this.mode, this.revision = 0});
   ToolPolicy.fromJson(Map<String, dynamic> j)
     : rules = Map<String, String>.from(j['rules'] as Map),
-      defaultDecision = j['default'] as String,
-      mode = j['mode'] as String?,
-      revision = j['revision'] as int? ?? 0;
+      mode = j['mode'] as String,
+      revision = j['revision'] as int;
   final Map<String, String> rules;
-  final String defaultDecision;
-  final String? mode;
+  final String mode;
   final int revision;
-  ToolPolicy change({String? mode, Map<String, String>? rules}) => ToolPolicy(
-    mode: mode ?? this.mode,
-    defaultDecision: defaultDecision,
-    rules: rules ?? this.rules,
-    revision: revision,
-  );
-  Map<String, Object?> toJson() => {
-    'rules': rules,
-    'default': defaultDecision,
-    if (mode != null) 'mode': mode,
-    'revision': revision,
-  };
+  ToolPolicy change({String? mode, Map<String, String>? rules}) =>
+      ToolPolicy(mode: mode ?? this.mode, rules: rules ?? this.rules, revision: revision);
+  Map<String, Object?> toJson() => {'rules': rules, 'mode': mode, 'revision': revision};
 }
 
 enum ApprovalScope { once, chat, service }
@@ -406,21 +370,17 @@ class CoreApi {
   }
 
   Future<List<String>> models({
-    required String baseUrl,
-    String? apiKey,
     String? setupCode,
-    PutLlmProvider? provider,
+    required PutLlmProvider provider,
+    required bool useServerKey,
   }) async {
     final body = await _json(
       _http.post(
         config.http('/api/llm/models'),
         headers: _headers,
         body: jsonEncode({
-          if (provider == null) ...{
-            'base_url': baseUrl,
-            'api_key': ?apiKey,
-          } else
-            'provider': provider.toJson(),
+          'provider': provider.toJson(),
+          'use_server_key': useServerKey,
           'setup_code': ?setupCode,
           'setup_ticket': ?setupTicket,
         }),
@@ -434,11 +394,9 @@ class CoreApi {
     String permissionMode = 'auto',
     required String setupCode,
     required String password,
-    required String baseUrl,
-    String? apiKey,
-    required String model,
+    required PutLlmProvider provider,
+    required bool useServerKey,
     required String deviceName,
-    PutLlmProvider? provider,
   }) async {
     final body = await _json(
       _http.post(
@@ -449,10 +407,8 @@ class CoreApi {
           'permission_mode': permissionMode,
           'setup_ticket': ?setupTicket,
           'password': password,
-          if (provider != null)
-            'provider': provider.toJson()
-          else
-            'llm': {'base_url': baseUrl, 'api_key': ?apiKey, 'model': model},
+          'provider': provider.toJson(),
+          'use_server_key': useServerKey,
           'device_name': deviceName,
         }),
       ),
@@ -701,32 +657,6 @@ class CoreApi {
   );
   Future<List<String>> providerModels(String id) async =>
       (await _json(_http.get(_providers('/$id/models'), headers: _headers)) as List).cast<String>();
-
-  Future<LlmSettings> llmSettings() async => LlmSettings.fromJson(
-    await _json(_http.get(config.http('/api/settings/llm'), headers: _headers)) as Map<String, dynamic>,
-  );
-
-  Future<LlmSettings> saveLlmSettings({
-    int? contextWindow,
-    required String baseUrl,
-    String? apiKey,
-    required String model,
-  }) async => LlmSettings.fromJson(
-    await _json(
-      _http.put(
-        config.http('/api/settings/llm'),
-        headers: _headers,
-        body: jsonEncode({
-          'base_url': baseUrl,
-          'api_key': ?apiKey,
-          'model': model,
-          'context_window': ?contextWindow,
-        }),
-      ),
-    ) as Map<String, dynamic>,
-  );
-
-  // Vault ----------------------------------------------------------------------
 
   Future<List<SecretInfo>> secrets() async {
     final body = await _json(_http.get(config.http('/api/vault/secrets'), headers: _headers));

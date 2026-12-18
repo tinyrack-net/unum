@@ -39,7 +39,7 @@ fi
 # Reset server data only. Leave the operator's workspace volume alone.
 "${compose[@]}" down --remove-orphans >/dev/null 2>&1
 docker compose -f deploy/compose.yaml --profile postgres down >/dev/null 2>&1
-docker volume rm unum_core-data unum_env-hub-data unum_vault-data unum_postgres-data >/dev/null 2>&1 || true
+docker volume rm unum_server-data unum_postgres-data >/dev/null 2>&1 || true
 if [[ "${DB:-sqlite}" == "postgres" ]]; then
   "${compose[@]}" up -d --wait postgres >/dev/null 2>&1
 fi

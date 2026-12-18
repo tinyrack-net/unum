@@ -34,11 +34,8 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
     }
     let settings = app.store.llm().await?;
     let conv = app.conversations.create_run(&d.name, d.project_id, true).await?;
-    let mut llm = if let Some(p) = settings.selected() {
-        LlmClient::provider(p, &app.vault, conv.id)
-    } else {
-        crate::api::llm_client(app, settings.setup.as_ref().context("Configure a default model")?)
-    };
+    let mut llm =
+        LlmClient::provider(settings.selected().context("Configure a default model")?, &app.vault, conv.id);
     if let Some(m) = &model {
         llm.model = m.clone()
     }

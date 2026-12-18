@@ -74,7 +74,7 @@ class AppSession extends ChangeNotifier {
   /// checks what it needs.
   Future<void> boot() async {
     final stored = await _store.load();
-    await device.init(stored);
+    await device.init();
     final origin = webOrigin();
     final c = stored ?? (origin != null ? CoreConfig(baseUrl: origin) : null);
     if (c == null) {

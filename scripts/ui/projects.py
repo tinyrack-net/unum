@@ -79,7 +79,7 @@ async def main():
     st = c.get(f"{BASE}/api/status").json()
     token = c.post(f"{BASE}/api/setup", json={
         "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "projects-ui",
-        "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
+        "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", "base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
     }).json()["token"]
     h = {"authorization": f"Bearer {token}"}
     for _ in range(60):

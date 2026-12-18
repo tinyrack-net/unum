@@ -15,16 +15,15 @@ import 'feature.dart';
 enum EnvdState { off, starting, running, failed }
 
 /// The pairing and the user's decision are scoped to a server, not a login
-/// token. A legacy, folder-limited opt-in is never consent to full access.
+/// token. Only explicit consent for this server can enable full access.
 class ThisComputer extends ChangeNotifier {
-  static const _legacy = 'device.this_computer';
   static String get envdPath =>
       p.join(p.dirname(Platform.resolvedExecutable), Platform.isWindows ? 'envd.exe' : 'envd');
   static bool get bundled => File(envdPath).existsSync();
 
   late SharedPreferences _prefs;
   CoreConfig? _config;
-  String get _key => '$_legacy.full.${CoreConfig.normalize(_config!.baseUrl)}';
+  String get _key => 'device.this_computer.full.${CoreConfig.normalize(_config!.baseUrl)}';
   bool? _choice;
   bool get needsConsent => bundled && _choice == null;
   bool get enabled => _choice == true;
@@ -38,19 +37,8 @@ class ThisComputer extends ChangeNotifier {
   int _restarts = 0;
   Timer? _retry;
 
-  Future<void> init(CoreConfig? stored) async {
+  Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
-    final legacy = _prefs.getString(_legacy);
-    if (legacy == null) return;
-    if (stored != null) {
-      final key = '$_legacy.full.${CoreConfig.normalize(stored.baseUrl)}';
-      final old = jsonDecode(legacy) as Map;
-      if (!_prefs.containsKey(key)) {
-        await _prefs.setString(key, jsonEncode({'env': old['env'], 'token': old['token']}));
-      }
-    }
-    await _prefs.remove(_legacy);
-    await _prefs.remove('device.feature.this_computer');
   }
 
   void signedIn(CoreConfig config) {

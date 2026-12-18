@@ -21,14 +21,14 @@ void main() {
       }),
     });
     final c = ThisComputer();
-    await c.init(first);
+    await c.init();
     c.signedIn(first);
-    expect(c.name, 'old-pc');
+    expect(c.name, isNull);
     expect(c.enabled, isFalse);
     expect(c.state, EnvdState.off);
     final prefs = await SharedPreferences.getInstance();
     const key = 'device.this_computer.full.https://first.test';
-    expect(jsonDecode(prefs.getString(key)!)['enabled'], isNull);
+    expect(prefs.containsKey(key), isFalse);
     await c.setEnabled(false);
     expect(jsonDecode(prefs.getString(key)!)['enabled'], isFalse);
     await c.signedOut();
@@ -38,7 +38,7 @@ void main() {
     expect(prefs.containsKey('device.this_computer.full.https://second.test'), isFalse);
     await c.signedOut();
     c.signedIn(first.withToken('next-login'));
-    expect(c.name, 'old-pc');
+    expect(c.name, isNull);
     expect(c.enabled, isFalse);
     expect(c.needsConsent, isFalse);
   });

@@ -1,10 +1,7 @@
 //! Persistent server settings: admin password, LLM settings and signed-in
 //! devices, stored in the database.
 
-use std::{
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use argon2::{
@@ -15,7 +12,6 @@ use rand::Rng;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::db::Db;
@@ -25,16 +21,6 @@ const LLM: &str = "llm";
 const POLICY: &str = "policy";
 const SKILL_ACCESS: &str = "skill_access";
 const MCP_ACCESS: &str = "mcp_access";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LlmSettings {
-    #[serde(default)]
-    pub windows: std::collections::BTreeMap<String, usize>,
-    pub base_url: String,
-    /// `None` means "use the key from the server environment".
-    pub api_key: Option<String>,
-    pub model: String,
-}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Provider {
@@ -48,26 +34,11 @@ pub struct Provider {
     pub header_names: Vec<String>,
 }
 
-// Flatten the original configuration so pre-provider settings remain readable.
-// The nil UUID denotes the setup connection; only this slot can inherit LLM_API_KEY.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Connections {
-    #[serde(flatten)]
-    pub setup: Option<LlmSettings>,
-    #[serde(default)]
     pub providers: Vec<Provider>,
-    #[serde(default)]
     pub default_id: Uuid,
-}
-
-#[test]
-fn connections_round_trip_with_or_without_legacy_setup() {
-    let old = r#"{"base_url":"http://local/v1","model":"m","api_key":null}"#;
-    let legacy: Connections = serde_json::from_str(old).unwrap();
-    assert_eq!(legacy.setup.unwrap().model, "m");
-    let empty = Connections { setup: None, providers: vec![], default_id: Uuid::nil() };
-    let parsed: Connections = serde_json::from_str(&serde_json::to_string(&empty).unwrap()).unwrap();
-    assert!(parsed.setup.is_none());
 }
 
 impl Connections {
@@ -105,45 +76,6 @@ impl Store {
             llm_lock: Default::default(),
             policy_lock: Default::default(),
         }
-    }
-
-    /// Imports `core.json` from the file-based store once, then renames it.
-    pub async fn import_legacy(&self, path: &Path) -> Result<()> {
-        #[derive(Deserialize, Default)]
-        struct Legacy {
-            admin_password_hash: Option<String>,
-            llm: Option<LlmSettings>,
-            #[serde(default)]
-            sessions: Vec<Session>,
-        }
-        let bytes = match tokio::fs::read(path).await {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
-        };
-        let legacy: Legacy =
-            serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?;
-        if self.is_configured().await || self.get::<String>(ADMIN_PASSWORD).await?.is_some() {
-            warn!(path = %path.display(), "database already set up; leaving the legacy file alone");
-            return Ok(());
-        }
-        if let Some(hash) = legacy.admin_password_hash {
-            self.put(ADMIN_PASSWORD, &hash).await?;
-        }
-        if let Some(llm) = legacy.llm {
-            self.put(LLM, &llm).await?;
-        }
-        if self.get::<String>(ADMIN_PASSWORD).await?.is_some()
-            && self.get::<Connections>(LLM).await?.is_some()
-        {
-            self.put("setup_completed", &true).await?;
-        }
-        for s in legacy.sessions {
-            self.insert_session(&s).await?;
-        }
-        tokio::fs::rename(path, path.with_extension("json.imported")).await.ok();
-        info!(path = %path.display(), "imported legacy settings into the database");
-        Ok(())
     }
 
     async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
@@ -193,10 +125,7 @@ impl Store {
 
     pub async fn llm(&self) -> Result<Connections> {
         let settings = self.get::<Connections>(LLM).await?.context("LLM not configured")?;
-        anyhow::ensure!(
-            (settings.default_id.is_nil() && settings.setup.is_some()) || settings.selected().is_some(),
-            "missing default provider"
-        );
+        anyhow::ensure!(settings.selected().is_some(), "missing default provider");
         Ok(settings)
     }
 
@@ -285,10 +214,8 @@ impl Store {
         .bind(serde_json::to_string(&llm)?)
         .execute(&mut *tx)
         .await?;
-        let policy = crate::policy::Policy {
-            mode: Some(mode.unwrap_or(crate::policy::Mode::Auto)),
-            ..Default::default()
-        };
+        let policy =
+            crate::policy::Policy { mode: mode.unwrap_or(crate::policy::Mode::Auto), ..Default::default() };
         sqlx::query("INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO NOTHING")
             .bind(POLICY)
             .bind(serde_json::to_string(&policy)?)

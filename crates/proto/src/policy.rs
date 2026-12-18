@@ -1,4 +1,4 @@
-//! Saved permission policy. A missing mode denotes a pre-mode policy.
+//! Saved permission policy.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -22,18 +22,12 @@ pub enum Mode {
 pub struct Policy {
     #[serde(default)]
     pub rules: BTreeMap<String, Decision>,
-    #[serde(default = "legacy_default")]
-    pub default: Decision,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<Mode>,
+    pub mode: Mode,
     #[serde(default)]
     pub revision: u64,
 }
-fn legacy_default() -> Decision {
-    Decision::Auto
-}
 impl Default for Policy {
     fn default() -> Self {
-        Self { rules: BTreeMap::new(), default: Decision::Ask, mode: Some(Mode::Auto), revision: 0 }
+        Self { rules: BTreeMap::new(), mode: Mode::Auto, revision: 0 }
     }
 }

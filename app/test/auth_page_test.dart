@@ -11,8 +11,8 @@ ServerStatus status(bool configured, [String? mode]) => ServerStatus.fromJson({
   'name': 'Unum',
   'version': 'test',
   'configured': configured,
-  if (mode != null) 'auth': {'mode': mode, 'display_name': 'Example ID'},
-  'llm_defaults': {'base_url': '', 'model': '', 'has_key': false},
+  'auth': {'mode': mode ?? 'password', 'display_name': 'Example ID'},
+  'llm_defaults': {'presets': [], 'base_url': '', 'model': '', 'has_key': false},
 });
 
 void main() {

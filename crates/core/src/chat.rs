@@ -8,7 +8,6 @@
 
 use std::{
     collections::HashMap,
-    path::Path,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -17,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use tokio::sync::{RwLock, broadcast, oneshot, watch};
-use tracing::{info, warn};
+use tracing::warn;
 use unum_proto::{
     client::{
         Activity, ConversationSummary, CoreToClient, ModelSelection, Phase, RequestKind, RequestResponse,
@@ -175,40 +174,6 @@ impl Conversations {
             }
         }
         Ok(Self { db, map: RwLock::new(map) })
-    }
-
-    /// Imports conversations from the file-based store once.
-    pub async fn import_legacy(&self, dir: &Path) -> Result<()> {
-        let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return Ok(()) };
-        let mut n = 0;
-        while let Some(entry) = entries.next_entry().await? {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let stored = match tokio::fs::read(&path)
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|b| serde_json::from_slice::<Stored>(&b).map_err(anyhow::Error::from))
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    warn!(path = %path.display(), "skipping unreadable conversation: {e:#}");
-                    continue;
-                }
-            };
-            if self.get(stored.summary.id).await.is_none() {
-                let c = Arc::new(Conversation::new(self.db.clone(), stored));
-                c.persist().await?;
-                self.map.write().await.insert(c.id, c);
-                n += 1;
-            }
-            tokio::fs::remove_file(&path).await.ok();
-        }
-        if n > 0 {
-            info!(count = n, "imported legacy conversations into the database");
-        }
-        Ok(())
     }
 
     /// Newest first.

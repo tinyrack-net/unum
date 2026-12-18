@@ -167,9 +167,7 @@ class _SetupPageState extends State<SetupPage> {
         setupCode: _code.text,
         permissionMode: _permissionMode,
         password: widget.status.oidcOnly ? '' : _password.text,
-        baseUrl: _llm.baseUrl.text.trim(),
-        apiKey: _llm.apiKeyOrNull,
-        model: _llm.model.text.trim(),
+        useServerKey: _llm.useServerKey,
         deviceName: defaultDeviceName(context.l10n),
         provider: _llm.provider,
       );

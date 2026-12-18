@@ -25,9 +25,7 @@ services:
     ports:
       - "${UNUM_BIND:-0.0.0.0}:${UNUM_PORT:-7000}:7000"
     volumes:
-      - core-data:/data
-      - env-hub-data:/environments
-      - vault-data:/vault
+      - server-data:/data
     networks: [control, cdp, sandbox]
     depends_on:
       browser: {condition: service_healthy}
@@ -93,9 +91,7 @@ services:
 
 volumes:
   workspace:
-  core-data:
-  env-hub-data:
-  vault-data:
+  server-data:
   postgres-data:
 
 networks:

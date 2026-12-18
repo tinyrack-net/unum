@@ -965,14 +965,6 @@
   "policyResetAction": "Reset permissions",
   "policyWhenShouldUnumAsk": "When should Unum ask?",
   "policyAppliesToAllChatsChangesSaveAutomatically": "Applies to all chats. Changes save automatically.",
-  "policyLegacyMode": "Your previous settings are active. Unmatched actions: {decision}. Choosing a mode keeps your exceptions.",
-  "@policyLegacyMode": {
-    "placeholders": {
-      "decision": {
-        "type": "String"
-      }
-    }
-  },
   "policyAdvancedPermissions": "Advanced permissions",
   "policyExceptionCount": "Advanced permissions · {count, plural, =1{1 exception} other{{count} exceptions}}",
   "@policyExceptionCount": {
@@ -1006,9 +998,6 @@
     }
   },
   "settingsOpenAICompatibleProvider": "OpenAI-compatible provider",
-  "settingsUsesYourSavedAPIKeyLeaveThe": "Uses your saved API key. Leave the key blank to keep it.",
-  "settingsUsesTheServerSAPIKeyEnter": "Uses the server’s API key. Enter a key to override it.",
-  "settingsEnterTheProviderURLAndAnAPI": "Enter the provider URL and an API key if required.",
   "settingsSaveChanges": "Save changes",
   "settingsSignedOutDevice": "Signed out {name}.",
   "@settingsSignedOutDevice": {
@@ -1697,7 +1686,6 @@
   "providerDefaultHint": "New messages use the selected connection.",
   "commonDefault": "Default",
   "providerUse": "Use",
-  "providerInitial": "Initial connection",
   "setupDefaults": "Server defaults",
   "agentsDelegation": "Delegation",
   "agentsDelegationHint": "Subagents inherit the parent’s model, tools and permissions. Each task uses a separate context and additional model calls. Turning this off stops active tasks.",

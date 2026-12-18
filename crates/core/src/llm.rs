@@ -109,8 +109,8 @@ impl LlmClient {
     }
     pub fn new(base_url: String, api_key: Option<String>, model: String) -> Self {
         Self {
-            binding: binding(&base_url, "legacy", None),
-            transport: Transport::legacy(base_url, api_key),
+            binding: binding(&base_url, "bifrost", None),
+            transport: Transport::bifrost(base_url, api_key),
             window: default_window(&model),
             model,
             protocol: Protocol::Chat,

@@ -29,10 +29,12 @@ async def exercise(token):
 
         await ws.send('{"type":"open"}')
         assert json.loads(await ws.recv())['type'] == 'opened'
-        events = await turn(type='user_message', text='Previous work ' + ' foo' * 40000 + ' @say ready')
+        provider = httpx.get(BASE + '/api/settings/providers', headers={'Authorization':'Bearer '+token}).raise_for_status().json()['default_id']
+        large = {'mode': 'pinned', 'provider': provider, 'model': 'mock-model', 'context_window': 131072}
+        events = await turn(type='user_message', selection=large, text='Previous work ' + ' foo' * 40000 + ' @say ready')
         cid = next(e['conversation']['id'] for e in events if e['type'] == 'created')
         assert not any(e['type'] == 'compacted' for e in events)
-        small = {'mode': 'pinned', 'provider': '00000000-0000-0000-0000-000000000000',
+        small = {'mode': 'pinned', 'provider': provider,
                  'model': 'mock-other', 'context_window': 32768}
         events = await turn(type='user_message', selection=small, text='Continue @say resumed')
         marker = next(e['checkpoint'] for e in events if e['type'] == 'compacted')
@@ -53,7 +55,7 @@ async def exercise(token):
 async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
     token = httpx.post(BASE + '/api/setup', json={'setup_code': CODE, 'password': '00000000',
-        'device_name': 'context-test', 'llm': {'base_url': url, 'model': 'mock-model', 'context_window': 131072}}).raise_for_status().json()['token']
+        'device_name': 'context-test', 'use_server_key': True, 'provider': {'name':'Server','preset':'bifrost','base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
     await exercise(token)
     print('auto, manual, switch, replay OK', flush=True)
     async with async_playwright() as p:

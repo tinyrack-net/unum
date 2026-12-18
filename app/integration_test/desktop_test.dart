@@ -73,7 +73,13 @@ void main() {
               'setup_code': 'DEV-SETUP',
               'password': '00000000',
               'device_name': 'Test PC',
-              'llm': {'base_url': defaults['base_url'], 'model': defaults['model']},
+              'use_server_key': true,
+              'provider': {
+                'name': 'Server',
+                'preset': 'bifrost',
+                'base_url': defaults['base_url'],
+                'model': defaults['model'],
+              },
             }))['token']
             as String;
     SharedPreferences.setMockInitialValues({'core.url': base, 'core.token': token});

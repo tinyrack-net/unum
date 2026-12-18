@@ -15,8 +15,8 @@ pub(super) struct Transport {
 }
 
 impl Transport {
-    pub(super) fn legacy(base_url: String, key: Option<String>) -> Self {
-        // Preserve the previous Bifrost opt-out: Unum owns its tool set.
+    pub(super) fn bifrost(base_url: String, key: Option<String>) -> Self {
+        // Opt out of Bifrost MCP: Unum owns its tool set.
         let mut headers = HeaderMap::new();
         headers.insert("x-bf-mcp-include-clients", "".parse().unwrap());
         headers.insert("x-bf-mcp-include-tools", "".parse().unwrap());
@@ -42,7 +42,7 @@ impl Transport {
 
     pub(super) fn provider(p: &Provider, vault: &Vault, session: uuid::Uuid) -> Self {
         let mut t = if p.preset == "bifrost" {
-            Self::legacy(p.base_url.clone(), None)
+            Self::bifrost(p.base_url.clone(), None)
         } else {
             Self::new(p.base_url.clone(), HeaderMap::new(), None)
         };
@@ -152,8 +152,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_requests_share_auth_and_tool_policy() {
-        let t = Transport::legacy("https://example.test/v1/".into(), Some("test".into()));
+    fn bifrost_requests_share_auth_and_tool_policy() {
+        let t = Transport::bifrost("https://example.test/v1/".into(), Some("test".into()));
         for req in [t.get("models"), t.post("chat/completions")] {
             let req = req.build().unwrap();
             assert!(req.url().path().starts_with("/v1/"));
@@ -174,7 +174,7 @@ mod tests {
             assert!(!req.headers().contains_key("authorization"));
             assert!(!req.headers().contains_key("x-bf-mcp-include-tools"));
         }
-        let other = Transport::legacy("https://other.test".into(), Some(String::new()));
+        let other = Transport::bifrost("https://other.test".into(), Some(String::new()));
         let req = other.get("models").build().unwrap();
         assert!(!req.headers().contains_key("x-client"));
         assert!(!req.headers().contains_key("authorization"));

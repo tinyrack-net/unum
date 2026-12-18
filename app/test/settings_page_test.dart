@@ -34,7 +34,6 @@ class _Api implements CoreApi {
       {
         'id': 'initial',
         'name': 'Initial connection',
-        'legacy': true,
         'preset': 'custom',
         'base_url': 'https://example.test',
         'model': 'test',
@@ -56,7 +55,7 @@ class _Api implements CoreApi {
   @override
   Future<ToolPolicy> policy() async => ToolPolicy(
     rules: {'env_*': 'ask', 'env_ex*': 'deny', 'env_write_file': 'auto', 'custom': 'deny'},
-    defaultDecision: 'auto',
+    mode: 'auto',
   );
 
   @override
@@ -150,7 +149,7 @@ void main() {
     expect(session.api.saved.enabled, isTrue);
     expect(session.api.saved.content, isEmpty);
   });
-  testWidgets('model changes enable Save without moving it, reverting disables it', (tester) async {
+  testWidgets('the first provider uses the standard settings list', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         supportedLocales: AppLocalizations.supportedLocales,
@@ -160,18 +159,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final save = find.widgetWithText(TRButton, 'Save changes');
-    final rect = tester.getRect(save);
-    expect(tester.widget<TRButton>(save).onPressed, isNull);
-    final url = find.byType(EditableText).first;
-    await tester.enterText(url, 'https://new.example.test');
-    await tester.pumpAndSettle();
-    expect(tester.widget<TRButton>(save).onPressed, isNotNull);
-    expect(tester.getRect(save), rect);
-    await tester.enterText(url, 'https://example.test');
-    await tester.pumpAndSettle();
-    expect(tester.widget<TRButton>(save).onPressed, isNull);
-    expect(tester.getRect(save), rect);
+    expect(find.text('Initial connection'), findsOneWidget);
+    expect(find.text('Add provider'), findsOneWidget);
+    expect(find.byType(EditableText), findsNothing);
   });
   testWidgets('changing presets clears credentials and fills the new URL', (tester) async {
     final session = _Session();

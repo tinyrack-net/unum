@@ -142,7 +142,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         secret = tmp+'/secret'
         Path(secret).write_text('mock')
-        setup = dict(setup_code='MOCK-CODE', password='', device_name='mock', llm=dict(base_url=issuer, model='mock'))
+        setup = dict(setup_code='MOCK-CODE', password='', device_name='mock', provider=dict(name='Mock', preset='custom',base_url=issuer, model='mock'))
         if '--preview' in sys.argv:
             with socket.socket() as check:
                 check.bind(('127.0.0.1', int(sys.argv[2])))

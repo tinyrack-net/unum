@@ -2,7 +2,6 @@ import 'dart:io' show Platform, exit;
 
 import 'package:flutter/foundation.dart';
 
-import '../core_client.dart';
 import 'desktop.dart';
 import 'device_link.dart';
 import 'feature.dart';
@@ -36,8 +35,8 @@ class DeviceFeatures {
     return DeviceFeatures._(DeviceLink(features), computer);
   }
 
-  Future<void> init(CoreConfig? stored) async {
-    await computer?.init(stored);
+  Future<void> init() async {
+    await computer?.init();
     await link.init();
   }
 

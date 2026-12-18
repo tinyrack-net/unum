@@ -30,7 +30,7 @@ async def main():
         assert 'host.docker.internal' in url
         auth = {'password': '00000000', 'device_name': 'instructions'}
         token = (await c.post('setup', json={**auth, 'setup_code': CODE,
-                 'llm': {'base_url': url, 'model': 'mock-model'}})).raise_for_status().json()['token']
+                 "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", 'base_url': url, 'model': 'mock-model'}})).raise_for_status().json()['token']
         other = (await c.post('auth/login', json=auth)).raise_for_status().json()['token']
         second = {'authorization': 'Bearer ' + other}
         key = 'settings/instructions'

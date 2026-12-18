@@ -523,7 +523,6 @@ pub struct ServerStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmDefaults {
-    #[serde(default)]
     pub presets: Vec<LlmPreset>,
     pub base_url: String,
     pub model: String,
@@ -557,7 +556,6 @@ pub struct PutLlmProvider {
 
 #[derive(Serialize, Deserialize)]
 pub struct LlmProviderView {
-    pub legacy: bool,
     pub id: Uuid,
     pub name: String,
     pub preset: String,
@@ -574,29 +572,6 @@ pub struct LlmProviders {
     pub default_id: Uuid,
 }
 
-/// LLM settings as sent by the client. `api_key: None` keeps the current key
-/// (or the server environment key).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LlmSettingsInput {
-    #[serde(default)]
-    pub context_window: Option<usize>,
-    pub base_url: String,
-    #[serde(default)]
-    pub api_key: Option<String>,
-    pub model: String,
-}
-
-/// LLM settings as returned to the client. The key is never returned.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LlmSettingsView {
-    pub context_window: Option<usize>,
-    pub base_url: String,
-    pub model: String,
-    /// `custom`: a key was saved in settings. `server`: the server
-    /// environment key is used. `none`: no key.
-    pub key_source: String,
-}
-
 /// `POST /api/setup` (public, requires the setup code from the server logs).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SetupRequest {
@@ -604,8 +579,9 @@ pub struct SetupRequest {
     pub setup_ticket: Option<String>,
     pub setup_code: String,
     pub password: String,
-    pub llm: Option<LlmSettingsInput>,
-    pub provider: Option<PutLlmProvider>,
+    pub provider: PutLlmProvider,
+    #[serde(default)]
+    pub use_server_key: bool,
     pub device_name: String,
 }
 
@@ -614,13 +590,10 @@ pub struct SetupRequest {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LlmModelsRequest {
     pub setup_ticket: Option<String>,
-    pub provider: Option<PutLlmProvider>,
+    pub provider: PutLlmProvider,
     #[serde(default)]
+    pub use_server_key: bool,
     pub setup_code: Option<String>,
-    #[serde(default)]
-    pub base_url: String,
-    #[serde(default)]
-    pub api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

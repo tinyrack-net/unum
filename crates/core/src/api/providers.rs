@@ -1,5 +1,4 @@
-//! Manage connections separately from the legacy setup slot. A save replaces
-//! all credentials together, never borrowing defaults from another connection.
+//! Saving replaces credentials together, never borrowing another connection’s defaults.
 use super::*;
 use crate::store::{Connections, Provider};
 use reqwest::header::{HeaderName, HeaderValue};
@@ -114,36 +113,25 @@ pub(super) fn prepare(id: Uuid, input: PutLlmProvider) -> Result<(Provider, Opti
     ))
 }
 
-fn view(app: &App, c: &Connections) -> LlmProviders {
-    let mut providers = Vec::new();
-    if let Some(initial) = &c.setup {
-        let setup = llm_view(app, initial);
-        providers.push(LlmProviderView {
-            legacy: true,
-            id: Uuid::nil(),
-            name: "Initial connection".into(),
-            preset: "custom".into(),
-            base_url: setup.base_url,
-            model: setup.model,
-            key_source: setup.key_source,
-            header_names: vec![],
-        });
-    }
-    providers.extend(c.providers.iter().map(|p| LlmProviderView {
-        legacy: false,
-        id: p.id,
-        name: p.name.clone(),
-        preset: p.preset.clone(),
-        model: p.model.clone(),
-        base_url: p.base_url.clone(),
-        key_source: if p.bearer { "vault" } else { "none" }.into(),
-        header_names: p.header_names.clone(),
-    }));
+fn view(c: &Connections) -> LlmProviders {
+    let providers = c
+        .providers
+        .iter()
+        .map(|p| LlmProviderView {
+            id: p.id,
+            name: p.name.clone(),
+            preset: p.preset.clone(),
+            model: p.model.clone(),
+            base_url: p.base_url.clone(),
+            key_source: if p.bearer { "vault" } else { "none" }.into(),
+            header_names: p.header_names.clone(),
+        })
+        .collect();
     LlmProviders { presets: presets(), providers, default_id: c.default_id }
 }
 
 pub(super) async fn list(State(app): State<AppState>, _: Authed) -> ApiResult<LlmProviders> {
-    Ok(Json(view(&app, &app.store.llm().await?)))
+    Ok(Json(view(&app.store.llm().await?)))
 }
 
 pub(super) async fn create(
@@ -188,7 +176,7 @@ async fn save(app: &App, id: Option<Uuid>, input: PutLlmProvider) -> ApiResult<L
         previous.name = p.name;
         previous.model = p.model;
         app.store.set_llm(&c).await?;
-        return Ok(Json(view(app, &c)));
+        return Ok(Json(view(&c)));
     }
     if let Some(secret) = secret {
         p.credential = Some(app.vault.create(&secret).await?.id);
@@ -206,7 +194,7 @@ async fn save(app: &App, id: Option<Uuid>, input: PutLlmProvider) -> ApiResult<L
         return Err(e.into());
     }
     discard(app, old).await;
-    Ok(Json(view(app, &c)))
+    Ok(Json(view(&c)))
 }
 
 pub(super) async fn remove(
@@ -216,14 +204,14 @@ pub(super) async fn remove(
 ) -> ApiResult<LlmProviders> {
     let _guard = app.store.llm_lock.lock().await;
     let mut c = app.store.llm().await?;
-    if id == c.default_id || id.is_nil() {
-        return Err(ApiError::new(StatusCode::CONFLICT, "cannot delete setup or default provider"));
+    if id == c.default_id {
+        return Err(ApiError::new(StatusCode::CONFLICT, "cannot delete default provider"));
     }
     let index = c.providers.iter().position(|p| p.id == id).ok_or_else(missing)?;
     let old = c.providers.remove(index);
     app.store.set_llm(&c).await?;
     discard(&app, old.credential).await;
-    Ok(Json(view(&app, &c)))
+    Ok(Json(view(&c)))
 }
 
 pub(super) async fn select(
@@ -233,12 +221,12 @@ pub(super) async fn select(
 ) -> ApiResult<LlmProviders> {
     let _guard = app.store.llm_lock.lock().await;
     let mut c = app.store.llm().await?;
-    if !(id.is_nil() && c.setup.is_some() || c.providers.iter().any(|p| p.id == id)) {
+    if !c.providers.iter().any(|p| p.id == id) {
         return Err(missing());
     }
     c.default_id = id;
     app.store.set_llm(&c).await?;
-    Ok(Json(view(&app, &c)))
+    Ok(Json(view(&c)))
 }
 
 pub(super) async fn models(
@@ -247,14 +235,7 @@ pub(super) async fn models(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Vec<String>> {
     let c = app.store.llm().await?;
-    let client = if id.is_nil() {
-        llm_client(&app, c.setup.as_ref().ok_or_else(missing)?)
-    } else {
-        LlmClient::provider(
-            c.providers.iter().find(|p| p.id == id).ok_or_else(missing)?,
-            &app.vault,
-            Uuid::new_v4(),
-        )
-    };
+    let p = c.providers.iter().find(|p| p.id == id).ok_or_else(missing)?;
+    let client = LlmClient::provider(p, &app.vault, Uuid::new_v4());
     list_models(&app, client).await
 }

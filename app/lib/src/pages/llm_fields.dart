@@ -7,31 +7,34 @@ import '../core_client.dart';
 import 'provider_headers.dart';
 import '../loading.dart';
 
-/// State shared by the setup wizard and the settings page.
+/// Draft provider for first-run setup and model discovery.
 class LlmFieldsController extends ChangeNotifier {
   LlmFieldsController({required String baseUrl, required String model, required this.serverHasKey})
-    : baseUrl = TextEditingController(text: baseUrl),
+    : _serverUrl = baseUrl,
+      baseUrl = TextEditingController(text: baseUrl),
       model = TextEditingController(text: model);
 
   final TextEditingController baseUrl;
   final TextEditingController model;
   final TextEditingController apiKey = TextEditingController();
 
-  /// The server already has a key (environment or saved settings).
+  /// The server already has a key in its environment.
   final bool serverHasKey;
   LlmPreset? preset;
   final headers = <ProviderHeader>[];
   bool manual = false;
   int _revision = 0;
 
-  PutLlmProvider? get provider {
+  bool get useServerKey =>
+      preset == null && serverHasKey && apiKeyOrNull == null && baseUrl.text.trim() == _serverUrl;
+  final String _serverUrl;
+  PutLlmProvider get provider {
     final p = preset;
-    if (p == null) return null;
     final values = headerValues(headers);
     if (values == null) throw ApiException(400, currentMessages.providerHeaderInvalid);
     return PutLlmProvider(
-      name: p.name,
-      preset: p.id,
+      name: p?.name ?? 'Server',
+      preset: p?.id ?? 'bifrost',
       baseUrl: baseUrl.text.trim(),
       apiKey: apiKeyOrNull,
       model: model.text.trim(),
@@ -66,18 +69,13 @@ class LlmFieldsController extends ChangeNotifier {
 
   String? get apiKeyOrNull => apiKey.text.trim().isEmpty ? null : apiKey.text.trim();
 
-  Future<void> loadModels(CoreApi api, {String? setupCode}) async {
+  Future<void> loadModels(CoreApi api, {required String setupCode}) async {
     final revision = _revision;
     loading = true;
     error = null;
     notifyListeners();
     try {
-      final options = await api.models(
-        baseUrl: baseUrl.text.trim(),
-        apiKey: apiKeyOrNull,
-        setupCode: setupCode,
-        provider: provider,
-      );
+      final options = await api.models(useServerKey: useServerKey, setupCode: setupCode, provider: provider);
       if (_revision != revision) return;
       models = options.toSet().toList();
       manual = models.isEmpty;
@@ -107,19 +105,11 @@ class LlmFieldsController extends ChangeNotifier {
 }
 
 class LlmFields extends StatefulWidget {
-  const LlmFields({
-    required this.controller,
-    required this.api,
-    this.setupCode,
-    this.enabled = true,
-    super.key,
-  });
-
-  final bool enabled;
+  const LlmFields({required this.controller, required this.api, required this.setupCode, super.key});
 
   final LlmFieldsController controller;
   final CoreApi api;
-  final String? setupCode;
+  final String setupCode;
 
   @override
   State<LlmFields> createState() => _LlmFieldsState();
@@ -132,11 +122,6 @@ class _LlmFieldsState extends State<LlmFields> {
   void initState() {
     super.initState();
     c.addListener(_changed);
-    // The list is what makes the picker useful; load it right away when the
-    // server can answer without a new key.
-    if (widget.setupCode == null && c.models.isEmpty && !c.loading && c.serverHasKey) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _load());
-    }
   }
 
   @override
@@ -148,7 +133,7 @@ class _LlmFieldsState extends State<LlmFields> {
   void _changed() => setState(() {});
 
   Future<void> _load() async {
-    if (!mounted || c.loading || !widget.enabled) return;
+    if (!mounted || c.loading) return;
     try {
       await c.loadModels(widget.api, setupCode: widget.setupCode);
     } on ApiException {
@@ -169,7 +154,6 @@ class _LlmFieldsState extends State<LlmFields> {
       children: [
         TRTextField(
           label: context.l10n.modelUrl,
-          enabled: widget.enabled,
           controller: c.baseUrl,
           keyboardType: TextInputType.url,
           onChanged: (_) {
@@ -184,25 +168,17 @@ class _LlmFieldsState extends State<LlmFields> {
           label: context.l10n.modelKey,
           controller: c.apiKey,
           obscureText: true,
-          enabled: widget.enabled,
           onChanged: (_) => c.invalidate(),
-          placeholder: widget.setupCode != null && c.preset == null && c.serverHasKey
-              ? context.l10n.modelServerKey
-              : context.l10n.modelEnterKey,
+          placeholder: c.useServerKey ? context.l10n.modelServerKey : context.l10n.modelEnterKey,
         ),
-        if (c.preset != null)
-          ProviderHeaders(headers: c.headers, busy: !widget.enabled, onChanged: c.invalidate),
+        if (c.preset != null) ProviderHeaders(headers: c.headers, busy: false, onChanged: c.invalidate),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           spacing: TRSpacing.small,
           children: [
             Expanded(
               child: c.manual
-                  ? TRTextField(
-                      label: context.l10n.modelIdentifier,
-                      controller: c.model,
-                      enabled: widget.enabled,
-                    )
+                  ? TRTextField(label: context.l10n.modelIdentifier, controller: c.model)
                   : c.loading && models.isEmpty
                   ? LoadingRegion(child: LoadingField(label: context.l10n.modelName))
                   : TRSelect<String>.controlled(
@@ -212,7 +188,7 @@ class _LlmFieldsState extends State<LlmFields> {
                       width: double.infinity,
                       value: current.isEmpty ? null : current,
                       placeholder: context.l10n.modelChoose,
-                      enabled: widget.enabled && models.isNotEmpty,
+                      enabled: models.isNotEmpty,
                       searchable: true,
                       searchPlaceholder: context.l10n.modelSearch,
                       noResultsText: context.l10n.modelNoResults,
@@ -225,7 +201,7 @@ class _LlmFieldsState extends State<LlmFields> {
                       },
                     ),
             ),
-            if (widget.setupCode != null && (!c.manual || c.models.isNotEmpty))
+            if (!c.manual || c.models.isNotEmpty)
               TRIconButton(
                 label: c.manual ? context.l10n.modelChooseList : context.l10n.modelEnterId,
                 appearance: TRAppearance.ghost,
@@ -237,7 +213,7 @@ class _LlmFieldsState extends State<LlmFields> {
               label: c.models.isEmpty ? context.l10n.modelLoad : context.l10n.modelReload,
               loading: c.loading,
               icon: const Icon(LucideIcons.refreshCw),
-              onPressed: !widget.enabled || c.loading ? null : _load,
+              onPressed: c.loading ? null : _load,
             ),
           ],
         ),

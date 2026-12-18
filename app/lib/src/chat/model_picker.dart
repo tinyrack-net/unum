@@ -161,24 +161,14 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
               items: [
                 TRSelectItem(value: follow, label: context.l10n.environmentsServerDefault),
                 for (final p in data.providers)
-                  TRSelectItem(
-                    value: p.id,
-                    label: p.legacy ? context.l10n.providerInitial : p.name,
-                    description: p.model,
-                  ),
+                  TRSelectItem(value: p.id, label: p.name, description: p.model),
               ],
               onValueChange: (id) {
                 if (id != null && id != provider) _select(id);
               },
             ),
             if (provider == follow && active != null)
-              TRText(
-                context.l10n.modelFollowingDefault(
-                  active.legacy ? context.l10n.providerInitial : active.name,
-                  active.model,
-                ),
-                color: TRTextColor.muted,
-              ),
+              TRText(context.l10n.modelFollowingDefault(active.name, active.model), color: TRTextColor.muted),
             if (loading) LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable)),
             if (models.isNotEmpty)
               ValueListenableBuilder(

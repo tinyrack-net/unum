@@ -80,7 +80,8 @@ void main() {
       'name': 'Unum',
       'version': '0.1.0',
       'configured': false,
-      'llm_defaults': {'base_url': 'https://x/v1', 'model': 'm', 'has_key': true},
+      'auth': {'mode': 'password'},
+      'llm_defaults': {'presets': [], 'base_url': 'https://x/v1', 'model': 'm', 'has_key': true},
     });
     expect(s.configured, isFalse);
     expect(s.llmDefaults.hasKey, isTrue);

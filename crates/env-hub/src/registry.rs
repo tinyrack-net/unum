@@ -1,7 +1,7 @@
-//! SQL-backed environment registry. Only the legacy import reads a local file.
+//! SQL-backed environment registry.
 
 use sqlx::{AnyPool, Row, any::AnyPoolOptions};
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -9,16 +9,11 @@ use unum_proto::hub::ProviderKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvRecord {
-    #[serde(default = "enabled_by_default")]
     pub enabled: bool,
     pub name: String,
     pub provider: ProviderKind,
     /// Token envd presents when it dials home.
     pub token: String,
-}
-
-fn enabled_by_default() -> bool {
-    true
 }
 
 pub struct Registry {
@@ -49,37 +44,7 @@ impl Registry {
             .await
             .context("connect hub database")?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        let registry = Self { pool };
-        registry.import(&dir.join("envs.json")).await?;
-        Ok(registry)
-    }
-
-    async fn import(&self, path: &Path) -> Result<()> {
-        if !tokio::fs::try_exists(path).await? {
-            return Ok(());
-        }
-        let mut tx = self.pool.begin().await?;
-        if sqlx::query("INSERT INTO registry_imports (source) VALUES ('envs.json') ON CONFLICT DO NOTHING")
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
-            == 0
-        {
-            return Ok(());
-        }
-        let records: BTreeMap<String, EnvRecord> =
-            serde_json::from_slice(&tokio::fs::read(path).await?).context("parse envs.json")?;
-        for (name, rec) in records {
-            validate_name(&name)?;
-            anyhow::ensure!(name == rec.name, "inconsistent environment name in envs.json");
-            sqlx::query("INSERT INTO environments (name, record) VALUES ($1, $2)")
-                .bind(name)
-                .bind(serde_json::to_string(&rec)?)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        Ok(Self { pool })
     }
 
     pub async fn get(&self, name: &str) -> Result<Option<EnvRecord>> {
@@ -181,7 +146,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn import_once_and_reopen_without_local_state() -> Result<()> {
+    async fn reopen_without_local_state() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
         let rec = EnvRecord {
@@ -190,9 +155,8 @@ mod tests {
             provider: ProviderKind::Node,
             token: new_token(),
         };
-        let legacy = dir.join("envs.json");
-        std::fs::write(&legacy, serde_json::to_vec(&BTreeMap::from([(&rec.name, &rec)]))?)?;
         let db = Registry::load(dir, None).await?;
+        db.insert(rec.clone()).await?;
         assert_eq!(db.list().await?[0].token, rec.token);
         assert!(db.insert(rec.clone()).await.is_err());
         db.remove(&rec.name).await?;

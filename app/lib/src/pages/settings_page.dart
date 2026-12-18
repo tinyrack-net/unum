@@ -13,7 +13,6 @@ import 'environments_page.dart';
 import 'home_shell.dart';
 import 'instructions_page.dart';
 import 'developer_page.dart';
-import 'llm_fields.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
 import 'provider_dialog.dart';
@@ -305,8 +304,6 @@ class ModelSettings extends StatefulWidget {
 
 class _ModelSettingsState extends State<ModelSettings> {
   late final CoreApi _api = widget.session.api;
-  LlmFieldsController? _llm;
-  LlmSettings? _saved;
   LlmProviders? _connections;
   String? _error;
   bool _saving = false;
@@ -317,62 +314,15 @@ class _ModelSettingsState extends State<ModelSettings> {
     _load();
   }
 
-  @override
-  void dispose() {
-    _llm?.dispose();
-    super.dispose();
-  }
-
   Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
     if (_error != null) setState(() => _error = null);
     final connections = await _api.providers();
-    final initial = connections.providers.where((p) => p.legacy).firstOrNull;
-    final llm = initial == null ? null : LlmSettings.fromProvider(initial);
     if (!mounted) return;
     setState(() {
       _error = null;
       _connections = connections;
-      _saved = llm;
-      _llm?.dispose();
-      _llm = llm == null
-          ? null
-          : LlmFieldsController(
-              baseUrl: llm.baseUrl,
-              model: llm.model,
-              serverHasKey: llm.keySource != 'none',
-            );
     });
   });
-
-  bool get _hasChanges {
-    final llm = _llm;
-    final saved = _saved;
-    if (llm == null || saved == null) return false;
-    return llm.baseUrl.text.trim() != saved.baseUrl ||
-        llm.model.text.trim() != saved.model ||
-        llm.apiKeyOrNull != null;
-  }
-
-  Future<void> _save() async {
-    if (_saving || !_hasChanges) return;
-    final llm = _llm!;
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    await _guard(widget.session, (e) => setState(() => _error = e), () async {
-      final saved = await _api.saveLlmSettings(
-        baseUrl: llm.baseUrl.text.trim(),
-        apiKey: llm.apiKeyOrNull,
-        model: llm.model.text.trim(),
-      );
-      if (!mounted) return;
-      llm.apiKey.clear();
-      setState(() => _saved = saved);
-      snack(context, context.l10n.settingsModelSaved(saved.model.toString()));
-    });
-    if (mounted) setState(() => _saving = false);
-  }
 
   Future<void> _change(Future<LlmProviders> Function() run) async {
     if (_saving) return;
@@ -440,17 +390,8 @@ class _ModelSettingsState extends State<ModelSettings> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    TRText(
-                      p.legacy ? context.l10n.providerInitial : p.name,
-                      weight: TRTextWeight.medium,
-                      truncate: true,
-                    ),
-                    TRText(
-                      p.legacy ? _saved!.model : p.model,
-                      color: TRTextColor.muted,
-                      variant: TRTextVariant.bodySm,
-                      truncate: true,
-                    ),
+                    TRText(p.name, weight: TRTextWeight.medium, truncate: true),
+                    TRText(p.model, color: TRTextColor.muted, variant: TRTextVariant.bodySm, truncate: true),
                   ],
                 ),
               ),
@@ -462,7 +403,7 @@ class _ModelSettingsState extends State<ModelSettings> {
                   onPressed: _saving ? null : () => _change(() => _api.selectProvider(p.id)),
                   child: Text(context.l10n.providerUse),
                 ),
-              if (!p.legacy && !_saving)
+              if (!_saving)
                 TRMenu.icon(
                   label: context.l10n.commonOptions((p.name).toString()),
                   icon: const Icon(LucideIcons.ellipsis),
@@ -488,7 +429,6 @@ class _ModelSettingsState extends State<ModelSettings> {
 
   @override
   Widget build(BuildContext context) {
-    final llm = _llm;
     final connections = _connections;
     return PageBody(
       header: TRPaneHeader(
@@ -528,40 +468,6 @@ class _ModelSettingsState extends State<ModelSettings> {
                 ],
               ),
             ),
-          ),
-        if (connections != null &&
-            connections.providers.any((p) => p.legacy && p.id == connections.defaultId))
-          Section(
-            title: context.l10n.providerInitial,
-            description: switch (_saved?.keySource) {
-              'custom' => context.l10n.settingsUsesYourSavedAPIKeyLeaveThe,
-              'server' => context.l10n.settingsUsesTheServerSAPIKeyEnter,
-              null => null,
-              _ => context.l10n.settingsEnterTheProviderURLAndAnAPI,
-            },
-            footer: [
-              ListenableBuilder(
-                listenable: Listenable.merge([llm?.baseUrl, llm?.apiKey, llm?.model]),
-                builder: (context, _) => TRButton(
-                  intent: TRIntent.primary,
-                  loading: _saving,
-                  onPressed: _saving || !_hasChanges ? null : _save,
-                  child: Text(context.l10n.settingsSaveChanges),
-                ),
-              ),
-            ],
-            child: llm == null
-                ? LoadingRegion(
-                    child: Column(
-                      spacing: TRSpacing.large,
-                      children: [
-                        LoadingField(label: context.l10n.modelUrl),
-                        LoadingField(label: context.l10n.modelKey),
-                        LoadingField(label: context.l10n.modelName),
-                      ],
-                    ),
-                  )
-                : LlmFields(controller: llm, api: _api, enabled: !_saving),
           ),
       ],
     );
