@@ -133,3 +133,20 @@ jobs:
         env:
           REVISION: ${{ github.sha }}
         run: bash scripts/release/images.sh publish
+
+  installation-bundles:
+    needs: publish-preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Resolve public image digests and verify both installation formats
+        run: python3 scripts/release/package.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: server-release
+          path: out/release/${{ github.sha }}/
+          retention-days: 14
+          if-no-files-found: error

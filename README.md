@@ -7,6 +7,15 @@ environments where code runs. You operate the environments; Unum only connects t
 
 Design document: https://notes.winetree94.com/doc/agent-ai-UXkZppJtfh
 
+## Server release workflow
+
+A successful push to `main` publishes commit-specific GHCR images and attaches
+`server-release` to the Unum CI run for 14 days. To prepare a release, run
+**Actions → Prepare Unum release** on `main` with that CI run's numeric ID.
+It checks the source run, commit and checksums, then creates a draft for
+review. It does not publish a release or update `latest`. For the next release,
+bump the version in both `Cargo.toml` and `app/pubspec.yaml`.
+
 ## Layout
 
 ```text
@@ -74,6 +83,18 @@ not adopted or deleted: stop any old sandbox-1 and migrate its files and pairing
 before enabling the bundled one. Do not use compose down -v to upgrade.
 
 ## Install
+
+For Linux AMD64 or ARM64, download the Compose or Kubernetes archive and
+`SHA256SUMS` from the [GitHub release](https://github.com/tinyrack-net/unum/releases).
+Run `sha256sum --check --ignore-missing SHA256SUMS` in the download directory.
+Confirm that the selected archive is listed as `OK`, then extract it and
+follow the included README.
+The six Unum images are pinned to multi-platform GHCR digests. For a first
+Compose installation, run `sh init.sh` inside `unum-compose` to create a private
+`.env`. The bundle listens on loopback by default. Do not regenerate `.env`
+when upgrading.
+
+To build from source instead:
 
 1. Deploy the server with Docker Compose:
 

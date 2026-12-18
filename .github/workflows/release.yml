@@ -1,0 +1,62 @@
+name: Prepare Unum release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Unum CI run ID from main (server-release artifact)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: unum-release-draft
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main' && github.repository == 'tinyrack-net/unum'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - name: Require a successful push to main in this repository
+        run: |
+          [[ $RUN_ID =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json
+          jq -e --arg repo "$GH_REPO" '
+            .conclusion == "success" and .event == "push" and
+            .head_repository.full_name == $repo and .head_branch == "main" and
+            .path == ".github/workflows/ci.yml"' run.json
+      - name: Validate the exact CI artifacts and create a draft only
+        run: |
+          gh run download "$RUN_ID" --name server-release --dir assets
+          commit=$(jq -er '.head_sha' run.json)
+          cd assets
+          version=$(jq -er --arg commit "$commit" 'select(.commit == $commit) | .version' release.json)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          sha256sum --strict --check SHA256SUMS
+          files=("unum-$version-compose.tar.gz" "unum-$version-kubernetes.tar.gz")
+          for file in "${files[@]}"; do
+            [[ $(sha256sum "$file" | cut -d' ' -f1) == "$(jq -er --arg file "$file" '.sha256[$file]' release.json)" ]]
+          done
+          # A draft creates no public release. Never replace an existing release or tag.
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Release v$version already exists" >&2
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/git/matching-refs/tags/v$version" | jq -e --arg tag "refs/tags/v$version" 'all(.[]; .ref != $tag)'
+          flags=()
+          if [[ $version == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "v$version" --draft --target "$commit" --title "Unum v$version" \
+            --notes "Server installation bundles for Linux AMD64 and ARM64. Verified in https://github.com/$GH_REPO/actions/runs/$RUN_ID. Check SHA256SUMS before extracting." \
+            "${flags[@]}" "${files[@]}" release.json SHA256SUMS
