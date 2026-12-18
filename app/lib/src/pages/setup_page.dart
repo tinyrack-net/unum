@@ -139,6 +139,12 @@ class _SetupPageState extends State<SetupPage> {
           setState(() => _error = 'Choose a model.');
           return;
         }
+        try {
+          _llm.provider;
+        } on ApiException catch (e) {
+          setState(() => _error = e.message);
+          return;
+        }
         setState(() => _step = 3);
       case 3:
         await _finish();
@@ -156,6 +162,7 @@ class _SetupPageState extends State<SetupPage> {
         model: _llm.model.text.trim(),
         deviceName: defaultDeviceName(),
         createSandbox: _createSandbox,
+        provider: _llm.provider,
       );
       if (mounted) widget.onDone(token);
     } on ApiException catch (e) {
@@ -207,7 +214,7 @@ class _SetupPageState extends State<SetupPage> {
   static const _descriptions = [
     'Enter the setup code to claim this server.',
     'Use this password to sign in on all your devices.',
-    'Use an OpenAI-compatible provider. Refresh the model list after changing the URL or key.',
+    'Choose a provider, then enter a model ID or refresh the model list.',
     'Check your model and decide whether to create a sandbox.',
   ];
 
@@ -261,9 +268,43 @@ class _SetupPageState extends State<SetupPage> {
         onSubmitted: (_) => _next(),
       ),
     ],
-    2 => [LlmFields(controller: _llm, api: _api, setupCode: _code.text)],
+    2 => [
+      if (widget.status.llmDefaults.presets.isNotEmpty)
+        TRSelect<String>.controlled(
+          label: 'Provider',
+          width: double.infinity,
+          value: _llm.preset?.id ?? 'server',
+          items: [
+            const TRSelectItem(value: 'server', label: 'Server defaults'),
+            for (final p in widget.status.llmDefaults.presets) TRSelectItem(value: p.id, label: p.name),
+          ],
+          onValueChange: (id) {
+            if (id == null || id == (_llm.preset?.id ?? 'server')) return;
+            setState(() {
+              _error = null;
+              _llm.select(
+                widget.status.llmDefaults.presets.where((p) => p.id == id).firstOrNull,
+                widget.status.llmDefaults,
+              );
+            });
+          },
+        ),
+      if (_llm.preset?.id == 'opencode-go')
+        const TRText(
+          'Use a Chat Completions model. AGENT supplies the session header.',
+          variant: TRTextVariant.bodySm,
+          color: TRTextColor.muted,
+        ),
+      LlmFields(controller: _llm, api: _api, setupCode: _code.text),
+    ],
     _ => [
-      _Summary(rows: [('Model', _llm.model.text), ('API', _llm.baseUrl.text)]),
+      _Summary(
+        rows: [
+          ('Provider', _llm.preset?.name ?? 'Server defaults'),
+          ('Model', _llm.model.text),
+          ('API', _llm.baseUrl.text),
+        ],
+      ),
       TRCard(
         padding: TRCardPadding.md,
         child: Row(

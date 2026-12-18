@@ -41,6 +41,7 @@ message is obvious). `GET /v1/models` lists `mock-model` and `mock-other`.
 
 import argparse
 import http.server
+from mock_native import native
 import json
 import re
 import socketserver
@@ -141,7 +142,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def provider_headers_ok(self):
+        if self.path.startswith("/go/"):
+            return (self.headers.get("Authorization") == "Bearer mock-go-key" and
+                    self.headers.get("X-Test-Client") == "mock-go-header" and
+                    bool(self.headers.get("x-opencode-session")))
+        if self.path.startswith("/local/"):
+            return all(k not in self.headers for k in ("Authorization", "X-Test-Client", "x-opencode-session"))
+        return True
+
     def do_GET(self):
+        if native(self):
+            return
+        if not self.provider_headers_ok():
+            return self.send_json(403, {"error": "unexpected provider headers"})
         if self.path.rstrip("/").endswith("/models"):
             return self.send_json(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in MODELS]})
         if self.path == "/healthz":
@@ -149,10 +163,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_json(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
+        if native(self):
+            return
         if not self.path.rstrip("/").endswith("/chat/completions"):
             return self.send_json(404, {"error": {"message": "not found"}})
         n = int(self.headers.get("content-length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}")
+        if not self.provider_headers_ok():
+            return self.send_json(403, {"error": "unexpected provider headers"})
+        if 'PRIVATE_SIGNATURE' in json.dumps(body) or '"continuation"' in json.dumps(body.get('messages', [])):
+            return self.send_json(400, {"error":"unexpected native metadata"})
+        if self.path.startswith("/go/") and body.get("model") != "mock-other":
+            return self.send_json(400, {"error": "wrong model"})
         verb, (rest,), ctx = plan(body)
         stream = bool(body.get("stream"))
         chunks: list[tuple[float, dict]] = []  # (delay before, delta)

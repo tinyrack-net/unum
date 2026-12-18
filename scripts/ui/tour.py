@@ -161,6 +161,9 @@ async def settings_part(page: Page):
     await click(page, "Settings", exact=True)
     await page.wait_for_timeout(1500)
     await shot(page, "10-settings-model")
+    await click(page, "Add provider", exact=True)
+    await shot(page, "10c-provider-add")
+    await click(page, "Cancel", exact=True)
     # The model picker is the select showing the current model.
     await sem(page).get_by_role("button", name=re.compile(r"mock-model")).first.click()
     await page.wait_for_timeout(800)
@@ -218,6 +221,10 @@ async def settings_part(page: Page):
         await page.wait_for_timeout(300)
         await page.screenshot(path=OUT / f"12c-settings-list-mobile-{scheme}.png")
     await click(page, "Language model")
+    for scheme in ("light", "dark"):
+        await page.emulate_media(color_scheme=scheme)
+        await page.wait_for_timeout(350)
+        await page.screenshot(path=OUT / f"10d-provider-phone-{scheme}.png")
     await sem(page).get_by_role("button", name=re.compile(r"mock-model")).first.click(timeout=3000)
     await page.wait_for_timeout(400)
     for scheme in ("dark", "light"):
@@ -306,11 +313,44 @@ async def main():
         await click(page, "Continue")
         await page.wait_for_timeout(800)
         await shot(page, "03-setup-llm")
+        if PART == "setup" and CHAT:
+            # Only the mock stack: point the preset at our fixture before discovery.
+            status = await (await page.request.get(BASE + "/api/status")).json()
+            mock = status["llm_defaults"]["base_url"]
+            assert mock.startswith("http://host.docker.internal:") and mock.endswith("/v1")
+            async def verify_mock(route):
+                payload = route.request.post_data_json
+                if payload.get("provider", {}).get("base_url") != mock.removesuffix("/v1") + "/go":
+                    await route.abort()
+                    return
+                await route.continue_()
+            await page.route("**/api/llm/models", verify_mock)
+            await page.route("**/api/setup", verify_mock)
+            await click(page, "Server defaults", exact=True)
+            go = re.compile(r"^OpenCode Go")
+            await sem(page).get_by_text(go).or_(sem(page).get_by_label(go)).last.click(timeout=3000)
+            await page.wait_for_timeout(400)
+            await sem(page).get_by_role("textbox").first.click()
+            await page.wait_for_timeout(200)
+            await page.keyboard.press("Control+a")
+            await page.keyboard.type(mock.removesuffix("/v1") + "/go")
+            await type_into(page, 1, "mock-go-key")
+            await click(page, "Add header", exact=True)
+            await type_into(page, 2, "X-Test-Client")
+            await type_into(page, 3, "mock-go-header")
+            await click(page, "Load models")
+            await sem(page).get_by_role("button", name=re.compile("Choose a model")).last.click(timeout=3000)
+            await sem(page).get_by_text("mock-other").or_(sem(page).get_by_label("mock-other")).last.click(timeout=3000)
+            await page.wait_for_timeout(400)
+            await shot(page, "03b-setup-provider")
         await click(page, "Continue")
         await shot(page, "04-setup-finish")
         await click(page, "Finish setup")
         await page.wait_for_timeout(2500)
         await shot(page, "05-chat-empty")
+        await click(page, "Server default", exact=True)
+        await shot(page, "05a-chat-model")
+        await click(page, "Cancel", exact=True)
 
         if CHAT:
             box = sem(page).get_by_role("textbox").last

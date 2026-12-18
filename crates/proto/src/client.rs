@@ -29,14 +29,14 @@ pub enum ClientToCore {
     },
     UserMessage {
         text: String,
+        /// Omitted: continue the conversation's last selection.
+        #[serde(default)]
+        selection: Option<ModelSelection>,
     },
     /// Cancels the running turn. Text streamed so far is kept.
     Stop,
     /// Answers a pending [`UserRequest`] of the open conversation.
-    Respond {
-        request: Uuid,
-        response: RequestResponse,
-    },
+    Respond { request: Uuid, response: RequestResponse },
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +299,21 @@ pub enum CoreToClient {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ModelSelection {
+    Default,
+    Pinned { provider: Uuid, model: String },
+}
+
+/// The actual route used for this turn, even when following the server default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnModel {
+    pub provider: Uuid,
+    pub model: String,
+    pub pinned: bool,
+}
+
 /// One entry of a stored transcript, as the client renders it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -309,6 +324,8 @@ pub enum TranscriptItem {
     },
     User {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<TurnModel>,
     },
     Assistant {
         text: String,
@@ -388,10 +405,55 @@ pub struct ServerStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmDefaults {
+    #[serde(default)]
+    pub presets: Vec<LlmPreset>,
     pub base_url: String,
     pub model: String,
     /// The server environment provides an API key.
     pub has_key: bool,
+}
+
+/// A preset fixes the wire protocol and key header. Empty URL requires user input.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmPreset {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+}
+
+/// Credentials are write-only. PUT can explicitly retain an existing binding.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutLlmProvider {
+    #[serde(default)]
+    pub keep_credentials: bool,
+    pub name: String,
+    pub preset: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    pub model: String,
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LlmProviderView {
+    pub legacy: bool,
+    pub id: Uuid,
+    pub name: String,
+    pub preset: String,
+    pub base_url: String,
+    pub model: String,
+    pub key_source: String,
+    pub header_names: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LlmProviders {
+    pub presets: Vec<LlmPreset>,
+    pub providers: Vec<LlmProviderView>,
+    pub default_id: Uuid,
 }
 
 /// LLM settings as sent by the client. `api_key: None` keeps the current key
@@ -415,11 +477,12 @@ pub struct LlmSettingsView {
 }
 
 /// `POST /api/setup` (public, requires the setup code from the server logs).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SetupRequest {
     pub setup_code: String,
     pub password: String,
-    pub llm: LlmSettingsInput,
+    pub llm: Option<LlmSettingsInput>,
+    pub provider: Option<PutLlmProvider>,
     pub device_name: String,
     /// Create a default sandbox named `sandbox-1`.
     #[serde(default)]
@@ -428,10 +491,12 @@ pub struct SetupRequest {
 
 /// `POST /api/llm/models`: lists models with the given settings. Requires a
 /// session or the setup code.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct LlmModelsRequest {
+    pub provider: Option<PutLlmProvider>,
     #[serde(default)]
     pub setup_code: Option<String>,
+    #[serde(default)]
     pub base_url: String,
     #[serde(default)]
     pub api_key: Option<String>,

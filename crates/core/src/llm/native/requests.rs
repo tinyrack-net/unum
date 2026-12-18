@@ -1,0 +1,126 @@
+use super::*;
+use serde_json::json;
+
+impl LlmClient {
+    pub(super) fn native_request(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<(String, Value)> {
+        let system = messages
+            .iter()
+            .filter(|m| m.role == "system")
+            .filter_map(|m| m.content.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let mut history: Vec<Value> = vec![];
+        let mut names = std::collections::HashMap::new();
+        let gemini = self.protocol == Protocol::Gemini;
+        for m in messages.iter().filter(|m| m.role != "system") {
+            let text = m.content.as_deref().unwrap_or_default();
+            let role =
+                if m.role == "assistant" { if gemini { "model" } else { "assistant" } } else { "user" };
+            let saved = self.saved(m);
+            for call in &m.tool_calls {
+                names.insert(call.id.as_str(), call.function.name.as_str());
+            }
+            if self.protocol == Protocol::Responses {
+                if let Some(id) = &m.tool_call_id {
+                    history.push(json!({"type":"function_call_output","call_id":id,"output":text}));
+                    continue;
+                }
+                if let Some(c) = saved {
+                    history.extend(c.parts.iter().cloned());
+                }
+                if !text.is_empty() {
+                    history.push(json!({"role":role,"content":text}));
+                }
+                for call in &m.tool_calls {
+                    history.push(json!({"type":"function_call","call_id":call.id,"name":call.function.name,"arguments":call.function.arguments}));
+                }
+                continue;
+            }
+            let mut parts = vec![];
+            if let Some(id) = &m.tool_call_id {
+                if gemini {
+                    let name = names.get(id.as_str()).context("missing function name for tool result")?;
+                    let mut result = json!({"name":name,"response":{"output":text}});
+                    if !id.starts_with("local_") {
+                        result["id"] = json!(id);
+                    }
+                    parts.push(json!({"functionResponse":result}));
+                } else {
+                    parts.push(json!({"type":"tool_result","tool_use_id":id,"content":text}));
+                }
+            } else if gemini && let Some(c) = saved {
+                parts.clone_from(&c.parts);
+            } else {
+                if !text.is_empty() {
+                    parts.push(if gemini {
+                        json!({"text":text})
+                    } else {
+                        json!({"type":"text","text":text})
+                    });
+                }
+                for call in &m.tool_calls {
+                    let args: Value = serde_json::from_str(&call.function.arguments)
+                        .context("invalid previous tool input")?;
+                    if gemini {
+                        parts.push(
+                            json!({"functionCall":{"name":call.function.name,"args":args,"id":call.id}}),
+                        );
+                    } else {
+                        parts.push(
+                            json!({"type":"tool_use","id":call.id,"name":call.function.name,"input":args}),
+                        );
+                    }
+                }
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            let key = if gemini { "parts" } else { "content" };
+            if let Some(last) = history.last_mut().filter(|v| v["role"] == role) {
+                last[key].as_array_mut().context("invalid message parts")?.extend(parts);
+            } else {
+                history.push(json!({"role":role,(key):parts}));
+            }
+        }
+        let declarations:Vec<_>=tools.iter().map(|t|{
+            let f=&t.function;
+            match self.protocol {
+                Protocol::Responses=>json!({"type":"function","name":f.name,"description":f.description,"parameters":f.parameters,"strict":false}),
+                Protocol::Messages=>json!({"name":f.name,"description":f.description,"input_schema":f.parameters}),
+                Protocol::Gemini=>json!({"name":f.name,"description":f.description,"parametersJsonSchema":f.parameters}),
+                Protocol::Chat=>unreachable!(),
+            }
+        }).collect();
+        let (path, mut body) = match self.protocol {
+            Protocol::Responses => (
+                "responses".to_owned(),
+                json!({"model":self.model,"instructions":system,"input":history,"stream":true,"store":false,"include":["reasoning.encrypted_content"]}),
+            ),
+            Protocol::Messages => (
+                "messages".to_owned(),
+                json!({"model":self.model,"system":system,"messages":history,"max_tokens":4096,"stream":true}),
+            ),
+            Protocol::Gemini => {
+                let model = self.model.strip_prefix("models/").unwrap_or(&self.model);
+                ensure!(
+                    !model.is_empty()
+                        && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+                    "Invalid Gemini model ID"
+                );
+                (
+                    format!("models/{model}:streamGenerateContent?alt=sse"),
+                    json!({"systemInstruction":{"parts":[{"text":system}]},"contents":history}),
+                )
+            }
+            Protocol::Chat => unreachable!(),
+        };
+        if !declarations.is_empty() {
+            body["tools"] = if gemini {
+                json!([{"functionDeclarations":declarations}])
+            } else {
+                Value::Array(declarations)
+            };
+        }
+        Ok((path, body))
+    }
+}
