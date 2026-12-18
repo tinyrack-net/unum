@@ -34,6 +34,11 @@ const _groups = {
     ('device_*', 'Use features shared by my devices'),
     ('mcp__*', 'Use connected services'),
   ],
+  'Notes': [
+    ('notes_search', 'Search saved notes'),
+    ('notes_read', 'Read saved notes'),
+    ('notes_write', 'Create or update notes'),
+  ],
   'Skills & connections': [
     ('skill_write', 'Create or update skills'),
     ('skill_install', 'Install skills'),

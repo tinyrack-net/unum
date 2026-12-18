@@ -985,6 +985,60 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
         check((await ch.open(cid))["type"] == "error", "opening a deleted conversation reports an error")
 
 
+async def note_checks(c, token, h):
+    settings = BASE + '/api/settings/features'
+    async def access(level):
+        (await c.put(settings, headers=h, json={'notes':level})).raise_for_status()
+    async def prompt():
+        return answer((await chat(token, '@say {{tools}} {{system}}'))[1])
+    url = BASE + '/api/notes'
+    text = await prompt()
+    check('notes_search' not in text and 'Persistent notes' not in text, 'notes absent by default')
+    await access('read_write')
+    _, events = await chat(token, script(call('notes_write', {'title':'배포하기','content':'marker-345 %_'}), '@say {{last}}'))
+    check('revision' in outputs(events), 'agent can create a note')
+    rows = (await c.post(url+'/search', headers=h, json={'query':'배포 %_'})).raise_for_status().json()['results']
+    check(len(rows)==1, 'literal partial match, multiple terms and Korean')
+    note = rows[0]['id']
+    await access('read')
+    text = await prompt()
+    check('notes_search' in text and 'notes_read' in text and 'notes_write' not in text and 'Save durable' not in text and 'marker-345' not in text and '배포하기' not in text, 'read-only prompt without note contents')
+    _, events = await chat(token, script(call('notes_read', {'id':note}), '@say {{last}}'))
+    check('marker-345' in outputs(events), 'explicit read returns content')
+    await access('off')
+    _, events = await chat(token, script(call('notes_read', {'id':note}), '@say {{last}}'))
+    check('marker-345' not in outputs(events), 'disabled route rejects direct call')
+    update = {'title':'Changed','id':note,'content':'New text','revision':1}
+    check((await c.post(url, headers=h, json=update)).status_code==200, 'owner edits while disabled')
+    check((await c.post(url, headers=h, json=update)).status_code==409, 'stale update rejected')
+    check((await c.delete(url+'/'+note+'?revision=2', headers=h)).status_code==200, 'owner deletes note')
+
+    # Revocation must win even when approval arrives after the settings change.
+    policy_url = BASE + '/api/settings/policy'
+    policy = (await c.get(policy_url, headers=h)).json()
+    saved = (await c.put(policy_url, headers=h, json={**policy, 'mode':'ask'})).raise_for_status().json()
+    await access('read_write')
+    try:
+        async with Chat(token) as ch:
+            await ch.open()
+            msg = script(call('notes_write', {'title':'Revoked', 'content':'not saved'}), '@say {{last}}')
+            await ch.ws.send(json.dumps({'type':'user_message', 'text':msg}))
+            denied = False
+            while True:
+                event = await ch.recv(5)
+                if event['type'] == 'request':
+                    await access('off')
+                    await ch.ws.send(json.dumps({'type':'respond', 'request':event['id'], 'response':{'type':'approve'}}))
+                if event['type'] == 'tool_result':
+                    denied = 'feature unavailable' in event['output']
+                if event['type'] == 'turn_done':
+                    break
+            check(denied, 'turning off access invalidates a pending write')
+    finally:
+        await access('off')
+        (await c.put(policy_url, headers=h, json={**policy, 'revision':saved['revision']})).raise_for_status()
+
+
 async def main():
     started = time.time()
     async with httpx.AsyncClient(timeout=60) as c:
@@ -1029,6 +1083,7 @@ async def main():
 
         sandbox = c.post(f"{BASE}/api/envs", headers=h, json={"name": ENV, "provider": "docker"})
         # Sections that need no sandbox start while it boots.
+        await note_checks(c, token, h)
         independent = asyncio.gather(
             runtime_checks(c, token, h), conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
             browser_checks(c, token, h), device_checks(c, token, h), node_checks(c, token, h),

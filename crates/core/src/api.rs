@@ -41,6 +41,7 @@ use crate::{
 
 mod providers;
 type AppState = Arc<App>;
+mod note_api;
 
 pub fn router(app: AppState) -> Router {
     let web = ServeDir::new(&app.args.web_dir).fallback(ServeFile::new(app.args.web_dir.join("index.html")));
@@ -56,6 +57,10 @@ pub fn router(app: AppState) -> Router {
         .route("/conversations/{id}/viewer/{request}", post(viewer))
         .route("/conversations", get(list_conversations))
         .route("/conversations/{id}", delete(delete_conversation))
+        .route("/settings/features", get(note_api::settings).put(note_api::configure))
+        .route("/notes/search", post(note_api::search))
+        .route("/notes", post(note_api::write))
+        .route("/notes/{id}", get(note_api::read).delete(note_api::delete))
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}", get(get_project).put(rename_project).delete(delete_project))
         .route("/vault/secrets", get(list_secrets).post(create_secret))

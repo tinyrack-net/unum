@@ -29,7 +29,9 @@ class _DesktopFrameState extends State<DesktopFrame> {
           TargetPlatform.linux,
           TargetPlatform.macOS,
         }.contains(defaultTargetPlatform)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _attach());
+      // Win32 can dispatch another frame synchronously while changing the
+      // title bar. Leave Flutter's draw callback before touching the window.
+      WidgetsBinding.instance.addPostFrameCallback((_) => Future<void>(_attach));
     }
   }
 

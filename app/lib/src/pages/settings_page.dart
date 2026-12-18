@@ -15,6 +15,7 @@ import 'policy_page.dart';
 import 'provider_dialog.dart';
 import 'apps_page.dart';
 import 'files_page.dart';
+import 'features_page.dart';
 import 'skills_page.dart';
 import 'this_device_page.dart';
 import 'vault_page.dart';
@@ -37,6 +38,7 @@ enum SettingsCategory {
     'Review tools, permissions and stored data',
   ),
   files(_SettingsGroup.workspace, LucideIcons.folder, 'Files', 'Files shared with the assistant'),
+  features(_SettingsGroup.assistant, LucideIcons.notebook, 'Features', 'Built-in tools and saved notes'),
   skills(_SettingsGroup.assistant, LucideIcons.bookOpenText, 'Skills', 'Manage reusable instructions'),
   mcp(_SettingsGroup.assistant, LucideIcons.plug, 'MCP services', 'Connect tools and services'),
   environments(
@@ -220,6 +222,7 @@ class SettingsCategoryPage extends StatelessWidget {
       ),
       SettingsCategory.apps => AppsSettings(session: session, leading: leading),
       SettingsCategory.files => FilesSettings(session: session, leading: leading),
+      SettingsCategory.features => FeaturesPage(session: session, leading: leading),
       SettingsCategory.skills => SkillsSettings(session: session, leading: leading),
       SettingsCategory.mcp => McpSettings(session: session, leading: leading),
       SettingsCategory.vault => VaultSettings(session: session, leading: leading),
