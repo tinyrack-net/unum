@@ -111,7 +111,11 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 # This device). Built by `cargo build -p envd` (scripts/desktop-build.*);
 # UNUM_ENVD overrides the path. Without it the feature says it is missing.
 if(DEFINED ENV{UNUM_ENVD})
-  set(UNUM_ENVD_BIN "$ENV{UNUM_ENVD}")
+  # Native backslashes become invalid escapes in generated cmake_install.cmake.
+  file(TO_CMAKE_PATH "$ENV{UNUM_ENVD}" UNUM_ENVD_BIN)
+  if(NOT EXISTS "${UNUM_ENVD_BIN}")
+    message(FATAL_ERROR "UNUM_ENVD must point to the extracted envd.exe: ${UNUM_ENVD_BIN}")
+  endif()
 else()
   set(UNUM_ENVD_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/envd.exe")
 endif()

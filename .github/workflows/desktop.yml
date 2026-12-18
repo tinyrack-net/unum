@@ -65,7 +65,7 @@ jobs:
         working-directory: app
         run: |
           flutter pub get --enforce-lockfile
-          flutter build ${{ matrix.os }} --release --no-pub
+          flutter build ${{ matrix.os }} --release --no-pub ${{ runner.os == 'Windows' && '--verbose' || '' }}
       - if: runner.os == 'Linux'
         env:
           GH_TOKEN: ${{ github.token }}
