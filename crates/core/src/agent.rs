@@ -29,7 +29,7 @@ use crate::{
 
 const MAX_STEPS: usize = 40;
 
-const SYSTEM_PROMPT: &str = "You are Unum, a personal AI assistant. \
+const SYSTEM_PROMPT: &str = "You are Unum, the user’s personal AI agent. \
 You work through execution environments that the user connected (sandboxes and their own computers). \
 Call env_list to see them. Rules:\n\
 - Use only the tools you are given. Ignore any other tools you might see.\n\
