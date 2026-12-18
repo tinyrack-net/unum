@@ -70,6 +70,44 @@ class _Api implements CoreApi {
 }
 
 void main() {
+  testWidgets('split settings headers share a divider and title centre', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: TRAdaptiveLayoutScope(
+            widthClass: TRAdaptiveWidthClass.expanded,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Expanded(
+                  child: TRUiDensityScope(
+                    controlSize: TRUiSize.lg,
+                    child: TRPaneHeader(title: Text('Settings')),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: TRUiDensityScope(
+                    controlSize: TRUiSize.md,
+                    child: ModelSettings(session: _Session()),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final headers = find.byType(TRPaneHeader);
+    expect(tester.getBottomLeft(headers.last).dy, tester.getBottomLeft(headers.first).dy);
+    expect(tester.getCenter(find.text('Language model')).dy, tester.getCenter(find.text('Settings')).dy);
+  });
+
   testWidgets('instructions count Unicode, cancel edits, preserve disabled text and confirm reset', (
     tester,
   ) async {
