@@ -29,7 +29,7 @@ name: ${STACK:-agent}
 
 services:
   core:
-    image: agent-core:dev
+    image: agent-core:${AGENT_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: core }
     restart: unless-stopped
     env_file: ${ENV_FILE:-.env}
@@ -49,7 +49,7 @@ services:
   # Sealed secrets. Only core can reach it. The master key lives in the
   # vault volume (local development); never mount it anywhere else.
   vault:
-    image: agent-vault:dev
+    image: agent-vault:${AGENT_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: vault }
     restart: unless-stopped
     env_file: ${ENV_FILE:-.env}
@@ -64,7 +64,7 @@ services:
   # Drives stateless browsers for the agent. Holds no data; sign-in state is
   # sealed in the vault.
   browser-hub:
-    image: agent-browser-hub:dev
+    image: agent-browser-hub:${AGENT_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: browser-hub }
     container_name: ${STACK:-agent}-browser-hub
     restart: unless-stopped
@@ -78,7 +78,7 @@ services:
     depends_on: [env-hub, vault]
 
   env-hub:
-    image: agent-env-hub:dev
+    image: agent-env-hub:${AGENT_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: env-hub }
     restart: unless-stopped
     env_file: ${ENV_FILE:-.env}
@@ -88,7 +88,8 @@ services:
       HUB_ENVD_URL: ws://env-hub:7100
       HUB_PREFIX: ${STACK:-agent}
       HUB_BROWSER_TOKEN: ${HUB_BROWSER_TOKEN:-}
-      HUB_BROWSER_IMAGE: agent-browser:dev
+      HUB_BROWSER_IMAGE: agent-browser:${AGENT_IMAGE_TAG:-dev}
+      HUB_SANDBOX_IMAGE: agent-sandbox:${AGENT_IMAGE_TAG:-dev}
       HUB_BROWSER_HUB_CONTAINER: ${STACK:-agent}-browser-hub
       # Development only: lets browsers open test pages on the host.
       HUB_BROWSER_EXTRA_HOSTS: ${HUB_BROWSER_EXTRA_HOSTS:-}
@@ -121,14 +122,14 @@ services:
   # Not a long-running service: builds the default sandbox image that
   # env-hub starts for new environments.
   sandbox-image:
-    image: agent-sandbox:dev
+    image: agent-sandbox:${AGENT_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: sandbox }
     profiles: [build]
 
   # Not a long-running service: the browser image env-hub starts for
   # browser-hub.
   browser-image:
-    image: agent-browser:dev
+    image: agent-browser:${AGENT_IMAGE_TAG:-dev}
     build: { context: .., dockerfile: deploy/Dockerfile, target: browser }
     profiles: [build]
 

@@ -68,6 +68,11 @@ pub fn router(app: AppState) -> Router {
         .route("/mcp/{id}/token", axum::routing::put(set_mcp_token))
         .route("/mcp/{id}/refresh", post(refresh_mcp))
         .route("/mcp/{id}/connect", post(connect_mcp))
+        .route("/apps", get(list_apps))
+        .route("/apps/{name}", get(app_info).delete(uninstall_app))
+        .route("/apps/{name}/reset", post(reset_app))
+        .route("/files", get(shared_files))
+        .route("/files/{name}", get(shared_file).put(upload_file).delete(remove_file))
         .route("/skills", get(list_skills).post(create_skill))
         .route("/skills/import", post(import_skill))
         .route("/skills/{id}", get(get_skill).put(update_skill).delete(delete_skill))
@@ -515,6 +520,7 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     hub: app.hub.clone(),
                     llm: llm_client(&app, &settings),
                     policy: app.store.policy().await,
+                    runtime: app.runtime.clone(),
                     skills: app.skills.clone(),
                     skill_access: app.store.skill_access().await,
                     mcp: app.mcp.clone(),
@@ -800,6 +806,69 @@ async fn put_skill_access(
 
 fn bad_request(e: anyhow::Error) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"))
+}
+
+async fn list_apps(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
+    Ok(Json(app.runtime.list("apps").await?))
+}
+async fn app_info(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(app.runtime.app_info(&name).await.map_err(bad_request)?))
+}
+async fn reset_app(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    app.runtime.remove_app(&name, true).await.map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn uninstall_app(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    app.runtime.remove_app(&name, false).await.map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn shared_files(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
+    Ok(Json(app.runtime.list("files").await?))
+}
+async fn shared_file(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+) -> Result<Response, ApiError> {
+    let bytes = app.runtime.stream(&name).await.map_err(bad_request)?;
+    Ok((
+        [
+            ("content-type", "application/octet-stream"),
+            ("content-disposition", "attachment"),
+            ("cache-control", "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+async fn upload_file(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+    body: axum::body::Body,
+) -> Result<StatusCode, ApiError> {
+    app.runtime.upload(&name, body).await.map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn remove_file(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    app.runtime.remove(&name).await.map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_skills(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<SkillSummary>> {

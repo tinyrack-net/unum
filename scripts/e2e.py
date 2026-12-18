@@ -277,6 +277,55 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
     await c.put(f"{BASE}/api/settings/policy", headers=h, json=pol)
 
 
+async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
+    skills = (await c.get(f"{BASE}/api/skills", headers=h)).json()
+    system = {s["name"]: s["id"] for s in skills if s["source"] == "system"}
+    check(len(system) == 5, "five built-in skills")
+    url = f"{BASE}/api/skills/{system['runtime']}"
+    check((await c.delete(url, headers=h)).is_error, "system skill cannot be deleted")
+    check((await c.put(url + "/enabled", headers=h, json={"enabled": False})).is_error,
+          "system skill cannot be disabled")
+    check((await c.post(f"{BASE}/api/skills", headers=h, json={"name": "runtime", "description": "x",
+           "body": "x", "enabled": True, "files": []})).status_code == 400, "system name reserved")
+    file = f"{BASE}/api/files/sample.txt"
+    check((await c.put(file, headers=h, content=b"original")).is_success, "upload shared file")
+    check((await c.get(file)).status_code == 401, "shared file requires auth")
+    async def invoke(tool, args):
+        _, events = await chat(token, script(call(tool, args), "@say done"), on_request=lambda e: {"type": "approve"})
+        return outputs(events)
+    app = {"name": "count", "read": ["sample.txt"], "write": ["sample.txt"],
+           "code": "const n:number=(await storage.get('n')??0)+1; await storage.set('n',n); "
+                   "await files.writeText('sample.txt', (await files.readText('sample.txt'))+n); return n;",
+           "tests": "test('count',()=>assert(result===1))"}
+    check("installed" in await invoke("app_save", app), "save app with tests")
+    dry = await invoke("dry_run", {"app":"count", "inputs":{"sample.txt":"mock"}})
+    check('"ok":true' in dry and 'mock1' in dry, f"preview output and tests: {dry[:350]}")
+    check((await c.get(file, headers=h)).text == "original", "dry run cannot commit files")
+    check('"result":1' in await invoke("runtime_run", {"app":"count"}), "dry run cannot commit app state")
+    check('"result":2' in await invoke("runtime_run", {"app":"count"}), "live app persists its state")
+    check((await c.get(file, headers=h)).text == "original12", "live run commits approved files")
+    check("unapproved output" in await invoke("runtime_run", {"code":"await files.writeText('sample.txt','bad')"}),
+          "host rejects writes without a grant")
+    check("Missing GET" in await invoke("dry_run", {"code":"await fetch('https://example.org/')"}),
+          "dry run never falls back to live fetch")
+    check('"result":111' in await invoke("runtime_run", {"read":["sample.txt"], "code":"return (await files.read('sample.txt'))[0]"}), "live binary range read")
+    check("outside approved" in await invoke("runtime_run", {"fetch":[{"url":"https://example.org/v1/"}], "code":"await fetch('https://example.org/private')"}), "reject out-of-scope URL before network")
+    def deny_send(event):
+        return {"type":"approve" if event["request"]["tool"]=="runtime_run" else "deny"}
+    for method, reads in [("POST", []), ("GET", ["sample.txt"])]:
+        req={"read":reads,"fetch":[{"url":"https://example.org/v1/"}],"code":f"await fetch('https://example.org/v1/query',{{method:'{method}'}})"}
+        _,events=await chat(token,script(call("runtime_run",req),"@say done"),on_request=deny_send)
+        check([e["request"]["tool"] for e in events if e["type"]=="request"]==["runtime_run","fetch"] and "not approved" in outputs(events),"separate approval before "+method)
+    app_url=f"{BASE}/api/apps/count"
+    info=(await c.get(app_url,headers=h)).json()
+    check(info["stored_keys"]==1 and "storage" not in info and info["script"]["tests"]==app["tests"],"app inspection excludes state")
+    check((await c.post(app_url+"/reset",headers=h)).is_success and (await c.get(app_url,headers=h)).json()["stored_keys"]==0,"reset app data")
+    check((await c.delete(app_url,headers=h)).is_success and "count" not in (await c.get(BASE+"/api/apps",headers=h)).json(),"uninstall mini-app")
+    payload=bytes(range(256))*35000
+    check((await c.put(file,headers=h,content=payload)).is_success and (await c.get(file,headers=h)).content==payload,"binary multipart file round trip")
+    await c.delete(file, headers=h)
+
+
 async def skill_checks(c: httpx.AsyncClient, token: str, h: dict):
     marker = "SKILL-MARKER-4417"
     body = {"name": "e2e-greeting", "description": "Use when the user asks for the e2e greeting.",
@@ -689,7 +738,7 @@ async def main():
         sandbox = c.post(f"{BASE}/api/envs", headers=h, json={"name": ENV, "provider": "docker"})
         # Sections that need no sandbox start while it boots.
         independent = asyncio.gather(
-            conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
+            runtime_checks(c, token, h), conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
             browser_checks(c, token, h), device_checks(c, token, h), node_checks(c, token, h),
             return_exceptions=True)
         r = await sandbox

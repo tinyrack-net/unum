@@ -12,6 +12,8 @@ import 'home_shell.dart';
 import 'llm_fields.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
+import 'apps_page.dart';
+import 'files_page.dart';
 import 'skills_page.dart';
 import 'this_device_page.dart';
 import 'vault_page.dart';
@@ -19,6 +21,8 @@ import 'vault_page.dart';
 enum SettingsCategory {
   model(LucideIcons.sparkles, 'Language model', 'Provider, API key and model'),
   environments(LucideIcons.server, 'Environments', 'Sandboxes and connected computers'),
+  apps(LucideIcons.blocks, 'Mini-apps', 'Review tools, permissions and stored data'),
+  files(LucideIcons.folder, 'Files', 'Files shared with the assistant'),
   skills(LucideIcons.bookOpenText, 'Skills', 'Procedures the assistant follows'),
   mcp(LucideIcons.plug, 'MCP', 'Services the assistant can use'),
   vault(LucideIcons.lockKeyhole, 'Vault', 'Sign-ins and tokens the assistant uses'),
@@ -169,6 +173,8 @@ class SettingsCategoryPage extends StatelessWidget {
         onUnauthorized: session.unauthorized,
         leading: leading,
       ),
+      SettingsCategory.apps => AppsSettings(session: session, leading: leading),
+      SettingsCategory.files => FilesSettings(session: session, leading: leading),
       SettingsCategory.skills => SkillsSettings(session: session, leading: leading),
       SettingsCategory.mcp => McpSettings(session: session, leading: leading),
       SettingsCategory.vault => VaultSettings(session: session, leading: leading),

@@ -35,6 +35,26 @@ impl VaultClient {
         resp.json().await.context("invalid vault response")
     }
 
+    pub async fn download(&self, req: &agent_proto::runtime::Fetch) -> Result<reqwest::Response> {
+        let response = self
+            .http
+            .post(format!("{}/download", self.base))
+            .bearer_auth(&self.token)
+            .json(req)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            bail!("download unavailable or denied")
+        }
+        Ok(response)
+    }
+    pub async fn fetch(
+        &self,
+        req: &agent_proto::runtime::Fetch,
+    ) -> Result<agent_proto::runtime::FetchResult> {
+        self.send(self.http.post(format!("{}/fetch", self.base)).json(req)).await
+    }
+
     pub async fn list(&self) -> Result<Vec<SecretInfo>> {
         self.send(self.http.get(format!("{}/secrets", self.base))).await
     }

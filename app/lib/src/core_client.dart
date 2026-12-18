@@ -175,7 +175,7 @@ class SkillSummary {
   final String description;
   final bool enabled;
 
-  /// `user` or `agent`.
+  /// `user`, `agent` or immutable `system`.
   final String source;
   final List<String> files;
   final DateTime updatedAt;
@@ -432,7 +432,29 @@ class CoreApi {
   Future<void> deleteSecret(String id) =>
       _json(_http.delete(config.http('/api/vault/secrets/$id'), headers: _headers));
 
-  // Skills ---------------------------------------------------------------------
+  Future<List<String>> apps() async =>
+      (await _json(_http.get(config.http('/api/apps'), headers: _headers)) as List).cast<String>();
+  Uri _app(String name, [String suffix = '']) => config.http('/api/apps/${Uri.encodeComponent(name)}$suffix');
+  Future<Map<String, dynamic>> appInfo(String name) async =>
+      await _json(_http.get(_app(name), headers: _headers)) as Map<String, dynamic>;
+  Future<void> resetApp(String name) => _json(_http.post(_app(name, '/reset'), headers: _headers));
+  Future<void> uninstallApp(String name) => _json(_http.delete(_app(name), headers: _headers));
+
+  // Shared files
+
+  Future<List<String>> sharedFiles() async =>
+      (await _json(_http.get(config.http('/api/files'), headers: _headers)) as List).cast<String>();
+
+  Uri _file(String name) => config.http('/api/files/${Uri.encodeComponent(name)}');
+  Future<void> uploadFile(String name, List<int> bytes) => _json(
+    _http.put(_file(name), headers: {..._headers, 'content-type': 'application/octet-stream'}, body: bytes),
+  );
+  Future<void> deleteFile(String name) => _json(_http.delete(_file(name), headers: _headers));
+  Future<List<int>> downloadFile(String name) async {
+    final response = await _http.get(_file(name), headers: _headers);
+    if (response.statusCode >= 400) throw ApiException(response.statusCode, 'Download failed');
+    return response.bodyBytes;
+  }
 
   Future<List<SkillSummary>> skills() async {
     final body = await _json(_http.get(config.http('/api/skills'), headers: _headers));

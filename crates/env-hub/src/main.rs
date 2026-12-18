@@ -12,6 +12,7 @@ mod browsers;
 mod conn;
 mod provider;
 mod registry;
+mod runtime;
 
 use std::{
     collections::HashSet,
@@ -224,8 +225,21 @@ fn expect_ok(r: OpResult) -> Result<()> {
     }
 }
 
+fn main() -> Result<()> {
+    #[cfg(windows)]
+    {
+        // sandboxrs launches a copy of this executable for its AppContainer probe.
+        if std::env::current_exe()?.file_name().is_some_and(|f| f == "sandboxrs-probe-helper.exe") {
+            return Ok(());
+        }
+        // Probe before starting any threads: the library mutates the environment.
+        let _ = sandboxrs_windows::Sandbox::probe();
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "env_hub=info".into()),
@@ -308,6 +322,8 @@ async fn main() -> Result<()> {
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/runtimes", get(list_runtimes))
+        .route("/runtime/execute", post(runtime::execute))
+        .route("/runtime/live", get(runtime::live))
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", get(get_env).delete(delete_env))
         .route("/envs/{name}/ops", post(run_op))

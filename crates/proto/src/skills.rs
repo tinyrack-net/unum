@@ -15,6 +15,8 @@ pub enum SkillSource {
     User,
     /// Written by the agent.
     Agent,
+    /// Immutable instructions shipped with core.
+    System,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

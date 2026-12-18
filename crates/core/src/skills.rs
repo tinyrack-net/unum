@@ -18,12 +18,62 @@ pub struct Skills {
     db: Db,
 }
 
+// Stable IDs outside the v4 space used by user skills. Never persist these.
+fn builtins() -> impl Iterator<Item = Skill> {
+    [
+        (
+            1,
+            "runtime",
+            "Run or debug isolated TypeScript without a development environment.",
+            include_str!("../skills/runtime.md"),
+        ),
+        (
+            2,
+            "files",
+            "Share files with the user or process text in a runtime.",
+            include_str!("../skills/files.md"),
+        ),
+        (
+            3,
+            "fetch",
+            "Make scoped HTTPS requests with optional Vault authentication.",
+            include_str!("../skills/fetch.md"),
+        ),
+        (
+            4,
+            "app-development",
+            "Build, test and reuse mini-apps.",
+            include_str!("../skills/app-development.md"),
+        ),
+        (
+            5,
+            "skill-development",
+            "Create reusable instructions with tested runtime scripts.",
+            include_str!("../skills/skill-development.md"),
+        ),
+    ]
+    .into_iter()
+    .map(|(id, name, description, body)| Skill {
+        summary: SkillSummary {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            description: description.into(),
+            enabled: true,
+            source: SkillSource::System,
+            files: vec![],
+            updated_at: 0,
+        },
+        body: body.into(),
+        files: vec![],
+    })
+}
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn source_str(s: SkillSource) -> &'static str {
     match s {
+        SkillSource::System => unreachable!("built-ins are never stored"),
         SkillSource::User => "user",
         SkillSource::Agent => "agent",
     }
@@ -119,7 +169,8 @@ impl Skills {
         let paths = sqlx::query("SELECT skill_id, path FROM skill_files ORDER BY path")
             .fetch_all(&self.db.pool)
             .await?;
-        rows.iter()
+        let mut list = rows
+            .iter()
             .map(|r| {
                 let id: String = r.get("id");
                 let files = paths
@@ -129,7 +180,11 @@ impl Skills {
                     .collect();
                 Self::summary_from(r, files)
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        // Existing user skills with conflicting names remain accessible by ID for renaming.
+        list.retain(|s| !builtins().any(|b| b.summary.name == s.name));
+        list.extend(builtins().map(|b| b.summary));
+        Ok(list)
     }
 
     async fn find(&self, column: &'static str, value: &str) -> Result<Option<Skill>> {
@@ -151,16 +206,27 @@ impl Skills {
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<Skill>> {
+        if let Some(s) = builtins().find(|s| s.summary.id == id) {
+            return Ok(Some(s));
+        }
         self.find("id", &id.to_string()).await
     }
 
     pub async fn by_name(&self, name: &str) -> Result<Option<Skill>> {
+        if let Some(s) = builtins().find(|s| s.summary.name == name) {
+            return Ok(Some(s));
+        }
         self.find("name", name).await
     }
 
     /// Creates a skill, or replaces the one with `id`.
     pub async fn put(&self, id: Option<Uuid>, mut req: PutSkill, source: SkillSource) -> Result<Skill> {
         validate(&mut req)?;
+        if source == SkillSource::System
+            || builtins().any(|s| Some(s.summary.id) == id || s.summary.name == req.name)
+        {
+            bail!("system skills are read-only")
+        }
         let now = now();
         let mut tx = self.db.pool.begin().await?;
         let taken = sqlx::query("SELECT id FROM skills WHERE name = $1")
@@ -229,6 +295,9 @@ impl Skills {
     }
 
     pub async fn set_enabled(&self, id: Uuid, enabled: bool) -> Result<bool> {
+        if builtins().any(|s| s.summary.id == id) {
+            return Ok(false);
+        }
         let n = sqlx::query("UPDATE skills SET enabled = $2, updated_at = $3 WHERE id = $1")
             .bind(id.to_string())
             .bind(enabled as i32)
@@ -240,6 +309,9 @@ impl Skills {
     }
 
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
+        if builtins().any(|s| s.summary.id == id) {
+            return Ok(false);
+        }
         // Explicit, so SQLite without foreign_keys still cleans up.
         sqlx::query("DELETE FROM skill_files WHERE skill_id = $1")
             .bind(id.to_string())

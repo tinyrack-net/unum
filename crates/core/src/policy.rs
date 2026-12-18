@@ -37,6 +37,7 @@ impl Default for Policy {
     /// or reaches beyond a sandbox asks first.
     fn default() -> Self {
         let rules = [
+            ("dry_run", Decision::Auto),
             ("env_list", Decision::Auto),
             ("env_status", Decision::Auto),
             ("env_read_file", Decision::Auto),

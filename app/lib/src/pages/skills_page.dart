@@ -203,6 +203,7 @@ class _SkillRow extends StatelessWidget {
     final s = skill;
     final meta = [
       if (s.files.isNotEmpty) '${s.files.length} file${s.files.length == 1 ? '' : 's'}',
+      if (s.source == 'system') 'System · Read only',
       if (s.source == 'agent') 'saved by the assistant',
     ].join(' · ');
     // The switch is the row's trailing control, so it shares the row's
@@ -215,7 +216,9 @@ class _SkillRow extends StatelessWidget {
         description: Text(meta.isEmpty ? s.description : '${s.description} · $meta'),
         disclosure: false,
         onPressed: onOpen,
-        trailing: TRSwitch(checked: s.enabled, onCheckedChange: onToggle, semanticLabel: 'Use ${s.name}'),
+        trailing: s.source == 'system'
+            ? const Icon(LucideIcons.lockKeyhole)
+            : TRSwitch(checked: s.enabled, onCheckedChange: onToggle, semanticLabel: 'Use ${s.name}'),
       ),
     );
   }
@@ -242,6 +245,7 @@ class _SkillEditorState extends State<SkillEditor> {
   final _description = TextEditingController();
   final _body = TextEditingController();
   final _files = <(TextEditingController, TextEditingController)>[];
+  bool _system = false;
   bool _enabled = true;
   bool _loading = true;
   bool _saving = false;
@@ -284,6 +288,7 @@ class _SkillEditorState extends State<SkillEditor> {
         _name.text = s.summary.name;
         _description.text = s.summary.description;
         _body.text = s.body;
+        _system = s.summary.source == 'system';
         _enabled = s.summary.enabled;
         for (final f in s.files) {
           _files.add((TextEditingController(text: f.path), TextEditingController(text: f.content)));
@@ -343,13 +348,25 @@ class _SkillEditorState extends State<SkillEditor> {
 
   @override
   Widget build(BuildContext context) {
+    if (_system) {
+      return PageBody(
+        header: TRPaneHeader(leading: widget.leading, title: Text(_name.text), contentMaxWidth: pageMaxWidth),
+        children: [
+          Section(
+            title: 'System skill · Read only',
+            description: _description.text,
+            child: SelectableText(_body.text),
+          ),
+        ],
+      );
+    }
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
         title: Text(_isNew ? 'New skill' : (_name.text.isEmpty ? 'Skill' : _name.text)),
         contentMaxWidth: pageMaxWidth,
         actions: [
-          if (!_isNew)
+          if (!_isNew && !_loading)
             TRIconButton(
               appearance: TRAppearance.ghost,
               label: 'Delete skill',

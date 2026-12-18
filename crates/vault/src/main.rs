@@ -12,6 +12,7 @@
 //! Runs on the internal network next to core; nothing else can reach it.
 
 mod browser;
+mod fetch;
 mod oauth;
 mod seal;
 mod store;
@@ -102,6 +103,8 @@ async fn main() -> Result<()> {
         .route("/secrets", get(list).post(create))
         .route("/secrets/{id}", get(info_one).put(replace).delete(remove))
         .route("/proxy", post(proxy))
+        .route("/fetch", post(fetch::get))
+        .route("/download", post(fetch::download))
         .route("/oauth/start", post(oauth_start))
         .route("/oauth/finish", post(oauth_finish))
         .route("/browser/fill", post(browser::fill))
