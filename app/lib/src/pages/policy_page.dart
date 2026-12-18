@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -6,47 +8,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../session.dart';
 import '../widgets.dart';
-
-const _modes = [
-  ('ask', 'Ask', 'Check with me before making changes. Reading and browsing don’t need approval.'),
-  (
-    'smart',
-    'Smart · Recommended',
-    'Handle routine work automatically. Ask before deleting skills, running unfamiliar commands or taking actions with unclear effects.',
-  ),
-  (
-    'auto',
-    'Auto',
-    'Run allowed actions without asking, even if they change files or send information to others.',
-  ),
-];
-const _groups = {
-  'Files & workspaces': [
-    ('env_exec', 'Run commands'),
-    ('env_write_file', 'Create or replace files'),
-    ('env_read_file', 'Read files'),
-    ('env_list_dir', 'Browse folders'),
-    ('env_snapshot', 'Save snapshots'),
-    ('env_repair', 'Stop, restart or restore a workspace'),
-  ],
-  'Web & devices': [
-    ('browser_*', 'Use the browser'),
-    ('device_*', 'Use features shared by my devices'),
-    ('mcp__*', 'Use connected services'),
-  ],
-  'Notes': [
-    ('notes_search', 'Search saved notes'),
-    ('notes_read', 'Read saved notes'),
-    ('notes_write', 'Create or update notes'),
-  ],
-  'Skills & connections': [
-    ('skill_write', 'Create or update skills'),
-    ('skill_install', 'Install skills'),
-    ('skill_delete', 'Delete skills'),
-    ('mcp_add', 'Add a service'),
-  ],
-};
-const _labels = {'auto': 'Always allow', 'ask': 'Ask first', 'deny': 'Never allow'};
 
 class PolicySettings extends StatefulWidget {
   const PolicySettings({required this.session, this.leading, super.key});
@@ -59,6 +20,55 @@ class PolicySettings extends StatefulWidget {
 // Both settings screens save the same versioned document. Never optimistically
 // display a grant: a concurrent edit or failed write must leave the old value.
 mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
+  List<(String, String, String)> get _modes => [
+    ('ask', context.l10n.policyAsk, context.l10n.policyCheckWithMeBeforeMakingChangesReading),
+    (
+      'smart',
+      context.l10n.policySmartRecommended,
+      context.l10n.policyHandleRoutineWorkAutomaticallyAskBeforeDeleting,
+    ),
+    ('auto', context.l10n.policyAuto, context.l10n.policyRunAllowedActionsWithoutAskingEvenIf),
+  ];
+  Map<String, List<(String, String)>> get _groups => {
+    context.l10n.policyFilesWorkspaces: [
+      'Notes': [
+    ('notes_search', 'Search saved notes'),
+    ('notes_read', 'Read saved notes'),
+    ('notes_write', 'Create or update notes'),
+  ],
+    ('env_exec', context.l10n.policyRunCommands),
+      ('env_write_file', context.l10n.policyCreateOrReplaceFiles),
+      ('env_read_file', context.l10n.policyReadFiles),
+      ('env_list_dir', context.l10n.policyBrowseFolders),
+      ('env_snapshot', context.l10n.policySaveSnapshots),
+      ('env_repair', context.l10n.policyStopRestartOrRestoreAWorkspace),
+      ('files_list', context.l10n.activityFindSharedFiles),
+      ('files_read', context.l10n.activityReadASharedFile),
+      ('files_write', context.l10n.activitySaveASharedFile),
+      ('app_list', context.l10n.activityCheckInstalledMiniApps),
+      ('app_save', context.l10n.activitySaveTheMiniApp),
+      ('runtime_run', context.l10n.activityRunTheTask),
+      ('dry_run', context.l10n.activityTryATestRun),
+    ],
+    context.l10n.policyWebDevices: [
+      ('fetch', context.l10n.activityContactAWebsite),
+      ('browser_*', context.l10n.policyUseTheBrowser),
+      ('device_*', context.l10n.policyUseFeaturesSharedByMyDevices),
+      ('mcp__*', context.l10n.policyUseConnectedServices),
+    ],
+    context.l10n.policySkillsConnections: [
+      ('skill_write', context.l10n.policyCreateOrUpdateSkills),
+      ('skill_install', context.l10n.policyInstallSkills),
+      ('skill_delete', context.l10n.policyDeleteSkills),
+      ('mcp_add', context.l10n.policyAddAService),
+    ],
+  };
+  Map<String, String> get _labels => {
+    'auto': context.l10n.policyAlwaysAllow,
+    'ask': context.l10n.policyAskFirst,
+    'deny': context.l10n.policyNeverAllow,
+  };
+
   AppSession get session;
   ToolPolicy? policy;
   bool saving = false;
@@ -91,7 +101,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
       if (e.unauthorized) {
         await session.unauthorized();
       } else if (mounted) {
-        snack(context, 'Could not save permission. ${e.message}');
+        snack(context, context.l10n.policySaveFailed(e.message.toString()));
       }
     } finally {
       if (mounted) setState(() => saving = false);
@@ -102,8 +112,12 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
       ? const Center(child: TRSpinner())
       : Column(
           children: [
-            ErrorAlert(error!, title: 'Could not load permissions'),
-            TRButton(appearance: TRAppearance.outline, onPressed: loadPolicy, child: const Text('Try again')),
+            ErrorAlert(error!, title: context.l10n.policyCouldNotLoadPermissions),
+            TRButton(
+              appearance: TRAppearance.outline,
+              onPressed: loadPolicy,
+              child: Text(context.l10n.commonTryAgain),
+            ),
           ],
         );
 
@@ -114,7 +128,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
     final select = TRSelect<String>.controlled(
       enabled: !saving,
       items: [
-        const TRSelectItem(value: 'inherit', label: 'Use default'),
+        TRSelectItem(value: 'inherit', label: context.l10n.policyUseDefault),
         for (final item in _labels.entries) TRSelectItem(value: item.key, label: item.value),
       ],
       value: value,
@@ -175,20 +189,18 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
     final ok = await showTRAlertDialog<bool>(
       context: context,
       builder: (context) => TRAlertDialog(
-        title: const Text('Reset permissions?'),
-        description: const Text(
-          'Switch to Smart and remove all exceptions, including blocked actions and service rules. Device and service switches won’t change.',
-        ),
+        title: Text(context.l10n.policyResetPermissions),
+        description: Text(context.l10n.policySwitchToSmartAndRemoveAllExceptions),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.danger,
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Reset permissions'),
+            child: Text(context.l10n.policyResetAction),
           ),
         ],
       ),
@@ -208,7 +220,7 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: const Text('Permissions'),
+        title: Text(context.l10n.settingsPolicy),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
@@ -216,15 +228,15 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
           loading
         else ...[
           Section(
-            title: 'When should AGENT ask?',
-            description: 'Applies to all chats. Changes save automatically.',
+            title: context.l10n.policyWhenShouldAGENTAsk,
+            description: context.l10n.policyAppliesToAllChatsChangesSaveAutomatically,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: TRSpacing.medium,
               children: [
                 if (p.mode == null)
                   TRText(
-                    'Your previous settings are active. Unmatched actions: ${_labels[p.defaultDecision]}. Choosing a mode keeps your exceptions.',
+                    context.l10n.policyLegacyMode(_labels[p.defaultDecision].toString()),
                     color: TRTextColor.muted,
                   ),
                 TRRadioGroup(
@@ -257,15 +269,15 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
             child: TRCollapsible(
               trigger: Text(
                 p.rules.isEmpty
-                    ? 'Advanced permissions'
-                    : 'Advanced permissions · ${p.rules.length} ${p.rules.length == 1 ? 'exception' : 'exceptions'}',
+                    ? context.l10n.policyAdvancedPermissions
+                    : context.l10n.policyExceptionCount(p.rules.length),
               ),
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: TRSpacing.large,
                 children: [
-                  const TRText(
-                    'Exceptions override the mode. Manage individual services in MCP services. Disabled features stay off.',
+                  TRText(
+                    context.l10n.policyExceptionsOverrideTheModeManageIndividualServices,
                     variant: TRTextVariant.bodySm,
                     color: TRTextColor.muted,
                   ),
@@ -283,11 +295,14 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
                     ),
                   if (others.isNotEmpty)
                     Section(
-                      title: 'Previous exceptions',
+                      title: context.l10n.policyPreviousExceptions,
                       child: Column(
                         children: [
                           for (final key in others)
-                            rule(key, key.replaceAll('_', ' ').replaceAll('*', ' (all)').trim()),
+                            rule(
+                              key,
+                              key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
+                            ),
                         ],
                       ),
                     ),
@@ -296,7 +311,7 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
                     child: TRButton(
                       appearance: TRAppearance.outline,
                       onPressed: saving ? null : _reset,
-                      child: const Text('Reset permissions'),
+                      child: Text(context.l10n.policyResetAction),
                     ),
                   ),
                 ],
@@ -337,9 +352,9 @@ class _ServicePermissionsState extends State<ServicePermissions> with _PolicyEdi
       children: [
         rule(
           '$prefix*',
-          'Service permission',
+          context.l10n.policyServicePermission,
           legacy: '$old*',
-          description: 'Individual actions override this setting.',
+          description: context.l10n.policyIndividualActionsOverrideThisSetting,
         ),
         for (final t in s.tools)
           rule(
@@ -347,7 +362,7 @@ class _ServicePermissionsState extends State<ServicePermissions> with _PolicyEdi
             t.name.replaceAll('_', ' '),
             legacy: '$old${t.name.replaceAll(RegExp('[^a-zA-Z0-9_-]'), '_')}',
             readOnly: t.readOnly,
-            description: t.readOnly ? 'Reported as read-only' : t.description,
+            description: t.readOnly ? context.l10n.policyReportedAsReadOnly : t.description,
           ),
       ],
     );

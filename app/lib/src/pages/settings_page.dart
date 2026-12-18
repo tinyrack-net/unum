@@ -196,7 +196,7 @@ class SkillEditorPage extends StatelessWidget {
     id: id,
     leading: TRIconButton(
       appearance: TRAppearance.ghost,
-      label: 'Back to skills',
+      label: context.l10n.settingsBackToSkills,
       icon: const Icon(LucideIcons.arrowLeft),
       onPressed: () => context.go(Routes.skills),
     ),
@@ -216,7 +216,7 @@ class SettingsCategoryPage extends StatelessWidget {
     final leading = compact
         ? TRIconButton(
             appearance: TRAppearance.ghost,
-            label: 'Back to settings',
+            label: context.l10n.settingsBackToSettings,
             icon: const Icon(LucideIcons.arrowLeft),
             // Back to the parent route, whether the category was opened from
             // the list or by a deep link.
@@ -322,7 +322,7 @@ class _ModelSettingsState extends State<ModelSettings> {
       if (!mounted) return;
       llm.apiKey.clear();
       setState(() => _saved = saved);
-      snack(context, 'Saved. New messages use ${saved.model}.');
+      snack(context, context.l10n.settingsModelSaved(saved.model.toString()));
     });
     if (mounted) setState(() => _saving = false);
   }
@@ -522,7 +522,7 @@ class _DeviceSettingsState extends State<DeviceSettings> {
       return;
     }
     await _load();
-    if (mounted) snack(context, 'Signed out ${s.name}.');
+    if (mounted) snack(context, context.l10n.settingsSignedOutDevice(s.name.toString()));
   });
 
   @override
@@ -531,14 +531,14 @@ class _DeviceSettingsState extends State<DeviceSettings> {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: const Text('Signed-in devices'),
+        title: Text(context.l10n.settingsDevices),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
         if (_error != null) ErrorAlert(_error!),
         Section(
-          title: 'Active sessions',
-          description: 'Sign out any app or browser you no longer use.',
+          title: context.l10n.settingsActiveSessions,
+          description: context.l10n.settingsSignOutAnyAppOrBrowserYou,
           child: sessions == null
               ? const Center(child: TRSpinner())
               : Column(
@@ -567,31 +567,33 @@ class AccountSettings extends StatelessWidget {
       context: context,
       builder: (_) => _PasswordDialog(api: session.api),
     );
-    if (changed == true && context.mounted) snack(context, 'Password changed.');
+    if (changed == true && context.mounted) snack(context, context.l10n.settingsPasswordChanged);
   }
 
   @override
   Widget build(BuildContext context) {
     return PageBody(
-      header: TRPaneHeader(leading: leading, title: const Text('Account'), contentMaxWidth: pageMaxWidth),
+      header: TRPaneHeader(
+        leading: leading,
+        title: Text(context.l10n.settingsAccount),
+        contentMaxWidth: pageMaxWidth,
+      ),
       children: [
-        if (session.status?.oidcOnly != true)
-          Section(
-            title: 'Password',
-            description: 'One password protects this server. Every app and browser signs in with it.',
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TRButton(
-                appearance: TRAppearance.outline,
-                onPressed: () => _changePassword(context),
-                leading: const Icon(LucideIcons.keyRound),
-                child: const Text('Change password'),
-              ),
+        Section(
+          title: context.l10n.authPassword,
+          description: context.l10n.settingsOnePasswordProtectsThisServerEveryApp,
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TRButton(
+              appearance: TRAppearance.outline,
+              onPressed: () => _changePassword(context),
+              leading: const Icon(LucideIcons.keyRound),
+              child: Text(context.l10n.settingsChangePassword),
             ),
           ),
         Section(
-          title: 'Current session',
-          description: 'Signing out here keeps your other devices signed in.',
+          title: context.l10n.settingsCurrentSession,
+          description: context.l10n.settingsSigningOutHereKeepsYourOtherDevices,
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: TRButton(
@@ -599,7 +601,7 @@ class AccountSettings extends StatelessWidget {
               intent: TRIntent.danger,
               onPressed: session.signOut,
               leading: const Icon(LucideIcons.logOut),
-              child: const Text('Sign out'),
+              child: Text(context.l10n.settingsSignOut),
             ),
           ),
         ),
@@ -645,11 +647,15 @@ class _DeviceRow extends StatelessWidget {
                   spacing: TRSpacing.small,
                   children: [
                     Flexible(child: TRText(s.name, truncate: true)),
-                    if (s.current) const TRBadge(variant: TRStatusVariant.info, child: Text('This device')),
+                    if (s.current)
+                      TRBadge(variant: TRStatusVariant.info, child: Text(context.l10n.settingsThisDevice)),
                   ],
                 ),
                 TRText(
-                  '${s.authMethod == 'oidc' ? 'OIDC' : 'Password'} · Active ${_ago(s.lastSeen)} · signed in ${_ago(s.createdAt)}',
+                  context.l10n.settingsSessionActivity(
+                    context.l10n.relativeTime(s.lastSeen),
+                    context.l10n.relativeTime(s.createdAt),
+                  ),
                   variant: TRTextVariant.bodySm,
                   color: TRTextColor.muted,
                 ),
@@ -660,7 +666,7 @@ class _DeviceRow extends StatelessWidget {
             appearance: TRAppearance.ghost,
             intent: TRIntent.danger,
             onPressed: onRevoke,
-            child: Text(s.current ? 'Sign out' : 'Revoke'),
+            child: Text(s.current ? context.l10n.settingsSignOut : context.l10n.settingsRevoke),
           ),
         ],
       ),
@@ -672,14 +678,6 @@ class _DeviceRow extends StatelessWidget {
     if (n.contains('browser') || n.contains('web')) return LucideIcons.globe;
     if (n.contains('android') || n.contains('iphone') || n.contains('phone')) return LucideIcons.smartphone;
     return LucideIcons.monitor;
-  }
-
-  static String _ago(DateTime t) {
-    final d = DateTime.now().difference(t);
-    if (d.inMinutes < 1) return 'just now';
-    if (d.inHours < 1) return '${d.inMinutes} min ago';
-    if (d.inDays < 1) return '${d.inHours} h ago';
-    return '${d.inDays} d ago';
   }
 }
 
@@ -716,16 +714,21 @@ class _PasswordDialogState extends State<_PasswordDialog> {
   @override
   Widget build(BuildContext context) {
     return TRDialog(
-      title: const Text('Change password'),
+      title: Text(context.l10n.settingsChangePassword),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.large,
         children: [
-          TRTextField(label: 'Current password', controller: _current, obscureText: true, autofocus: true),
           TRTextField(
-            label: 'New password',
-            helperText: 'At least 8 characters.',
+            label: context.l10n.settingsCurrentPassword,
+            controller: _current,
+            obscureText: true,
+            autofocus: true,
+          ),
+          TRTextField(
+            label: context.l10n.settingsNewPassword,
+            helperText: context.l10n.setupLength,
             controller: _next,
             obscureText: true,
             onSubmitted: (_) => _submit(),
@@ -740,13 +743,13 @@ class _PasswordDialogState extends State<_PasswordDialog> {
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.primary,
             loading: _busy,
             onPressed: _busy ? null : _submit,
-            child: const Text('Change'),
+            child: Text(context.l10n.settingsChange),
           ),
         ],
       ),

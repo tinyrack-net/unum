@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -98,10 +100,10 @@ class ThisComputer extends ChangeNotifier {
 
   /// Registers this computer on the server as a `node` environment.
   Future<void> register({required String name, required bool readWrite, required List<String> roots}) async {
-    if (roots.isEmpty) throw FeatureException('Choose at least one folder the assistant may use.');
+    if (roots.isEmpty) throw FeatureException(currentMessages.thisChooseAtLeastOneFolderTheAssistant);
     final created = await CoreApi(config()).createEnv(name: name, provider: 'node');
     final token = created.pairingToken;
-    if (token == null) throw FeatureException('The server did not return a pairing token.');
+    if (token == null) throw FeatureException(currentMessages.thisTheServerDidNotReturnAPairing);
     settings = ThisComputerConfig(env: name, token: token, readWrite: readWrite, roots: roots);
     await _save();
     notifyListeners();
@@ -111,7 +113,7 @@ class ThisComputer extends ChangeNotifier {
   Future<void> update({bool? readWrite, List<String>? roots}) async {
     final s = settings;
     if (s == null) return;
-    if (roots != null && roots.isEmpty) throw FeatureException('Keep at least one folder.');
+    if (roots != null && roots.isEmpty) throw FeatureException(currentMessages.thisKeepAtLeastOneFolder);
     settings = s.copyWith(readWrite: readWrite, roots: roots);
     await _save();
     notifyListeners();
@@ -183,7 +185,7 @@ class ThisComputer extends ChangeNotifier {
             // envd reconnects by itself; an exit means it could not run
             // (bad token, folder gone). Retry a few times, slower each time.
             state = EnvdState.failed;
-            error = log.isEmpty ? 'envd stopped (exit $code)' : log.last;
+            error = log.isEmpty ? currentMessages.deviceEnvdStopped(code.toString()) : log.last;
             if (_restarts < 5) {
               _retry = Timer(Duration(seconds: 2 << _restarts++), start);
             }
@@ -229,17 +231,16 @@ class ThisComputerFeature extends PlatformFeature {
   String get id => 'this_computer';
 
   @override
-  String get title => 'Use this computer';
+  String get title => currentMessages.thisUseThisComputer;
 
   @override
-  String get description =>
-      'The assistant can work in folders you choose on this computer, while AGENT runs.';
+  String get description => currentMessages.thisTheAssistantCanWorkInFoldersYou;
 
   @override
   IconData get icon => LucideIcons.monitor;
 
   @override
-  String? get unsupportedReason => 'This build of AGENT does not include envd.';
+  String? get unsupportedReason => currentMessages.thisThisBuildOfAGENTDoesNotInclude;
 
   @override
   Future<bool> isSupported() async => ThisComputer.bundled;
@@ -247,7 +248,7 @@ class ThisComputerFeature extends PlatformFeature {
   @override
   Future<bool> setEnabled(bool enabled) async {
     if (enabled && computer.settings == null) {
-      throw FeatureException('Set up this computer below first.');
+      throw FeatureException(currentMessages.thisSetUpThisComputerBelowFirst);
     }
     await apply(enabled);
     return enabled;

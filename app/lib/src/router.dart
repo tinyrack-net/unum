@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -224,9 +225,11 @@ class _Unreachable extends StatelessWidget {
         padding: const EdgeInsets.all(TRSpacing.extraLarge),
         child: TRAlert(
           variant: TRStatusVariant.danger,
-          title: const Text('Cannot reach the server'),
+          title: Text(context.l10n.routerCannotReachTheServer),
           description: Text(session.error ?? ''),
-          actions: [TRButton(onPressed: () => session.open(session.config!), child: const Text('Retry'))],
+          actions: [
+            TRButton(onPressed: () => session.open(session.config!), child: Text(context.l10n.routerRetry)),
+          ],
         ),
       ),
     ),

@@ -1,14 +1,24 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core_client.dart';
-import 'request_card.dart' show repairAction;
+
+/// One action name for the activity row and its approval card.
+String? repairAction(Object? level, AppLocalizations l) => switch (level) {
+  'kill_processes' => l.requestStopAgentProcesses,
+  'restart' => l.requestRestartEnvironment,
+  'rollback' => l.requestRestoreSnapshot,
+  'rebuild' => l.requestRebuildEnvironment,
+  _ => null,
+};
 
 // Only reviewed phrases belong in collapsed rows. Arguments can contain
 // commands, page input, private URLs and entire generated programs.
 typedef ActionLabel = ({IconData icon, String label});
 
-ActionLabel describeAction(String name, Object? args) {
+ActionLabel describeAction(String name, Object? args, {AppLocalizations? messages}) {
+  final l = messages ?? currentMessages;
   final a = args is Map ? args : const {};
   final (icon, label) = switch (name) {
     'app_list' => (LucideIcons.layers, 'Check installed apps'),
@@ -24,9 +34,9 @@ ActionLabel describeAction(String name, Object? args) {
     'fetch' => (
       LucideIcons.globe,
       switch (a['method']) {
-        'DELETE' => 'Delete data from a website',
-        'PUT' || 'PATCH' || 'POST' => 'Send data to a website',
-        _ => 'Contact a website',
+        'DELETE' => l.activityDeleteDataFromAWebsite,
+        'PUT' || 'PATCH' || 'POST' => l.activitySendDataToAWebsite,
+        _ => l.activityContactAWebsite,
       },
     ),
     'device_location' => (LucideIcons.mapPin, 'Check your location'),
@@ -55,43 +65,43 @@ ActionLabel describeAction(String name, Object? args) {
       LucideIcons.bookOpenText,
       a['name'] == 'app-development' ? 'Review the app guide' : 'Review task instructions',
     ),
-    'skill_install' => (LucideIcons.bookOpenText, 'Install a skill'),
-    'skill_write' => (LucideIcons.bookOpenText, 'Save a skill'),
-    'skill_delete' => (LucideIcons.bookOpenText, 'Delete a skill'),
-    'browser_submit' => (LucideIcons.globe, 'Submit a form'),
-    'browser_upload' => (LucideIcons.globe, 'Upload a shared file'),
-    'browser_download' => (LucideIcons.globe, 'Download a shared file'),
-    'browser_open' => (LucideIcons.globe, 'Open a website'),
-    'browser_click' => (LucideIcons.mousePointerClick, 'Select an item on the page'),
-    'browser_type' => (LucideIcons.textCursorInput, 'Enter information on the page'),
-    'browser_press' => (LucideIcons.keyboard, 'Press a key'),
-    'browser_scroll' => (LucideIcons.arrowDownUp, 'Scroll through the page'),
-    'browser_back' => (LucideIcons.arrowLeft, 'Return to the previous page'),
-    'browser_snapshot' => (LucideIcons.globe, 'Read the page'),
-    'browser_screenshot' => (LucideIcons.camera, 'Capture the page'),
-    'browser_request_help' => (LucideIcons.globe, 'Ask for help in the browser'),
-    'browser_login' => (LucideIcons.keyRound, 'Sign in to the website'),
-    'browser_close' => (LucideIcons.globe, 'Close the browser'),
-    _ when name.startsWith('mcp__') => (LucideIcons.plug, _service(name)),
-    _ => (LucideIcons.wrench, 'Work on your request'),
+    'skill_install' => (LucideIcons.bookOpenText, l.activityInstallASkill),
+    'skill_write' => (LucideIcons.bookOpenText, l.activitySaveASkill),
+    'skill_delete' => (LucideIcons.bookOpenText, l.activityDeleteASkill),
+    'browser_submit' => (LucideIcons.globe, l.activitySubmit),
+    'browser_upload' => (LucideIcons.globe, l.activityUpload),
+    'browser_download' => (LucideIcons.globe, l.activityDownload),
+    'browser_open' => (LucideIcons.globe, l.activityOpenAWebsite),
+    'browser_click' => (LucideIcons.mousePointerClick, l.activitySelectAnItemOnThePage),
+    'browser_type' => (LucideIcons.textCursorInput, l.activityEnterInformationOnThePage),
+    'browser_press' => (LucideIcons.keyboard, l.activityPressAKey),
+    'browser_scroll' => (LucideIcons.arrowDownUp, l.activityScrollThroughThePage),
+    'browser_back' => (LucideIcons.arrowLeft, l.activityReturnToThePreviousPage),
+    'browser_snapshot' => (LucideIcons.globe, l.activityReadThePage),
+    'browser_screenshot' => (LucideIcons.camera, l.activityCaptureThePage),
+    'browser_request_help' => (LucideIcons.globe, l.activityAskForHelpInTheBrowser),
+    'browser_login' => (LucideIcons.keyRound, l.activitySignInToTheWebsite),
+    'browser_close' => (LucideIcons.globe, l.activityCloseTheBrowser),
+    _ when name.startsWith('mcp__') => (LucideIcons.plug, _service(name, l)),
+    _ => (LucideIcons.wrench, l.activityWorkOnYourRequest),
   };
   return (icon: icon, label: label);
 }
 
-String _service(String name) {
+String _service(String name, AppLocalizations l) {
   final parts = name.split('__');
-  if (parts.length != 3 || parts[1].isEmpty) return 'Use a connected service';
+  if (parts.length != 3 || parts[1].isEmpty) return l.activityUseAConnectedService;
   final service = switch (parts[1]) {
     'github' => 'GitHub',
     'gmail' => 'Gmail',
     final s => s[0].toUpperCase() + s.substring(1).replaceAll('_', ' '),
   };
   return switch (parts.last) {
-    'list_issues' => 'Check issues on $service',
-    'search_messages' => 'Search messages in $service',
-    'create_event' => 'Add an event to $service',
-    'send_message' => 'Send a message via $service',
-    _ => 'Use $service',
+    'list_issues' => l.activityCheckIssues(service.toString()),
+    'search_messages' => l.activitySearchMessages(service.toString()),
+    'create_event' => l.activityAddEvent(service.toString()),
+    'send_message' => l.activitySendMessage(service.toString()),
+    _ => l.commonUse(service.toString()),
   };
 }
 
@@ -118,10 +128,11 @@ Object? detailArguments(String name, Object? value) {
   });
 }
 
-String progressLabel(TurnActivity? activity, DateTime now) {
-  if (activity == null) return 'Getting started…';
+String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? messages}) {
+  final l = messages ?? currentMessages;
+  if (activity == null) return l.activityGettingStarted;
   if (activity.phase != TurnPhase.executing && now.difference(activity.updatedAt).inSeconds >= 20) {
-    return 'Waiting for a response…';
+    return l.activityWaitingForAResponse;
   }
   return switch (activity.phase) {
     TurnPhase.compacting => 'Compacting conversation… ${activity.tool ?? ''}',
@@ -135,15 +146,18 @@ String progressLabel(TurnActivity? activity, DateTime now) {
       'ask_user' => 'Preparing a question…',
       _ => 'Preparing the next action…',
     },
-    TurnPhase.executing => 'Working on your request…',
-    TurnPhase.reviewing => 'Reviewing the results…',
-    TurnPhase.responding => 'Writing a reply…',
+    TurnPhase.executing => l.activityWorkingOnYourRequest,
+    TurnPhase.reviewing => l.activityReviewingTheResults,
+    TurnPhase.responding => l.activityWritingAReply,
   };
 }
 
-String elapsed(TurnActivity? activity, DateTime now) {
+String elapsed(TurnActivity? activity, DateTime now, {AppLocalizations? messages}) {
+  final l = messages ?? currentMessages;
   if (activity == null) return '';
   final seconds = now.difference(activity.startedAt).inSeconds;
   if (seconds < 2) return '';
-  return seconds < 60 ? '${seconds}s' : '${seconds ~/ 60}m ${seconds % 60}s';
+  return seconds < 60
+      ? l.activitySeconds(seconds.toString())
+      : l.activityMinutesSeconds((seconds ~/ 60).toString(), (seconds % 60).toString());
 }

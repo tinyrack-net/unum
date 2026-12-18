@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:async';
 
 import 'package:url_launcher/url_launcher.dart';
@@ -17,12 +19,12 @@ Future<McpServerInfo> signInMcp(
 }) async {
   final url = await api.connectMcp(id);
   final opened = await launchUrl(Uri.parse(url), webOnlyWindowName: '_blank');
-  if (!opened) throw const ApiException(0, 'Could not open the sign-in page.');
+  if (!opened) throw ApiException(0, currentMessages.mcpCouldNotOpenTheSignInPage);
   final deadline = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(deadline)) {
     await Future<void>.delayed(const Duration(seconds: 2));
     final s = await api.mcpServer(id);
     if (s.status == 'connected') return s;
   }
-  throw const ApiException(0, 'The sign-in did not finish. Try again.');
+  throw ApiException(0, currentMessages.mcpTheSignInDidNotFinishTry);
 }

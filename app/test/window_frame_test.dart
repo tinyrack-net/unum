@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:agent_app/src/device/window_frame.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,7 @@ void main() {
       final actions = <String>[];
       Future<void> render(bool maximized) => tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: appDelegates,
           theme: dark ? TinyrackTheme.dark() : TinyrackTheme.light(),
           home: Column(
             children: [

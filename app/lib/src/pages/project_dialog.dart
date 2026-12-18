@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -130,37 +131,31 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     final dirs = _dirs;
     final parent = _parent(_path.text);
     return TRDialog(
-      title: const Text('New project'),
-      description: const Text(
-        'A project is a folder in an environment. Its chats work only there, start in the folder and follow '
-        'its AGENTS.md and skills.',
-      ),
+      title: Text(context.l10n.homeNewProject),
+      description: Text(context.l10n.projectAProjectIsAFolderInAn),
       content: SizedBox(
         width: 520,
         child: envs == null
             ? const Center(child: TRSpinner())
             : envs.isEmpty
-            ? const TRText(
-                'No environment is connected. Add a sandbox or connect a computer in Settings → Environments.',
-                color: TRTextColor.muted,
-              )
+            ? TRText(context.l10n.projectNoEnvironmentIsConnectedAddASandbox, color: TRTextColor.muted)
             : Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: TRSpacing.medium,
                 children: [
                   TRSelect<String>.controlled(
-                    label: 'Environment',
+                    label: context.l10n.projectEnvironment,
                     width: double.infinity,
                     value: _env,
                     items: [for (final e in envs) TRSelectItem(value: e.name, label: e.name)],
                     onValueChange: (v) => _pickEnv(envs.firstWhere((e) => e.name == v)),
                   ),
                   TRTextField(
-                    label: 'Folder',
+                    label: context.l10n.projectFolder,
                     controller: _path,
                     onSubmitted: (v) => _browse(v.trim()),
-                    helperText: 'Type a path and press Enter, or choose below.',
+                    helperText: context.l10n.projectTypeAPathAndPressEnterOr,
                   ),
                   Container(
                     constraints: const BoxConstraints(maxHeight: 220),
@@ -192,10 +187,10 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                                   onPressed: () => _browse(_join(_path.text, d)),
                                 ),
                               if (dirs != null && dirs.isEmpty)
-                                const Padding(
+                                Padding(
                                   padding: EdgeInsets.all(TRSpacing.medium),
                                   child: TRText(
-                                    'No folders here.',
+                                    context.l10n.projectNoFoldersHere,
                                     variant: TRTextVariant.bodySm,
                                     color: TRTextColor.muted,
                                   ),
@@ -203,7 +198,11 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                             ],
                           ),
                   ),
-                  TRTextField(label: 'Name', controller: _name, onChanged: (_) => _nameTouched = true),
+                  TRTextField(
+                    label: context.l10n.commonName,
+                    controller: _name,
+                    onChanged: (_) => _nameTouched = true,
+                  ),
                   if (_error != null)
                     TRText(_error!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
                 ],
@@ -216,7 +215,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.primary,
@@ -224,7 +223,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
             onPressed: _busy || _env == null || _name.text.trim().isEmpty || _path.text.trim().isEmpty
                 ? null
                 : _create,
-            child: const Text('Create project'),
+            child: Text(context.l10n.projectCreateProject),
           ),
         ],
       ),

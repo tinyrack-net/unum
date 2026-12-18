@@ -1,3 +1,5 @@
+import 'l10n/localization.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -40,14 +42,15 @@ class SettingsStore {
 /// the server address.
 String? webOrigin() => kIsWeb ? Uri.base.origin : null;
 
-String defaultDeviceName() {
-  if (kIsWeb) return 'Web browser';
+String defaultDeviceName([AppLocalizations? messages]) {
+  final l = messages ?? currentMessages;
+  if (kIsWeb) return l.commonWebBrowser;
   return switch (defaultTargetPlatform) {
     TargetPlatform.android => 'Android',
     TargetPlatform.iOS => 'iPhone',
     TargetPlatform.macOS => 'Mac',
     TargetPlatform.windows => 'Windows PC',
     TargetPlatform.linux => 'Linux PC',
-    TargetPlatform.fuchsia => 'Device',
+    TargetPlatform.fuchsia => l.commonDevice,
   };
 }

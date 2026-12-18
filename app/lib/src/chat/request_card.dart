@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -8,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import 'activity.dart' show describeAction, repairAction;
 import '../mcp_connect.dart';
 
 import 'package:url_launcher/url_launcher.dart';
@@ -60,7 +63,7 @@ class RequestCard extends StatelessWidget {
             : switch (state) {
                 RequestChosen(:final option) when option >= 0 && option < r.options.length =>
                   r.options[option],
-                _ => _resolved(state),
+                _ => _resolved(context.l10n, state),
               },
         body: Wrap(
           spacing: TRSpacing.small,
@@ -76,36 +79,33 @@ class RequestCard extends StatelessWidget {
             TRButton(
               appearance: TRAppearance.ghost,
               onPressed: () => responder.dismiss(id),
-              child: const Text('Skip'),
+              child: Text(context.l10n.requestSkip),
             ),
           ],
         ),
       ),
       final BrowserHelpRequest r => TRChatRequestCard(
         icon: LucideIcons.globe,
-        title: 'Your help is needed on ${r.origin}',
+        title: context.l10n.requestHelp(r.origin.toString()),
         resolvedLabel: pending
             ? null
             : state is RequestAnswered
-            ? 'Control returned'
-            : 'Cancelled',
+            ? context.l10n.requestControlReturned
+            : context.l10n.chatCancelled,
         body: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: TRSpacing.small,
           children: [
             TRText(r.reason),
-            TRText('After you return control: ${r.resume}', variant: TRTextVariant.bodySm),
-            const TRText(
-              'AGENT is paused. Only you can see and control this tab for up to 10 minutes. Cancel to close it.',
-              variant: TRTextVariant.bodySm,
-            ),
+            TRText(context.l10n.requestResume(r.resume.toString()), variant: TRTextVariant.bodySm),
+            TRText(context.l10n.requestAGENTIsPausedOnlyYouCanSee, variant: TRTextVariant.bodySm),
           ],
         ),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => responder.dismiss(id),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.primary,
@@ -113,7 +113,7 @@ class RequestCard extends StatelessWidget {
               context: context,
               builder: (_) => BrowserViewer(request: r, id: id, api: responder.api),
             ),
-            child: const Text('Open browser'),
+            child: Text(context.l10n.requestOpenBrowser),
           ),
         ],
       ),
@@ -135,53 +135,44 @@ class RequestCard extends StatelessWidget {
       final McpFormRequest r => _McpFormCard(id: id, request: r, state: state, responder: responder),
       final McpLinkRequest r => TRChatRequestCard(
         icon: LucideIcons.externalLink,
-        title: '${r.server} asks you to open a page',
+        title: context.l10n.requestOpenPageTitle(r.server.toString()),
         description: '${r.message}\n${Uri.tryParse(r.url)?.host ?? r.url}',
-        resolvedLabel: pending ? null : _resolved(state),
+        resolvedLabel: pending ? null : _resolved(context.l10n, state),
         body: TRText(r.url, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => responder.dismiss(id),
-            child: const Text('Decline'),
+            child: Text(context.l10n.requestDecline),
           ),
           TRButton(
             appearance: TRAppearance.outline,
             leading: const Icon(LucideIcons.externalLink),
             onPressed: () => launchUrl(Uri.parse(r.url), webOnlyWindowName: '_blank'),
-            child: const Text('Open page'),
+            child: Text(context.l10n.requestOpenPage),
           ),
           TRButton(
             intent: TRIntent.primary,
             onPressed: () => responder.linkDone(id),
-            child: const Text("I'm done"),
+            child: Text(context.l10n.requestIMDone),
           ),
         ],
       ),
       UnknownRequest(:final kind) => TRChatRequestCard(
         icon: LucideIcons.circleHelp,
-        title: 'The agent asked for something this app cannot show ($kind).',
-        resolvedLabel: pending ? null : _resolved(state),
+        title: context.l10n.requestUnsupported(kind.toString()),
+        resolvedLabel: pending ? null : _resolved(context.l10n, state),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => responder.dismiss(id),
-            child: const Text('Dismiss'),
+            child: Text(context.l10n.requestDismiss),
           ),
         ],
       ),
     };
   }
 }
-
-/// One action name for the activity row and its approval card.
-String? repairAction(Object? level) => switch (level) {
-  'kill_processes' => 'Stop agent processes',
-  'restart' => 'Restart environment',
-  'rollback' => 'Restore snapshot',
-  'rebuild' => 'Rebuild environment',
-  _ => null,
-};
 
 /// Present the impact before the controls. Unknown or extra arguments must
 /// remain inspectable, including those beyond the transcript preview limit.
@@ -217,31 +208,50 @@ class _ApprovalCard extends StatelessWidget {
               }
             : null) ??
         request.action ??
-        repairAction(repair) ??
+        repairAction(repair, context.l10n) ??
         switch (request.tool) {
-          'env_exec' => 'Run command',
-          'env_write_file' => 'Write file',
-          'env_snapshot' => 'Save snapshot',
-          'skill_write' => 'Save skill',
-          'skill_delete' => 'Delete skill',
-          'skill_install' => 'Install skill',
-          'skill_read' => 'Read skill',
-          'mcp_add' => 'Connect a service',
-          'browser_click' => 'Click on the page',
-          'browser_type' => 'Enter text on the page',
-          'browser_press' => 'Send a keystroke',
-          'browser_login' => 'Sign in',
-          'env_read_file' => 'Read file',
-          'env_list_dir' => 'List files',
-          'env_list' => 'List workspaces',
-          'env_status' => 'Check workspace status',
+          'env_exec' => context.l10n.requestRunCommand,
+          'env_write_file' => context.l10n.requestWriteFile,
+          'env_snapshot' => context.l10n.requestSaveSnapshot,
+          'skill_write' => context.l10n.requestSaveSkill,
+          'skill_delete' => context.l10n.requestDeleteSkill,
+          'skill_install' => context.l10n.requestInstallSkill,
+          'skill_read' => context.l10n.requestReadSkill,
+          'mcp_add' => context.l10n.activityConnectAService,
+          'browser_click' => context.l10n.requestClickOnThePage,
+          'browser_type' => context.l10n.requestEnterTextOnThePage,
+          'browser_press' => context.l10n.requestSendAKeystroke,
+          'browser_login' => context.l10n.authSignIn,
+          'env_read_file' => context.l10n.requestReadFile,
+          'env_list_dir' => context.l10n.requestListFiles,
+          'env_list' => context.l10n.requestListWorkspaces,
+          'env_status' => context.l10n.requestCheckWorkspaceStatus,
+          'app_list' ||
+          'app_save' ||
+          'dry_run' ||
+          'runtime_run' ||
+          'files_list' ||
+          'files_read' ||
+          'files_write' ||
+          'fetch' ||
+          'device_location' ||
+          'browser_submit' ||
+          'browser_upload' ||
+          'browser_download' ||
+          'browser_request_help' ||
+          'browser_open' ||
+          'browser_back' ||
+          'browser_snapshot' ||
+          'browser_screenshot' ||
+          'browser_scroll' ||
+          'browser_close' => describeAction(request.tool, args, messages: context.l10n).label,
           _ => request.tool.replaceAll('_', ' '),
         };
     final impact = switch (repair) {
-      'kill_processes' => 'This stops every process started by AGENT. Unfinished work may be lost.',
-      'restart' => 'Running processes will stop. Files on disk are kept.',
-      'rollback' => 'This restores the system from a snapshot and keeps /workspace.',
-      'rebuild' => 'This removes installed packages and system changes. Only /workspace is kept.',
+      'kill_processes' => context.l10n.requestThisStopsEveryProcessStartedByAGENT,
+      'restart' => context.l10n.requestRunningProcessesWillStopFilesOnDisk,
+      'rollback' => context.l10n.requestThisRestoresTheSystemFromASnapshot,
+      'rebuild' => context.l10n.requestThisRemovesInstalledPackagesAndSystemChanges,
       _ => null,
     };
     final target = env == null ? title : '$title on $env';
@@ -276,7 +286,9 @@ class _ApprovalCard extends StatelessWidget {
           env != null &&
           args is Map &&
           args.length == 2;
-      body = simpleRepair ? TRCollapsible(trigger: const Text('Request details'), content: preview) : preview;
+      body = simpleRepair
+          ? TRCollapsible(trigger: Text(context.l10n.requestRequestDetails), content: preview)
+          : preview;
     }
     return TRChatRequestCard(
       maxWidth: TRMeasurements.overlayWidthMd,
@@ -286,22 +298,53 @@ class _ApprovalCard extends StatelessWidget {
       description:
           impact ??
           switch (request.tool) {
-            'env_write_file' => 'An existing file at this path will be overwritten.',
+            'env_write_file' => context.l10n.requestAnExistingFileAtThisPathWill,
             'env_exec' when env != null => null,
-            'skill_delete' => 'This removes a saved skill.',
+            'skill_delete' => context.l10n.requestThisRemovesASavedSkill,
             'browser_click' ||
             'browser_press' ||
-            'browser_type' => 'This may submit information or change something on the site.',
-            _ => request.action == null ? null : request.summary,
+            'browser_type' => context.l10n.requestThisMaySubmitInformationOrChangeSomething,
+            'app_save' => context.l10n.approvalAppInstall,
+            'browser_login' when args is Map && args.containsKey('destination') =>
+              context.l10n.approvalBrowserLogin(args['account'].toString(), args['destination'].toString()),
+            'browser_submit' || 'browser_upload' || 'browser_download' => context.l10n.approvalTransfer,
+            'runtime_run' when args is Map && args['script'] is Map => [
+              context.l10n.approvalRuntime(
+                jsonEncode(args['script']['read']),
+                jsonEncode(args['script']['write']),
+                jsonEncode(args['script']['fetch']),
+              ),
+              if (args['script']['browser'] != null)
+                context.l10n.approvalBrowser(jsonEncode(args['script']['browser'])),
+              if (args['record_browser'] == true) context.l10n.approvalRecording,
+            ].join(' '),
+            'fetch' when args is Map && args['url'] is String =>
+              (args['credential'] is String
+                  ? context.l10n.approvalSendAuthenticated
+                  : context.l10n.approvalSend)(args['method']?.toString() ?? 'GET', args['url'] as String),
+            'files_read' ||
+            'files_write' ||
+            'files_list' ||
+            'app_list' ||
+            'dry_run' => context.l10n.approvalAccess,
+            _ =>
+              request.action == null
+                  ? null
+                  : switch (request.summary) {
+                      'This service describes the action as read-only.' => context.l10n.approvalReadOnly,
+                      'This may change data or send information outside AGENT. Review the details before allowing it.' =>
+                        context.l10n.approvalExternal,
+                      _ => request.summary,
+                    },
           },
-      resolvedLabel: pending ? null : _resolved(state, approvals: true),
+      resolvedLabel: pending ? null : _resolved(context.l10n, state, approvals: true),
       resolvedIcon: state is RequestApproved ? LucideIcons.check : LucideIcons.ban,
       body: body,
       actions: [
         TRButton(
           appearance: TRAppearance.outline,
           onPressed: () => responder.deny(id),
-          child: const Text('Deny'),
+          child: Text(context.l10n.requestDeny),
         ),
         TRButton(
           intent: destructive ? TRIntent.danger : TRIntent.primary,
@@ -317,17 +360,17 @@ class _ApprovalCard extends StatelessWidget {
         if (request.rememberChat || request.rememberService)
           TRMenu.icon(
             icon: const Icon(LucideIcons.chevronDown),
-            label: 'More approval options',
+            label: context.l10n.requestMoreApprovalOptions,
             menuChildren: [
               if (request.rememberChat)
                 TRMenuItem(
                   onPressed: () => responder.approve(id, scope: ApprovalScope.chat),
-                  child: const Text('Allow this action in this chat'),
+                  child: Text(context.l10n.requestAllowThisActionInThisChat),
                 ),
               if (request.rememberService)
                 TRMenuItem(
                   onPressed: () => responder.approve(id, scope: ApprovalScope.service),
-                  child: const Text('Always allow this read on this service'),
+                  child: Text(context.l10n.requestAlwaysAllowThisReadOnThisService),
                 ),
             ],
           ),
@@ -336,15 +379,15 @@ class _ApprovalCard extends StatelessWidget {
   }
 }
 
-String _resolved(RequestState state, {bool approvals = false}) => switch (state) {
-  RequestApproved() => 'Allowed',
-  RequestDenied() => 'Denied',
-  RequestChosen() => 'Answered',
-  RequestStored() => 'Saved to the vault',
-  RequestConnected() => 'Connected',
-  RequestAnswered() => 'Answered',
-  RequestDismissed() => approvals ? 'Denied' : 'Skipped',
-  RequestCancelled() => 'Cancelled',
+String _resolved(AppLocalizations l, RequestState state, {bool approvals = false}) => switch (state) {
+  RequestApproved() => l.requestAllowed,
+  RequestDenied() => l.requestDenied,
+  RequestChosen() => l.requestAnswered,
+  RequestStored() => l.requestSavedToTheVault,
+  RequestConnected() => l.requestConnected,
+  RequestAnswered() => l.requestAnswered,
+  RequestDismissed() => approvals ? l.requestDenied : l.requestSkipped,
+  RequestCancelled() => l.chatCancelled,
   RequestPending() => '',
 };
 
@@ -405,18 +448,18 @@ class _VerificationCardState extends State<_VerificationCard> {
   Widget build(BuildContext context) {
     final r = widget.request;
     return TRChatRequestCard(
-      title: 'Verify your sign-in',
+      title: context.l10n.requestVerifyYourSignIn,
       icon: LucideIcons.shieldCheck,
       description: [
         r.purpose,
-        '${r.origin} needs a one-time code to confirm it’s you.',
-        if (r.retry) 'The site still asks for a code. Try a fresh one.',
+        context.l10n.requestVerificationCode(r.origin.toString()),
+        if (r.retry) context.l10n.requestTheSiteStillAsksForACode,
       ].join('\n'),
       resolvedLabel: widget.state is RequestPending
           ? null
           : widget.state is RequestAnswered
-          ? 'Code sent'
-          : _resolved(widget.state),
+          ? context.l10n.requestCodeSent
+          : _resolved(context.l10n, widget.state),
       body: AutofillGroup(
         onDisposeAction: AutofillContextAction.cancel,
         child: Column(
@@ -424,23 +467,21 @@ class _VerificationCardState extends State<_VerificationCard> {
           spacing: TRSpacing.small,
           children: [
             TRText(switch (r.method) {
-              'Authenticator app' =>
-                'Open your authenticator app and enter the current code for this account, not the setup key.',
-              'Text message' => 'Enter the latest code the site sent to your phone.',
-              'Email' =>
-                'Enter the latest code from the sign-in email. Check your spam folder if it’s missing.',
-              _ => 'Check your authenticator app, text messages or email. Enter only the current code, never a setup key.',
+              'Authenticator app' => context.l10n.requestOpenYourAuthenticatorAppAndEnterThe,
+              'Text message' => context.l10n.requestEnterTheLatestCodeTheSiteSent,
+              'Email' => context.l10n.requestEnterTheLatestCodeFromTheSign,
+              _ => context.l10n.requestCheckYourAuthenticatorAppTextMessagesOr,
             }, variant: TRTextVariant.bodySm),
             TRTextField(
-              label: 'One-time code',
+              label: context.l10n.requestOneTimeCode,
               controller: _code,
               obscureText: true,
               maxLines: 1,
               focusNode: _focus,
               enabled: !_sent,
               autofillHints: const [AutofillHints.oneTimeCode],
-              errorText: _invalid ? 'Enter 4–12 letters or digits.' : null,
-              helperText: 'Used once. Not saved in chat or the vault.',
+              errorText: _invalid ? context.l10n.requestEnterLettersOrDigits : null,
+              helperText: context.l10n.requestUsedOnceNotSavedInChatOr,
               onChanged: (_) {
                 if (_invalid) setState(() => _invalid = false);
               },
@@ -458,13 +499,13 @@ class _VerificationCardState extends State<_VerificationCard> {
                   _code.clear();
                   widget.responder.dismiss(widget.id);
                 },
-          child: const Text('Not now'),
+          child: Text(context.l10n.requestNotNow),
         ),
         TRButton(
           intent: TRIntent.primary,
           loading: _sent,
           onPressed: _sent ? null : _submit,
-          child: const Text('Verify'),
+          child: Text(context.l10n.requestVerify),
         ),
       ],
     );
@@ -492,6 +533,12 @@ class _CredentialCard extends StatefulWidget {
 }
 
 class _CredentialCardState extends State<_CredentialCard> {
+  String _fieldLabel(CredentialField field) => switch ((field.name, field.label)) {
+    ('username', 'Username or email') => context.l10n.vaultUsernameOrEmail,
+    ('password', 'Password') => context.l10n.authPassword,
+    ('token', 'API token') => context.l10n.vaultAPIToken,
+    _ => field.label,
+  };
   final _first = FocusNode();
 
   @override
@@ -522,7 +569,7 @@ class _CredentialCardState extends State<_CredentialCard> {
     if (_sent) return;
     for (final f in widget.request.fields) {
       if (!f.optional && _fields[f.name]!.text.isEmpty) {
-        setState(() => _error = '${f.label} is required.');
+        setState(() => _error = context.l10n.requestRequiredField(_fieldLabel(f)));
         return;
       }
     }
@@ -544,7 +591,9 @@ class _CredentialCardState extends State<_CredentialCard> {
   Widget build(BuildContext context) {
     final r = widget.request;
     final pending = widget.state is RequestPending;
-    final title = r.secretKind == 'login' ? 'Sign in to ${r.name}' : '${r.name} access';
+    final title = r.secretKind == 'login'
+        ? context.l10n.requestSignInTitle(r.name.toString())
+        : context.l10n.requestAccessTitle(r.name.toString());
     final purpose = r.purpose.trim();
     return TRChatRequestCard(
       icon: LucideIcons.keyRound,
@@ -552,12 +601,12 @@ class _CredentialCardState extends State<_CredentialCard> {
       description: [
         if (purpose.isNotEmpty && purpose != title) purpose,
         if (r.signIn) ...[
-          'The vault saves your sign-in for ${r.origin}. The AI can’t see your password.',
-          'If the site asks for a code, you’ll enter it next.',
+          context.l10n.requestVaultLogin(r.origin.toString()),
+          context.l10n.requestIfTheSiteAsksForACode,
         ] else
-          'Saved in the vault for ${r.origin}. The AI can use it but cannot read it.',
+          context.l10n.requestVaultAccess(r.origin.toString()),
       ].join('\n'),
-      resolvedLabel: pending ? null : _resolved(widget.state),
+      resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
       resolvedIcon: widget.state is RequestStored ? LucideIcons.lockKeyhole : null,
       body: AutofillGroup(
         child: Column(
@@ -566,7 +615,7 @@ class _CredentialCardState extends State<_CredentialCard> {
           children: [
             for (final (i, f) in r.fields.indexed)
               TRTextField(
-                label: f.optional ? '${f.label} (optional)' : f.label,
+                label: f.optional ? context.l10n.requestOptionalField(_fieldLabel(f)) : _fieldLabel(f),
                 controller: _fields[f.name],
                 obscureText: f.secret,
                 maxLines: 1,
@@ -587,14 +636,14 @@ class _CredentialCardState extends State<_CredentialCard> {
         TRButton(
           appearance: TRAppearance.ghost,
           onPressed: _sent ? null : () => widget.responder.dismiss(widget.id),
-          child: const Text('Not now'),
+          child: Text(context.l10n.requestNotNow),
         ),
         TRButton(
           intent: TRIntent.primary,
           loading: _sent,
           onPressed: _sent ? null : _submit,
           leading: const Icon(LucideIcons.lockKeyhole),
-          child: Text(r.signIn ? 'Save & sign in' : 'Save to vault'),
+          child: Text(r.signIn ? context.l10n.requestSaveSignIn : context.l10n.requestSaveToVault),
         ),
       ],
     );
@@ -647,10 +696,14 @@ class _McpConnectCardState extends State<_McpConnectCard> {
         case 'token':
           final s = await api.setMcpToken(r.server, _token.text.trim());
           _token.clear();
-          if (s.status != 'connected') throw ApiException(0, s.lastError ?? 'The token was not accepted.');
+          if (s.status != 'connected') {
+            throw ApiException(0, s.lastError ?? currentMessages.requestTheTokenWasNotAccepted);
+          }
         default:
           final s = await api.refreshMcp(r.server);
-          if (s.status != 'connected') throw ApiException(0, s.lastError ?? 'The service did not answer.');
+          if (s.status != 'connected') {
+            throw ApiException(0, s.lastError ?? currentMessages.requestTheServiceDidNotAnswer);
+          }
       }
       widget.responder.connected(widget.id);
     } on ApiException catch (e) {
@@ -667,25 +720,25 @@ class _McpConnectCardState extends State<_McpConnectCard> {
     final host = Uri.tryParse(r.url)?.host ?? r.url;
     return TRChatRequestCard(
       icon: LucideIcons.plug,
-      title: 'Connect ${r.title}',
+      title: context.l10n.requestConnectService(r.title.toString()),
       description: '${r.purpose}\n$host',
-      resolvedLabel: pending ? null : _resolved(widget.state),
+      resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.medium,
         children: [
           if (r.auth == 'token')
             TRTextField(
-              label: 'Access token',
+              label: context.l10n.requestAccessToken,
               controller: _token,
               obscureText: true,
               maxLines: 1,
-              helperText: 'Saved in the vault. The assistant can use it but never read it.',
+              helperText: context.l10n.requestSavedInTheVaultTheAssistantCan,
               onSubmitted: (_) => _connect(),
             )
           else if (r.auth == 'oauth')
-            const TRText(
-              'Sign in opens in a new window. Manage the connection in Settings → MCP services.',
+            TRText(
+              context.l10n.requestSignInOpensInANewWindow,
               variant: TRTextVariant.bodySm,
               color: TRTextColor.muted,
             ),
@@ -696,14 +749,14 @@ class _McpConnectCardState extends State<_McpConnectCard> {
         TRButton(
           appearance: TRAppearance.ghost,
           onPressed: _busy ? null : () => widget.responder.dismiss(widget.id),
-          child: const Text('Not now'),
+          child: Text(context.l10n.requestNotNow),
         ),
         TRButton(
           intent: TRIntent.primary,
           loading: _busy,
           onPressed: _busy ? null : _connect,
           leading: Icon(r.auth == 'oauth' ? LucideIcons.externalLink : LucideIcons.plug),
-          child: Text(r.auth == 'oauth' ? 'Sign in' : 'Connect'),
+          child: Text(r.auth == 'oauth' ? context.l10n.authSignIn : context.l10n.requestConnect),
         ),
       ],
     );
@@ -754,12 +807,12 @@ class _McpFormCardState extends State<_McpFormCard> {
         case 'number':
           v = text == null || text.isEmpty ? null : num.tryParse(text);
           if (text != null && text.isNotEmpty && v == null) {
-            return setState(() => _error = '${f.label} must be a number.');
+            return setState(() => _error = context.l10n.requestNumberRequired(f.label.toString()));
           }
         case 'integer':
           v = text == null || text.isEmpty ? null : int.tryParse(text);
           if (text != null && text.isNotEmpty && v == null) {
-            return setState(() => _error = '${f.label} must be a whole number.');
+            return setState(() => _error = context.l10n.requestIntegerRequired(f.label.toString()));
           }
         case 'string':
           v = text == null || text.isEmpty ? null : text;
@@ -767,7 +820,7 @@ class _McpFormCardState extends State<_McpFormCard> {
           v = _values[f.name];
       }
       if (f.required && (v == null || (v is List && v.isEmpty))) {
-        return setState(() => _error = '${f.label} is required.');
+        return setState(() => _error = context.l10n.requestRequiredField(f.label.toString()));
       }
       if (v != null) out[f.name] = v;
     }
@@ -779,7 +832,7 @@ class _McpFormCardState extends State<_McpFormCard> {
   }
 
   Widget _field(FormFieldSpec f) {
-    final label = f.required ? f.label : '${f.label} (optional)';
+    final label = f.required ? f.label : context.l10n.requestOptionalField(f.label.toString());
     switch (f.kind) {
       case 'boolean':
         return Row(
@@ -798,7 +851,7 @@ class _McpFormCardState extends State<_McpFormCard> {
           label: label,
           width: double.infinity,
           value: _values[f.name] as String?,
-          placeholder: 'Choose',
+          placeholder: context.l10n.requestChoose,
           items: [for (final (v, l) in f.options) TRSelectItem(value: v, label: l)],
           onValueChange: (v) => setState(() => _values[f.name] = v),
         );
@@ -843,16 +896,16 @@ class _McpFormCardState extends State<_McpFormCard> {
     return TRChatRequestCard(
       maxWidth: TRMeasurements.overlayWidthMd,
       icon: LucideIcons.messageSquareText,
-      title: '${r.server} asks',
+      title: context.l10n.requestServiceQuestion(r.server.toString()),
       description: r.message,
-      resolvedLabel: pending ? null : _resolved(widget.state),
+      resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.medium,
         children: [
           for (final f in r.fields) _field(f),
-          const TRText(
-            'Your answer goes to this service only. Do not enter passwords here.',
+          TRText(
+            context.l10n.requestYourAnswerGoesToThisServiceOnly,
             variant: TRTextVariant.caption,
             color: TRTextColor.muted,
           ),
@@ -863,13 +916,13 @@ class _McpFormCardState extends State<_McpFormCard> {
         TRButton(
           appearance: TRAppearance.ghost,
           onPressed: _sent ? null : () => widget.responder.dismiss(widget.id),
-          child: const Text('Decline'),
+          child: Text(context.l10n.requestDecline),
         ),
         TRButton(
           intent: TRIntent.primary,
           loading: _sent,
           onPressed: _sent ? null : _submit,
-          child: const Text('Send'),
+          child: Text(context.l10n.requestSend),
         ),
       ],
     );

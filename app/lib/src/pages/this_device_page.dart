@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:io' show Platform;
 
 import 'package:file_selector/file_selector.dart';
@@ -52,23 +54,23 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
       builder: (context, _) => PageBody(
         header: TRPaneHeader(
           leading: widget.leading,
-          title: const Text('This device'),
+          title: Text(context.l10n.settingsThisDevice),
           contentMaxWidth: pageMaxWidth,
         ),
         children: [
           TRText(
             device.isEmpty
-                ? 'This app has no device features here. On a phone the assistant can ask for its location; '
-                      'on a computer it can work in folders you choose.'
-                : 'What the assistant may use on this ${_kind()}, only while AGENT runs here. '
-                      'Changes take effect at once.',
+                ? context.l10n.thisThisAppHasNoDeviceFeaturesHere
+                : context.l10n.deviceCapabilities(_kind().toString()),
             color: TRTextColor.muted,
           ),
           if (_error != null) ErrorAlert(_error!),
           if (!device.isEmpty)
             Section(
-              title: defaultDeviceName(),
-              description: link.online ? 'Connected to the server.' : 'Not connected to the server.',
+              title: defaultDeviceName(context.l10n),
+              description: link.online
+                  ? context.l10n.thisConnectedToTheServer
+                  : context.l10n.thisNotConnectedToTheServer,
               child: Column(
                 children: [
                   for (final (i, f) in link.features.indexed) ...[
@@ -96,8 +98,8 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
   }
 
   String _kind() => switch (DeviceLinkPlatform.current) {
-    'android' || 'ios' => 'phone',
-    _ => 'computer',
+    'android' || 'ios' => context.l10n.devicePhone,
+    _ => context.l10n.deviceComputer,
   };
 }
 
@@ -145,7 +147,7 @@ class _FeatureRow extends StatelessWidget {
                 TRText(
                   supported
                       ? feature.description
-                      : (feature.unsupportedReason ?? 'Not available on this device.'),
+                      : (feature.unsupportedReason ?? context.l10n.thisNotAvailableOnThisDevice),
                   variant: TRTextVariant.bodySm,
                   color: TRTextColor.muted,
                 ),
@@ -213,7 +215,7 @@ class _ThisComputerSectionState extends State<_ThisComputerSection> {
     }
   }
 
-  Future<String?> _pick() => getDirectoryPath(confirmButtonText: 'Allow this folder');
+  Future<String?> _pick() => getDirectoryPath(confirmButtonText: context.l10n.thisAllowThisFolder);
 
   @override
   Widget build(BuildContext context) {
@@ -222,15 +224,14 @@ class _ThisComputerSectionState extends State<_ThisComputerSection> {
     if (s == null) return _setup(c);
     final colors = context.tinyrackTheme;
     final (label, variant) = switch (c.state) {
-      EnvdState.running => ('Connected', TRStatusVariant.success),
-      EnvdState.starting => ('Connecting', TRStatusVariant.info),
-      EnvdState.failed => ('Not running', TRStatusVariant.danger),
-      EnvdState.off => ('Off', TRStatusVariant.neutral),
+      EnvdState.running => (context.l10n.requestConnected, TRStatusVariant.success),
+      EnvdState.starting => (context.l10n.chatConnecting, TRStatusVariant.info),
+      EnvdState.failed => (context.l10n.thisNotRunning, TRStatusVariant.danger),
+      EnvdState.off => (context.l10n.mcpOff, TRStatusVariant.neutral),
     };
     return Section(
-      title: 'This computer as "${s.env}"',
-      description:
-          'Only these folders are open to the assistant. Turn "Use this computer" off to close them all.',
+      title: context.l10n.deviceComputerName(s.env.toString()),
+      description: context.l10n.thisOnlyTheseFoldersAreOpenToThe,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.medium,
@@ -257,15 +258,15 @@ class _ThisComputerSectionState extends State<_ThisComputerSection> {
                 checked: s.readWrite,
                 disabled: _busy,
                 onCheckedChange: (v) => _run(() => c.update(readWrite: v)),
-                semanticLabel: 'Allow changes and commands',
+                semanticLabel: context.l10n.thisAllowChangesAndCommands,
               ),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    TRText('Allow changes and commands'),
+                    TRText(context.l10n.thisAllowChangesAndCommands),
                     TRText(
-                      'Off: the assistant can only read files. On: it can also write files and run commands.',
+                      context.l10n.thisOffTheAssistantCanOnlyReadFiles,
                       variant: TRTextVariant.bodySm,
                       color: TRTextColor.muted,
                     ),
@@ -286,7 +287,7 @@ class _ThisComputerSectionState extends State<_ThisComputerSection> {
                       ? null
                       : () => _run(() => c.update(roots: [...s.roots]..remove(r))),
                   icon: const Icon(LucideIcons.x),
-                  label: 'Remove $r',
+                  label: context.l10n.deviceRemoveFolder(r.toString()),
                 ),
               ],
             ),
@@ -305,7 +306,7 @@ class _ThisComputerSectionState extends State<_ThisComputerSection> {
                           await _run(() => c.update(roots: [...s.roots, dir]));
                         }
                       },
-                child: const Text('Add folder'),
+                child: Text(context.l10n.thisAddFolder),
               ),
               TRButton(
                 appearance: TRAppearance.ghost,
@@ -319,7 +320,7 @@ class _ThisComputerSectionState extends State<_ThisComputerSection> {
                             .firstOrNull;
                         if (f != null) await widget.session.device.link.set(f, false);
                       }),
-                child: const Text('Remove this computer'),
+                child: Text(context.l10n.thisRemoveThisComputer),
               ),
             ],
           ),
@@ -330,22 +331,26 @@ class _ThisComputerSectionState extends State<_ThisComputerSection> {
 
   Widget _setup(ThisComputer c) {
     return Section(
-      title: 'Set up this computer',
-      description: 'Choose a name and the folders the assistant may use. You can change them later.',
+      title: context.l10n.thisSetUpThisComputer,
+      description: context.l10n.thisChooseANameAndTheFoldersThe,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.medium,
         children: [
-          TRTextField(label: 'Name', controller: _name, helperText: 'Lowercase letters, digits and dashes.'),
+          TRTextField(
+            label: context.l10n.commonName,
+            controller: _name,
+            helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
+          ),
           Row(
             spacing: TRSpacing.medium,
             children: [
               TRSwitch(
                 checked: _readWrite,
                 onCheckedChange: (v) => setState(() => _readWrite = v),
-                semanticLabel: 'Allow changes and commands',
+                semanticLabel: context.l10n.thisAllowChangesAndCommands,
               ),
-              const Expanded(child: TRText('Allow changes and commands')),
+              Expanded(child: TRText(context.l10n.thisAllowChangesAndCommands)),
             ],
           ),
           for (final r in _roots)
@@ -358,7 +363,7 @@ class _ThisComputerSectionState extends State<_ThisComputerSection> {
                   appearance: TRAppearance.ghost,
                   onPressed: () => setState(() => _roots.remove(r)),
                   icon: const Icon(LucideIcons.x),
-                  label: 'Remove $r',
+                  label: context.l10n.deviceRemoveFolder(r.toString()),
                 ),
               ],
             ),
@@ -373,7 +378,7 @@ class _ThisComputerSectionState extends State<_ThisComputerSection> {
                   final dir = await _pick();
                   if (dir != null && !_roots.contains(dir)) setState(() => _roots.add(dir));
                 },
-                child: const Text('Add folder'),
+                child: Text(context.l10n.thisAddFolder),
               ),
               TRButton(
                 intent: TRIntent.primary,
@@ -391,7 +396,7 @@ class _ThisComputerSectionState extends State<_ThisComputerSection> {
                             .firstOrNull;
                         if (f != null) await widget.session.device.link.set(f, true);
                       }),
-                child: const Text('Use this computer'),
+                child: Text(context.l10n.thisUseThisComputer),
               ),
             ],
           ),

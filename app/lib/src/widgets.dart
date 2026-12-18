@@ -158,17 +158,17 @@ class StepDots extends StatelessWidget {
 }
 
 class ErrorAlert extends StatelessWidget {
-  const ErrorAlert(this.message, {this.title = 'Something went wrong', super.key});
+  const ErrorAlert(this.message, {this.title, super.key});
 
   final String message;
-  final String title;
+  final String? title;
 
   @override
   Widget build(BuildContext context) {
     return TRAlert(
       variant: TRStatusVariant.danger,
       icon: const Icon(LucideIcons.circleAlert),
-      title: Text(title),
+      title: Text(title ?? context.l10n.commonSomethingWentWrong),
       description: Text(message),
     );
   }

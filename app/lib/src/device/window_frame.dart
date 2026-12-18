@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:flutter/foundation.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -125,13 +126,13 @@ class AgentTitleBar extends StatelessWidget {
               ),
             ),
           ),
-          button('Minimize', LucideIcons.minus, onMinimize),
+          button(context.l10n.windowMinimize, LucideIcons.minus, onMinimize),
           wm.MaximizeButtonArea(
             child: maximized
-                ? button('Restore', LucideIcons.copy, onToggle)
-                : button('Maximize', LucideIcons.square, onToggle),
+                ? button(context.l10n.windowRestore, LucideIcons.copy, onToggle)
+                : button(context.l10n.windowMaximize, LucideIcons.square, onToggle),
           ),
-          button('Close', LucideIcons.x, onClose),
+          button(context.l10n.windowClose, LucideIcons.x, onClose),
         ],
       ),
     );

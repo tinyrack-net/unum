@@ -74,10 +74,18 @@ class _AgentAppState extends State<AgentApp> {
       routerConfig: _router,
       // One step above the design system's default: every field, select and
       // button is lg (40 px), so rows of mixed controls keep one height.
-      builder: (context, child) => TRUiDensityScope(
-        controlSize: TRUiSize.lg,
-        child: DesktopFrame(child: child!),
-      ),
+      builder: (context, child) {
+        if (currentMessages.localeName != context.l10n.localeName) {
+          currentMessages = context.l10n;
+          for (final tray in widget.session.device.link.features.whereType<TrayFeature>()) {
+            tray.refreshLanguage();
+          }
+        }
+        return TRUiDensityScope(
+          controlSize: TRUiSize.lg,
+          child: DesktopFrame(child: child!),
+        );
+      },
     );
   }
 }

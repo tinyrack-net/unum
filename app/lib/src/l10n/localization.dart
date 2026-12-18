@@ -8,8 +8,49 @@ export 'generated/app_localizations.dart';
 // material_ui uses different delegate types from the SDK's legacy Material library.
 const appDelegates = [AppLocalizations.delegate, ...GlobalMaterialLocalizations.delegates];
 
+// Native menus and device services run outside the widget tree.
+AppLocalizations currentMessages = lookupAppLocalizations(const Locale('en'));
+
 extension LocalizationContext on BuildContext {
   AppLocalizations get l10n => AppLocalizations.of(this);
+}
+
+extension LocalizedMessages on AppLocalizations {
+  String relativeTime(DateTime time) {
+    final age = DateTime.now().difference(time);
+    if (age.inMinutes < 1) return settingsJustNow;
+    if (age.inHours < 1) return timeMinutesAgo(age.inMinutes.toString());
+    if (age.inDays < 1) return timeHoursAgo(age.inHours.toString());
+    return timeDaysAgo(age.inDays.toString());
+  }
+
+  // Older servers only return English messages. Preserve unknown diagnostics.
+  String serverError(String message) => switch (message) {
+    'sign in required' => errorSignIn,
+    'session expired; sign in again' => errorExpired,
+    'wrong setup code; find it in the agent-core logs (docker compose logs core)' => setupBadCode,
+    'this server is already set up' => errorConfigured,
+    'this server is not set up yet' || 'not set up' || 'the server is not set up' => errorNotConfigured,
+    'choose a model' => setupNoModel,
+    'the LLM server did not answer' => errorModelTimeout,
+    'current password is wrong' || 'wrong password' => authWrongPassword,
+    'password must be at least 8 characters' => setupShort,
+    'session not found' => errorSession,
+    'unexpected answer' => errorResponse,
+    'no such project' || 'This project no longer exists.' => errorProject,
+    'no such conversation' || 'This conversation no longer exists.' => errorConversation,
+    'Could not load permissions.' => policyCouldNotLoadPermissions,
+    "This conversation's project was deleted." => errorConversationProject,
+    'No conversation is open.' => errorNoConversation,
+    'no such skill' => errorSkill,
+    'no such server' => errorServer,
+    'browser request ended' => errorBrowserEnded,
+    'a reply is still in progress' => errorInProgress,
+    _ when message.startsWith('could not list models: ') => errorModelDetails(
+      message.substring('could not list models: '.length),
+    ),
+    _ => message,
+  };
 }
 
 class LocaleController extends ValueNotifier<Locale?> {

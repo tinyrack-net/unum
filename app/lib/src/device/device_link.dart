@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
@@ -68,7 +70,9 @@ class DeviceLink extends ChangeNotifier {
     _enabled[f.id] = took;
     notifyListeners();
     _announce();
-    if (on && !took) throw FeatureException('${f.title} was not turned on: permission was not granted.');
+    if (on && !took) {
+      throw FeatureException(currentMessages.devicePermissionDenied(f.title.toString()));
+    }
   }
 
   List<Map<String, Object?>> _tools() => [

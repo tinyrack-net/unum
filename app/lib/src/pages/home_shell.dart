@@ -23,12 +23,14 @@ class HomeShell extends StatefulWidget {
   final Widget child;
 
   /// Opens the phone drawer or toggles the desktop sidebar.
-  static const menuButton = Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      TRAppShellTrigger(icon: Icon(LucideIcons.menu), label: 'Open navigation'),
-      TRAppShellSidebarToggle(icon: Icon(LucideIcons.panelLeft), label: 'Toggle sidebar'),
-    ],
+  static Widget get menuButton => Builder(
+    builder: (context) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TRAppShellTrigger(icon: Icon(LucideIcons.menu), label: context.l10n.homeOpenNavigation),
+        TRAppShellSidebarToggle(icon: Icon(LucideIcons.panelLeft), label: context.l10n.homeToggleSidebar),
+      ],
+    ),
   );
 
   @override
@@ -76,6 +78,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     return TRAppShell(
+      loadingLabel: context.l10n.homeLoadingPage,
       controller: _shell,
       // Tablets (768-1023 px) keep the sidebar; phones get the drawer.
       breakpoint: TRAppShellBreakpoint.sm,
@@ -94,6 +97,7 @@ class _HomeShellState extends State<HomeShell> {
         ),
       ),
       main: TRAppShellMain(
+        viewportLabel: context.l10n.homeContent,
         child: KeyedSubtree(key: _mainKey, child: widget.child),
       ),
     );
@@ -132,8 +136,8 @@ class _Sidebar extends StatelessWidget {
     final ok = await showTRDialog<bool>(
       context: context,
       builder: (context) => TRDialog(
-        title: const Text('Rename project'),
-        content: TRTextField(label: 'Name', controller: name, autofocus: true),
+        title: Text(context.l10n.homeRenameProject),
+        content: TRTextField(label: context.l10n.commonName, controller: name, autofocus: true),
         actions: Row(
           mainAxisAlignment: MainAxisAlignment.end,
           spacing: TRSpacing.small,
@@ -141,12 +145,12 @@ class _Sidebar extends StatelessWidget {
             TRButton(
               appearance: TRAppearance.ghost,
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+              child: Text(context.l10n.commonCancel),
             ),
             TRButton(
               intent: TRIntent.primary,
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Rename'),
+              child: Text(context.l10n.homeRename),
             ),
           ],
         ),
@@ -169,21 +173,18 @@ class _Sidebar extends StatelessWidget {
     final confirmed = await showTRAlertDialog<bool>(
       context: context,
       builder: (context) => TRAlertDialog(
-        title: Text('Delete ${p.name}?'),
-        description: Text(
-          'The project, its notes and its $count conversation${count == 1 ? '' : 's'} are deleted for every device. '
-          'Files in ${p.path} are not touched.',
-        ),
+        title: Text(context.l10n.commonDeletePrompt(p.name.toString())),
+        description: Text(context.l10n.projectDeleteConsequences(count, p.path.toString())),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.danger,
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            child: Text(context.l10n.commonDelete),
           ),
         ],
       ),
@@ -206,18 +207,18 @@ class _Sidebar extends StatelessWidget {
     final confirmed = await showTRAlertDialog<bool>(
       context: context,
       builder: (context) => TRAlertDialog(
-        title: const Text('Delete this conversation?'),
-        description: Text('“${c.title}” will be deleted for every device. This cannot be undone.'),
+        title: Text(context.l10n.homeDeleteThisConversation),
+        description: Text(context.l10n.chatDeleteConsequences(c.title.toString())),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.danger,
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            child: Text(context.l10n.commonDelete),
           ),
         ],
       ),
@@ -268,7 +269,7 @@ class _Sidebar extends StatelessWidget {
                     truncate: true,
                   ),
                 ),
-                const TRAppShellClose(icon: Icon(LucideIcons.x), label: 'Close navigation'),
+                TRAppShellClose(icon: Icon(LucideIcons.x), label: context.l10n.homeCloseNavigation),
               ],
             ),
           ),
@@ -290,20 +291,20 @@ class _Sidebar extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(inset, 0, inset, inset),
                   children: [
                     _SectionLabel(
-                      'Projects',
+                      context.l10n.homeProjects,
                       action: TRIconButton(
                         icon: const Icon(LucideIcons.folderPlus),
-                        label: 'New project',
+                        label: context.l10n.homeNewProject,
                         appearance: TRAppearance.ghost,
                         uiSize: TRUiSize.sm,
                         onPressed: () => _newProject(context),
                       ),
                     ),
                     if ((session.projects ?? const []).isEmpty)
-                      const Padding(
+                      Padding(
                         padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
                         child: TRText(
-                          'Work in a folder with its own instructions and skills.',
+                          context.l10n.homeWorkInAFolderWithItsOwn,
                           variant: TRTextVariant.bodySm,
                           color: TRTextColor.muted,
                         ),
@@ -319,12 +320,12 @@ class _Sidebar extends StatelessWidget {
                         onRename: () => _renameProject(context, p),
                         onDeleteProject: () => _deleteProject(context, p),
                       ),
-                    const _SectionLabel('Conversations'),
+                    _SectionLabel(context.l10n.homeConversations),
                     if (!conversations.any((c) => c.project == null))
-                      const Padding(
+                      Padding(
                         padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
                         child: TRText(
-                          'No conversations yet.',
+                          context.l10n.homeNoConversationsYet,
                           variant: TRTextVariant.bodySm,
                           color: TRTextColor.muted,
                         ),
@@ -458,7 +459,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
             mainAxisSize: MainAxisSize.min,
             children: [
               TRIconButton(
-                label: 'New chat in ${p.name}',
+                label: context.l10n.projectNewChat(p.name.toString()),
                 appearance: TRAppearance.ghost,
                 uiSize: TRUiSize.sm,
                 icon: const Icon(LucideIcons.plus),
@@ -466,18 +467,18 @@ class _ProjectGroupState extends State<_ProjectGroup> {
               ),
               TRMenu.icon(
                 icon: const Icon(LucideIcons.ellipsis),
-                label: 'Options for project ${p.name}',
+                label: context.l10n.projectOptions(p.name.toString()),
                 uiSize: TRUiSize.sm,
                 menuChildren: [
                   TRMenuItem(
                     leadingIcon: const Icon(LucideIcons.pencil),
                     onPressed: widget.onRename,
-                    child: const Text('Rename'),
+                    child: Text(context.l10n.homeRename),
                   ),
                   TRMenuItem(
                     leadingIcon: const Icon(LucideIcons.trash2),
                     onPressed: widget.onDeleteProject,
-                    child: const Text('Delete project'),
+                    child: Text(context.l10n.homeDeleteProject),
                   ),
                 ],
               ),
@@ -527,7 +528,7 @@ class _ConversationRow extends StatelessWidget {
         TRMenuItem(
           leadingIcon: const Icon(LucideIcons.trash2),
           onPressed: onDelete,
-          child: const Text('Delete'),
+          child: Text(context.l10n.commonDelete),
         ),
       ],
       child: TRNavigationRow(
@@ -537,13 +538,13 @@ class _ConversationRow extends StatelessWidget {
         onPressed: onOpen,
         trailing: TRMenu.icon(
           icon: const Icon(LucideIcons.ellipsis),
-          label: 'Options for ${conversation.title}',
+          label: context.l10n.commonOptions(conversation.title.toString()),
           uiSize: TRUiSize.sm,
           menuChildren: [
             TRMenuItem(
               leadingIcon: const Icon(LucideIcons.trash2),
               onPressed: onDelete,
-              child: const Text('Delete'),
+              child: Text(context.l10n.commonDelete),
             ),
           ],
         ),

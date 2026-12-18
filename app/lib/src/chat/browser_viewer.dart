@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -103,7 +105,7 @@ class _BrowserViewerState extends State<BrowserViewer> {
       } catch (_) {
         if (!mounted) return;
         setState(() {
-          _error = 'Could not read the protected page.';
+          _error = context.l10n.browserCouldNotReadTheProtectedPage;
           _returning = false;
           _jpeg = null;
         });
@@ -133,7 +135,7 @@ class _BrowserViewerState extends State<BrowserViewer> {
               Row(
                 children: [
                   TRIconButton(
-                    label: 'Close viewer and stay paused',
+                    label: context.l10n.browserCloseViewerAndStayPaused,
                     icon: const Icon(LucideIcons.x),
                     onPressed: _returning ? null : () => Navigator.of(context).pop(),
                   ),
@@ -142,14 +144,11 @@ class _BrowserViewerState extends State<BrowserViewer> {
                     intent: TRIntent.primary,
                     loading: _returning,
                     onPressed: ready ? () => _send('return') : null,
-                    child: const Text('Return control'),
+                    child: Text(context.l10n.browserReturnControl),
                   ),
                 ],
               ),
-              const TRText(
-                'You’re in control. Finish private steps before returning this page to AGENT.',
-                variant: TRTextVariant.bodySm,
-              ),
+              TRText(context.l10n.browserYouReInControlFinishPrivateSteps, variant: TRTextVariant.bodySm),
               Expanded(
                 child: switch ((_error, _jpeg)) {
                   (final String error, _) => Center(
@@ -159,7 +158,10 @@ class _BrowserViewerState extends State<BrowserViewer> {
                         spacing: TRSpacing.small,
                         children: [
                           TRText(error),
-                          TRButton(onPressed: () => _send('frame'), child: const Text('Refresh page')),
+                          TRButton(
+                            onPressed: () => _send('frame'),
+                            child: Text(context.l10n.browserRefreshPage),
+                          ),
                         ],
                       ),
                     ),
@@ -181,14 +183,14 @@ class _BrowserViewerState extends State<BrowserViewer> {
                               jpeg,
                               fit: BoxFit.fill,
                               gaplessPlayback: true,
-                              semanticLabel: 'Live browser page',
+                              semanticLabel: context.l10n.browserLiveBrowserPage,
                             ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                  _ => const Center(child: TRText('Connecting to the browser…')),
+                  _ => Center(child: TRText(context.l10n.browserConnectingToTheBrowser)),
                 },
               ),
               Row(
@@ -199,21 +201,41 @@ class _BrowserViewerState extends State<BrowserViewer> {
                       focusNode: _input,
                       obscureText: true,
                       enabled: ready,
-                      placeholder: 'Tap a field, type here, then Insert',
+                      placeholder: context.l10n.browserSelectAFieldAboveThenTypeHere,
                       onSubmitted: (_) => _insert(),
                     ),
                   ),
-                  TRButton(onPressed: ready ? _insert : null, child: const Text('Insert')),
+                  TRButton(onPressed: ready ? _insert : null, child: Text(context.l10n.browserInsert)),
                 ],
               ),
               Wrap(
                 alignment: WrapAlignment.center,
                 children: [
-                  control('Scroll up', LucideIcons.arrowUp, () => _send('scroll', {'dy': -420})),
-                  control('Scroll down', LucideIcons.arrowDown, () => _send('scroll', {'dy': 420})),
-                  control('Next field', LucideIcons.arrowRightToLine, () => _send('key', {'key': 'Tab'})),
-                  control('Backspace', LucideIcons.delete, () => _send('key', {'key': 'Backspace'})),
-                  control('Enter', LucideIcons.cornerDownLeft, () => _send('key', {'key': 'Enter'})),
+                  control(
+                    context.l10n.browserScrollUp,
+                    LucideIcons.arrowUp,
+                    () => _send('scroll', {'dy': -420}),
+                  ),
+                  control(
+                    context.l10n.browserScrollDown,
+                    LucideIcons.arrowDown,
+                    () => _send('scroll', {'dy': 420}),
+                  ),
+                  control(
+                    context.l10n.browserNextField,
+                    LucideIcons.arrowRightToLine,
+                    () => _send('key', {'key': 'Tab'}),
+                  ),
+                  control(
+                    context.l10n.browserBackspace,
+                    LucideIcons.delete,
+                    () => _send('key', {'key': 'Backspace'}),
+                  ),
+                  control(
+                    context.l10n.browserEnter,
+                    LucideIcons.cornerDownLeft,
+                    () => _send('key', {'key': 'Enter'}),
+                  ),
                 ],
               ),
             ],

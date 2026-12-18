@@ -162,7 +162,7 @@ class _SetupPageState extends State<SetupPage> {
         baseUrl: _llm.baseUrl.text.trim(),
         apiKey: _llm.apiKeyOrNull,
         model: _llm.model.text.trim(),
-        deviceName: defaultDeviceName(),
+        deviceName: defaultDeviceName(context.l10n),
         createSandbox: _createSandbox,
         provider: _llm.provider,
       );

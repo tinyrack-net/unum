@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:io';
 
 import 'package:launch_at_startup/launch_at_startup.dart';
@@ -25,11 +27,10 @@ class TrayFeature extends PlatformFeature {
   String get id => 'tray';
 
   @override
-  String get title => 'Keep running in the tray';
+  String get title => currentMessages.desktopKeepRunningInTheTray;
 
   @override
-  String get description =>
-      'Closing the window keeps AGENT in the system tray, so this computer stays available to the assistant.';
+  String get description => currentMessages.desktopClosingTheWindowKeepsAGENTInThe;
 
   @override
   IconData get icon => LucideIcons.panelBottom;
@@ -74,6 +75,14 @@ class TrayFeature extends PlatformFeature {
     });
   }
 
+  void refreshLanguage() {
+    if (_icon == null) return;
+    _icon!.setVisible(false);
+    _icon!.dispose();
+    _icon = null;
+    _show();
+  }
+
   void _show() {
     if (_icon != null) return;
     final icon = TrayIcon.create();
@@ -81,11 +90,11 @@ class TrayFeature extends PlatformFeature {
     icon.icon = ImageAsset.fromAsset('assets/icons/tray.png');
     icon.setTooltip('AGENT');
     final menu = Menu.create()!;
-    final open = MenuItem.createWithLabelAndType('Open AGENT', MenuItemType.normal)!;
+    final open = MenuItem.createWithLabelAndType(currentMessages.desktopOpenAGENT, MenuItemType.normal)!;
     open.addListener((e) {
       if (e is MenuItemClickedEvent) showWindow();
     });
-    final quit = MenuItem.createWithLabelAndType('Quit', MenuItemType.normal)!;
+    final quit = MenuItem.createWithLabelAndType(currentMessages.desktopQuit, MenuItemType.normal)!;
     quit.addListener((e) {
       if (e is MenuItemClickedEvent) onQuit();
     });
@@ -125,10 +134,10 @@ class LaunchAtLoginFeature extends PlatformFeature {
   String get id => 'launch_at_login';
 
   @override
-  String get title => 'Start when I sign in';
+  String get title => currentMessages.desktopStartWhenISignIn;
 
   @override
-  String get description => 'AGENT starts in the tray when you sign in to this computer.';
+  String get description => currentMessages.desktopAGENTStartsInTheTrayWhenYou;
 
   @override
   IconData get icon => LucideIcons.power;
@@ -139,11 +148,11 @@ class LaunchAtLoginFeature extends PlatformFeature {
   @override
   Future<bool> setEnabled(bool enabled) async {
     final l = LaunchAtLogin.createWithIdAndDisplayName('net.tinyrack.agent', 'AGENT');
-    if (l == null) throw FeatureException('This system does not support starting apps at sign-in.');
+    if (l == null) throw FeatureException(currentMessages.desktopThisSystemDoesNotSupportStartingApps);
     try {
       l.setProgram(Platform.resolvedExecutable, const [hiddenArg]);
       final ok = enabled ? l.enable() : l.disable();
-      if (!ok) throw FeatureException('Could not change the sign-in item.');
+      if (!ok) throw FeatureException(currentMessages.desktopCouldNotChangeTheSignInItem);
       return l.isEnabled;
     } finally {
       l.dispose();

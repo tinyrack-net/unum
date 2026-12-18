@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -718,7 +720,9 @@ class CoreApi {
   Future<void> deleteFile(String name) => _json(_http.delete(_file(name), headers: _headers));
   Future<List<int>> downloadFile(String name) async {
     final response = await _http.get(_file(name), headers: _headers);
-    if (response.statusCode >= 400) throw ApiException(response.statusCode, 'Download failed');
+    if (response.statusCode >= 400) {
+      throw ApiException(response.statusCode, currentMessages.coreDownloadFailed);
+    }
     return response.bodyBytes;
   }
 
@@ -776,7 +780,7 @@ class CoreApi {
   /// The zip bytes of a skill.
   Future<List<int>> exportSkill(String id) async {
     final resp = await _http.get(config.http('/api/skills/$id/export'), headers: _headers);
-    if (resp.statusCode >= 400) throw ApiException(resp.statusCode, 'Export failed');
+    if (resp.statusCode >= 400) throw ApiException(resp.statusCode, currentMessages.coreExportFailed);
     return resp.bodyBytes;
   }
 
@@ -921,20 +925,20 @@ class CoreApi {
     try {
       resp = await request;
     } catch (e) {
-      throw ApiException(0, 'Cannot reach the server ($e)');
+      throw ApiException(0, currentMessages.errorServerUnreachable(e.toString()));
     }
     if (resp.statusCode >= 400) {
       var message = 'HTTP ${resp.statusCode}';
       try {
         message = (jsonDecode(resp.body) as Map<String, dynamic>)['error'] as String;
       } catch (_) {}
-      throw ApiException(resp.statusCode, message);
+      throw ApiException(resp.statusCode, currentMessages.serverError(message));
     }
     if (resp.body.isEmpty) return null;
     try {
       return jsonDecode(utf8.decode(resp.bodyBytes));
     } on FormatException {
-      throw const ApiException(0, 'The server did not answer like an AGENT server');
+      throw ApiException(0, currentMessages.coreTheServerDidNotAnswerLikeAn);
     }
   }
 }
@@ -1150,7 +1154,7 @@ sealed class TranscriptItem {
       RequestState.fromJson(j['state'] as Map<String, dynamic>),
     ),
     'image' => ImageItem(j['mime'] as String, j['data'] as String),
-    _ => ErrorItem(j['message'] as String? ?? 'unknown item ${j['type']}'),
+    _ => ErrorItem(j['message'] as String? ?? currentMessages.errorUnknownItem(j['type'].toString())),
   };
 }
 
@@ -1570,7 +1574,7 @@ sealed class CoreEvent {
     ),
     'image' => ImageEvent(j['mime'] as String, j['data'] as String),
     'turn_done' => TurnDone(stopped: j['stopped'] as bool? ?? false),
-    _ => CoreError(j['message'] as String? ?? 'unknown event ${j['type']}'),
+    _ => CoreError(j['message'] as String? ?? currentMessages.errorUnknownEvent(j['type'].toString())),
   };
 }
 

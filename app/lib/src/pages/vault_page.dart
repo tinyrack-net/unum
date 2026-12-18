@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -55,21 +56,18 @@ class _VaultSettingsState extends State<VaultSettings> {
     final ok = await showTRAlertDialog<bool>(
       context: context,
       builder: (context) => TRAlertDialog(
-        title: Text('Delete ${s.name}?'),
-        description: Text(
-          'The assistant can no longer use this credential for ${_host(s.origin)}. '
-          'It will ask you again when it needs it.',
-        ),
+        title: Text(context.l10n.commonDeletePrompt(s.name.toString())),
+        description: Text(context.l10n.vaultDeleteConsequences(_host(s.origin).toString())),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.danger,
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            child: Text(context.l10n.commonDelete),
           ),
         ],
       ),
@@ -78,7 +76,7 @@ class _VaultSettingsState extends State<VaultSettings> {
     await _guard(() async {
       await _api.deleteSecret(s.id);
       await _load();
-      if (mounted) snack(context, 'Deleted ${s.name}.');
+      if (mounted) snack(context, context.l10n.vaultDeleted(s.name.toString()));
     });
   }
 
@@ -89,7 +87,7 @@ class _VaultSettingsState extends State<VaultSettings> {
     );
     if (changed == true) {
       await _load();
-      if (mounted) snack(context, 'Updated ${s.name}.');
+      if (mounted) snack(context, context.l10n.vaultUpdated(s.name.toString()));
     }
   }
 
@@ -99,27 +97,21 @@ class _VaultSettingsState extends State<VaultSettings> {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: const Text('Vault'),
+        title: Text(context.l10n.settingsVault),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        const TRText(
-          'Sign-ins and tokens the assistant uses on your behalf, and the sign-in state its browser '
-          'keeps between sessions. They are sealed on the server: the assistant can use them but '
-          'never read them, and this page never shows them. Delete a saved browser sign-in to sign '
-          'the browser out of that site.',
-          color: TRTextColor.muted,
-        ),
+        TRText(context.l10n.vaultSignInsAndTokensTheAssistantUses, color: TRTextColor.muted),
         if (_error != null) ErrorAlert(_error!),
         Section(
-          title: 'Stored credentials',
-          description: 'Added when the assistant asks you to sign in or connect a service.',
+          title: context.l10n.vaultStoredCredentials,
+          description: context.l10n.vaultAddedWhenTheAssistantAsksYouTo,
           child: secrets == null
               ? const Center(child: TRSpinner())
               : secrets.isEmpty
-              ? const Padding(
+              ? Padding(
                   padding: EdgeInsets.symmetric(vertical: TRSpacing.medium),
-                  child: TRText('Nothing stored yet.', color: TRTextColor.muted),
+                  child: TRText(context.l10n.vaultNothingStoredYet, color: TRTextColor.muted),
                 )
               : Column(
                   children: [
@@ -137,14 +129,6 @@ class _VaultSettingsState extends State<VaultSettings> {
 
 String _host(String origin) => Uri.tryParse(origin)?.host ?? origin;
 
-String _ago(DateTime t) {
-  final d = DateTime.now().difference(t);
-  if (d.inMinutes < 1) return 'just now';
-  if (d.inHours < 1) return '${d.inMinutes} min ago';
-  if (d.inDays < 1) return '${d.inHours} h ago';
-  return '${d.inDays} d ago';
-}
-
 class _SecretRow extends StatelessWidget {
   const _SecretRow({required this.secret, required this.onReplace, required this.onDelete});
 
@@ -156,17 +140,17 @@ class _SecretRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = secret;
     final kind = switch (s.kind) {
-      'login' => 'Sign-in',
-      'api_token' => 'API token',
-      'o_auth' => 'Connected account',
-      'browser_state' => 'Saved browser sign-in',
+      'login' => context.l10n.mcpSignIn,
+      'api_token' => context.l10n.vaultAPIToken,
+      'o_auth' => context.l10n.vaultConnectedAccount,
+      'browser_state' => context.l10n.vaultSavedBrowserSignIn,
       _ => s.kind,
     };
     final used = s.kind == 'browser_state'
-        ? 'updated ${_ago(s.updatedAt)}'
+        ? context.l10n.vaultUpdatedAt(context.l10n.relativeTime(s.updatedAt))
         : s.lastUsedAt == null
-        ? 'never used'
-        : 'used ${_ago(s.lastUsedAt!)}';
+        ? context.l10n.vaultNeverUsed
+        : context.l10n.vaultUsedAt(context.l10n.relativeTime(s.lastUsedAt!));
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
       child: Row(
@@ -201,18 +185,18 @@ class _SecretRow extends StatelessWidget {
           ),
           TRMenu.icon(
             icon: const Icon(LucideIcons.ellipsis),
-            label: 'Options for ${s.name}',
+            label: context.l10n.commonOptions(s.name.toString()),
             menuChildren: [
               if (s.kind != 'o_auth' && s.kind != 'browser_state')
                 TRMenuItem(
                   leadingIcon: const Icon(LucideIcons.refreshCw),
                   onPressed: onReplace,
-                  child: const Text('Replace'),
+                  child: Text(context.l10n.filesReplace),
                 ),
               TRMenuItem(
                 leadingIcon: const Icon(LucideIcons.trash2),
                 onPressed: onDelete,
-                child: const Text('Delete'),
+                child: Text(context.l10n.commonDelete),
               ),
             ],
           ),
@@ -251,10 +235,10 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
     super.dispose();
   }
 
-  static String _label(String field) => switch (field) {
-    'username' => 'Username or email',
-    'password' => 'Password',
-    'token' => 'API token',
+  String _label(String field) => switch (field) {
+    'username' => context.l10n.vaultUsernameOrEmail,
+    'password' => context.l10n.authPassword,
+    'token' => context.l10n.vaultAPIToken,
     _ => field,
   };
 
@@ -266,7 +250,7 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
         if (e.value.text.isNotEmpty) e.key: e.value.text,
     };
     if (values.isEmpty) {
-      setState(() => _error = 'Enter at least one value.');
+      setState(() => _error = context.l10n.vaultEnterAtLeastOneValue);
       return;
     }
     setState(() {
@@ -289,14 +273,14 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
   @override
   Widget build(BuildContext context) {
     return TRDialog(
-      title: Text('Replace ${widget.secret.name}'),
+      title: Text(context.l10n.vaultReplace(widget.secret.name.toString())),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.large,
         children: [
           TRText(
-            'Enter new values for ${_host(widget.secret.origin)}. The old values are replaced; they are never shown.',
+            context.l10n.vaultReplaceHint(_host(widget.secret.origin).toString()),
             variant: TRTextVariant.bodySm,
             color: TRTextColor.muted,
           ),
@@ -318,13 +302,13 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.primary,
             loading: _busy,
             onPressed: _busy ? null : _submit,
-            child: const Text('Replace'),
+            child: Text(context.l10n.filesReplace),
           ),
         ],
       ),

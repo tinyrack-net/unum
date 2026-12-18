@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -431,7 +433,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _activity = null;
           _running = false;
           _items.removeWhere((i) => i is _AssistantItem && i.text.trim().isEmpty);
-          if (stopped) _items.add(_NoticeItem('Stopped'));
+          if (stopped) _items.add(_NoticeItem(context.l10n.chatStopped));
           final id = _open;
           if (id != null) widget.session.touchConversation(id);
         case CoreError(:final message):
@@ -557,7 +559,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                 child: TRIconButton(
                   appearance: TRAppearance.ghost,
                   uiSize: TRUiSize.sm,
-                  label: 'Scroll to latest',
+                  label: context.l10n.chatScrollToLatest,
                   icon: const Icon(LucideIcons.arrowDownToLine),
                   onPressed: () {
                     setState(() => _followBottom = true);
@@ -862,7 +864,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       icon: LucideIcons.bookOpenText,
       label: summary.label,
       status: TRChatToolStatus.succeeded,
-      statusLabel: summary.open ? 'Hide' : 'View',
+      statusLabel: summary.open ? context.l10n.chatHide : context.l10n.chatView,
       compactSuccess: true,
       open: summary.open,
       onOpenChange: (open) {
@@ -881,8 +883,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _ErrorItem(:final message) => TRAlert(
       variant: TRStatusVariant.danger,
       icon: const Icon(LucideIcons.circleAlert),
-      title: const Text('Something went wrong'),
-      description: Text(message),
+      title: Text(context.l10n.commonSomethingWentWrong),
+      description: Text(context.l10n.serverError(message)),
     ),
     final _RunItem child => _runCard(child),
     final _ToolItem tool => _Activity(steps: [tool], onInspect: _inspectActivity, activity: _activity),
@@ -961,7 +963,7 @@ class _ActivityState extends State<_Activity> {
     final steps = widget.steps;
     final active = steps.where((s) => s.status == TRChatToolStatus.running).firstOrNull;
     if (active == null) return _rows('');
-    return _Ticker(builder: (now) => _rows(elapsed(widget.activity, now)));
+    return _Ticker(builder: (now) => _rows(elapsed(widget.activity, now, messages: context.l10n)));
   }
 
   Widget _rows(String duration) {
@@ -984,9 +986,9 @@ class _ActivityState extends State<_Activity> {
     final cancelled = steps.where((s) => s.cancelled).length;
     final denied = steps.where((s) => s.status == TRChatToolStatus.denied && !s.cancelled).length;
     final issues = [
-      if (failed > 0) '$failed failed',
-      if (denied > 0) '$denied denied',
-      if (cancelled > 0) '$cancelled cancelled',
+      if (failed > 0) context.l10n.chatFailedCount(failed.toString()),
+      if (denied > 0) context.l10n.chatDeniedCount(denied.toString()),
+      if (cancelled > 0) context.l10n.chatCancelledCount(cancelled.toString()),
     ];
     final status = active != null
         ? TRChatToolStatus.running
@@ -995,12 +997,12 @@ class _ActivityState extends State<_Activity> {
         : issues.isNotEmpty
         ? TRChatToolStatus.denied
         : TRChatToolStatus.succeeded;
-    final count = '${steps.length} actions';
+    final count = context.l10n.chatActionCount(steps.length.toString());
     final names = steps.map((step) => step.name).toSet();
     final topic = names.every((n) => n.startsWith('browser_'))
-        ? 'Web browsing'
+        ? context.l10n.chatWebBrowsing
         : names.every((n) => n.startsWith('env_'))
-        ? 'Workspace'
+        ? context.l10n.settingsWorkspace
         : names.any((n) => n.startsWith('app_')) &&
               names.every(
                 (n) => const {'app_save', 'app_list', 'dry_run', 'runtime_run', 'skill_read'}.contains(n),
@@ -1011,16 +1013,18 @@ class _ActivityState extends State<_Activity> {
     final summary = issues.length > 1 ? '$count · ${issues.join(' · ')}' : count;
     return TRChatToolDisclosure(
       icon: LucideIcons.layers,
-      label: active == null ? topic : describeAction(active.name, active.arguments).label,
+      label: active == null
+          ? topic
+          : describeAction(active.name, active.arguments, messages: context.l10n).label,
       secondaryLabel: '· $summary',
       status: status,
       statusLabel: active != null
-          ? (duration.isEmpty ? 'Running' : duration)
+          ? (duration.isEmpty ? context.l10n.chatRunning : duration)
           : issues.isEmpty
-          ? 'Done'
+          ? context.l10n.chatDone
           : issues.length == 1
           ? issues.single
-          : 'Incomplete',
+          : context.l10n.chatIncomplete,
       open: first.groupOpen ?? first.detailsOpen,
       onOpenChange: (open) {
         if (open) widget.onInspect();
@@ -1046,7 +1050,7 @@ class _ToolCall extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final d = describeAction(item.name, item.arguments);
+    final d = describeAction(item.name, item.arguments, messages: context.l10n);
     final status = item.status;
     return TRChatToolDisclosure(
       compactSuccess: compactSuccess,
@@ -1056,10 +1060,10 @@ class _ToolCall extends StatelessWidget {
       label: d.label,
       status: status,
       statusLabel: switch (status) {
-        TRChatToolStatus.running => duration.isEmpty ? 'Running' : duration,
-        TRChatToolStatus.failed => 'Failed',
-        TRChatToolStatus.denied => item.cancelled ? 'Cancelled' : 'Not allowed',
-        _ => 'Done',
+        TRChatToolStatus.running => duration.isEmpty ? context.l10n.chatRunning : duration,
+        TRChatToolStatus.failed => context.l10n.chatFailed,
+        TRChatToolStatus.denied => item.cancelled ? context.l10n.chatCancelled : context.l10n.chatNotAllowed,
+        _ => context.l10n.chatDone,
       },
       details: SelectionArea(
         child: Column(
@@ -1090,7 +1094,7 @@ class _LinkBadge extends StatelessWidget {
     return TRBadge(
       variant: offline ? TRStatusVariant.danger : TRStatusVariant.warning,
       child: Text(
-        offline ? 'Offline · reconnecting' : 'Connecting',
+        offline ? context.l10n.chatOfflineReconnecting : context.l10n.chatConnecting,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
@@ -1104,31 +1108,23 @@ class _EmptyState extends StatelessWidget {
   final ValueChanged<String> onPick;
   final Project? project;
 
-  static const _suggestions = [
-    (LucideIcons.server, 'List environments', 'What environments can you use right now?'),
-    (
-      LucideIcons.squareTerminal,
-      'Check system',
-      'Check the OS and installed tools in the available sandbox.',
-    ),
-    (
-      LucideIcons.fileCode,
-      'Write a script',
-      'Write a Python script that prints the date and run it in a sandbox.',
-    ),
+  List<(IconData, String, String)> _suggestions(AppLocalizations l) => [
+    (LucideIcons.server, l.chatListEnvironments, l.chatWhatEnvironmentsCanYouUseRightNow),
+    (LucideIcons.squareTerminal, l.chatCheckSystem, l.chatCheckTheOSAndInstalledToolsIn),
+    (LucideIcons.fileCode, l.chatWriteAScript, l.chatWriteAPythonScriptThatPrintsThe),
   ];
 
-  static const _projectSuggestions = [
-    (LucideIcons.bookOpenText, 'Get oriented', 'Summarize this project and its instructions'),
-    (LucideIcons.folderTree, 'Explore files', 'Show me how this project is organized'),
-    (LucideIcons.gitBranch, 'Review changes', 'What changed recently in this project?'),
+  List<(IconData, String, String)> _projectSuggestions(AppLocalizations l) => [
+    (LucideIcons.bookOpenText, l.chatGetOriented, l.chatSummarizeThisProjectAndItsInstructions),
+    (LucideIcons.folderTree, l.chatExploreFiles, l.chatShowMeHowThisProjectIsOrganized),
+    (LucideIcons.gitBranch, l.chatReviewChanges, l.chatWhatChangedRecentlyInThisProject),
   ];
 
   @override
   Widget build(BuildContext context) {
     final colors = context.tinyrackTheme;
     final project = this.project;
-    final suggestions = project == null ? _suggestions : _projectSuggestions;
+    final suggestions = project == null ? _suggestions(context.l10n) : _projectSuggestions(context.l10n);
     return LayoutBuilder(
       builder: (context, constraints) => SingleChildScrollView(
         padding: const EdgeInsets.all(TRSpacing.large),
@@ -1142,14 +1138,14 @@ class _EmptyState extends StatelessWidget {
                 spacing: TRSpacing.large,
                 children: [
                   Icon(LucideIcons.sparkles, color: colors.primaryForeground, size: TRSpacing.extraLarge),
-                  const TRText(
-                    'How can I help?',
+                  TRText(
+                    context.l10n.chatHowCanIHelp,
                     variant: TRTextVariant.headingLg,
                     align: TRTextAlign.center,
                   ),
                   if (project != null)
                     TRText(
-                      'I work in ${project.name} and follow its AGENTS.md.',
+                      context.l10n.chatProjectScope(project.name.toString()),
                       color: TRTextColor.muted,
                       align: TRTextAlign.center,
                     ),
@@ -1189,12 +1185,12 @@ class _Screenshot extends StatelessWidget {
     final image = Image.memory(bytes, gaplessPlayback: true, filterQuality: FilterQuality.medium);
     return Semantics(
       button: true,
-      label: 'Browser screenshot',
+      label: context.l10n.chatBrowserScreenshot,
       child: GestureDetector(
         onTap: () => showTRDialog<void>(
           context: context,
           builder: (_) => TRDialog(
-            title: const Text('Browser screenshot'),
+            title: Text(context.l10n.chatBrowserScreenshot),
             content: InteractiveViewer(maxScale: 4, child: image),
           ),
         ),

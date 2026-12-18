@@ -102,5 +102,1212 @@
   "modelNoResults": "No model matches",
   "modelLoad": "Load models",
   "modelReload": "Reload models",
-  "modelFailed": "Could not load models"
+  "modelFailed": "Could not load models",
+  "activityCheckInstalledMiniApps": "Check installed mini-apps",
+  "activitySaveTheMiniApp": "Save the mini-app",
+  "activityTestTheMiniApp": "Test the mini-app",
+  "activityTryATestRun": "Try a test run",
+  "activityRunTheMiniApp": "Run the mini-app",
+  "activityRunTheTask": "Run the task",
+  "activityFindSharedFiles": "Find shared files",
+  "activityReadASharedFile": "Read a shared file",
+  "activitySaveASharedFile": "Save a shared file",
+  "activityDeleteDataFromAWebsite": "Delete data from a website",
+  "activitySendDataToAWebsite": "Send data to a website",
+  "activityContactAWebsite": "Contact a website",
+  "activityCheckYourLocation": "Check your location",
+  "activityFindAvailableWorkspaces": "Find available workspaces",
+  "activityRunAWorkspaceCommand": "Run a workspace command",
+  "activityReadAWorkspaceFile": "Read a workspace file",
+  "activitySaveAWorkspaceFile": "Save a workspace file",
+  "activityCheckFolderContents": "Check folder contents",
+  "activityCheckWorkspaceHealth": "Check workspace health",
+  "activityBackUpTheWorkspace": "Back up the workspace",
+  "activityRepairTheWorkspace": "Repair the workspace",
+  "activityConnectAService": "Connect a service",
+  "activityReviewTheMiniAppGuide": "Review the mini-app guide",
+  "activityReviewTaskInstructions": "Review task instructions",
+  "activityInstallASkill": "Install a skill",
+  "activitySaveASkill": "Save a skill",
+  "activityDeleteASkill": "Delete a skill",
+  "activityOpenAWebsite": "Open a website",
+  "activitySelectAnItemOnThePage": "Select an item on the page",
+  "activityEnterInformationOnThePage": "Enter information on the page",
+  "activityPressAKey": "Press a key",
+  "activityScrollThroughThePage": "Scroll through the page",
+  "activityReturnToThePreviousPage": "Return to the previous page",
+  "activityReadThePage": "Read the page",
+  "activityCaptureThePage": "Capture the page",
+  "activityAskForHelpInTheBrowser": "Ask for help in the browser",
+  "activitySignInToTheWebsite": "Sign in to the website",
+  "activityCloseTheBrowser": "Close the browser",
+  "activityWorkOnYourRequest": "Work on your request",
+  "activityUseAConnectedService": "Use a connected service",
+  "activityCheckIssues": "Check issues on {service}",
+  "@activityCheckIssues": {
+    "placeholders": {
+      "service": {
+        "type": "String"
+      }
+    }
+  },
+  "activitySearchMessages": "Search messages in {service}",
+  "@activitySearchMessages": {
+    "placeholders": {
+      "service": {
+        "type": "String"
+      }
+    }
+  },
+  "activityAddEvent": "Add an event to {service}",
+  "@activityAddEvent": {
+    "placeholders": {
+      "service": {
+        "type": "String"
+      }
+    }
+  },
+  "activitySendMessage": "Send a message via {service}",
+  "@activitySendMessage": {
+    "placeholders": {
+      "service": {
+        "type": "String"
+      }
+    }
+  },
+  "commonUse": "Use {name}",
+  "@commonUse": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "activityGettingStarted": "Getting started…",
+  "activityWaitingForAResponse": "Waiting for a response…",
+  "activityReviewingYourRequest": "Reviewing your request…",
+  "activityConsideringTheNextStep": "Considering the next step…",
+  "activityPreparingTheMiniApp": "Preparing the mini-app…",
+  "activityPreparingATestRun": "Preparing a test run…",
+  "activityPreparingTheTask": "Preparing the task…",
+  "activityPreparingFileContents": "Preparing file contents…",
+  "activityPreparingAQuestion": "Preparing a question…",
+  "activityPreparingTheNextAction": "Preparing the next action…",
+  "activityWorkingOnYourRequest": "Working on your request…",
+  "activityReviewingTheResults": "Reviewing the results…",
+  "activityWritingAReply": "Writing a reply…",
+  "activitySeconds": "{seconds}s",
+  "@activitySeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "String"
+      }
+    }
+  },
+  "activityMinutesSeconds": "{minutes}m {seconds}s",
+  "@activityMinutesSeconds": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      },
+      "seconds": {
+        "type": "String"
+      }
+    }
+  },
+  "browserCouldNotReadTheProtectedPage": "Could not read the protected page.",
+  "browserCloseViewerAndStayPaused": "Close viewer and stay paused",
+  "browserReturnControl": "Return control",
+  "browserYouReInControlFinishPrivateSteps": "You’re in control. Finish private steps before returning this page to AGENT.",
+  "browserRefreshPage": "Refresh page",
+  "browserLiveBrowserPage": "Live browser page",
+  "browserConnectingToTheBrowser": "Connecting to the browser…",
+  "browserSelectAFieldAboveThenTypeHere": "Select a field above, then type here",
+  "browserInsert": "Insert",
+  "browserScrollUp": "Scroll up",
+  "browserScrollDown": "Scroll down",
+  "browserNextField": "Next field",
+  "chatMoreLines": "{count} more lines",
+  "@chatMoreLines": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "commonCopy": "Copy",
+  "chatCopied": "Copied",
+  "chatStopped": "Stopped",
+  "chatScrollToLatest": "Scroll to latest",
+  "chatOpenTheBrowserAbove": "Open the browser above",
+  "chatUseTheSecureFormAbove": "Use the secure form above",
+  "chatMessageAGENT": "Message AGENT",
+  "chatAllEnvironments": "All environments",
+  "chatThinkingSummary": "Thinking summary",
+  "chatHide": "Hide",
+  "chatView": "View",
+  "commonSomethingWentWrong": "Something went wrong",
+  "chatCopyMessage": "Copy message",
+  "chatFailedCount": "{count} failed",
+  "@chatFailedCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "chatDeniedCount": "{count} denied",
+  "@chatDeniedCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "chatCancelledCount": "{count} cancelled",
+  "@chatCancelledCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "chatActionCount": "{count} actions",
+  "@chatActionCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "chatWebBrowsing": "Web browsing",
+  "chatMiniApp": "Mini-app",
+  "chatActivity": "Activity",
+  "chatRunning": "Running",
+  "chatDone": "Done",
+  "chatIncomplete": "Incomplete",
+  "chatFailed": "Failed",
+  "chatCancelled": "Cancelled",
+  "chatNotAllowed": "Not allowed",
+  "chatOfflineReconnecting": "Offline · reconnecting",
+  "chatConnecting": "Connecting",
+  "chatListEnvironments": "List environments",
+  "chatWhatEnvironmentsCanYouUseRightNow": "What environments can you use right now?",
+  "chatCheckSystem": "Check system",
+  "chatCheckTheOSAndInstalledToolsIn": "Check the OS and installed tools in the available sandbox.",
+  "chatWriteAScript": "Write a script",
+  "chatWriteAPythonScriptThatPrintsThe": "Write a Python script that prints the date and run it in a sandbox.",
+  "chatGetOriented": "Get oriented",
+  "chatSummarizeThisProjectAndItsInstructions": "Summarize this project and its instructions",
+  "chatExploreFiles": "Explore files",
+  "chatShowMeHowThisProjectIsOrganized": "Show me how this project is organized",
+  "chatReviewChanges": "Review changes",
+  "chatWhatChangedRecentlyInThisProject": "What changed recently in this project?",
+  "chatHowCanIHelp": "How can I help?",
+  "chatProjectScope": "I work in {project} and follow its AGENTS.md.",
+  "@chatProjectScope": {
+    "placeholders": {
+      "project": {
+        "type": "String"
+      }
+    }
+  },
+  "chatBrowserScreenshot": "Browser screenshot",
+  "requestSkip": "Skip",
+  "requestHelp": "Your help is needed on {origin}",
+  "@requestHelp": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "requestControlReturned": "Control returned",
+  "requestResume": "After you return control: {task}",
+  "@requestResume": {
+    "placeholders": {
+      "task": {
+        "type": "String"
+      }
+    }
+  },
+  "requestAGENTIsPausedOnlyYouCanSee": "AGENT is paused. Only you can see and control this tab for up to 10 minutes. Cancel to close it.",
+  "commonCancel": "Cancel",
+  "requestOpenBrowser": "Open browser",
+  "requestOpenPageTitle": "{server} asks you to open a page",
+  "@requestOpenPageTitle": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  },
+  "requestDecline": "Decline",
+  "requestOpenPage": "Open page",
+  "requestIMDone": "I'm done",
+  "requestUnsupported": "The agent asked for something this app cannot show ({kind}).",
+  "@requestUnsupported": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      }
+    }
+  },
+  "requestDismiss": "Dismiss",
+  "requestStopAgentProcesses": "Stop agent processes",
+  "requestRestartEnvironment": "Restart environment",
+  "requestRestoreSnapshot": "Restore snapshot",
+  "requestRebuildEnvironment": "Rebuild environment",
+  "requestRunCommand": "Run command",
+  "requestWriteFile": "Write file",
+  "requestSaveSnapshot": "Save snapshot",
+  "requestSaveSkill": "Save skill",
+  "requestDeleteSkill": "Delete skill",
+  "requestInstallSkill": "Install skill",
+  "requestReadSkill": "Read skill",
+  "requestClickOnThePage": "Click on the page",
+  "requestEnterTextOnThePage": "Enter text on the page",
+  "requestSendAKeystroke": "Send a keystroke",
+  "requestReadFile": "Read file",
+  "requestListFiles": "List files",
+  "requestListWorkspaces": "List workspaces",
+  "requestCheckWorkspaceStatus": "Check workspace status",
+  "requestThisStopsEveryProcessStartedByAGENT": "This stops every process started by AGENT. Unfinished work may be lost.",
+  "requestRunningProcessesWillStopFilesOnDisk": "Running processes will stop. Files on disk are kept.",
+  "requestThisRestoresTheSystemFromASnapshot": "This restores the system from a snapshot and keeps /workspace.",
+  "requestThisRemovesInstalledPackagesAndSystemChanges": "This removes installed packages and system changes. Only /workspace is kept.",
+  "requestActionInEnvironment": "{action} on {environment}",
+  "@requestActionInEnvironment": {
+    "placeholders": {
+      "action": {
+        "type": "String"
+      },
+      "environment": {
+        "type": "String"
+      }
+    }
+  },
+  "requestRequestDetails": "Request details",
+  "requestAnExistingFileAtThisPathWill": "An existing file at this path will be overwritten.",
+  "requestThisRemovesASavedSkill": "This removes a saved skill.",
+  "requestThisMaySubmitInformationOrChangeSomething": "This may submit information or change something on the site.",
+  "requestDeny": "Deny",
+  "requestAllowOnce": "Allow once",
+  "requestAllow": "Allow",
+  "requestMoreApprovalOptions": "More approval options",
+  "requestAllowThisActionInThisChat": "Allow this action in this chat",
+  "requestAlwaysAllowThisReadOnThisService": "Always allow this read on this service",
+  "requestAllowed": "Allowed",
+  "requestDenied": "Denied",
+  "requestAnswered": "Answered",
+  "requestSavedToTheVault": "Saved to the vault",
+  "requestConnected": "Connected",
+  "requestSkipped": "Skipped",
+  "requestVerifyYourSignIn": "Verify your sign-in",
+  "requestVerificationCode": "{origin} needs a one-time code to confirm it’s you.",
+  "@requestVerificationCode": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "requestTheSiteStillAsksForACode": "The site still asks for a code. Try a fresh one.",
+  "requestCodeSent": "Code sent",
+  "requestOpenYourAuthenticatorAppAndEnterThe": "Open your authenticator app and enter the current code for this account, not the setup key.",
+  "requestEnterTheLatestCodeTheSiteSent": "Enter the latest code the site sent to your phone.",
+  "requestEnterTheLatestCodeFromTheSign": "Enter the latest code from the sign-in email. Check your spam folder if it’s missing.",
+  "requestCheckYourAuthenticatorAppTextMessagesOr": "Check your authenticator app, text messages or email. Enter only the current code, never a setup key.",
+  "requestOneTimeCode": "One-time code",
+  "requestEnterLettersOrDigits": "Enter 4–12 letters or digits.",
+  "requestUsedOnceNotSavedInChatOr": "Used once. Not saved in chat or the vault.",
+  "requestNotNow": "Not now",
+  "requestVerify": "Verify",
+  "requestRequiredField": "{field} is required.",
+  "@requestRequiredField": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "requestSignInTitle": "Sign in to {name}",
+  "@requestSignInTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "requestAccessTitle": "{name} access",
+  "@requestAccessTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "requestVaultLogin": "The vault saves your sign-in for {origin}. The AI can’t see your password.",
+  "@requestVaultLogin": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "requestIfTheSiteAsksForACode": "If the site asks for a code, you’ll enter it next.",
+  "requestVaultAccess": "Saved in the vault for {origin}. The AI can use it but cannot read it.",
+  "@requestVaultAccess": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "requestOptionalField": "{field} (optional)",
+  "@requestOptionalField": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "requestSaveSignIn": "Save & sign in",
+  "requestSaveToVault": "Save to vault",
+  "requestTheTokenWasNotAccepted": "The token was not accepted.",
+  "requestTheServiceDidNotAnswer": "The service did not answer.",
+  "requestConnectService": "Connect {name}",
+  "@requestConnectService": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "requestAccessToken": "Access token",
+  "requestSavedInTheVaultTheAssistantCan": "Saved in the vault. The assistant can use it but never read it.",
+  "requestSignInOpensInANewWindow": "Sign in opens in a new window. Manage the connection in Settings → MCP services.",
+  "requestConnect": "Connect",
+  "requestNumberRequired": "{field} must be a number.",
+  "@requestNumberRequired": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "requestIntegerRequired": "{field} must be a whole number.",
+  "@requestIntegerRequired": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "requestChoose": "Choose",
+  "requestServiceQuestion": "{server} asks",
+  "@requestServiceQuestion": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      }
+    }
+  },
+  "requestYourAnswerGoesToThisServiceOnly": "Your answer goes to this service only. Do not enter passwords here.",
+  "requestSend": "Send",
+  "coreDownloadFailed": "Download failed",
+  "coreExportFailed": "Export failed",
+  "errorServerUnreachable": "Cannot reach the server ({details})",
+  "@errorServerUnreachable": {
+    "placeholders": {
+      "details": {
+        "type": "String"
+      }
+    }
+  },
+  "coreTheServerDidNotAnswerLikeAn": "The server did not answer like an AGENT server",
+  "errorUnknownItem": "unknown item {type}",
+  "@errorUnknownItem": {
+    "placeholders": {
+      "type": {
+        "type": "String"
+      }
+    }
+  },
+  "errorUnknownEvent": "unknown event {type}",
+  "@errorUnknownEvent": {
+    "placeholders": {
+      "type": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopKeepRunningInTheTray": "Keep running in the tray",
+  "desktopClosingTheWindowKeepsAGENTInThe": "Closing the window keeps AGENT in the system tray, so this computer stays available to the assistant.",
+  "desktopOpenAGENT": "Open AGENT",
+  "desktopQuit": "Quit",
+  "desktopStartWhenISignIn": "Start when I sign in",
+  "desktopAGENTStartsInTheTrayWhenYou": "AGENT starts in the tray when you sign in to this computer.",
+  "desktopThisSystemDoesNotSupportStartingApps": "This system does not support starting apps at sign-in.",
+  "desktopCouldNotChangeTheSignInItem": "Could not change the sign-in item.",
+  "devicePermissionDenied": "{feature} was not turned on: permission was not granted.",
+  "@devicePermissionDenied": {
+    "placeholders": {
+      "feature": {
+        "type": "String"
+      }
+    }
+  },
+  "locationLocation": "Location",
+  "locationTheAssistantMayAskWhereThisDevice": "The assistant may ask where this device is, while the app is open.",
+  "locationLocationServicesAreOffOnThisDevice": "Location services are off on this device.",
+  "locationLocationPermissionIsBlockedAllowItFor": "Location permission is blocked. Allow it for AGENT in the system settings.",
+  "thisChooseAtLeastOneFolderTheAssistant": "Choose at least one folder the assistant may use.",
+  "thisTheServerDidNotReturnAPairing": "The server did not return a pairing token.",
+  "thisKeepAtLeastOneFolder": "Keep at least one folder.",
+  "deviceEnvdStopped": "envd stopped (exit {code})",
+  "@deviceEnvdStopped": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "thisUseThisComputer": "Use this computer",
+  "thisTheAssistantCanWorkInFoldersYou": "The assistant can work in folders you choose on this computer, while AGENT runs.",
+  "thisThisBuildOfAGENTDoesNotInclude": "This build of AGENT does not include envd.",
+  "thisSetUpThisComputerBelowFirst": "Set up this computer below first.",
+  "windowMinimize": "Minimize",
+  "windowRestore": "Restore",
+  "windowMaximize": "Maximize",
+  "windowClose": "Close",
+  "mcpCouldNotOpenTheSignInPage": "Could not open the sign-in page.",
+  "mcpTheSignInDidNotFinishTry": "The sign-in did not finish. Try again.",
+  "appsConfirmAction": "{action}: {name}?",
+  "@appsConfirmAction": {
+    "placeholders": {
+      "action": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "appsResetData": "Reset data",
+  "appsThisPermanentlyClearsTheAppSPrivate": "This permanently clears the app’s private data and run history. Shared files are kept.",
+  "appsTheCodeTestsAndPrivateDataWill": "The code, tests and private data will be deleted. Shared files are kept.",
+  "appsRefreshApps": "Refresh apps",
+  "appsInstalledApps": "Installed apps",
+  "appsAskTheAssistantToCreateAndTest": "Ask the assistant to create and test a TypeScript mini-app. Live runs follow your permission settings.",
+  "appsNoMiniAppsInstalled": "No mini-apps installed.",
+  "appsPrivateStorage": "Private storage: {count} keys",
+  "@appsPrivateStorage": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "appsUninstall": "Uninstall",
+  "appsRequestedAccess": "Requested access",
+  "appsTests": "Tests",
+  "appsNoTestsSaved": "No tests saved.",
+  "environmentCreated": "Created {name}",
+  "@environmentCreated": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "commonDeletePrompt": "Delete {name}?",
+  "@commonDeletePrompt": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "environmentsTheComputerWillBeDisconnectedFilesOn": "The computer will be disconnected. Files on it are not touched.",
+  "environmentsTheSandboxItsWorkspaceFilesAndAll": "The sandbox, its /workspace files and all snapshots are deleted. This cannot be undone.",
+  "commonDelete": "Delete",
+  "environmentDeleted": "Deleted {name}",
+  "@environmentDeleted": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "environmentsRefresh": "Refresh",
+  "environmentsAdd": "Add",
+  "environmentsPlacesWhereTheAgentRunsCodeSandboxes": "Places where the agent runs code. Sandboxes are isolated containers that can be snapshotted and rebuilt; computers are your own machines running envd.",
+  "environmentsNoEnvironmentsYet": "No environments yet",
+  "environmentsAddASandboxSoTheAgentHas": "Add a sandbox so the agent has somewhere to run code.",
+  "environmentsAddEnvironment": "Add environment",
+  "environmentsOnline": "Online",
+  "environmentsStarting": "Starting",
+  "environmentsRepairing": "Repairing",
+  "environmentsOffline": "Offline",
+  "environmentsComputer": "Computer",
+  "environmentSandboxRuntime": "Sandbox · {runtime}",
+  "@environmentSandboxRuntime": {
+    "placeholders": {
+      "runtime": {
+        "type": "String"
+      }
+    }
+  },
+  "environmentsReadOnly": "Read-only",
+  "environmentsReadWrite": "Read & write",
+  "environmentActions": "Actions for {name}",
+  "@environmentActions": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "environmentsRestart": "Restart",
+  "environmentsRollBack": "Roll back",
+  "environmentRollbackTarget": "Roll back to {snapshot}",
+  "@environmentRollbackTarget": {
+    "placeholders": {
+      "snapshot": {
+        "type": "String"
+      }
+    }
+  },
+  "environmentsRebuild": "Rebuild",
+  "environmentsRebuildKeepsWorkspace": "Rebuild (keeps /workspace)",
+  "environmentsUseLowercaseLettersDigitsAndMax": "Use lowercase letters, digits and \"-\" (max 40)",
+  "environmentsAnEnvironmentWithThisNameAlreadyExists": "An environment with this name already exists",
+  "environmentsSandbox": "Sandbox",
+  "environmentsIsolatedContainer": "Isolated container",
+  "environmentsYourOwnMachine": "Your own machine",
+  "commonName": "Name",
+  "environmentsRuntime": "Runtime",
+  "environmentsServerDefault": "Server default",
+  "environmentsRunscGVisorGivesStrongerIsolationWhenInstalled": "runsc (gVisor) gives stronger isolation when installed.",
+  "environmentsCreate": "Create",
+  "environmentsConnectYourComputer": "Connect your computer",
+  "environmentsRunThisOnTheComputerTheToken": "Run this on the computer. The token is shown only once.",
+  "environmentsModeReadOnlyLetsTheAgentOnly": "--mode read-only lets the agent only read files. Use --mode read-write to also let it write files and run commands. Add one --root for every folder it may access.",
+  "filesConfirmAction": "{action} {name}?",
+  "@filesConfirmAction": {
+    "placeholders": {
+      "action": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "filesThisChangesTheSharedFileForAll": "This changes the shared file for all chats.",
+  "filesTheFileMustBeMiBOrSmaller": "The file must be 128 MiB or smaller.",
+  "filesReplace": "Replace",
+  "filesRefreshFiles": "Refresh files",
+  "filesUpload": "Upload",
+  "filesSharedFiles": "Shared files",
+  "filesAvailableToTheAssistantWithYourApproval": "Available to the assistant with your approval. Up to 128 MiB per file.",
+  "filesNoSharedFilesYet": "No shared files yet.",
+  "filesDelete": "Delete {name}",
+  "@filesDelete": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "homeOpenNavigation": "Open navigation",
+  "homeToggleSidebar": "Toggle sidebar",
+  "homeRenameProject": "Rename project",
+  "homeRename": "Rename",
+  "projectDeleteConsequences": "The project and its {count, plural, =1{1 conversation} other{{count} conversations}} are deleted for every device. Files in {path} are not touched.",
+  "@projectDeleteConsequences": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "homeDeleteThisConversation": "Delete this conversation?",
+  "chatDeleteConsequences": "“{title}” will be deleted for every device. This cannot be undone.",
+  "@chatDeleteConsequences": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "homeCloseNavigation": "Close navigation",
+  "homeProjects": "Projects",
+  "homeNewProject": "New project",
+  "homeWorkInAFolderWithItsOwn": "Work in a folder with its own instructions and skills.",
+  "homeConversations": "Conversations",
+  "homeNoConversationsYet": "No conversations yet.",
+  "projectNewChat": "New chat in {name}",
+  "@projectNewChat": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "projectOptions": "Options for project {name}",
+  "@projectOptions": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "homeDeleteProject": "Delete project",
+  "commonOptions": "Options for {name}",
+  "@commonOptions": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpRemovePrompt": "Remove {name}?",
+  "@mcpRemovePrompt": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpItsToolsDisappearAndItsSignIn": "Its tools disappear and its sign-in or token is deleted from the vault.",
+  "commonRemove": "Remove",
+  "mcpAddServer": "Add server",
+  "mcpConnectExternalToolsUsingMCPSignIns": "Connect external tools using MCP. Sign-ins and tokens stay in the vault.",
+  "mcpLetAGENTAddServices": "Let AGENT add services",
+  "mcpYouStillChooseWhetherToSignIn": "You still choose whether to sign in or provide a token.",
+  "mcpServers": "Servers",
+  "mcpNoServersYet": "No servers yet.",
+  "mcpToolCount": "{count} tools",
+  "@mcpToolCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpSignInNeeded": "Sign in needed",
+  "mcpTokenNeeded": "Token needed",
+  "mcpOff": "Off",
+  "mcpError": "Error",
+  "mcpAddedByTheAssistant": "added by the assistant",
+  "mcpSignInAgain": "Sign in again",
+  "mcpReplaceToken": "Replace token",
+  "mcpReloadTools": "Reload tools",
+  "mcpEnterToken": "Enter token",
+  "mcpToolsHeading": "Tools ({count})",
+  "@mcpToolsHeading": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpAddAnMCPServer": "Add an MCP server",
+  "mcpServerURL": "Server URL",
+  "mcpSignIn": "Sign-in",
+  "mcpSignInWithAnAccountOAuth": "Sign in with an account (OAuth)",
+  "mcpAccessTokenOrAPIKey": "Access token or API key",
+  "mcpNone": "None",
+  "mcpToken": "Token",
+  "mcpHeader": "Header",
+  "mcpValue": "Value",
+  "mcpTokenReplacement": "{token} is replaced.",
+  "@mcpTokenReplacement": {
+    "placeholders": {
+      "token": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpAfterAddingASignInWindowOpens": "After adding, a sign-in window opens. Your account stays connected; tokens are kept in the vault.",
+  "mcpTokenFor": "Token for {name}",
+  "@mcpTokenFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpSavedInTheVaultItIsNever": "Saved in the vault; it is never shown again.",
+  "commonSave": "Save",
+  "policyAsk": "Ask",
+  "policyCheckWithMeBeforeMakingChangesReading": "Check with me before making changes. Reading and browsing don’t need approval.",
+  "policySmartRecommended": "Smart · Recommended",
+  "policyHandleRoutineWorkAutomaticallyAskBeforeDeleting": "Handle routine work automatically. Ask before deleting skills, running unfamiliar commands or taking actions with unclear effects.",
+  "policyAuto": "Auto",
+  "policyRunAllowedActionsWithoutAskingEvenIf": "Run allowed actions without asking, even if they change files or send information to others.",
+  "policyFilesWorkspaces": "Files & workspaces",
+  "policyRunCommands": "Run commands",
+  "policyCreateOrReplaceFiles": "Create or replace files",
+  "policyReadFiles": "Read files",
+  "policyBrowseFolders": "Browse folders",
+  "policySaveSnapshots": "Save snapshots",
+  "policyStopRestartOrRestoreAWorkspace": "Stop, restart or restore a workspace",
+  "policyWebDevices": "Web & devices",
+  "policyUseTheBrowser": "Use the browser",
+  "policyUseFeaturesSharedByMyDevices": "Use features shared by my devices",
+  "policyUseConnectedServices": "Use connected services",
+  "policySkillsConnections": "Skills & connections",
+  "policyCreateOrUpdateSkills": "Create or update skills",
+  "policyInstallSkills": "Install skills",
+  "policyDeleteSkills": "Delete skills",
+  "policyAddAService": "Add a service",
+  "policyAlwaysAllow": "Always allow",
+  "policyAskFirst": "Ask first",
+  "policyNeverAllow": "Never allow",
+  "policySaveFailed": "Could not save permission. {details}",
+  "@policySaveFailed": {
+    "placeholders": {
+      "details": {
+        "type": "String"
+      }
+    }
+  },
+  "policyCouldNotLoadPermissions": "Could not load permissions",
+  "commonTryAgain": "Try again",
+  "policyUseDefault": "Use default",
+  "policyResetPermissions": "Reset permissions?",
+  "policySwitchToSmartAndRemoveAllExceptions": "Switch to Smart and remove all exceptions, including blocked actions and service rules. Device and service switches won’t change.",
+  "policyResetAction": "Reset permissions",
+  "policyWhenShouldAGENTAsk": "When should AGENT ask?",
+  "policyAppliesToAllChatsChangesSaveAutomatically": "Applies to all chats. Changes save automatically.",
+  "policyLegacyMode": "Your previous settings are active. Unmatched actions: {decision}. Choosing a mode keeps your exceptions.",
+  "@policyLegacyMode": {
+    "placeholders": {
+      "decision": {
+        "type": "String"
+      }
+    }
+  },
+  "policyAdvancedPermissions": "Advanced permissions",
+  "policyExceptionCount": "Advanced permissions · {count, plural, =1{1 exception} other{{count} exceptions}}",
+  "@policyExceptionCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "policyExceptionsOverrideTheModeManageIndividualServices": "Exceptions override the mode. Manage individual services in MCP services. Disabled features stay off.",
+  "policyPreviousExceptions": "Previous exceptions",
+  "policyAll": " (all)",
+  "policyServicePermission": "Service permission",
+  "policyIndividualActionsOverrideThisSetting": "Individual actions override this setting.",
+  "policyReportedAsReadOnly": "Reported as read-only",
+  "projectAProjectIsAFolderInAn": "A project is a folder in an environment. Its chats work only there, start in the folder and follow its AGENTS.md and skills.",
+  "projectNoEnvironmentIsConnectedAddASandbox": "No environment is connected. Add a sandbox or connect a computer in Settings → Environments.",
+  "projectEnvironment": "Environment",
+  "projectFolder": "Folder",
+  "projectTypeAPathAndPressEnterOr": "Type a path and press Enter, or choose below.",
+  "projectNoFoldersHere": "No folders here.",
+  "projectCreateProject": "Create project",
+  "settingsBackToSkills": "Back to skills",
+  "settingsBackToSettings": "Back to settings",
+  "settingsModelSaved": "Saved. New messages use {model}.",
+  "@settingsModelSaved": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsOpenAICompatibleProvider": "OpenAI-compatible provider",
+  "settingsUsesYourSavedAPIKeyLeaveThe": "Uses your saved API key. Leave the key blank to keep it.",
+  "settingsUsesTheServerSAPIKeyEnter": "Uses the server’s API key. Enter a key to override it.",
+  "settingsEnterTheProviderURLAndAnAPI": "Enter the provider URL and an API key if required.",
+  "settingsSaveChanges": "Save changes",
+  "settingsSignedOutDevice": "Signed out {name}.",
+  "@settingsSignedOutDevice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsActiveSessions": "Active sessions",
+  "settingsSignOutAnyAppOrBrowserYou": "Sign out any app or browser you no longer use.",
+  "settingsPasswordChanged": "Password changed.",
+  "settingsOnePasswordProtectsThisServerEveryApp": "One password protects this server. Every app and browser signs in with it.",
+  "settingsChangePassword": "Change password",
+  "settingsCurrentSession": "Current session",
+  "settingsSigningOutHereKeepsYourOtherDevices": "Signing out here keeps your other devices signed in.",
+  "settingsSignOut": "Sign out",
+  "settingsSessionActivity": "Active {active} · signed in {login}",
+  "@settingsSessionActivity": {
+    "placeholders": {
+      "active": {
+        "type": "String"
+      },
+      "login": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsRevoke": "Revoke",
+  "settingsJustNow": "just now",
+  "timeMinutesAgo": "{count} min ago",
+  "@timeMinutesAgo": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "timeHoursAgo": "{count} h ago",
+  "@timeHoursAgo": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "timeDaysAgo": "{count} d ago",
+  "@timeDaysAgo": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsCurrentPassword": "Current password",
+  "settingsNewPassword": "New password",
+  "settingsChange": "Change",
+  "skillsSkillZip": "Skill (zip)",
+  "skillsImported": "Imported {name}.",
+  "@skillsImported": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "skillsImport": "Import",
+  "skillsNewSkill": "New skill",
+  "skillsSavedProceduresTheAssistantFollowsForRecurring": "Saved procedures the assistant follows for recurring tasks. A skill is instructions plus files (scripts, templates) that run in an environment.",
+  "skillsLetAGENTManageSkills": "Let AGENT manage skills",
+  "skillsCreateUpdateOrDeleteSkillsYourApproval": "Create, update or delete skills. Your approval preferences still apply.",
+  "skillsTurnedOffSkillsAreKeptButThe": "Turned-off skills are kept but the assistant does not see them.",
+  "skillsNoSkillsYetCreateOneOrImport": "No skills yet. Create one or import a zip with a SKILL.md.",
+  "skillsFileCount": "{count, plural, =1{1 file} other{{count} files}}",
+  "@skillsFileCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "skillsSystemReadOnly": "System · Read only",
+  "skillsSavedByTheAssistant": "saved by the assistant",
+  "skillsSaved": "Saved {name}.",
+  "@skillsSaved": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "skillsTheSkillAndItsFilesAreDeleted": "The skill and its files are deleted. This cannot be undone.",
+  "skillsSystemSkillReadOnly": "System skill · Read only",
+  "skillsSkill": "Skill",
+  "skillsAbout": "About",
+  "skillsLowercaseLettersDigitsAndDashes": "Lowercase letters, digits and dashes.",
+  "skillsWhenToUseIt": "When to use it",
+  "skillsUseWhenTheUserAsksForA": "Use when the user asks for a PDF report of …",
+  "skillsTheAssistantPicksSkillsByThisLine": "The assistant picks skills by this line.",
+  "skillsUseThisSkill": "Use this skill",
+  "skillsInstructions": "Instructions",
+  "skillsMarkdownTheAssistantReadsThisBeforeFollowing": "Markdown. The assistant reads this before following the skill.",
+  "skillsSteps": "# Steps\n1. …",
+  "skillsScriptsAndTemplatesTheInstructionsReferTo": "Scripts and templates the instructions refer to. The assistant copies them into an environment to run them.",
+  "skillsAddFile": "Add file",
+  "skillsNoFiles": "No files.",
+  "skillsPath": "Path",
+  "skillsRemoveFile": "Remove file",
+  "thisThisAppHasNoDeviceFeaturesHere": "This app has no device features here. On a phone the assistant can ask for its location; on a computer it can work in folders you choose.",
+  "deviceCapabilities": "What the assistant may use on this {kind}, only while AGENT runs here. Changes take effect at once.",
+  "@deviceCapabilities": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      }
+    }
+  },
+  "thisConnectedToTheServer": "Connected to the server.",
+  "thisNotConnectedToTheServer": "Not connected to the server.",
+  "devicePhone": "phone",
+  "deviceComputer": "computer",
+  "thisNotAvailableOnThisDevice": "Not available on this device.",
+  "thisAllowThisFolder": "Allow this folder",
+  "thisNotRunning": "Not running",
+  "deviceComputerName": "This computer as \"{name}\"",
+  "@deviceComputerName": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "thisOnlyTheseFoldersAreOpenToThe": "Only these folders are open to the assistant. Turn \"Use this computer\" off to close them all.",
+  "thisAllowChangesAndCommands": "Allow changes and commands",
+  "thisOffTheAssistantCanOnlyReadFiles": "Off: the assistant can only read files. On: it can also write files and run commands.",
+  "deviceRemoveFolder": "Remove {folder}",
+  "@deviceRemoveFolder": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "thisAddFolder": "Add folder",
+  "thisRemoveThisComputer": "Remove this computer",
+  "thisSetUpThisComputer": "Set up this computer",
+  "thisChooseANameAndTheFoldersThe": "Choose a name and the folders the assistant may use. You can change them later.",
+  "vaultDeleteConsequences": "The assistant can no longer use this credential for {host}. It will ask you again when it needs it.",
+  "@vaultDeleteConsequences": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "vaultDeleted": "Deleted {name}.",
+  "@vaultDeleted": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "vaultUpdated": "Updated {name}.",
+  "@vaultUpdated": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "vaultSignInsAndTokensTheAssistantUses": "Sign-ins and tokens the assistant uses on your behalf, and the sign-in state its browser keeps between sessions. They are sealed on the server: the assistant can use them but never read them, and this page never shows them. Delete a saved browser sign-in to sign the browser out of that site.",
+  "vaultStoredCredentials": "Stored credentials",
+  "vaultAddedWhenTheAssistantAsksYouTo": "Added when the assistant asks you to sign in or connect a service.",
+  "vaultNothingStoredYet": "Nothing stored yet.",
+  "vaultAPIToken": "API token",
+  "vaultConnectedAccount": "Connected account",
+  "vaultSavedBrowserSignIn": "Saved browser sign-in",
+  "vaultUpdatedAt": "updated {time}",
+  "@vaultUpdatedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "vaultNeverUsed": "never used",
+  "vaultUsedAt": "used {time}",
+  "@vaultUsedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "vaultUsernameOrEmail": "Username or email",
+  "vaultEnterAtLeastOneValue": "Enter at least one value.",
+  "vaultReplace": "Replace {name}",
+  "@vaultReplace": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "vaultReplaceHint": "Enter new values for {host}. The old values are replaced; they are never shown.",
+  "@vaultReplaceHint": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "routerCannotReachTheServer": "Cannot reach the server",
+  "routerRetry": "Retry",
+  "approvalAppInstall": "Install or replace this app? Replacement clears its private storage.",
+  "approvalRuntime": "Read: {read} · Write: {write} · HTTPS scopes: {fetch}. GET/HEAD may run within scope. Other methods may require separate approval.",
+  "@approvalRuntime": {
+    "placeholders": {
+      "read": {
+        "type": "String"
+      },
+      "write": {
+        "type": "String"
+      },
+      "fetch": {
+        "type": "String"
+      }
+    }
+  },
+  "approvalSend": "Send {method} to {url}",
+  "@approvalSend": {
+    "placeholders": {
+      "method": {
+        "type": "String"
+      },
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "approvalSendAuthenticated": "Send {method} to {url} with Vault authentication",
+  "@approvalSendAuthenticated": {
+    "placeholders": {
+      "method": {
+        "type": "String"
+      },
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "approvalReadOnly": "This service describes the action as read-only.",
+  "approvalExternal": "This may change data or send information outside AGENT. Review the details before allowing it.",
+  "approvalAccess": "Review this one-time request and its data access.",
+  "errorSignIn": "Sign in required",
+  "errorExpired": "Session expired. Sign in again.",
+  "errorConfigured": "This server is already set up.",
+  "errorNotConfigured": "This server is not set up yet.",
+  "errorModelTimeout": "The LLM server did not answer.",
+  "errorSession": "Session not found.",
+  "errorProject": "This project no longer exists.",
+  "errorConversation": "This conversation no longer exists.",
+  "errorConversationProject": "This conversation's project was deleted.",
+  "errorNoConversation": "No conversation is open.",
+  "errorServer": "Server not found.",
+  "errorSkill": "Skill not found.",
+  "errorBrowserEnded": "Browser request ended.",
+  "errorInProgress": "A reply is still in progress.",
+  "errorModelDetails": "Could not list models: {details}",
+  "@errorModelDetails": {
+    "placeholders": {
+      "details": {
+        "type": "String"
+      }
+    }
+  },
+  "errorResponse": "Unexpected response.",
+  "commonWebBrowser": "Web browser",
+  "commonDevice": "Device",
+  "chatStop": "Stop",
+  "homeLoadingPage": "Loading page",
+  "homeContent": "Page content",
+  "browserBackspace": "Backspace",
+  "browserEnter": "Enter",
+  "activitySubmit": "Submit a form",
+  "activityUpload": "Upload a shared file",
+  "activityDownload": "Download a shared file",
+  "appsRuns": "Browser runs",
+  "appsHistoryHint": "Last 10 live executions. Inputs, page content and credentials are not saved here.",
+  "appsNoRuns": "No runs yet.",
+  "appsCompleted": "Completed",
+  "appsSuccess": "OK",
+  "appsRunHeader": "{state} · {time} · {duration} ms",
+  "@appsRunHeader": {
+    "placeholders": {
+      "state": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "appsRunSummary": "{count, plural, =1{1 step} other{{count} steps}} · {mode}",
+  "@appsRunSummary": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "appsRecorded": "Recording requested",
+  "appsLive": "Live only",
+  "appsStep": "{index}. Tab {tab} · {operation} · {duration} ms · {result}",
+  "@appsStep": {
+    "placeholders": {
+      "index": {
+        "type": "String"
+      },
+      "tab": {
+        "type": "String"
+      },
+      "operation": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      },
+      "result": {
+        "type": "String"
+      }
+    }
+  },
+  "approvalBrowser": "Browser grants: {grants}.",
+  "@approvalBrowser": {
+    "placeholders": {
+      "grants": {
+        "type": "String"
+      }
+    }
+  },
+  "approvalRecording": "Browser steps and extracted data will be recorded in chat.",
+  "approvalBrowserLogin": "Send saved sign-in {account} to {destination} for this run only. The app may read account pages.",
+  "@approvalBrowserLogin": {
+    "placeholders": {
+      "account": {
+        "type": "String"
+      },
+      "destination": {
+        "type": "String"
+      }
+    }
+  },
+  "approvalTransfer": "Review the exact destination and data before continuing.",
+  "operationOpen": "Open",
+  "operationGoto": "Navigate",
+  "operationHelp": "Ask for help",
+  "operationSubmit": "Submit",
+  "operationDownload": "Download",
+  "operationReload": "Reload",
+  "operationBack": "Back",
+  "operationSnapshot": "Snapshot",
+  "operationScreenshot": "Screenshot",
+  "operationRead": "Read",
+  "operationExtract": "Extract",
+  "operationExists": "Check existence",
+  "operationWait": "Wait",
+  "operationWaitUrl": "Wait for URL",
+  "operationClick": "Click",
+  "operationFill": "Fill",
+  "operationSelect": "Select",
+  "operationPress": "Press key",
+  "operationScroll": "Scroll"
 }

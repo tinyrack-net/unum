@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -85,8 +86,8 @@ class _SkillsSettingsState extends State<SkillsSettings> {
 
   Future<void> _import() async {
     final file = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(label: 'Skill (zip)', extensions: ['zip'], mimeTypes: ['application/zip']),
+      acceptedTypeGroups: [
+        XTypeGroup(label: context.l10n.skillsSkillZip, extensions: ['zip'], mimeTypes: ['application/zip']),
       ],
     );
     if (file == null) return;
@@ -95,7 +96,7 @@ class _SkillsSettingsState extends State<SkillsSettings> {
     await _guard(context, widget.session, _fail, () async {
       final s = await _api.importSkill(bytes);
       await _load();
-      if (mounted) snack(context, 'Imported ${s.summary.name}.');
+      if (mounted) snack(context, context.l10n.skillsImported(s.summary.name.toString()));
     });
   }
 
@@ -105,39 +106,35 @@ class _SkillsSettingsState extends State<SkillsSettings> {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: const Text('Skills'),
+        title: Text(context.l10n.settingsSkills),
         contentMaxWidth: pageMaxWidth,
         actions: [
           TRButton(
             appearance: TRAppearance.outline,
             leading: const Icon(LucideIcons.upload),
             onPressed: _import,
-            child: const Text('Import'),
+            child: Text(context.l10n.skillsImport),
           ),
           TRButton(
             intent: TRIntent.primary,
             leading: const Icon(LucideIcons.plus),
             onPressed: () => context.go(Routes.skill('new')),
-            child: const Text('New skill'),
+            child: Text(context.l10n.skillsNewSkill),
           ),
         ],
       ),
       children: [
-        const TRText(
-          'Saved procedures the assistant follows for recurring tasks. A skill is instructions plus files '
-          '(scripts, templates) that run in an environment.',
-          color: TRTextColor.muted,
-        ),
+        TRText(context.l10n.skillsSavedProceduresTheAssistantFollowsForRecurring, color: TRTextColor.muted),
         if (_error != null) ErrorAlert(_error!),
         Section(
-          title: 'Let AGENT manage skills',
-          description: 'Create, update or delete skills. Your approval preferences still apply.',
+          title: context.l10n.skillsLetAGENTManageSkills,
+          description: context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval,
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: _access == null
                 ? const TRSpinner()
                 : TRSwitch(
-                    semanticLabel: 'Let AGENT manage skills',
+                    semanticLabel: context.l10n.skillsLetAGENTManageSkills,
                     checked: _access == 'read_write',
                     disabled: _changingAccess,
                     onCheckedChange: (v) => _setAccess(v ? 'read_write' : 'read'),
@@ -145,17 +142,14 @@ class _SkillsSettingsState extends State<SkillsSettings> {
           ),
         ),
         Section(
-          title: 'Skills',
-          description: 'Turned-off skills are kept but the assistant does not see them.',
+          title: context.l10n.settingsSkills,
+          description: context.l10n.skillsTurnedOffSkillsAreKeptButThe,
           child: skills == null
               ? const Center(child: TRSpinner())
               : skills.isEmpty
-              ? const Padding(
+              ? Padding(
                   padding: EdgeInsets.symmetric(vertical: TRSpacing.medium),
-                  child: TRText(
-                    'No skills yet. Create one or import a zip with a SKILL.md.',
-                    color: TRTextColor.muted,
-                  ),
+                  child: TRText(context.l10n.skillsNoSkillsYetCreateOneOrImport, color: TRTextColor.muted),
                 )
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -187,9 +181,9 @@ class _SkillRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = skill;
     final meta = [
-      if (s.files.isNotEmpty) '${s.files.length} file${s.files.length == 1 ? '' : 's'}',
-      if (s.source == 'system') 'System · Read only',
-      if (s.source == 'agent') 'saved by the assistant',
+      if (s.files.isNotEmpty) context.l10n.skillsFileCount(s.files.length),
+      if (s.source == 'system') context.l10n.skillsSystemReadOnly,
+      if (s.source == 'agent') context.l10n.skillsSavedByTheAssistant,
     ].join(' · ');
     // The switch is the row's trailing control, so it shares the row's
     // hover and focus surface and lines up with the chevron-free rows.
@@ -203,7 +197,11 @@ class _SkillRow extends StatelessWidget {
         onPressed: onOpen,
         trailing: s.source == 'system'
             ? const Icon(LucideIcons.lockKeyhole)
-            : TRSwitch(checked: s.enabled, onCheckedChange: onToggle, semanticLabel: 'Use ${s.name}'),
+            : TRSwitch(
+                checked: s.enabled,
+                onCheckedChange: onToggle,
+                semanticLabel: context.l10n.commonUse(s.name.toString()),
+              ),
       ),
     );
   }
@@ -298,7 +296,7 @@ class _SkillEditorState extends State<SkillEditor> {
         files: [for (final (p, c) in _files) SkillFileData(path: p.text, content: c.text)],
       );
       if (!mounted) return;
-      snack(context, 'Saved ${saved.summary.name}.');
+      snack(context, context.l10n.skillsSaved(saved.summary.name.toString()));
       if (_isNew) context.go(Routes.skill(saved.summary.id));
     });
     if (mounted) setState(() => _saving = false);
@@ -308,18 +306,18 @@ class _SkillEditorState extends State<SkillEditor> {
     final ok = await showTRAlertDialog<bool>(
       context: context,
       builder: (context) => TRAlertDialog(
-        title: Text('Delete ${_name.text}?'),
-        description: const Text('The skill and its files are deleted. This cannot be undone.'),
+        title: Text(context.l10n.commonDeletePrompt(_name.text.toString())),
+        description: Text(context.l10n.skillsTheSkillAndItsFilesAreDeleted),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.commonCancel),
           ),
           TRButton(
             intent: TRIntent.danger,
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
+            child: Text(context.l10n.commonDelete),
           ),
         ],
       ),
@@ -338,7 +336,7 @@ class _SkillEditorState extends State<SkillEditor> {
         header: TRPaneHeader(leading: widget.leading, title: Text(_name.text), contentMaxWidth: pageMaxWidth),
         children: [
           Section(
-            title: 'System skill · Read only',
+            title: context.l10n.skillsSystemSkillReadOnly,
             description: _description.text,
             child: SelectableText(_body.text),
           ),
@@ -348,13 +346,15 @@ class _SkillEditorState extends State<SkillEditor> {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: Text(_isNew ? 'New skill' : (_name.text.isEmpty ? 'Skill' : _name.text)),
+        title: Text(
+          _isNew ? context.l10n.skillsNewSkill : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
+        ),
         contentMaxWidth: pageMaxWidth,
         actions: [
           if (!_isNew && !_loading)
             TRIconButton(
               appearance: TRAppearance.ghost,
-              label: 'Delete skill',
+              label: context.l10n.requestDeleteSkill,
               icon: const Icon(LucideIcons.trash2),
               onPressed: _delete,
             ),
@@ -362,7 +362,7 @@ class _SkillEditorState extends State<SkillEditor> {
             intent: TRIntent.primary,
             loading: _saving,
             onPressed: _loading || _saving ? null : _save,
-            child: const Text('Save'),
+            child: Text(context.l10n.commonSave),
           ),
         ],
       ),
@@ -372,22 +372,22 @@ class _SkillEditorState extends State<SkillEditor> {
           const Center(child: TRSpinner())
         else ...[
           Section(
-            title: 'About',
+            title: context.l10n.skillsAbout,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: TRSpacing.large,
               children: [
                 TRTextField(
-                  label: 'Name',
+                  label: context.l10n.commonName,
                   controller: _name,
                   placeholder: 'pdf-report',
-                  helperText: 'Lowercase letters, digits and dashes.',
+                  helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
                 ),
                 TRTextField(
-                  label: 'When to use it',
+                  label: context.l10n.skillsWhenToUseIt,
                   controller: _description,
-                  placeholder: 'Use when the user asks for a PDF report of …',
-                  helperText: 'The assistant picks skills by this line.',
+                  placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
+                  helperText: context.l10n.skillsTheAssistantPicksSkillsByThisLine,
                 ),
                 Row(
                   spacing: TRSpacing.medium,
@@ -395,33 +395,33 @@ class _SkillEditorState extends State<SkillEditor> {
                     TRSwitch(
                       checked: _enabled,
                       onCheckedChange: (v) => setState(() => _enabled = v),
-                      semanticLabel: 'Use this skill',
+                      semanticLabel: context.l10n.skillsUseThisSkill,
                     ),
-                    const TRText('Use this skill'),
+                    TRText(context.l10n.skillsUseThisSkill),
                   ],
                 ),
               ],
             ),
           ),
           Section(
-            title: 'Instructions',
-            description: 'Markdown. The assistant reads this before following the skill.',
-            child: TRTextarea(controller: _body, minLines: 10, placeholder: '# Steps\n1. …'),
+            title: context.l10n.skillsInstructions,
+            description: context.l10n.skillsMarkdownTheAssistantReadsThisBeforeFollowing,
+            child: TRTextarea(controller: _body, minLines: 10, placeholder: context.l10n.skillsSteps),
           ),
           Section(
-            title: 'Files',
-            description: 'Scripts and templates the instructions refer to. The assistant copies them into an environment to run them.',
+            title: context.l10n.settingsFiles,
+            description: context.l10n.skillsScriptsAndTemplatesTheInstructionsReferTo,
             footer: [
               TRButton(
                 appearance: TRAppearance.outline,
                 leading: const Icon(LucideIcons.filePlus),
                 onPressed: () =>
                     setState(() => _files.add((TextEditingController(), TextEditingController()))),
-                child: const Text('Add file'),
+                child: Text(context.l10n.skillsAddFile),
               ),
             ],
             child: _files.isEmpty
-                ? const TRText('No files.', color: TRTextColor.muted)
+                ? TRText(context.l10n.skillsNoFiles, color: TRTextColor.muted)
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: TRSpacing.large,
@@ -437,14 +437,14 @@ class _SkillEditorState extends State<SkillEditor> {
                               children: [
                                 Expanded(
                                   child: TRTextField(
-                                    label: 'Path',
+                                    label: context.l10n.skillsPath,
                                     controller: path,
                                     placeholder: 'scripts/run.py',
                                   ),
                                 ),
                                 TRIconButton(
                                   appearance: TRAppearance.ghost,
-                                  label: 'Remove file',
+                                  label: context.l10n.skillsRemoveFile,
                                   icon: const Icon(LucideIcons.x),
                                   onPressed: () => setState(() {
                                     final (a, b) = _files.removeAt(i);

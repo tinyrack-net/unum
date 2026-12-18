@@ -1,3 +1,4 @@
+import 'package:agent_app/src/l10n/localization.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -144,7 +145,11 @@ class CodeBlock extends StatelessWidget {
         if (hidden > 0)
           Padding(
             padding: const EdgeInsets.only(top: TRSpacing.extraSmall),
-            child: TRText('$hidden more lines', variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+            child: TRText(
+              context.l10n.chatMoreLines(hidden.toString()),
+              variant: TRTextVariant.bodySm,
+              color: TRTextColor.muted,
+            ),
           ),
       ],
     );
@@ -153,10 +158,10 @@ class CodeBlock extends StatelessWidget {
 
 /// Ghost icon button that copies [text] and briefly shows a check mark.
 class CopyIconButton extends StatefulWidget {
-  const CopyIconButton({required this.text, this.label = 'Copy', super.key});
+  const CopyIconButton({required this.text, this.label, super.key});
 
   final String text;
-  final String label;
+  final String? label;
 
   @override
   State<CopyIconButton> createState() => _CopyIconButtonState();
@@ -178,7 +183,7 @@ class _CopyIconButtonState extends State<CopyIconButton> {
     return TRIconButton(
       appearance: TRAppearance.ghost,
       uiSize: TRUiSize.sm,
-      label: _copied ? 'Copied' : widget.label,
+      label: _copied ? context.l10n.chatCopied : widget.label ?? context.l10n.commonCopy,
       icon: Icon(_copied ? LucideIcons.check : LucideIcons.copy),
       onPressed: _copy,
     );

@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:convert';
 
 import 'package:geolocator/geolocator.dart';
@@ -14,16 +16,16 @@ class LocationFeature extends PlatformFeature {
   String get id => 'location';
 
   @override
-  String get title => 'Location';
+  String get title => currentMessages.locationLocation;
 
   @override
-  String get description => 'The assistant may ask where this device is, while the app is open.';
+  String get description => currentMessages.locationTheAssistantMayAskWhereThisDevice;
 
   @override
   IconData get icon => LucideIcons.mapPin;
 
   @override
-  String? get unsupportedReason => 'Location services are off on this device.';
+  String? get unsupportedReason => currentMessages.locationLocationServicesAreOffOnThisDevice;
 
   @override
   Future<bool> isSupported() => Geolocator.isLocationServiceEnabled();
@@ -34,7 +36,7 @@ class LocationFeature extends PlatformFeature {
     var p = await Geolocator.checkPermission();
     if (p == LocationPermission.denied) p = await Geolocator.requestPermission();
     if (p == LocationPermission.deniedForever) {
-      throw FeatureException('Location permission is blocked. Allow it for AGENT in the system settings.');
+      throw FeatureException(currentMessages.locationLocationPermissionIsBlockedAllowItFor);
     }
     return p == LocationPermission.whileInUse || p == LocationPermission.always;
   }

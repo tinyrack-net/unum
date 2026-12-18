@@ -36,7 +36,17 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   // `?password=...` pre-fills the password (local development only).
   final _password = TextEditingController(text: Uri.base.queryParameters['password'] ?? '');
-  final _device = TextEditingController(text: defaultDeviceName());
+  final _device = TextEditingController();
+  String _previousDefault = '';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = defaultDeviceName(context.l10n);
+    if (_device.text == _previousDefault) _device.text = next;
+    _previousDefault = next;
+  }
+
   String? _error;
   bool _busy = false;
 
@@ -56,7 +66,7 @@ class _LoginPageState extends State<LoginPage> {
     try {
       final token = await CoreApi(widget.config).login(
         password: _password.text,
-        deviceName: _device.text.trim().isEmpty ? defaultDeviceName() : _device.text.trim(),
+        deviceName: _device.text.trim().isEmpty ? defaultDeviceName(context.l10n) : _device.text.trim(),
       );
       if (mounted) widget.onSignedIn(token);
     } on ApiException catch (e) {

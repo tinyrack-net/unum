@@ -1,3 +1,5 @@
+import 'package:agent_app/src/l10n/localization.dart';
+
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -47,6 +49,7 @@ void main() {
     });
     await tester.pumpWidget(
       MaterialApp(
+        localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
         home: Scaffold(
           body: SingleChildScrollView(
@@ -80,6 +83,7 @@ void main() {
       });
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: appDelegates,
           theme: TinyrackTheme.light(),
           home: Scaffold(
             body: SingleChildScrollView(
@@ -117,6 +121,7 @@ void main() {
   }
   Widget approval(String tool, Map<String, Object> args, {RequestState state = const RequestPending()}) =>
       MaterialApp(
+        localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
         home: Scaffold(
           body: SingleChildScrollView(
@@ -133,6 +138,7 @@ void main() {
   testWidgets('approval menu sends a scoped answer only when chosen', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
+        localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
         home: Scaffold(
           body: RequestCard(
