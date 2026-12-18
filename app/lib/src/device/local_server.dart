@@ -6,7 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Only instantiated by the native Windows/Linux app. The child's stdout,
+/// Only instantiated by the native desktop app. The child's stdout,
 /// not a request to a possibly occupied port, proves that it bound the socket.
 class LocalServer {
   LocalServer({String? executable, this.directory, this.port = 7117})
@@ -83,7 +83,9 @@ class LocalServer {
         '--data-dir',
         data.path,
         '--web-dir',
-        p.join(p.dirname(executable), 'web'),
+        Platform.isMacOS
+            ? p.join(p.dirname(p.dirname(executable)), 'Resources', 'web')
+            : p.join(p.dirname(executable), 'web'),
         if (cdp.isNotEmpty) ...['--browser-cdp-url', cdp],
       ],
       workingDirectory: data.path,

@@ -65,5 +65,5 @@ jobs:
           flags=()
           if [[ $version == *-* ]]; then flags+=(--prerelease); fi
           gh release create "v$version" --draft --target "$commit" --title "Unum v$version" \
-            --notes "Server bundles for Linux, desktop clients and standalone envd for Linux and Windows (AMD64 and ARM64) and macOS (Apple Silicon only). The macOS DMG is Developer ID signed and notarized. Windows and standalone envd are unsigned. The Android APK is signed. The unsigned iOS IPA requires re-signing and provisioning before installation. Verified in https://github.com/$GH_REPO/actions/runs/$RUN_ID. Check SHA256SUMS before extracting." \
+            --notes "Server bundles for Linux, desktop apps with a built-in server and standalone envd for Linux and Windows (AMD64 and ARM64) and macOS (Apple Silicon only). The macOS DMG is Developer ID signed and notarized. Windows and standalone envd are unsigned. The Android APK is signed. The unsigned iOS IPA requires re-signing and provisioning before installation. Verified in https://github.com/$GH_REPO/actions/runs/$RUN_ID. Check SHA256SUMS before extracting." \
             "${flags[@]}" "${files[@]}" release.json SHA256SUMS

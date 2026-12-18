@@ -110,7 +110,10 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 # Both executables run directly on the desktop; Chromium is never bundled.
 set(UNUM_SERVER_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/unum-server.exe")
 if(DEFINED ENV{UNUM_SERVER})
-  set(UNUM_SERVER_BIN "$ENV{UNUM_SERVER}")
+  file(TO_CMAKE_PATH "$ENV{UNUM_SERVER}" UNUM_SERVER_BIN)
+  if(NOT EXISTS "${UNUM_SERVER_BIN}")
+    message(FATAL_ERROR "UNUM_SERVER must point to unum-server.exe: ${UNUM_SERVER_BIN}")
+  endif()
 endif()
 if(EXISTS "${UNUM_SERVER_BIN}")
   install(PROGRAMS "${UNUM_SERVER_BIN}" DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)

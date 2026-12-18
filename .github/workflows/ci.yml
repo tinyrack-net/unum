@@ -172,7 +172,7 @@ jobs:
 
   desktop:
     if: github.repository == 'tinyrack-net/unum' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [version, envd]
+    needs: [version, envd, flutter]
     uses: ./.github/workflows/desktop.yml
     with:
       version: ${{ needs.version.outputs.version }}

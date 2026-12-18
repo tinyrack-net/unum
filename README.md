@@ -23,12 +23,12 @@ bump the version in both `Cargo.toml` and `app/pubspec.yaml`.
   directly installable app. It requires a valid iOS signing identity and a
   provisioning profile covering the device. The macOS Developer ID certificate
   cannot be used for this. Neither build is submitted to a store.
-||||||| parent of e19213e (Bundle a Docker-free desktop server with independent hosting, sharing and browser settings)
 
-### Desktop server (Linux and Windows)
+### Desktop server (Linux, Windows and Apple Silicon macOS)
 
 With Flutter and Rust installed, run `scripts/desktop-build.sh` on Linux or
-`scripts/desktop-build.ps1` on Windows. The bundle includes unum-server,
+`scripts/desktop-build.ps1` on Windows. On macOS install the signed DMG.
+The bundle includes unum-server,
 its web client and envd, not Docker or Chromium. Choose **Run a server on
 this computer** or connect to a remote URL. First-run setup receives the
 one-time code directly from the child. Set an admin password and model.
@@ -40,7 +40,8 @@ share the server over HTTP on all IPv4 interfaces (trusted networks only),
 or connect a dedicated Chromium CDP endpoint such as http://127.0.0.1:9222.
 Do not publish CDP. Saving restarts the server and interrupts active work.
 Shell access requires separate local consent. Closing hides the window by
-default; quitting the app stops both children. Sign-out stops local shell
+default on Linux and Windows. On macOS closing the last window quits the app.
+Quitting stops both children. Sign-out stops local shell
 access, not hosting. Change server to stop hosting and select a remote URL.
 
 ### Standalone envd and desktop reuse
@@ -52,12 +53,13 @@ extract the `.tar.gz` or Windows `.zip`, and run `envd --help`. The standalone
 binaries are not yet code-signed or notarized. Pair only with your own server
 and only when you intend to grant full shell access as the current OS user.
 
-Desktop CI jobs should depend on `envd` and `version`, download the matching
-`envd-<os>-<arch>` artifact from **the same run** into `out/envd`, then run
-`python scripts/release/envd.py extract <os>-<arch> <version>`. This checks the
-extracted executable and exports `UNUM_ENVD` for subsequent Actions steps.
-Linux and Windows CMake already consume this path; macOS packaging must copy
-the executable into the app before signing. No second Cargo build is needed.
+Desktop CI reuses the matching envd and web artifacts from the same run.
+`scripts/release/desktop.py build <os>-<arch>` builds the native server for
+that target and exports `UNUM_SERVER` alongside `UNUM_ENVD` in GitHub Actions.
+Linux and Windows install both executables and web/ via CMake. The macOS
+packager places the executables in Contents/MacOS and web/ in Contents/Resources,
+then signs both helpers before the app. Packaging checks the executables,
+server version, JavaScript worker and web files before distribution.
 
 ## Layout
 
@@ -121,7 +123,7 @@ not the process; restarting the hub never recreates it. To reconnect, register
 an external environment in Settings and configure envd with the newly issued
 name and token. Changing the bootstrap token alone does not rotate a pairing.
 
-On Windows and Linux, **Use this computer** is off until you opt in locally
+In desktop releases, **Use this computer** is off until you opt in locally
 at sign-in or in Settings → This device. While signed in and running (including
 in the tray), the app allows file changes in every folder accessible to your OS
 account and command execution as that account. Turning it off stops the local

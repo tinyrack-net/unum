@@ -20,7 +20,7 @@ class DeviceFeatures {
   final ThisComputer? computer;
   final LocalServer? server;
 
-  bool get isEmpty => link.features.isEmpty;
+  bool get isEmpty => link.features.isEmpty && computer == null;
 
   static DeviceFeatures create({required Future<void> Function() quit, LocalServer? localServer}) {
     final features = <PlatformFeature>[];

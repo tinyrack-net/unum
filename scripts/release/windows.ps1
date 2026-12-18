@@ -6,7 +6,8 @@ $env:BUNDLE = (Resolve-Path "app/build/windows/$cpu/runner/Release").Path
 $env:DIST = (New-Item -Force -ItemType Directory 'out/desktop').FullName
 $env:BASENAME = "unum-$env:VERSION-windows-$Arch"
 if (!(Test-Path "$env:BUNDLE/unum.exe")) { throw 'Unum executable missing' }
-if ((Get-FileHash "$env:BUNDLE/envd.exe").Hash -ne (Get-FileHash $env:UNUM_ENVD).Hash) { throw 'Wrong envd binary' }
+python "$PSScriptRoot/desktop.py" verify "windows-$Arch" $env:BUNDLE
+if ($LASTEXITCODE) { throw 'Invalid desktop bundle' }
 # Include the matching Visual C++ runtime for machines without Visual Studio.
 $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath
 $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/$cpu/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1

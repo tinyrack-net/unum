@@ -86,7 +86,7 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
                     ),
                   ],
                   if (device.computer case final computer?) ...[
-                    const TRSeparator(),
+                    if (link.features.isNotEmpty) const TRSeparator(),
                     _ComputerSwitch(computer: computer),
                   ],
                 ],

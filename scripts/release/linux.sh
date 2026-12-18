@@ -7,7 +7,7 @@ case $1 in
   *) exit 2 ;;
 esac
 bundle=app/build/linux/$cpu/release/bundle
-cmp "$UNUM_ENVD" "$bundle/envd"
+python3 scripts/release/desktop.py verify "linux-$1" "$bundle"
 test -x "$bundle/unum"
 mkdir -p out/desktop
 work=$(mktemp -d)
@@ -41,7 +41,7 @@ EOF
 base=out/desktop/unum-$VERSION-linux-$1
 dpkg-deb --root-owner-group --build "$deb" "$base.deb"
 dpkg-deb -x "$base.deb" "$work/check"
-cmp "$UNUM_ENVD" "$work/check/opt/unum/envd"
+python3 scripts/release/desktop.py verify "linux-$1" "$work/check/opt/unum"
 cp -a "$bundle" "$app/usr"
 ln -s usr/unum "$app/AppRun"
 gh api "repos/AppImage/type2-runtime/releases/assets/$asset" -H 'Accept: application/octet-stream' > "$base.AppImage"
@@ -51,5 +51,5 @@ cat "$work/app.squashfs" >> "$base.AppImage"
 chmod +x "$base.AppImage"
 image=$(realpath "$base.AppImage")
 (cd "$work" && "$image" --appimage-extract >/dev/null)
-cmp "$UNUM_ENVD" "$work/squashfs-root/usr/envd"
+python3 scripts/release/desktop.py verify "linux-$1" "$work/squashfs-root/usr"
 test -x "$work/squashfs-root/AppRun"
