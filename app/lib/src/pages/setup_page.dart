@@ -44,9 +44,11 @@ class SetupPage extends StatefulWidget {
     required this.status,
     required this.onDone,
     this.onChangeServer,
+    this.setupTicket,
     super.key,
   });
 
+  final String? setupTicket;
   final CoreConfig config;
   final ServerStatus status;
   final ValueChanged<String> onDone;
@@ -74,7 +76,7 @@ class _SetupPageState extends State<SetupPage> {
   String? _error;
   bool _busy = false;
 
-  late final CoreApi _api = CoreApi(widget.config);
+  late final CoreApi _api = CoreApi(widget.config, setupTicket: widget.setupTicket);
 
   static const _titles = ['Welcome to AGENT', 'Create a password', 'Choose a model', 'Review setup'];
 
@@ -118,7 +120,7 @@ class _SetupPageState extends State<SetupPage> {
         if (!mounted) return;
         setState(() {
           _busy = false;
-          _step = 1;
+          _step = widget.status.oidcOnly ? 2 : 1;
         });
       case 1:
         if (_password.text.length < 8) {
@@ -156,7 +158,7 @@ class _SetupPageState extends State<SetupPage> {
     try {
       final token = await _api.setup(
         setupCode: _code.text,
-        password: _password.text,
+        password: widget.status.oidcOnly ? '' : _password.text,
         baseUrl: _llm.baseUrl.text.trim(),
         apiKey: _llm.apiKeyOrNull,
         model: _llm.model.text.trim(),
@@ -176,7 +178,7 @@ class _SetupPageState extends State<SetupPage> {
   Widget build(BuildContext context) {
     return AuthScaffold(
       maxWidth: 720,
-      step: (_step, _titles.length),
+      step: widget.status.oidcOnly ? (_step == 0 ? 0 : _step - 1, 3) : (_step, _titles.length),
       title: _titles[_step],
       description: _descriptions[_step],
       fields: [..._body(), if (_step >= 2 && _error != null) ErrorAlert(_error!)],
@@ -194,7 +196,7 @@ class _SetupPageState extends State<SetupPage> {
                 ? null
                 : () => setState(() {
                     _error = null;
-                    _step--;
+                    _step -= widget.status.oidcOnly && _step == 2 ? 2 : 1;
                   }),
             child: const Text('Back'),
           ),

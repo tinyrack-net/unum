@@ -80,6 +80,7 @@ pub struct Args {
 }
 
 pub struct App {
+    auth: api::oidc::Auth,
     pub args: Args,
     pub detected_windows: std::sync::Mutex<std::collections::HashMap<String, usize>>,
     pub store: Store,
@@ -113,6 +114,8 @@ async fn main() -> Result<()> {
     let db = db::Db::connect(&database_url).await?;
     let store = Store::new(db.clone());
     store.import_legacy(&args.data_dir.join("core.json")).await?;
+    let auth = api::oidc::Auth::load()?;
+    store.apply_auth_policy(auth.password(), auth.identity()).await?;
     let setup_code = match args.setup_code.as_deref().map(str::trim) {
         Some(code) if !code.is_empty() => code.to_uppercase(),
         _ => store::new_setup_code(),
@@ -126,6 +129,7 @@ async fn main() -> Result<()> {
     let conversations = chat::Conversations::load(db.clone()).await?;
     conversations.import_legacy(&args.data_dir.join("conversations")).await?;
     let app = Arc::new(App {
+        auth,
         detected_windows: Default::default(),
         hub: HubClient::new(args.hub_url.clone(), args.hub_token.clone()),
         vault: vault::VaultClient::new(args.vault_url.clone(), args.vault_token.clone()),

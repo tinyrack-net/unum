@@ -455,9 +455,61 @@ pub struct PutProject {
 // ---------------------------------------------------------------------------
 // Setup and auth
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthMode {
+    Password,
+    Mixed,
+    Oidc,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthStatus {
+    pub mode: AuthMode,
+    pub display_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct OidcStart {
+    pub challenge: String,
+    pub device_name: String,
+    pub native: bool,
+    #[serde(default)]
+    pub select_account: bool,
+}
+#[derive(Serialize)]
+pub struct OidcStarted {
+    pub authorization_url: String,
+    pub transaction_id: String,
+    pub confirmation: String,
+}
+#[derive(Deserialize)]
+pub struct OidcExchange {
+    pub transaction_id: String,
+    pub verifier: String,
+    pub code: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct OidcCallback {
+    pub state: String,
+    pub code: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct OidcApproval {
+    pub approval: String,
+}
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OidcResult {
+    Pending,
+    Setup { setup_ticket: String },
+    SignedIn(AuthResponse),
+}
+
 /// `GET /api/status` (public).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerStatus {
+    pub auth: AuthStatus,
     pub name: String,
     pub version: String,
     /// False until first-run setup is completed.
@@ -545,6 +597,7 @@ pub struct LlmSettingsView {
 /// `POST /api/setup` (public, requires the setup code from the server logs).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SetupRequest {
+    pub setup_ticket: Option<String>,
     pub setup_code: String,
     pub password: String,
     pub llm: Option<LlmSettingsInput>,
@@ -559,6 +612,7 @@ pub struct SetupRequest {
 /// session or the setup code.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LlmModelsRequest {
+    pub setup_ticket: Option<String>,
     pub provider: Option<PutLlmProvider>,
     #[serde(default)]
     pub setup_code: Option<String>,
@@ -582,6 +636,7 @@ pub struct AuthResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionView {
+    pub auth_method: String,
     pub id: Uuid,
     pub name: String,
     pub created_at: u64,

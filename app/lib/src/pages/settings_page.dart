@@ -575,19 +575,20 @@ class AccountSettings extends StatelessWidget {
     return PageBody(
       header: TRPaneHeader(leading: leading, title: const Text('Account'), contentMaxWidth: pageMaxWidth),
       children: [
-        Section(
-          title: 'Password',
-          description: 'One password protects this server. Every app and browser signs in with it.',
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TRButton(
-              appearance: TRAppearance.outline,
-              onPressed: () => _changePassword(context),
-              leading: const Icon(LucideIcons.keyRound),
-              child: const Text('Change password'),
+        if (session.status?.oidcOnly != true)
+          Section(
+            title: 'Password',
+            description: 'One password protects this server. Every app and browser signs in with it.',
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TRButton(
+                appearance: TRAppearance.outline,
+                onPressed: () => _changePassword(context),
+                leading: const Icon(LucideIcons.keyRound),
+                child: const Text('Change password'),
+              ),
             ),
           ),
-        ),
         Section(
           title: 'Current session',
           description: 'Signing out here keeps your other devices signed in.',
@@ -648,7 +649,7 @@ class _DeviceRow extends StatelessWidget {
                   ],
                 ),
                 TRText(
-                  'Active ${_ago(s.lastSeen)} · signed in ${_ago(s.createdAt)}',
+                  '${s.authMethod == 'oidc' ? 'OIDC' : 'Password'} · Active ${_ago(s.lastSeen)} · signed in ${_ago(s.createdAt)}',
                   variant: TRTextVariant.bodySm,
                   color: TRTextColor.muted,
                 ),

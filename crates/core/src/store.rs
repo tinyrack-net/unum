@@ -83,6 +83,8 @@ pub struct Session {
     token_hash: String,
     pub created_at: u64,
     pub last_seen: u64,
+    #[serde(default)]
+    pub identity_hash: Option<String>,
 }
 
 #[derive(Clone)]
@@ -121,7 +123,7 @@ impl Store {
         };
         let legacy: Legacy =
             serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?;
-        if self.get::<String>(ADMIN_PASSWORD).await?.is_some() {
+        if self.is_configured().await || self.get::<String>(ADMIN_PASSWORD).await?.is_some() {
             warn!(path = %path.display(), "database already set up; leaving the legacy file alone");
             return Ok(());
         }
@@ -130,6 +132,11 @@ impl Store {
         }
         if let Some(llm) = legacy.llm {
             self.put(LLM, &llm).await?;
+        }
+        if self.get::<String>(ADMIN_PASSWORD).await?.is_some()
+            && self.get::<Connections>(LLM).await?.is_some()
+        {
+            self.put("setup_completed", &true).await?;
         }
         for s in legacy.sessions {
             self.insert_session(&s).await?;
@@ -160,10 +167,28 @@ impl Store {
     }
 
     pub async fn is_configured(&self) -> bool {
-        matches!(
-            (self.get::<String>(ADMIN_PASSWORD).await, self.get::<Connections>(LLM).await),
-            (Ok(Some(_)), Ok(Some(_)))
+        self.get::<bool>("setup_completed").await.ok().flatten() == Some(true)
+    }
+
+    pub async fn apply_auth_policy(&self, password: bool, identity: Option<&str>) -> Result<()> {
+        if password
+            && self.get::<bool>("setup_completed").await? == Some(true)
+            && self.get::<String>(ADMIN_PASSWORD).await?.is_none()
+        {
+            let path = std::env::var("CORE_INITIAL_PASSWORD_FILE")
+                .context("No local password: provide CORE_INITIAL_PASSWORD_FILE to enable password login")?;
+            let password = std::fs::read_to_string(path)?;
+            self.change_password(password.trim_end_matches(['\r', '\n'])).await?;
+        }
+        sqlx::query(
+            "DELETE FROM sessions WHERE (identity_hash IS NULL AND $1 = 0) \
+                     OR (identity_hash IS NOT NULL AND identity_hash <> $2)",
         )
+        .bind(i32::from(password))
+        .bind(identity.unwrap_or(""))
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn llm(&self) -> Result<Connections> {
@@ -221,15 +246,15 @@ impl Store {
     }
 
     /// Completes first-run setup. Fails if setup already happened.
-    pub async fn setup(&self, password: &str, llm: &Connections) -> Result<()> {
-        let hash = hash_password(password)?;
+    pub async fn setup(&self, password: Option<&str>, llm: &Connections) -> Result<()> {
+        let hash = password.map(hash_password).transpose()?;
         let mut tx = self.db.pool.begin().await?;
         // The insert fails on an existing key, so two concurrent setups cannot
         // both win.
         let inserted =
             sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING")
-                .bind(ADMIN_PASSWORD)
-                .bind(serde_json::to_string(&hash)?)
+                .bind("setup_completed")
+                .bind("true")
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
@@ -244,6 +269,9 @@ impl Store {
         .bind(serde_json::to_string(&llm)?)
         .execute(&mut *tx)
         .await?;
+        if let Some(hash) = hash {
+            sqlx::query("INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=excluded.value").bind(ADMIN_PASSWORD).bind(serde_json::to_string(&hash)?).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -260,20 +288,25 @@ impl Store {
 
     async fn insert_session(&self, s: &Session) -> Result<()> {
         sqlx::query(
-            "INSERT INTO sessions (id, name, token_hash, created_at, last_seen) VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO sessions (id, name, token_hash, created_at, last_seen, identity_hash) VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(s.id.to_string())
         .bind(&s.name)
         .bind(&s.token_hash)
         .bind(s.created_at as i64)
         .bind(s.last_seen as i64)
+        .bind(&s.identity_hash)
         .execute(&self.db.pool)
         .await?;
         Ok(())
     }
 
     /// Creates a device session and returns its bearer token.
-    pub async fn create_session(&self, name: &str) -> Result<(Session, String)> {
+    pub async fn create_session(
+        &self,
+        name: &str,
+        identity_hash: Option<String>,
+    ) -> Result<(Session, String)> {
         let token = hex::encode(rand::thread_rng().r#gen::<[u8; 32]>());
         let now = now();
         let session = Session {
@@ -282,6 +315,7 @@ impl Store {
             token_hash: sha256(&token),
             created_at: now,
             last_seen: now,
+            identity_hash,
         };
         self.insert_session(&session).await?;
         Ok((session, token))
@@ -290,7 +324,7 @@ impl Store {
     pub async fn authenticate(&self, token: &str) -> Option<Session> {
         let hash = sha256(token);
         let row = sqlx::query(
-            "SELECT id, name, token_hash, created_at, last_seen FROM sessions WHERE token_hash = $1",
+            "SELECT id, name, token_hash, created_at, last_seen, identity_hash FROM sessions WHERE token_hash = $1",
         )
         .bind(&hash)
         .fetch_optional(&self.db.pool)
@@ -312,7 +346,7 @@ impl Store {
 
     pub async fn sessions(&self) -> Vec<Session> {
         let rows = sqlx::query(
-            "SELECT id, name, token_hash, created_at, last_seen FROM sessions ORDER BY created_at",
+            "SELECT id, name, token_hash, created_at, last_seen, identity_hash FROM sessions ORDER BY created_at",
         )
         .fetch_all(&self.db.pool)
         .await
@@ -337,6 +371,7 @@ fn session_from(row: &sqlx::any::AnyRow) -> Result<Session> {
         token_hash: row.get("token_hash"),
         created_at: row.get::<i64, _>("created_at") as u64,
         last_seen: row.get::<i64, _>("last_seen") as u64,
+        identity_hash: row.try_get("identity_hash")?,
     })
 }
 

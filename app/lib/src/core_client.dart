@@ -70,11 +70,16 @@ class ServerStatus {
     : name = j['name'] as String,
       version = j['version'] as String,
       configured = j['configured'] as bool,
+      authMode = j['auth']?['mode'] as String? ?? 'password',
+      oidcName = j['auth']?['display_name'] as String?,
       llmDefaults = LlmDefaults.fromJson(j['llm_defaults'] as Map<String, dynamic>);
 
   final String name;
   final String version;
   final bool configured;
+  final String authMode;
+  final String? oidcName;
+  bool get oidcOnly => authMode == 'oidc';
   final LlmDefaults llmDefaults;
 }
 
@@ -164,6 +169,7 @@ class SessionInfo {
       name = j['name'] as String,
       createdAt = DateTime.fromMillisecondsSinceEpoch((j['created_at'] as int) * 1000),
       lastSeen = DateTime.fromMillisecondsSinceEpoch((j['last_seen'] as int) * 1000),
+      authMethod = j['auth_method'] as String? ?? 'password',
       current = j['current'] as bool;
 
   final String id;
@@ -171,6 +177,7 @@ class SessionInfo {
   final DateTime createdAt;
   final DateTime lastSeen;
   final bool current;
+  final String authMethod;
 }
 
 class EnvInfo {
@@ -345,7 +352,8 @@ enum ApprovalScope { once, chat, service }
 // REST client
 
 class CoreApi {
-  CoreApi(this.config, {http.Client? client}) : _http = client ?? http.Client();
+  final String? setupTicket;
+  CoreApi(this.config, {http.Client? client, this.setupTicket}) : _http = client ?? http.Client();
 
   final CoreConfig config;
   final http.Client _http;
@@ -359,6 +367,13 @@ class CoreApi {
 
   Future<ServerStatus> status() async =>
       ServerStatus.fromJson(await _json(_http.get(config.http('/api/status'))) as Map<String, dynamic>);
+
+  Future<Map<String, dynamic>> oidc(String action, Map<String, Object> input) async {
+    final result = await _json(
+      _http.post(config.http('/api/auth/oidc/$action'), headers: _headers, body: jsonEncode(input)),
+    );
+    return result as Map<String, dynamic>? ?? {};
+  }
 
   Future<List<String>> models({
     required String baseUrl,
@@ -377,6 +392,7 @@ class CoreApi {
           } else
             'provider': provider.toJson(),
           'setup_code': ?setupCode,
+          'setup_ticket': ?setupTicket,
         }),
       ),
     );
@@ -400,6 +416,7 @@ class CoreApi {
         headers: _headers,
         body: jsonEncode({
           'setup_code': setupCode,
+          'setup_ticket': ?setupTicket,
           'password': password,
           if (provider != null)
             'provider': provider.toJson()

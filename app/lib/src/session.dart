@@ -1,4 +1,11 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/foundation.dart';
+
+import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 
 import 'core_client.dart';
 import 'device/features.dart';
@@ -25,6 +32,12 @@ class AppSession extends ChangeNotifier {
   CoreConfig? config;
   ServerStatus? status;
   String? error;
+  String? setupTicket;
+  String? confirmation;
+  bool signedOut = false;
+  int _attempt = 0;
+  final Map<String, String>? _callback = oidc.takeCallback();
+  bool _handledCallback = false;
 
   List<ConversationSummary>? conversations;
   List<Project>? projects;
@@ -48,14 +61,21 @@ class AppSession extends ChangeNotifier {
   }
 
   Future<void> open(CoreConfig c) async {
+    _attempt++;
+    confirmation = null;
+    setupTicket = null;
     config = c;
     error = null;
     _set(AppStage.loading);
     try {
       final s = await CoreApi(c).status();
       status = s;
-      if (!s.configured) return _set(AppStage.setup);
-      if (c.token == null) return _set(AppStage.login);
+      if (_callback != null && !_handledCallback) {
+        _handledCallback = true;
+        return await signInOidc(proof: _callback);
+      }
+      if (!s.configured && !s.oidcOnly) return _set(AppStage.setup);
+      if (c.token == null) return await _loggedOut();
       try {
         projects = await CoreApi(c).projects();
         conversations = await CoreApi(c).conversations();
@@ -63,7 +83,7 @@ class AppSession extends ChangeNotifier {
         if (e.unauthorized) {
           await _store.save(c.withToken(null));
           config = c.withToken(null);
-          return _set(AppStage.login);
+          return await _loggedOut();
         }
         // Other failures must not block the app; the list retries later.
       }
@@ -74,6 +94,83 @@ class AppSession extends ChangeNotifier {
     }
   }
 
+  Future<void> _loggedOut() async {
+    if (status!.oidcOnly && !signedOut) return signInOidc();
+    _set(AppStage.login);
+  }
+
+  Future<void> signInOidc({Map<String, String>? proof}) async {
+    final attempt = ++_attempt;
+    final client = api;
+    final retry = error != null;
+    signedOut = false;
+    confirmation = null;
+    error = null;
+    _set(AppStage.loading);
+    try {
+      if (proof == null) {
+        final random = Random.secure();
+        final verifier = base64Url.encode(List.generate(32, (_) => random.nextInt(256)));
+        final start = await client.oidc('start', {
+          'challenge': sha256.convert(utf8.encode(verifier)).toString(),
+          'native': !kIsWeb,
+          'device_name': defaultDeviceName(),
+          'select_account': retry,
+        });
+        if (attempt != _attempt) return;
+        proof = {'transaction_id': start['transaction_id'] as String, 'verifier': verifier};
+        final url = start['authorization_url'] as String;
+        if (kIsWeb) {
+          oidc.redirect(url, proof);
+          return;
+        }
+        final uri = Uri.parse(url);
+        if (!['http', 'https'].contains(uri.scheme) ||
+            !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+          throw const ApiException(0, 'Could not open browser.');
+        }
+        if (attempt != _attempt) return;
+        confirmation = start['confirmation'] as String;
+        _set(AppStage.login);
+      }
+      if (!proof.containsKey('verifier')) throw const ApiException(403, 'Sign-in expired.');
+      while (attempt == _attempt) {
+        final result = await client.oidc('exchange', proof);
+        if (attempt != _attempt) return;
+        switch (result['status']) {
+          case 'pending':
+            await Future<void>.delayed(const Duration(seconds: 1));
+          case 'setup':
+            setupTicket = result['setup_ticket'] as String;
+            confirmation = null;
+            return _set(AppStage.setup);
+          case 'signed_in':
+            return await signedIn(result['token'] as String);
+          default:
+            throw const ApiException(0, 'Invalid sign-in response.');
+        }
+      }
+    } catch (e) {
+      if (attempt != _attempt) return;
+      confirmation = null;
+      error = e is ApiException ? e.message : 'Sign-in failed. Please try again.';
+      _set(AppStage.login);
+    } finally {
+      if (attempt != _attempt && proof != null && !kIsWeb) {
+        try {
+          await client.oidc('cancel', proof);
+        } catch (_) {}
+      }
+    }
+  }
+
+  void cancelOidc() {
+    _attempt++;
+    confirmation = null;
+    signedOut = true;
+    _set(AppStage.login);
+  }
+
   Future<void> connect(String url) async {
     final c = CoreConfig(baseUrl: CoreConfig.normalize(url));
     await _store.save(c);
@@ -81,6 +178,9 @@ class AppSession extends ChangeNotifier {
   }
 
   Future<void> signedIn(String token) async {
+    confirmation = null;
+    signedOut = false;
+    setupTicket = null;
     final c = config!.withToken(token);
     await _store.save(c);
     config = c;
@@ -90,6 +190,7 @@ class AppSession extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    signedOut = true;
     final c = config!;
     try {
       await CoreApi(c).logout();
@@ -109,6 +210,8 @@ class AppSession extends ChangeNotifier {
   }
 
   Future<void> changeServer() async {
+    _attempt++;
+    signedOut = false;
     await _store.clear();
     config = null;
     conversations = null;

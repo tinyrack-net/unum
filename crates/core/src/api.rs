@@ -39,6 +39,7 @@ use crate::{
     store::{LlmSettings, Session},
 };
 
+pub(crate) mod oidc;
 mod providers;
 type AppState = Arc<App>;
 mod note_api;
@@ -51,6 +52,11 @@ pub fn router(app: AppState) -> Router {
         .route("/setup", post(setup))
         .route("/llm/models", post(llm_models))
         .route("/auth/login", post(login))
+        .route("/auth/oidc/start", post(oidc::start))
+        .route("/auth/oidc/callback", get(oidc::callback))
+        .route("/auth/oidc/approve", post(oidc::approve))
+        .route("/auth/oidc/exchange", post(oidc::exchange))
+        .route("/auth/oidc/cancel", post(oidc::cancel))
         .route("/auth/logout", post(logout))
         .route("/auth/password", post(change_password))
         .route("/sessions", get(list_sessions))
@@ -195,6 +201,7 @@ fn url_param(query: &str, key: &str) -> Option<String> {
 
 fn session_view(s: &Session, current: Uuid) -> SessionView {
     SessionView {
+        auth_method: if s.identity_hash.is_some() { "oidc" } else { "password" }.into(),
         id: s.id,
         name: s.name.clone(),
         created_at: s.created_at,
@@ -208,6 +215,7 @@ fn session_view(s: &Session, current: Uuid) -> SessionView {
 
 async fn status(State(app): State<AppState>) -> Json<ServerStatus> {
     Json(ServerStatus {
+        auth: app.auth.status.clone(),
         name: app.args.server_name.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
         configured: app.store.is_configured().await,
@@ -314,6 +322,7 @@ async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> Ap
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is already set up"));
     }
     check_setup_code(&app, &req.setup_code)?;
+    app.auth.check_setup(req.setup_ticket.as_deref())?;
     let connections = match (req.llm, req.provider) {
         (Some(input), None) if !input.model.trim().is_empty() => crate::store::Connections {
             setup: Some(llm_settings(input, None)),
@@ -329,11 +338,18 @@ async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> Ap
         }
         _ => return Err(ApiError::new(StatusCode::BAD_REQUEST, "choose one connection and a model")),
     };
-    if let Err(e) = app.store.setup(&req.password, &connections).await {
+    if let Err(e) = app.store.setup(app.auth.password().then_some(req.password.as_str()), &connections).await
+    {
         providers::discard(&app, connections.selected().and_then(|p| p.credential)).await;
         return Err(ApiError::new(StatusCode::BAD_REQUEST, e));
     }
-    let (session, token) = app.store.create_session(&req.device_name).await?;
+    let (session, token) = app
+        .store
+        .create_session(
+            &req.device_name,
+            if app.auth.password() { None } else { app.auth.identity().map(str::to_owned) },
+        )
+        .await?;
     info!(device = %session.name, "first-run setup completed");
     if req.create_sandbox {
         let hub = app.hub.clone();
@@ -363,6 +379,7 @@ async fn llm_models(
             return Err(ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"));
         }
         check_setup_code(&app, req.setup_code.as_deref().unwrap_or_default())?;
+        app.auth.check_setup(req.setup_ticket.as_deref())?;
     }
     if let Some(mut input) = req.provider {
         input.model = "discovery".into();
@@ -397,6 +414,7 @@ async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
 }
 
 async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<AuthResponse> {
+    app.auth.require_password()?;
     if !app.store.is_configured().await {
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is not set up yet"));
     }
@@ -404,7 +422,7 @@ async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> Ap
         tokio::time::sleep(Duration::from_millis(500)).await;
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "wrong password"));
     }
-    let (session, token) = app.store.create_session(&req.device_name).await?;
+    let (session, token) = app.store.create_session(&req.device_name, None).await?;
     info!(device = %session.name, "signed in");
     let view = session_view(&session, session.id);
     Ok(Json(AuthResponse { token, session: view }))
@@ -421,6 +439,7 @@ async fn change_password(
     _: Authed,
     Json(req): Json<ChangePasswordRequest>,
 ) -> Result<StatusCode, ApiError> {
+    app.auth.require_password()?;
     if !app.store.verify_password(&req.current_password).await {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "current password is wrong"));
     }

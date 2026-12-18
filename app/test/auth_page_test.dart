@@ -6,14 +6,35 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 const config = CoreConfig(baseUrl: 'https://example.test');
-ServerStatus status(bool configured) => ServerStatus.fromJson({
+ServerStatus status(bool configured, [String? mode]) => ServerStatus.fromJson({
   'name': 'AGENT',
   'version': 'test',
   'configured': configured,
+  if (mode != null) 'auth': {'mode': mode, 'display_name': 'Example ID'},
   'llm_defaults': {'base_url': '', 'model': '', 'has_key': false},
 });
 
 void main() {
+  for (final mode in ['mixed', 'oidc']) {
+    testWidgets('login controls respect $mode', (tester) async {
+      var started = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: TinyrackTheme.light(),
+          home: LoginPage(
+            config: config,
+            status: status(true, mode),
+            onSignedIn: (_) => fail('unexpected login'),
+            onOidc: () => started = true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(EditableText), mode == 'mixed' ? findsNWidgets(2) : findsNothing);
+      await tester.tap(find.text('Continue with Example ID'));
+      expect(started, isTrue);
+    });
+  }
   for (final width in [320.0, 1280.0]) {
     testWidgets('empty code feedback and help at $width', (tester) async {
       await tester.binding.setSurfaceSize(Size(width, 800));

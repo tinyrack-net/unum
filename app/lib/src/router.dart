@@ -73,7 +73,10 @@ GoRouter buildRouter(AppSession session) {
         return Uri(path: path, queryParameters: rest.isEmpty ? null : rest).toString();
       }
       final from = uri.queryParameters['from'];
-      return from != null && from.startsWith('/') && !boot.contains(Uri.parse(from).path)
+      return from != null &&
+              from.startsWith('/') &&
+              !Uri.parse(from).hasAuthority &&
+              !boot.contains(Uri.parse(from).path)
           ? from
           : Routes.chat;
     },
@@ -103,6 +106,7 @@ GoRouter buildRouter(AppSession session) {
             config: session.config!,
             status: session.status!,
             onDone: session.signedIn,
+            setupTicket: session.setupTicket,
             onChangeServer: session.canChangeServer ? session.changeServer : null,
           ),
         ),
@@ -114,6 +118,11 @@ GoRouter buildRouter(AppSession session) {
             config: session.config!,
             status: session.status!,
             onSignedIn: session.signedIn,
+            onOidc: session.signInOidc,
+            onCancel: session.cancelOidc,
+            confirmation: session.confirmation,
+            signedOut: session.signedOut,
+            oidcError: session.error,
             onChangeServer: session.canChangeServer ? session.changeServer : null,
           ),
         ),
