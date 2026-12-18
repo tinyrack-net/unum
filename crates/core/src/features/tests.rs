@@ -5,8 +5,28 @@ use notes::Notes;
 use uuid::Uuid;
 
 #[test]
+fn feature_patch_preserves_legacy_settings_and_limits() {
+    use agent_proto::features::FeaturePatch;
+    let legacy: FeatureSettings = serde_json::from_str(r#"{"notes":"off"}"#).unwrap();
+    assert!(!legacy.subagents.enabled);
+    let patch = |text: &str| serde_json::from_str::<FeaturePatch>(text).unwrap();
+    let settings = legacy.patched(patch(r#"{"subagents":{"enabled":true,"max_steps":12}}"#)).unwrap();
+    assert_eq!(settings.notes, Access::Off);
+    let settings = settings.patched(patch(r#"{"notes":"read"}"#)).unwrap();
+    assert_eq!(settings.notes, Access::Read);
+    assert!(settings.subagents.enabled);
+    assert_eq!(settings.subagents.max_steps, 12);
+    assert_eq!(settings.subagents.max_concurrent, 3);
+    assert_eq!(settings.subagents.max_runs_per_turn, 6);
+    for invalid in [r#"{"max_concurrent":0}"#, r#"{"max_steps":41}"#, r#"{"max_runs_per_turn":17}"#] {
+        let input = format!(r#"{{"subagents":{invalid}}}"#);
+        assert!(FeatureSettings::default().patched(patch(&input)).is_err());
+    }
+}
+
+#[test]
 fn prompt_follows_policy() {
-    let settings = FeatureSettings { notes: Access::ReadWrite };
+    let settings = FeatureSettings { notes: Access::ReadWrite, ..Default::default() };
     let mut p = Policy::default();
     p.rules.insert("notes_write".into(), Decision::Deny);
     let turn = Prepared::prepare(&settings, &p);

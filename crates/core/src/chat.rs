@@ -73,6 +73,7 @@ struct State {
 
 pub struct Conversation {
     pub id: Uuid,
+    ephemeral: bool,
     db: Db,
     state: Mutex<State>,
     events: broadcast::Sender<CoreToClient>,
@@ -114,8 +115,51 @@ impl Conversations {
         let mut map = HashMap::new();
         for row in rows {
             match stored_from(&row) {
-                Ok(stored) => {
+                Ok(mut stored) => {
+                    let mut interrupted = stored.items.iter().any(
+                        |item| matches!(item, TranscriptItem::Tool{name,ok:None,..} if name=="subagent_run"),
+                    );
+                    for item in &mut stored.items {
+                        if let TranscriptItem::Subagent { run } = item
+                            && run.status.active()
+                        {
+                            run.status = agent_proto::subagents::Status::Interrupted;
+                            run.finished_at = Some(now());
+                            interrupted = true;
+                        }
+                    }
+                    if interrupted {
+                        // A restart must not replay work or leave unmatched model tool calls.
+                        for item in &mut stored.items {
+                            match item {
+                                TranscriptItem::Request { state: state @ RequestState::Pending, .. } => {
+                                    *state = RequestState::Cancelled
+                                }
+                                TranscriptItem::Tool { ok, output, .. } if ok.is_none() => {
+                                    *ok = Some(false);
+                                    *output = Some("Interrupted by restart".into());
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(i) = stored.history.iter().rposition(|m| m.role == "assistant") {
+                            let pending: Vec<_> = stored.history[i]
+                                .tool_calls
+                                .iter()
+                                .filter(|call| {
+                                    !stored.history[i + 1..]
+                                        .iter()
+                                        .any(|m| m.tool_call_id.as_ref() == Some(&call.id))
+                                })
+                                .map(|call| Message::tool(call.id.clone(), "Interrupted by restart"))
+                                .collect();
+                            stored.history.extend(pending);
+                        }
+                    }
                     let c = Conversation::new(db.clone(), stored);
+                    if interrupted {
+                        c.persist().await?;
+                    }
                     map.insert(c.id, Arc::new(c));
                 }
                 Err(e) => warn!("skipping unreadable conversation: {e:#}"),
@@ -232,6 +276,7 @@ impl Conversation {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (stop, _) = watch::channel(false);
         Self {
+            ephemeral: false,
             id: stored.summary.id,
             db,
             state: Mutex::new(State {
@@ -246,6 +291,34 @@ impl Conversation {
             stop,
             save: tokio::sync::Mutex::new(()),
         }
+    }
+
+    // A private model history, never inserted into the conversation list or database.
+    pub(crate) fn child(&self, task: String) -> Self {
+        let mut summary = self.summary();
+        summary.id = Uuid::new_v4();
+        summary.title.clear();
+        let mut child =
+            Self::new(self.db.clone(), Stored { summary, history: vec![Message::user(task)], items: vec![] });
+        child.ephemeral = true;
+        child
+    }
+
+    pub(crate) fn publish_run(&self, run: &agent_proto::subagents::Run) {
+        self.with(|st| {
+            if let Some(TranscriptItem::Subagent { run: old }) = st
+                .stored
+                .items
+                .iter_mut()
+                .rev()
+                .find(|i| matches!(i,TranscriptItem::Subagent{run:r} if r.id==run.id))
+            {
+                old.clone_from(run);
+            } else {
+                st.stored.items.push(TranscriptItem::Subagent { run: run.clone() });
+            }
+            self.emit_locked(st, CoreToClient::Subagent { run: run.clone() });
+        });
     }
 
     pub(crate) fn granted(&self, revision: u64, key: &str) -> bool {
@@ -314,6 +387,12 @@ impl Conversation {
     // Stage the timeline marker and checkpoint in the same existing row. Publish only
     // after a successful write, while still holding the per-conversation save lock.
     async fn save_with(&self, checkpoint: Option<agent_proto::client::Checkpoint>) -> Result<()> {
+        if self.ephemeral {
+            if let Some(checkpoint) = checkpoint {
+                self.with(|st| st.stored.items.push(TranscriptItem::Compacted { checkpoint }));
+            }
+            return Ok(());
+        }
         let _guard = self.save.lock().await;
         let (summary, history, items) = {
             let st = self.state.lock().unwrap();
@@ -358,7 +437,7 @@ impl Conversation {
         Ok(())
     }
 
-    async fn persist_logged(&self) {
+    pub(crate) async fn persist_logged(&self) {
         if let Err(e) = self.persist().await {
             warn!(id = %self.id, "saving conversation failed: {e:#}");
         }
@@ -545,6 +624,23 @@ impl Conversation {
     pub(crate) async fn ask(&self, request: RequestKind) -> Option<Answer> {
         let id = Uuid::new_v4();
         let (tx, rx) = oneshot::channel();
+        // An individual delegation can be cancelled while its parent stays live.
+        struct Pending<'a>(&'a Conversation, Uuid);
+        impl Drop for Pending<'_> {
+            fn drop(&mut self) {
+                self.0.with(|st| {
+                    if st.waiting.remove(&self.1).is_some()
+                        && Conversation::set_request_state(st, self.1, RequestState::Cancelled)
+                    {
+                        self.0.emit_locked(
+                            st,
+                            CoreToClient::RequestUpdated { id: self.1, state: RequestState::Cancelled },
+                        );
+                    }
+                });
+            }
+        }
+        let _pending = Pending(self, id);
         self.with(|st| {
             st.waiting.insert(id, tx);
             st.stored.items.push(TranscriptItem::Request {

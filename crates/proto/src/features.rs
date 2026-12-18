@@ -19,11 +19,76 @@ pub enum Access {
 #[serde(default)]
 pub struct FeatureSettings {
     pub notes: Access,
+    pub subagents: SubagentSettings,
 }
 
 impl Default for FeatureSettings {
     fn default() -> Self {
-        Self { notes: Access::ReadWrite }
+        Self { notes: Access::ReadWrite, subagents: SubagentSettings::default() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubagentSettings {
+    pub enabled: bool,
+    pub max_concurrent: u32,
+    pub max_steps: u32,
+    pub max_runs_per_turn: u32,
+    pub agents: Vec<crate::subagents::Definition>,
+}
+
+impl Default for SubagentSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_concurrent: 3,
+            max_steps: 20,
+            max_runs_per_turn: 6,
+            agents: crate::subagents::defaults(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeaturePatch {
+    pub notes: Option<Access>,
+    pub subagents: Option<SubagentPatch>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubagentPatch {
+    pub enabled: Option<bool>,
+    pub max_concurrent: Option<u32>,
+    pub max_steps: Option<u32>,
+    pub max_runs_per_turn: Option<u32>,
+    pub agents: Option<Vec<crate::subagents::Definition>>,
+}
+
+impl FeatureSettings {
+    pub fn patched(self, patch: FeaturePatch) -> Result<Self, &'static str> {
+        let old = self.subagents;
+        let p = patch.subagents.unwrap_or_default();
+        let subagents = SubagentSettings {
+            agents: p.agents.unwrap_or(old.agents),
+            enabled: p.enabled.unwrap_or(old.enabled),
+            max_concurrent: p.max_concurrent.unwrap_or(old.max_concurrent),
+            max_steps: p.max_steps.unwrap_or(old.max_steps),
+            max_runs_per_turn: p.max_runs_per_turn.unwrap_or(old.max_runs_per_turn),
+        };
+        crate::subagents::validate(&subagents.agents)?;
+        if !(1..=8).contains(&subagents.max_concurrent) {
+            return Err("max_concurrent must be between 1 and 8");
+        }
+        if !(1..=40).contains(&subagents.max_steps) {
+            return Err("max_steps must be between 1 and 40");
+        }
+        if !(1..=16).contains(&subagents.max_runs_per_turn) {
+            return Err("max_runs_per_turn must be between 1 and 16");
+        }
+        Ok(Self { notes: patch.notes.unwrap_or(self.notes), subagents })
     }
 }
 

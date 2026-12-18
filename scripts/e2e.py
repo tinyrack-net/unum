@@ -993,6 +993,83 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
         check((await ch.open(cid))["type"] == "error", "opening a deleted conversation reports an error")
 
 
+async def subagent_checks(c, token, h):
+    url = BASE + '/api/settings/features'
+    saved = (await c.get(url, headers=h)).raise_for_status().json()
+    async def configure(**settings):
+        return (await c.patch(url, headers=h, json={'subagents': settings})).raise_for_status().json()
+    def delegate(*tasks):
+        return call('subagent_run', {'tasks': [
+            {'agent': 'explorer', 'title': f'job-{i}', 'task': task} for i, task in enumerate(tasks)]})
+    def approve(_):
+        return {'type': 'approve'}
+    try:
+        check(not saved['subagents']['enabled'], 'subagents opt in')
+        await configure(enabled=True, max_concurrent=2, max_runs_per_turn=2)
+        legacy = (await c.put(url, headers=h, json={'notes': saved['notes']})).raise_for_status().json()
+        check(legacy['subagents']['enabled'], 'legacy note save preserves delegation')
+        _, ev = await chat(token, script(delegate('@say first', '@say second'), delegate('@say over'), '@say done'), on_request=approve)
+        tools = [e for e in ev if e['type'] == 'tool_result']
+        check(len(tools) == 2 and tools[0]['ok'] and not tools[1]['ok'] and 'over' not in outputs(ev), 'shared per-turn delegation budget')
+        check('first' in outputs(ev) and 'second' in outputs(ev) and answer(ev) == 'done', 'reports only, no child deltas in parent')
+        _, ev = await chat(token, script(delegate('@fail 400 failed', '@say other report'), '@say done'), on_request=approve)
+        results = json.loads(outputs(ev))['results']
+        check([r['status'] for r in results] == ['failed', 'completed'] and results[1]['summary'] == 'other report', 'one child failure does not discard sibling reports')
+        await configure(max_steps=1)
+        _, ev = await chat(token, script(delegate(call('notes_search')), '@say done'), on_request=approve)
+        check('limit_reached' in outputs(ev), 'child stops at step cap')
+        await configure(max_steps=20)
+        cid, ev = await chat(token, script(delegate(script(call('subagent_run'), '@say safe'), script(call('env_exec'), '@say safe')), '@say done'), on_request=approve)
+        runs = [e['run'] for e in ev if e['type'] == 'subagent' and e['run']['status'] == 'completed']
+        check(len(runs) == 2 and all(not r['activity'][0]['ok'] for r in runs) and calls(ev) == ['subagent_run'], 'direct recursion and read-only shell call blocked')
+        async with Chat(token) as ch:
+            opened = await ch.open(cid)
+            check(len([i for i in opened['items'] if i['type'] == 'subagent']) == 2, 'reopen restores one record per child')
+        async with Chat(token) as ch:
+            await ch.open()
+            text = script(delegate('@slow 1 waiting for parent stop'), '@say should not run')
+            await ch.ws.send(json.dumps({'type':'user_message','text':text}))
+            stopping = stopped = False
+            while True:
+                ev = await ch.recv(4)
+                if ev['type'] == 'request':
+                    await ch.ws.send(json.dumps({'type':'respond','request':ev['id'],'response':approve(ev)}))
+                if ev['type'] == 'subagent':
+                    if ev['run']['status'] == 'running' and not stopping:
+                        stopping = True
+                        await ch.ws.send(json.dumps({'type':'stop'}))
+                    if ev['run']['status'] == 'cancelled':
+                        stopped = True
+                if ev['type'] == 'turn_done':
+                    check(stopped and ev['stopped'], 'parent stop cancels its children')
+                    break
+        async with Chat(token) as ch:
+            await ch.open()
+            text = script(delegate('@slow 1 waiting for cancellation', '@slow 1 also waiting for cancellation'), '@say done')
+            await ch.ws.send(json.dumps({'type':'user_message', 'text':text}))
+            active, cancelled, requested = set(), set(), False
+            while True:
+                ev = await ch.recv(4)
+                if ev['type'] == 'request':
+                    await ch.ws.send(json.dumps({'type':'respond','request':ev['id'],'response':approve(ev)}))
+                elif ev['type'] == 'subagent':
+                    run = ev['run']
+                    if run['status'] == 'running':
+                        active.add(run['id'])
+                        if len(active) == 2 and not requested:
+                            requested = True
+                            check((await c.post(BASE+'/api/subagents/'+run['id']+'/stop',headers=h)).json(), 'stop one parallel child')
+                    elif run['status'] == 'cancelled':
+                        cancelled.add(run['id'])
+                        if len(cancelled)==1:
+                            await configure(enabled=False)
+                elif ev['type'] == 'turn_done':
+                    break
+            check(len(cancelled)==2, 'disabling feature cancels remaining work')
+    finally:
+        await configure(**saved['subagents'])
+
+
 async def note_checks(c, token, h):
     settings = BASE + '/api/settings/features'
     async def access(level):
@@ -1094,6 +1171,7 @@ async def main():
         sandbox = c.post(f"{BASE}/api/envs", headers=h, json={"name": ENV, "provider": "docker"})
         # Sections that need no sandbox start while it boots.
         await note_checks(c, token, h)
+        await subagent_checks(c, token, h)
         independent = asyncio.gather(
             runtime_checks(c, token, h), conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
             browser_checks(c, token, h), device_checks(c, token, h), node_checks(c, token, h),
@@ -1120,4 +1198,5 @@ async def main():
     sys.exit(len(fails))
 
 
-asyncio.run(main())
+if __name__ == '__main__':
+    asyncio.run(main())

@@ -57,7 +57,11 @@ pub fn router(app: AppState) -> Router {
         .route("/conversations/{id}/viewer/{request}", post(viewer))
         .route("/conversations", get(list_conversations))
         .route("/conversations/{id}", delete(delete_conversation))
-        .route("/settings/features", get(note_api::settings).put(note_api::configure))
+        .route(
+            "/settings/features",
+            get(note_api::settings).put(note_api::configure).patch(note_api::configure),
+        )
+        .route("/subagents/{id}/stop", post(stop_subagent))
         .route("/notes/search", post(note_api::search))
         .route("/notes", post(note_api::write))
         .route("/notes/{id}", get(note_api::read).delete(note_api::delete))
@@ -294,6 +298,10 @@ fn saved_key_is_bound_to_the_provider_endpoint() {
 pub fn llm_client(app: &App, s: &LlmSettings) -> LlmClient {
     let key = s.api_key.clone().or_else(|| server_llm_key(app, &s.base_url).map(str::to_owned));
     LlmClient::new(s.base_url.clone(), key, s.model.clone())
+}
+
+async fn stop_subagent(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<bool> {
+    Ok(Json(app.store.subagents.cancel(id)))
 }
 
 async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> ApiResult<AuthResponse> {

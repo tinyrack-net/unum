@@ -23,6 +23,7 @@ mod runtime;
 mod skill_tools;
 mod skills;
 mod store;
+mod subagents;
 mod tools;
 mod vault;
 

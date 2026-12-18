@@ -275,6 +275,9 @@ pub struct Activity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToClient {
+    Subagent {
+        run: crate::subagents::Run,
+    },
     ContextUsage {
         usage: ContextUsage,
     },
@@ -372,6 +375,9 @@ pub struct TurnModel {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TranscriptItem {
+    Subagent {
+        run: crate::subagents::Run,
+    },
     Compacted {
         checkpoint: Checkpoint,
     },

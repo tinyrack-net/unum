@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod policy;
 pub mod runtime;
 pub mod skills;
+pub mod subagents;
 pub mod vault;
 
 use serde::{Deserialize, Serialize};

@@ -8,9 +8,14 @@ pub(super) async fn settings(State(app): State<AppState>, _: Authed) -> ApiResul
 pub(super) async fn configure(
     State(app): State<AppState>,
     _: Authed,
-    Json(s): Json<FeatureSettings>,
+    Json(patch): Json<FeaturePatch>,
 ) -> ApiResult<FeatureSettings> {
+    // Older clients PUT only notes. Merge both methods under the same lock.
+    let _guard = app.store.features_lock.lock().await;
+    let s =
+        app.store.features().await?.patched(patch).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
     app.store.set_features(&s).await?;
+    app.store.subagents.refresh(&s.subagents);
     Ok(Json(s))
 }
 fn scope(app: &App, q: NoteScope) -> Notes<'_> {

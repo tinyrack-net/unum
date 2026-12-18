@@ -89,12 +89,20 @@ pub struct Session {
 pub struct Store {
     pub(crate) db: Db,
     pub llm_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    pub(crate) subagents: std::sync::Arc<crate::subagents::Coordinator>,
+    pub(crate) features_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     policy_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Store {
     pub fn new(db: Db) -> Self {
-        Self { db, llm_lock: Default::default(), policy_lock: Default::default() }
+        Self {
+            db,
+            subagents: Default::default(),
+            features_lock: Default::default(),
+            llm_lock: Default::default(),
+            policy_lock: Default::default(),
+        }
     }
 
     /// Imports `core.json` from the file-based store once, then renames it.

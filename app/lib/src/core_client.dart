@@ -468,13 +468,46 @@ class CoreApi {
   Future<void> deleteConversation(String id) =>
       _json(_http.delete(config.http('/api/conversations/$id'), headers: _headers));
 
+  Future<void> stopSubagent(String id) =>
+      _json(_http.post(config.http('/api/subagents/$id/stop'), headers: _headers));
+
+  Future<SubagentSettings> subagentSettings() async {
+    final body = await _json(_http.get(config.http('/api/settings/features'), headers: _headers));
+    return SubagentSettings.fromJson((body as Map)['subagents'] as Map<String, dynamic>);
+  }
+
+  Future<SubagentSettings> updateSubagents({
+    bool? enabled,
+    int? maxConcurrent,
+    int? maxSteps,
+    int? maxRunsPerTurn,
+    List<AgentDefinition>? agents,
+  }) async {
+    final body = await _json(
+      _http.patch(
+        config.http('/api/settings/features'),
+        headers: _headers,
+        body: jsonEncode({
+          'subagents': {
+            'enabled': ?enabled,
+            'max_concurrent': ?maxConcurrent,
+            'max_steps': ?maxSteps,
+            'max_runs_per_turn': ?maxRunsPerTurn,
+            'agents': ?agents,
+          },
+        }),
+      ),
+    );
+    return SubagentSettings.fromJson((body as Map)['subagents'] as Map<String, dynamic>);
+  }
+
   // Built-in notes
 
   Future<String> noteAccess() async =>
       ((await _json(_http.get(config.http('/api/settings/features'), headers: _headers))) as Map)['notes']
           as String;
   Future<void> setNoteAccess(String value) => _json(
-    _http.put(config.http('/api/settings/features'), headers: _headers, body: jsonEncode({'notes': value})),
+    _http.patch(config.http('/api/settings/features'), headers: _headers, body: jsonEncode({'notes': value})),
   );
   Uri _notes(String path, String? project, [int? revision]) => config
       .http('/api/notes$path')
@@ -878,6 +911,87 @@ class ConversationSummary {
 }
 
 /// A saved note or a search hit (excerpt only, no revision).
+class AgentDefinition {
+  const AgentDefinition({
+    required this.name,
+    required this.description,
+    required this.instructions,
+    required this.enabled,
+    required this.readOnly,
+    this.provider,
+    this.model,
+    this.maxSteps,
+  });
+  final String name, description, instructions;
+  final bool enabled, readOnly;
+  final String? provider, model;
+  final int? maxSteps;
+  AgentDefinition.fromJson(Map<String, dynamic> j)
+    : name = j['name'] as String,
+      description = j['description'] as String,
+      instructions = j['instructions'] as String,
+      enabled = j['enabled'] as bool,
+      readOnly = j['read_only'] as bool,
+      provider = j['provider'] as String?,
+      model = j['model'] as String?,
+      maxSteps = j['max_steps'] as int?;
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'description': description,
+    'instructions': instructions,
+    'enabled': enabled,
+    'read_only': readOnly,
+    'provider': provider,
+    'model': model,
+    'max_steps': maxSteps,
+  };
+}
+
+class SubagentRun {
+  SubagentRun.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String,
+      batch = j['batch'] as String,
+      model = j['model'] as String,
+      status = j['status'] as String,
+      steps = j['steps'] as int,
+      startedAt = j['started_at'] as int,
+      finishedAt = j['finished_at'] as int?,
+      result = j['result'] as String?,
+      activity = (j['activity'] as List).cast<Map<String, dynamic>>(),
+      agent = j['task']['agent'] as String,
+      title = j['task']['title'] as String,
+      task = j['task']['task'] as String;
+  final String id, batch, model, status, agent, title, task;
+  final int steps, startedAt;
+  final int? finishedAt;
+  final String? result;
+  final List<Map<String, dynamic>> activity;
+  bool get active => const {'queued', 'running', 'waiting_for_approval'}.contains(status);
+}
+
+class SubagentSettings {
+  const SubagentSettings({
+    required this.enabled,
+    required this.maxConcurrent,
+    required this.maxSteps,
+    required this.maxRunsPerTurn,
+    required this.agents,
+  });
+  final bool enabled;
+  final int maxConcurrent;
+  final int maxSteps;
+  final int maxRunsPerTurn;
+  final List<AgentDefinition> agents;
+
+  factory SubagentSettings.fromJson(Map<String, dynamic> json) => SubagentSettings(
+    enabled: json['enabled'] as bool,
+    maxConcurrent: json['max_concurrent'] as int,
+    maxSteps: json['max_steps'] as int,
+    maxRunsPerTurn: json['max_runs_per_turn'] as int,
+    agents: (json['agents'] as List).map((a) => AgentDefinition.fromJson(a as Map<String, dynamic>)).toList(),
+  );
+}
+
 class Note {
   Note.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
@@ -916,6 +1030,7 @@ sealed class TranscriptItem {
     'compacted' => CompactItem(Checkpoint.fromJson(j['checkpoint'])),
     'summary' => SummaryItem(j['id'] as String, j['text'] as String),
     'assistant' => AssistantItem(j['text'] as String),
+    'subagent' => SubagentItem(SubagentRun.fromJson(j['run'] as Map<String, dynamic>)),
     'tool' => ToolItem(
       j['id'] as String,
       j['name'] as String,
@@ -976,6 +1091,11 @@ class SummaryItem extends TranscriptItem {
 class AssistantItem extends TranscriptItem {
   const AssistantItem(this.text);
   final String text;
+}
+
+class SubagentItem extends TranscriptItem {
+  const SubagentItem(this.run);
+  final SubagentRun run;
 }
 
 class ToolItem extends TranscriptItem {
@@ -1334,6 +1454,7 @@ sealed class CoreEvent {
     'created' => Created(ConversationSummary.fromJson(j['conversation'] as Map<String, dynamic>)),
     'assistant_start' => const AssistantStart(),
     'assistant_delta' => AssistantDelta(j['text'] as String),
+    'subagent' => SubagentEvent(SubagentRun.fromJson(j['run'] as Map<String, dynamic>)),
     'tool_call' => ToolCallEvent(j['id'] as String, j['name'] as String, j['arguments']),
     'tool_result' => ToolResultEvent(j['id'] as String, j['ok'] as bool, j['output'] as String),
     'request' => RequestEvent(j['id'] as String, AgentRequest.fromJson(j['request'] as Map<String, dynamic>)),
@@ -1395,6 +1516,11 @@ class AssistantStart extends CoreEvent {
 class AssistantDelta extends CoreEvent {
   const AssistantDelta(this.text);
   final String text;
+}
+
+class SubagentEvent extends CoreEvent {
+  const SubagentEvent(this.run);
+  final SubagentRun run;
 }
 
 class ToolCallEvent extends CoreEvent {

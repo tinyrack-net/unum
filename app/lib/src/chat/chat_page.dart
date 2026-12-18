@@ -49,6 +49,12 @@ class _SummaryItem extends _Item {
   bool open = false;
 }
 
+class _RunItem extends _Item {
+  _RunItem(this.run);
+  SubagentRun run;
+  bool open = false;
+}
+
 class _ToolItem extends _Item {
   _ToolItem(this.id, this.name, this.arguments, {this.ok, this.output}) {
     if (output != null) finish(ok, output!);
@@ -332,6 +338,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     CompactItem(:final checkpoint) => _SummaryItem.compacted(checkpoint),
     SummaryItem(:final id, :final text) => _SummaryItem(id, text),
     AssistantItem(:final text) => _AssistantItem(text),
+    SubagentItem(:final run) => _RunItem(run),
     ToolItem(:final id, :final name, :final arguments, :final ok, :final output) => _ToolItem(
       id,
       name,
@@ -395,6 +402,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             last.text += text;
           } else {
             _items.add(_AssistantItem(text));
+          }
+        case SubagentEvent(:final run):
+          final existing = _items.whereType<_RunItem>().where((i) => i.run.id == run.id).firstOrNull;
+          if (existing == null) {
+            _items.add(_RunItem(run));
+          } else {
+            existing.run = run;
           }
         case ToolCallEvent(:final id, :final name, :final arguments):
           _items.add(_ToolItem(id, name, arguments));
@@ -650,12 +664,66 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
   }
 
+  Widget _runCard(_RunItem child) {
+    final run = child.run;
+    final status = run.active
+        ? TRChatToolStatus.running
+        : switch (run.status) {
+            'completed' => TRChatToolStatus.succeeded,
+            'cancelled' => TRChatToolStatus.denied,
+            _ => TRChatToolStatus.failed,
+          };
+    final current = run.activity.lastOrNull;
+    final label = run.status == 'running' && current?['ok'] == null && current != null
+        ? current['tool'] as String
+        : run.status.replaceAll('_', ' ');
+    return TRChatToolDisclosure(
+      key: ValueKey(run.id),
+      icon: LucideIcons.network,
+      label: '${run.agent} · ${run.title}',
+      status: status,
+      statusLabel: label,
+      compactSuccess: true,
+      open: child.open,
+      onOpenChange: (open) {
+        if (open) _inspectActivity();
+        setState(() => child.open = open);
+      },
+      details: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: TRSpacing.medium,
+        children: [
+          TRText(
+            '${run.model} · ${run.steps} ${run.steps == 1 ? 'step' : 'steps'}${run.finishedAt == null ? "" : " · ${run.finishedAt! - run.startedAt}s"}',
+          ),
+          TRText(run.task),
+          if (run.active)
+            TRButton(
+              onPressed: () async {
+                try {
+                  await api.stopSubagent(run.id);
+                } on ApiException catch (e) {
+                  if (mounted) setState(() => _items.add(_ErrorItem(e.message)));
+                }
+              },
+              child: const Text('Stop agent'),
+            ),
+          for (final step in run.activity)
+            TRText('${step["tool"]} · ${jsonEncode(step["arguments"])}\n${step["output"] ?? ""}'),
+          if (run.result?.isNotEmpty == true) TRText(run.result!),
+        ],
+      ),
+    );
+  }
+
   Widget _transcript() {
     final children = <Widget>[];
     // Tools that only exist to ask the user are shown as their request card.
     final current = _items.reversed.takeWhile((i) => i is! _UserItem);
     final waiting = current.any((i) => i is _RequestItem && i.state is RequestPending);
+    final batches = _items.whereType<_RunItem>().map((i) => i.run.batch).toSet();
     final items = _items
+        .where((i) => i is! _ToolItem || !batches.contains(i.id))
         .where((i) => i is! _AssistantItem || i.text.trim().isNotEmpty)
         .where((i) => !(i is _ToolItem && const {'ask_user', 'request_credential'}.contains(i.name)))
         .toList();
@@ -748,6 +816,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       title: const Text('Something went wrong'),
       description: Text(message),
     ),
+    final _RunItem child => _runCard(child),
     final _ToolItem tool => _Activity(steps: [tool], onInspect: _inspectActivity, activity: _activity),
     final _RequestItem r => RequestCard(
       key: ValueKey(r.id),
