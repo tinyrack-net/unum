@@ -1,0 +1,19 @@
+param([ValidateSet('amd64','arm64')][string]$Arch)
+$ErrorActionPreference = 'Stop'
+$cpu = if ($Arch -eq 'amd64') { 'x64' } else { 'arm64' }
+$env:WIN_ARCH = if ($cpu -eq 'x64') { 'x64compatible' } else { 'arm64' }
+$env:BUNDLE = (Resolve-Path "app/build/windows/$cpu/runner/Release").Path
+$env:DIST = (New-Item -Force -ItemType Directory 'out/desktop').FullName
+$env:BASENAME = "unum-$env:VERSION-windows-$Arch"
+if (!(Test-Path "$env:BUNDLE/unum.exe")) { throw 'Unum executable missing' }
+if ((Get-FileHash "$env:BUNDLE/envd.exe").Hash -ne (Get-FileHash $env:UNUM_ENVD).Hash) { throw 'Wrong envd binary' }
+# Include the matching Visual C++ runtime for machines without Visual Studio.
+$vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath
+$crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/$cpu/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
+if (!$crt) { throw "Visual C++ runtime not found for $cpu" }
+Copy-Item "$($crt.FullName)/*.dll" $env:BUNDLE -Force
+Compress-Archive -Path "$env:BUNDLE/*" -DestinationPath "$env:DIST/$env:BASENAME.zip" -Force
+$compiler = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+if (!(Test-Path $compiler)) { choco install innosetup --yes --no-progress }
+& $compiler /Qp "$PSScriptRoot/windows.iss"
+if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }

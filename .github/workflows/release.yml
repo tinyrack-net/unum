@@ -46,9 +46,11 @@ jobs:
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
           sha256sum --strict --check SHA256SUMS
           files=("unum-$version-compose.tar.gz" "unum-$version-kubernetes.tar.gz")
-          files+=("envd-$version-darwin-arm64.tar.gz")
+          files+=("envd-$version-darwin-arm64.tar.gz" "unum-$version-darwin-arm64.dmg")
           for arch in amd64 arm64; do
             files+=("envd-$version-linux-$arch.tar.gz" "envd-$version-windows-$arch.zip")
+            files+=("unum-$version-linux-$arch.AppImage" "unum-$version-linux-$arch.deb")
+            files+=("unum-$version-windows-$arch-setup.exe" "unum-$version-windows-$arch.zip")
           done
           for file in "${files[@]}"; do
             [[ $(sha256sum "$file" | cut -d' ' -f1) == "$(jq -er --arg file "$file" '.sha256[$file]' release.json)" ]]
@@ -62,5 +64,5 @@ jobs:
           flags=()
           if [[ $version == *-* ]]; then flags+=(--prerelease); fi
           gh release create "v$version" --draft --target "$commit" --title "Unum v$version" \
-            --notes "Server bundles for Linux and standalone envd for Linux and Windows (AMD64 and ARM64) and macOS (Apple Silicon only). Binaries are not code-signed or notarized. Verified in https://github.com/$GH_REPO/actions/runs/$RUN_ID. Check SHA256SUMS before extracting." \
+            --notes "Server bundles for Linux, desktop clients and standalone envd for Linux and Windows (AMD64 and ARM64) and macOS (Apple Silicon only). The macOS DMG is Developer ID signed and notarized. Windows and standalone envd are unsigned. Verified in https://github.com/$GH_REPO/actions/runs/$RUN_ID. Check SHA256SUMS before extracting." \
             "${flags[@]}" "${files[@]}" release.json SHA256SUMS

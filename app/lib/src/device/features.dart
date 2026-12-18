@@ -27,6 +27,8 @@ class DeviceFeatures {
     if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
       computer = ThisComputer();
       features.addAll([TrayFeature(onQuit: quit), LaunchAtLoginFeature()]);
+    } else if (!kIsWeb && Platform.isMacOS && kReleaseMode && ThisComputer.bundled) {
+      computer = ThisComputer();
     }
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       features.add(LocationFeature());

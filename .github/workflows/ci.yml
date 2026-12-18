@@ -170,8 +170,23 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  desktop:
+    if: github.repository == 'tinyrack-net/unum' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [version, envd]
+    uses: ./.github/workflows/desktop.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
+      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+      APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+      APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+
   installation-bundles:
-    needs: [publish-preview, envd]
+    needs: [publish-preview, envd, desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -183,6 +198,11 @@ jobs:
           pattern: envd-*
           merge-multiple: true
           path: out/envd
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: out/desktop
       - name: Resolve public image digests and verify both installation formats
         run: python3 scripts/release/package.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
