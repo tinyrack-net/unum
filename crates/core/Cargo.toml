@@ -16,7 +16,9 @@ argon2 = "0.5"
 axum.workspace = true
 clap.workspace = true
 futures.workspace = true
+object_store = { version = "0.12", features = ["aws"] }
 hex = "0.4"
+base64 = "0.22"
 rand = "0.8"
 reqwest.workspace = true
 serde.workspace = true

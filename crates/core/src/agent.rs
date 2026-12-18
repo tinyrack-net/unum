@@ -57,6 +57,7 @@ pub struct Turn<'a> {
     pub hub: &'a HubClient,
     pub llm: &'a LlmClient,
     pub policy: Policy,
+    pub runtime: &'a crate::runtime::Resources,
     pub store: &'a crate::store::Store,
     pub skills: &'a Skills,
     pub skill_access: SkillAccess,
@@ -86,7 +87,7 @@ fn user_tools() -> Vec<ToolSpec> {
         ),
         spec(
             "request_credential",
-            "Ask the user for credentials in a secure form. The values are stored in the vault, bound to `origin`; you receive only the secret id. Use for site logins (kind login: fields username and password) and API tokens (kind api_token: field token).",
+            "Ask the user for credentials in a secure form. The values are stored in the vault, bound to `origin`; you receive only the secret id. Use for site logins (kind login: fields username and password) and API tokens (kind api_token: field token; AWS SigV4: access_key_id, secret_access_key and optional session_token, all secret).",
             json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "Service name shown to the user, e.g. GitHub"},
                 "origin": {"type": "string", "description": "https://host the credential is for"},
@@ -107,6 +108,9 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
     let conv = turn.conv;
     let mut specs = tools::specs();
     specs.extend(user_tools());
+    if turn.project.is_none() {
+        specs.extend(crate::runtime::specs());
+    }
     specs.extend(skill_tools::specs(turn.skill_access));
     if turn.browsers.configured() {
         specs.extend(crate::browser::specs());
@@ -206,6 +210,10 @@ fn is_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
 
 /// Applies the policy, then runs the tool.
 async fn call_tool(turn: &Turn<'_>, mcp: &mcp_tools::McpTurn, name: &str, args: &Value) -> Result<String> {
+    if crate::runtime::is_tool(name) {
+        anyhow::ensure!(turn.project.is_none(), "runtime unavailable in projects");
+        return crate::runtime::call(turn, name, args).await;
+    }
     let key = service_key(mcp, name);
     let read_only = is_read(mcp, name);
     let env = args["env"].as_str().or_else(|| turn.project.map(|p| p.env.as_str()));

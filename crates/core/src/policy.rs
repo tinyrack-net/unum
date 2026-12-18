@@ -57,6 +57,7 @@ pub fn decide(
         || matches!(
             name,
             "ask_user"
+                | "dry_run"
                 | "request_credential"
                 | "env_list"
                 | "env_status"

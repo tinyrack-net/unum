@@ -25,6 +25,26 @@ impl HubClient {
         Self { http: reqwest::Client::new(), base: base.trim_end_matches('/').to_string(), token }
     }
 
+    pub async fn live(
+        &self,
+        req: &agent_proto::runtime::Execution,
+    ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>>
+    {
+        use futures::SinkExt;
+        use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+        let mut request = self.url("/runtime/live").replacen("http", "ws", 1).into_client_request()?;
+        request.headers_mut().insert("authorization", format!("Bearer {}", self.token).parse()?);
+        let (mut ws, _) = tokio_tungstenite::connect_async(request).await?;
+        ws.send(Message::Text(serde_json::to_string(req)?.into())).await?;
+        Ok(ws)
+    }
+    pub async fn execute(
+        &self,
+        req: &agent_proto::runtime::Execution,
+    ) -> Result<agent_proto::runtime::Output> {
+        self.send(self.http.post(self.url("/runtime/execute")).json(req)).await
+    }
+
     pub async fn list(&self) -> Result<Vec<EnvInfo>> {
         self.send(self.http.get(self.url("/envs"))).await
     }

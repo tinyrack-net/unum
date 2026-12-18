@@ -12,6 +12,8 @@ import 'home_shell.dart';
 import 'llm_fields.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
+import 'apps_page.dart';
+import 'files_page.dart';
 import 'skills_page.dart';
 import 'this_device_page.dart';
 import 'vault_page.dart';
@@ -27,6 +29,13 @@ enum _SettingsGroup {
 
 enum SettingsCategory {
   model(_SettingsGroup.assistant, LucideIcons.sparkles, 'Language model', 'Choose a provider and model'),
+  apps(
+    _SettingsGroup.assistant,
+    LucideIcons.blocks,
+    'Mini-apps',
+    'Review tools, permissions and stored data',
+  ),
+  files(_SettingsGroup.workspace, LucideIcons.folder, 'Files', 'Files shared with the assistant'),
   skills(_SettingsGroup.assistant, LucideIcons.bookOpenText, 'Skills', 'Manage reusable instructions'),
   mcp(_SettingsGroup.assistant, LucideIcons.plug, 'MCP services', 'Connect tools and services'),
   environments(
@@ -208,6 +217,8 @@ class SettingsCategoryPage extends StatelessWidget {
         onUnauthorized: session.unauthorized,
         leading: leading,
       ),
+      SettingsCategory.apps => AppsSettings(session: session, leading: leading),
+      SettingsCategory.files => FilesSettings(session: session, leading: leading),
       SettingsCategory.skills => SkillsSettings(session: session, leading: leading),
       SettingsCategory.mcp => McpSettings(session: session, leading: leading),
       SettingsCategory.vault => VaultSettings(session: session, leading: leading),

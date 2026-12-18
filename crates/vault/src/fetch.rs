@@ -1,0 +1,287 @@
+//! Narrower than MCP proxy: no arbitrary headers, redirects, proxies or private targets.
+use super::{ApiError, AppState, SecretKind, authorize, origin_of};
+use agent_proto::runtime::{Fetch, FetchResult};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+};
+use std::{net::Ipv4Addr, time::Duration};
+
+fn public(ip: Ipv4Addr) -> bool {
+    !matches!(
+        ip.octets(),
+        [0 | 10 | 127 | 224..=255, ..]
+            | [100, 64..=127, ..]
+            | [169, 254, ..]
+            | [172, 16..=31, ..]
+            | [192, 0 | 168, ..]
+            | [192, 88, 99, _]
+            | [198, 18 | 19, ..]
+            | [198, 51, 100, _]
+            | [203, 0, 113, _]
+    )
+}
+fn denied() -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, "fetch unavailable or not permitted".into())
+}
+
+pub(super) async fn get(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<Fetch>,
+) -> Result<Json<FetchResult>, ApiError> {
+    authorize(&app, &headers)?;
+    tokio::time::timeout(Duration::from_secs(20), send(&app, req)).await.map_err(|_| denied())?
+}
+pub(super) async fn download(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<Fetch>,
+) -> Result<axum::response::Response, ApiError> {
+    authorize(&app, &headers)?;
+    let (response, secret) =
+        tokio::time::timeout(Duration::from_secs(20), request(&app, &req)).await.map_err(|_| denied())??;
+    if !response.status().is_success() {
+        return Err(denied());
+    }
+    // Keep the longest possible partial secret in a private suffix across chunks.
+    let needles = secret.as_ref().map(protected).unwrap_or_default();
+    let keep = needles.iter().map(Vec::len).max().unwrap_or(1) - 1;
+    use futures::StreamExt;
+    let mut pending = Vec::new();
+    let stream = response.bytes_stream().map(Some).chain(futures::stream::once(async { None })).map(
+        move |chunk| -> std::io::Result<Vec<u8>> {
+            let eof = chunk.is_none();
+            if let Some(chunk) = chunk {
+                pending.extend_from_slice(&chunk.map_err(|_| std::io::Error::other("download interrupted"))?);
+            }
+            if contains_secret(&pending, &needles) {
+                return Err(std::io::Error::other("response rejected"));
+            }
+            let n = if eof { pending.len() } else { pending.len().saturating_sub(keep) };
+            Ok(pending.drain(..n).collect())
+        },
+    );
+    Ok(axum::response::Response::new(axum::body::Body::from_stream(stream)))
+}
+fn protected(s: &super::store::Opened) -> Vec<Vec<u8>> {
+    [
+        "token",
+        "access_token",
+        "refresh_token",
+        "client_secret",
+        "secret_access_key",
+        "session_token",
+        "access_key_id",
+    ]
+    .iter()
+    .filter_map(|k| s.fields.get(*k).filter(|v| !v.is_empty()).map(|v| v.as_bytes().to_vec()))
+    .collect()
+}
+fn contains_secret(data: &[u8], needles: &[Vec<u8>]) -> bool {
+    needles.iter().any(|s| data.windows(s.len()).any(|w| w == s))
+}
+async fn request(
+    app: &super::App,
+    req: &Fetch,
+) -> Result<(reqwest::Response, Option<super::store::Opened>), ApiError> {
+    let url = reqwest::Url::parse(&req.url).map_err(|_| denied())?;
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || url.domain().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(denied());
+    }
+    let host = url.domain().unwrap();
+    let addr = tokio::net::lookup_host((host, 443))
+        .await
+        .map_err(|_| denied())?
+        .find(|a| matches!(a.ip(),std::net::IpAddr::V4(ip) if public(ip)))
+        .ok_or_else(denied)?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(host, addr)
+        .build()
+        .map_err(|_| denied())?;
+    if !matches!(req.method.as_str(), "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")
+        || (matches!(req.method.as_str(), "GET" | "HEAD") && req.body.is_some())
+    {
+        return Err(denied());
+    }
+    let mut request = client.request(req.method.parse().map_err(|_| denied())?, url.clone());
+    for (k, v) in &req.headers {
+        if !matches!(
+            k.to_ascii_lowercase().as_str(),
+            "accept" | "content-type" | "if-match" | "if-none-match" | "x-amz-target" | "range"
+        ) || v.len() > 2048
+        {
+            return Err(denied());
+        }
+        request = request.header(k, v);
+    }
+    if let Some(body) = &req.body {
+        request = request.body(body.clone());
+    }
+    let mut request = request.build().map_err(|_| denied())?;
+    let mut secret = None;
+    if let Some(id) = req.credential {
+        let mut s = app.store.open(id).await?.ok_or_else(denied)?;
+        if Some(&s.origin) != origin_of(url.as_str()).as_ref() {
+            return Err(denied());
+        }
+        match s.kind {
+            SecretKind::ApiToken if s.fields.contains_key("access_key_id") => {
+                sign_aws(&mut request, &s.fields)?
+            }
+            SecretKind::ApiToken => bearer(&mut request, s.fields.get("token"))?,
+            SecretKind::OAuth => {
+                let _lock = app.refreshing.lock().await;
+                s = app.store.open(id).await?.ok_or_else(denied)?;
+                if s.kind != SecretKind::OAuth
+                    || Some(&s.origin) != origin_of(url.as_str()).as_ref()
+                    || !resource_matches(s.fields.get("resource").ok_or_else(denied)?, &url)
+                {
+                    return Err(denied());
+                }
+                if super::oauth::needs_refresh(&s.fields) {
+                    super::oauth::refresh(&app.http, &mut s.fields).await.map_err(|_| denied())?;
+                    app.store.update_fields(id, s.kind, &s.fields).await?;
+                }
+                bearer(&mut request, s.fields.get("access_token"))?;
+            }
+            _ => return Err(denied()),
+        }
+        app.store.record_use(id, "fetch", &s.origin).await?;
+        secret = Some(s);
+    }
+    Ok((client.execute(request).await.map_err(|_| denied())?, secret))
+}
+async fn send(app: &super::App, req: Fetch) -> Result<Json<FetchResult>, ApiError> {
+    let (mut response, secret) = request(app, &req).await?;
+    let status = response.status().as_u16();
+    let mut data = vec![];
+    while let Some(chunk) = response.chunk().await.map_err(|_| denied())? {
+        if data.len() + chunk.len() > 512 * 1024 {
+            return Err(denied());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    if secret.as_ref().is_some_and(|s| contains_secret(&data, &protected(s))) {
+        return Err(denied());
+    }
+    use base64::Engine;
+    let body = if req.binary {
+        base64::engine::general_purpose::STANDARD.encode(data)
+    } else {
+        String::from_utf8(data).map_err(|_| denied())?
+    };
+    Ok(Json(FetchResult { status, body, binary: req.binary }))
+}
+fn bearer(req: &mut reqwest::Request, value: Option<&String>) -> Result<(), ApiError> {
+    let token = value.filter(|v| !v.is_empty()).ok_or_else(denied)?;
+    let mut header =
+        reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| denied())?;
+    header.set_sensitive(true);
+    req.headers_mut().insert(reqwest::header::AUTHORIZATION, header);
+    Ok(())
+}
+fn resource_matches(resource: &str, url: &reqwest::Url) -> bool {
+    let Ok(base) = reqwest::Url::parse(resource) else { return false };
+    let path = base.path().trim_end_matches('/');
+    base.origin() == url.origin()
+        && !url.path().contains(['%', ';'])
+        && (url.path() == path || url.path().strip_prefix(path).is_some_and(|p| p.starts_with('/')))
+        && (base.query().is_none() || base.query() == url.query())
+}
+fn sign_aws(
+    req: &mut reqwest::Request,
+    fields: &std::collections::BTreeMap<String, String>,
+) -> Result<(), ApiError> {
+    use aws_sigv4::{
+        http_request::{
+            PayloadChecksumKind, PercentEncodingMode, SignableBody, SignableRequest, SigningSettings,
+            UriPathNormalizationMode, sign,
+        },
+        sign::v4,
+    };
+    let domain = req.url().domain().and_then(|h| h.strip_suffix(".amazonaws.com")).ok_or_else(denied)?;
+    let (service, region) = domain.rsplit_once('.').ok_or_else(denied)?;
+    let service = service.rsplit('.').next().ok_or_else(denied)?;
+    let get = |key: &str| fields.get(key).filter(|s| !s.is_empty()).cloned().ok_or_else(denied);
+    let identity = aws_credential_types::Credentials::new(
+        get("access_key_id")?,
+        get("secret_access_key")?,
+        fields.get("session_token").filter(|s| !s.is_empty()).cloned(),
+        None,
+        "vault",
+    )
+    .into();
+    let mut settings = SigningSettings::default();
+    if service == "s3" {
+        settings.percent_encoding_mode = PercentEncodingMode::Single;
+        settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
+        settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
+    }
+    let params = v4::SigningParams::builder()
+        .identity(&identity)
+        .region(region)
+        .name(service)
+        .time(std::time::SystemTime::now())
+        .settings(settings)
+        .build()
+        .map_err(|_| denied())?
+        .into();
+    let headers = req
+        .headers()
+        .iter()
+        .map(|(k, v)| Ok((k.as_str(), v.to_str().map_err(|_| denied())?)))
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let body = req.body().and_then(|b| b.as_bytes()).unwrap_or_default();
+    let signable = SignableRequest::new(
+        req.method().as_str(),
+        req.url().as_str(),
+        headers.into_iter(),
+        SignableBody::Bytes(body),
+    )
+    .map_err(|_| denied())?;
+    let (instructions, _) = sign(signable, &params).map_err(|_| denied())?.into_parts();
+    for (name, value) in instructions.headers() {
+        let mut v = reqwest::header::HeaderValue::from_str(value).map_err(|_| denied())?;
+        v.set_sensitive(true);
+        req.headers_mut()
+            .insert(reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| denied())?, v);
+    }
+    Ok(())
+}
+
+#[test]
+fn signed_request_and_oauth_scope() {
+    let mut r = reqwest::Client::new().get("https://ec2.us-east-1.amazonaws.com/").build().unwrap();
+    let fields =
+        [("access_key_id".into(), "EXAMPLE".into()), ("secret_access_key".into(), "fixture".into())].into();
+    assert!(sign_aws(&mut r, &fields).is_ok());
+    assert!(r.headers()["authorization"].to_str().unwrap().contains("/us-east-1/ec2/aws4_request"));
+    for (path, ok) in [("api/v1", true), ("api2", false), ("api/%2Fprivate", false)] {
+        assert_eq!(
+            resource_matches(
+                "https://example.org/api",
+                &reqwest::Url::parse(&format!("https://example.org/{path}")).unwrap()
+            ),
+            ok
+        );
+    }
+}
+
+#[test]
+fn blocks_non_public_targets() {
+    for addr in
+        ["127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.1.1", "192.168.0.1", "172.31.0.1", "224.0.0.1"]
+    {
+        assert!(!public(addr.parse().unwrap()));
+    }
+}

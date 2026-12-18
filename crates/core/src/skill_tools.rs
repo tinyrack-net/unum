@@ -186,7 +186,9 @@ pub async fn call(
         "skill_delete" if access == SkillAccess::ReadWrite => {
             let a: NameArg = serde_json::from_value(parse(args)).context("invalid arguments")?;
             let skill = skills.by_name(&a.name).await?.ok_or_else(|| anyhow!("no skill named {}", a.name))?;
-            skills.delete(skill.summary.id).await?;
+            if !skills.delete(skill.summary.id).await? {
+                bail!("skill is read-only or unavailable");
+            }
             Ok(format!("Deleted skill {}.", a.name))
         }
         "skill_write" | "skill_delete" => bail!("the user allows reading skills only"),

@@ -1,0 +1,3 @@
+Use Settings → Files or files_list. Names have no folders. Uploads and fetch save_to stream up to 128 MiB. files_read and files_write handle UTF-8 up to 1 MiB. Confirm before overwriting. Never store secrets.
+
+For runtime_run declare read and write arrays of filenames. Use await files.readText(name) for small UTF-8 inputs (512 KiB), or await files.read(name, offset, length) for a Uint8Array range (default 64 KiB, max 512 KiB). Write with await files.writeText(name, text) or await files.write(name, bytes). The entire JSON output including base64 must fit 1 MiB. Limit work to 64 host calls. In dry_run supply inputs keyed by name; use plain strings for readText, base64 for read. Inspect output.files and output.binary_files.

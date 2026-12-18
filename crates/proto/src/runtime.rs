@@ -1,0 +1,84 @@
+//! Isolated one-shot runtime. Only explicit inputs cross the process boundary.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+fn get() -> String {
+    "GET".into()
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub url: String,
+    #[serde(default)]
+    pub credential: Option<uuid::Uuid>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Frame {
+    Fetch(Fetch),
+    Read { name: String, offset: u64, length: u64 },
+    Done(Box<Output>),
+    Failed(String),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Fetch {
+    #[serde(default = "get")]
+    pub method: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub binary: bool,
+    pub url: String,
+    #[serde(default)]
+    pub credential: Option<uuid::Uuid>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct FetchResult {
+    #[serde(default)]
+    pub binary: bool,
+    pub status: u16,
+    pub body: String,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Execution {
+    #[serde(default)]
+    pub live: bool,
+    pub code: String,
+    #[serde(default)]
+    pub tests: String,
+    #[serde(default)]
+    pub responses: BTreeMap<String, FetchResult>,
+    #[serde(default)]
+    pub args: serde_json::Value,
+    #[serde(default)]
+    pub storage: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
+}
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct TestReport {
+    pub name: String,
+    pub error: Option<String>,
+}
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Output {
+    pub tests: Vec<TestReport>,
+    pub trace: Vec<String>,
+    pub error: Option<String>,
+    pub log: String,
+    pub storage: BTreeMap<String, serde_json::Value>,
+    pub result: serde_json::Value,
+    pub files: BTreeMap<String, String>,
+    #[serde(default)]
+    pub binary_files: BTreeMap<String, String>,
+}

@@ -17,6 +17,7 @@ mod mcp_input;
 mod mcp_tools;
 mod policy;
 mod projects;
+mod runtime;
 mod skill_tools;
 mod skills;
 mod store;
@@ -78,6 +79,7 @@ pub struct App {
     pub args: Args,
     pub store: Store,
     pub conversations: chat::Conversations,
+    pub runtime: Arc<runtime::Resources>,
     pub skills: std::sync::Arc<skills::Skills>,
     pub mcp: mcp::Mcp,
     pub hub: HubClient,
@@ -123,6 +125,7 @@ async fn main() -> Result<()> {
         vault: vault::VaultClient::new(args.vault_url.clone(), args.vault_token.clone()),
         store,
         conversations,
+        runtime: Arc::new(runtime::Resources::new(&args.data_dir)?),
         skills: std::sync::Arc::new(skills::Skills::new(db.clone())),
         mcp: mcp::Mcp::new(
             db.clone(),
