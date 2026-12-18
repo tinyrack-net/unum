@@ -55,6 +55,7 @@ pub fn router(app: AppState) -> Router {
         .route("/auth/oidc/start", post(oidc::start))
         .route("/auth/oidc/callback", get(oidc::callback))
         .route("/auth/oidc/approve", post(oidc::approve))
+        .route("/auth/oidc/decline", post(oidc::decline))
         .route("/auth/oidc/exchange", post(oidc::exchange))
         .route("/auth/oidc/cancel", post(oidc::cancel))
         .route("/auth/logout", post(logout))

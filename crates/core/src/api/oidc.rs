@@ -1,15 +1,17 @@
 //! OIDC is only an entry point into the existing device session system.
+mod page;
 use super::{ApiError, ApiResult, AppState, session_view};
 use agent_proto::client::{
     AuthMode, AuthResponse, AuthStatus, OidcApproval, OidcCallback, OidcExchange, OidcResult, OidcStart,
     OidcStarted,
 };
 use anyhow::{Context, Result, ensure};
+use axum::http::HeaderMap;
 use axum::{
     Form, Json,
     extract::{Query, State},
     http::StatusCode,
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{IntoResponse, Redirect, Response},
 };
 use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, PkceCodeChallenge,
@@ -17,6 +19,7 @@ use openidconnect::{
     core::{CoreAuthPrompt, CoreAuthenticationFlow, CoreClient, CoreProviderMetadata},
     reqwest,
 };
+use page::Page;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -215,39 +218,35 @@ async fn verify(p: &Provider, phase: Phase, code: Option<String>) -> Option<()> 
     (hash(&format!("{}\0{}", claims.issuer().as_str(), claims.subject().as_str())) == p.identity)
         .then_some(())
 }
-fn page(body: String) -> Response {
-    ([("cache-control","no-store"),("referrer-policy","no-referrer"),("content-security-policy","default-src 'none'; form-action 'self'; frame-ancestors 'none'")],Html(format!("<!doctype html><meta name=viewport content='width=device-width'><title>AGENT</title><h1>AGENT</h1>{body}"))).into_response()
-}
 pub(super) async fn callback(
     State(app): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<OidcCallback>,
 ) -> Result<Response, ApiError> {
     let p = app.auth.provider.as_ref().ok_or_else(denied)?;
     let (id, phase) = {
         let mut t = app.auth.lock();
-        let (id, l) = t
-            .logins
-            .iter_mut()
-            .find(|(_, l)| matches!(&l.phase,Phase::Waiting{state,..} if state==&q.state))
-            .ok_or_else(denied)?;
+        let Some((id, l)) =
+            t.logins.iter_mut().find(|(_, l)| matches!(&l.phase,Phase::Waiting{state,..} if state==&q.state))
+        else {
+            return Ok(Page::Expired.render(&headers));
+        };
         (id.clone(), std::mem::replace(&mut l.phase, Phase::Checking))
     };
     let valid = verify(p, phase, q.code).await.is_some();
     let mut t = app.auth.lock();
-    let l = t.logins.get_mut(&id).ok_or_else(denied)?;
+    let Some(l) = t.logins.get_mut(&id) else { return Ok(Page::Expired.render(&headers)) };
     if !valid {
         l.phase = Phase::Failed;
         if l.native {
-            return Ok(page("Sign-in denied. Return to the app.".into()));
+            return Ok(Page::Failed.render(&headers));
         }
     } else if l.native {
         let approval = random();
         l.phase = Phase::Approval(approval.clone());
-        let name = l.device.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        return Ok(page(format!(
-            "Approve sign-in on <b>{name}</b> only if your app shows <strong>{}</strong>.<form method=post action=/api/auth/oidc/approve><input type=hidden name=approval value='{approval}'><button>Approve sign-in</button></form>",
-            l.confirmation
-        )));
+        return Ok(
+            Page::Confirm { device: &l.device, code: &l.confirmation, approval: &approval }.render(&headers)
+        );
     }
     let code = random();
     if valid {
@@ -262,17 +261,34 @@ pub(super) async fn callback(
 }
 pub(super) async fn approve(
     State(app): State<AppState>,
+    headers: HeaderMap,
     Form(q): Form<OidcApproval>,
-) -> Result<Response, ApiError> {
-    let mut t = app.auth.lock();
-    let l = t
-        .logins
-        .values_mut()
-        .find(|l| matches!(&l.phase,Phase::Approval(a) if a==&q.approval))
-        .ok_or_else(denied)?;
-    l.phase = Phase::Ready(None);
-    l.expires = Instant::now() + Duration::from_secs(60);
-    Ok(page("Signed in. Return to the app.".into()))
+) -> Response {
+    decide(&app.auth, &headers, q, true)
+}
+pub(super) async fn decline(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Form(q): Form<OidcApproval>,
+) -> Response {
+    decide(&app.auth, &headers, q, false)
+}
+fn decide(auth: &Auth, headers: &HeaderMap, q: OidcApproval, approve: bool) -> Response {
+    let mut t = auth.lock();
+    let Some(l) = t.logins.values_mut().find(|l| matches!(&l.phase,Phase::Approval(a) if a==&q.approval))
+    else {
+        return Page::Expired.render(headers);
+    };
+    let page = if approve {
+        l.phase = Phase::Ready(None);
+        l.expires = Instant::now() + Duration::from_secs(60);
+        Page::Approved
+    } else {
+        l.phase = Phase::Failed;
+        Page::Declined
+    };
+    drop(t);
+    page.render(headers)
 }
 fn limit(attempts: &mut Vec<Instant>, max: usize) -> Result<(), ApiError> {
     attempts.retain(|t| t.elapsed() < Duration::from_secs(60));
