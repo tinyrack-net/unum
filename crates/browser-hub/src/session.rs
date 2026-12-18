@@ -226,6 +226,10 @@ impl Session {
             cdp.call(m, json!({})).await?;
         }
         cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": ONE_TAB_JS})).await?;
+        // The viewer streams the tab, not Chromium's native passkey dialog.
+        // No authenticators are attached to this disposable browser. Keep the
+        // page interactive so the user can choose another sign-in method.
+        cdp.call("WebAuthn.enable", json!({"enableUI": false})).await?;
         cdp.call("Browser.setDownloadBehavior", json!({"behavior": "deny"})).await.ok();
         cdp.call("Fetch.enable", json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}))
             .await?;

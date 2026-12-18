@@ -59,6 +59,7 @@ pub struct ViewerFrame {
     pub seq: u64,
     pub origin: String,
     pub jpeg: String,
+    pub focus_input: bool,
     pub width: u32,
     pub height: u32,
 }

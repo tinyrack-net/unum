@@ -118,10 +118,10 @@ class H(http.server.BaseHTTPRequestHandler):
                                   "<script>localStorage.setItem('app_token','tok-'+Date.now())</script>"
                                   '<a href="/app">Open app</a>'))
         if path == "/help":
-            return self.send(page("Human help", '''<main style="display:grid;place-items:center;height:90vh">
+            return self.send(page("Human help", '''<main>
               <form onsubmit="event.preventDefault();if(this.elements[0].value==='hand-off-test')document.body.innerText='Step completed'">
-              <label>Test input <input autofocus type=password autocomplete=off></label>
-              <button>Confirm</button></form></main>'''))
+              <label style="position:fixed;top:40%;left:40%">Test input <input style="position:fixed;top:45%;left:40%;width:20%;height:10%" type=password autocomplete=off></label>
+              <button style="position:fixed;left:40%;top:65%;width:20%;height:10%">Confirm</button></form></main>'''))
         if path == "/app":
             return self.send(page("App", "<p id=s>checking</p><script>document.getElementById('s').textContent="
                                   "localStorage.getItem('app_token')?'App signed in':'App signed out'</script>"))

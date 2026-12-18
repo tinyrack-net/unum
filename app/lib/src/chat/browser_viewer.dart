@@ -26,6 +26,7 @@ class _BrowserViewerState extends State<BrowserViewer> {
     theirPublicKey: nacl.PublicKey(Uint8List.fromList(widget.request.publicKey)),
   );
   final _text = TextEditingController();
+  final _input = FocusNode();
   Timer? _timer;
   Uint8List? _jpeg;
   double _ratio = 1;
@@ -44,6 +45,7 @@ class _BrowserViewerState extends State<BrowserViewer> {
   @override
   void dispose() {
     _timer?.cancel();
+    _input.dispose();
     _text.dispose();
     super.dispose();
   }
@@ -87,6 +89,9 @@ class _BrowserViewerState extends State<BrowserViewer> {
           _ratio = (frame['width'] as int) / (frame['height'] as int);
           _jpeg = base64Decode(frame['jpeg'] as String);
         });
+        if (!_returning && next == origin && frame['focus_input'] == true) {
+          _input.requestFocus();
+        }
         if (!_returning) _timer = Timer(const Duration(milliseconds: 550), () => _send('frame'));
       } on ApiException catch (e) {
         if (!mounted) return;
@@ -191,9 +196,10 @@ class _BrowserViewerState extends State<BrowserViewer> {
                   Expanded(
                     child: TRTextField(
                       controller: _text,
+                      focusNode: _input,
                       obscureText: true,
                       enabled: ready,
-                      placeholder: 'Select a field above, then type here',
+                      placeholder: 'Tap a field, type here, then Insert',
                       onSubmitted: (_) => _insert(),
                     ),
                   ),

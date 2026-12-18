@@ -100,11 +100,13 @@ async def main():
                                  "@call browser_screenshot {} @say {{out:1}}")
         await page.keyboard.press("Enter")
         check(await wait(page, r"^Sign in to ", 180), "sign-in card shown")
-        await page.wait_for_timeout(800)
+        await sem(page).get_by_role('textbox').first.click(timeout=3000)
+        await page.wait_for_function("document.activeElement?.matches('input, textarea')", timeout=3000)
         await page.keyboard.type("ada")
         await shots(page, "01-signin-card")
         boxes = sem(page).get_by_role("textbox")
         await boxes.nth(1).click()
+        await page.wait_for_function("document.activeElement?.matches('input[type=password]')", timeout=3000)
         await page.keyboard.type("s3cret-Pa55")
         check(await boxes.count() in (2,3) and not await wait(page, r"TOTP", 1), "no seed field before verification")
         check(sum(purpose in l for l in await labels(page)) >= 2, "purpose appears in the card as well as the script")
@@ -117,15 +119,24 @@ async def main():
         await sem(page).get_by_role("button", name="Authenticator app", exact=True).click()
         check(await wait(page, r"Open your authenticator app", 5), "authenticator instructions match the selection")
         assert await wait(page, r"Verify your sign-in", 10), "separate verification card missing"
-        await page.wait_for_timeout(300)
+
+        async def focus_code():
+            # The card can still be scrolling into view when its label appears.
+            for _ in range(6):
+                await page.wait_for_timeout(200)
+                if await page.evaluate("document.activeElement?.matches('input, textarea')"):
+                    return
+                await sem(page).get_by_role('textbox').first.click(timeout=3000)
+            raise AssertionError('verification field not focused')
+
+        await focus_code()
         await page.keyboard.type("invalid")
         await shots(page, "01b-verification")
         await sem(page).get_by_role("button", name="Verify", exact=True).click()
         check(await wait(page, r"Try a fresh one", 10), "retry explains how to continue")
         code = pyotp.TOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").now()
         # The retry replaces the first field. Focus its replacement explicitly.
-        await sem(page).get_by_role('textbox').first.click(timeout=3000)
-        await page.wait_for_function("document.activeElement?.matches('input, textarea')", timeout=3000)
+        await focus_code()
         await page.keyboard.type(code)
         check(code not in await sem(page).inner_text(), "code is masked")
         await sem(page).get_by_role("button", name="Verify", exact=True).click()
@@ -156,11 +167,17 @@ async def main():
             await page.screenshot(path=OUT / "viewer-failed.png")
             raise AssertionError((await labels(page))[-15:])
         await shots(page, "06-viewer")
-        await sem(page).get_by_role("textbox").last.click()
+        # The remote field is centered, with no autofocus. Use a physical
+        # pointer on the image, not the viewer's local text box.
+        live = sem(page).get_by_label("Live browser page", exact=True)
+        await live.click(timeout=3000)
         await page.wait_for_function("document.activeElement?.matches('textarea, input')", timeout=3000)
         await page.keyboard.insert_text("hand-off-test")
         await sem(page).get_by_role("button", name="Insert", exact=True).click()
-        await sem(page).get_by_role("button", name="Enter", exact=True).click()
+        # Confirm is off-center, 70% down the remote viewport.
+        bounds = await live.bounding_box()
+        assert bounds
+        await page.mouse.click(bounds['x'] + bounds['width'] * .5, bounds['y'] + bounds['height'] * .7)
         await sem(page).get_by_role("button", name="Return control", exact=True).click()
         check(await wait(page, r"Step completed", 8), "user submits in the protected viewer then agent checks the page")
         check('hand-off-test' not in await page.content(), 'private input not in transcript')

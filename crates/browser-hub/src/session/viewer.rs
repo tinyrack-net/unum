@@ -85,6 +85,9 @@ impl Session {
                 "Public preset: use pointer only, no credentials"
             );
         }
+        let check_focus = !self.is_preset()
+            && (matches!(command.action, ViewerAction::Click { .. })
+                || matches!(&command.action, ViewerAction::Key { key } if key == "Tab"));
         match command.action {
             ViewerAction::Frame => {}
             ViewerAction::Return => {
@@ -132,7 +135,12 @@ impl Session {
             .await?;
         ensure!(origin == self.viewer_origin().await?, "site changed; refresh before continuing");
         let jpeg = shot["data"].as_str().context("no frame")?.to_owned();
-        let data = serde_json::to_vec(&ViewerFrame { seq, origin, jpeg, width, height })?;
+        let focus_input = check_focus && cdp.eval(r#"(() => {
+            const el = document.activeElement;
+            return !!el && (el.isContentEditable || el.matches(
+                'textarea:enabled:not([readonly]), input:enabled:not([readonly]):is(:not([type]),[type=text],[type=email],[type=password],[type=search],[type=tel],[type=url],[type=number])'));
+        })()"#).await? == true;
+        let data = serde_json::to_vec(&ViewerFrame { seq, origin, jpeg, width, height, focus_input })?;
         let nonce = SalsaBox::generate_nonce(&mut OsRng);
         let cipher =
             channel.encrypt(&nonce, data.as_slice()).map_err(|_| anyhow!("could not protect frame"))?;
