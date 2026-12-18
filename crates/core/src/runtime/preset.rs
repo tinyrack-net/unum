@@ -72,7 +72,7 @@ async fn sign_in(turn: &Turn<'_>, page: &crate::browser::Preset, g: &BrowserGran
         let target = login.verification.as_ref().context("missing verification grant")?;
         let request = RequestKind::Verification {
             origin,
-            purpose: format!("Verify {} at {target} for this mini-app only", account.name),
+            purpose: format!("Verify {} at {target} for this app only", account.name),
             public_key,
             method: None,
             retry: false,

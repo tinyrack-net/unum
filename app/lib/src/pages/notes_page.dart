@@ -5,15 +5,15 @@ import '../core_client.dart';
 import '../session.dart';
 import '../widgets.dart';
 
-class FeaturesPage extends StatefulWidget {
-  const FeaturesPage({required this.session, this.leading, super.key});
+class NotesPage extends StatefulWidget {
+  const NotesPage({required this.session, this.leading, super.key});
   final AppSession session;
   final Widget? leading;
   @override
-  State<FeaturesPage> createState() => _FeaturesPageState();
+  State<NotesPage> createState() => _NotesPageState();
 }
 
-class _FeaturesPageState extends State<FeaturesPage> {
+class _NotesPageState extends State<NotesPage> {
   late final api = widget.session.api;
   final search = TextEditingController(), title = TextEditingController(), body = TextEditingController();
   List<Project> projects = [];
@@ -107,7 +107,7 @@ class _FeaturesPageState extends State<FeaturesPage> {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: Text(editing ? 'Note' : 'Features'),
+        title: Text(editing ? 'Note' : 'Notes'),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [

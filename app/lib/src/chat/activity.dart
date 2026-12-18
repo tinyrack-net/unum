@@ -11,13 +11,13 @@ typedef ActionLabel = ({IconData icon, String label});
 ActionLabel describeAction(String name, Object? args) {
   final a = args is Map ? args : const {};
   final (icon, label) = switch (name) {
-    'app_list' => (LucideIcons.layers, 'Check installed mini-apps'),
-    'app_save' => (LucideIcons.layers, 'Save the mini-app'),
+    'app_list' => (LucideIcons.layers, 'Check installed apps'),
+    'app_save' => (LucideIcons.layers, 'Save the app'),
     'dry_run' => (
       LucideIcons.circleCheck,
-      a['app'] != null || a['tests'] != null ? 'Test the mini-app' : 'Try a test run',
+      a['app'] != null || a['tests'] != null ? 'Test the app' : 'Try a test run',
     ),
-    'runtime_run' => (LucideIcons.play, a['app'] != null ? 'Run the mini-app' : 'Run the task'),
+    'runtime_run' => (LucideIcons.play, a['app'] != null ? 'Run the app' : 'Run the task'),
     'files_list' => (LucideIcons.folderOpen, 'Find shared files'),
     'files_read' => (LucideIcons.fileText, 'Read a shared file'),
     'files_write' => (LucideIcons.filePen, 'Save a shared file'),
@@ -44,7 +44,7 @@ ActionLabel describeAction(String name, Object? args) {
     'mcp_add' => (LucideIcons.plug, 'Connect a service'),
     'skill_read' => (
       LucideIcons.bookOpenText,
-      a['name'] == 'app-development' ? 'Review the mini-app guide' : 'Review task instructions',
+      a['name'] == 'app-development' ? 'Review the app guide' : 'Review task instructions',
     ),
     'skill_install' => (LucideIcons.bookOpenText, 'Install a skill'),
     'skill_write' => (LucideIcons.bookOpenText, 'Save a skill'),
@@ -119,7 +119,7 @@ String progressLabel(TurnActivity? activity, DateTime now) {
     TurnPhase.preparing => 'Reviewing your request…',
     TurnPhase.reasoning => 'Considering the next step…',
     TurnPhase.generating => switch (activity.tool) {
-      'app_save' => 'Preparing the mini-app…',
+      'app_save' => 'Preparing the app…',
       'dry_run' => 'Preparing a test run…',
       'runtime_run' => 'Preparing the task…',
       'env_write_file' || 'files_write' => 'Preparing file contents…',

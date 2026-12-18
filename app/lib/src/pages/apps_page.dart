@@ -92,7 +92,7 @@ class _AppsState extends State<AppsSettings> {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: const Text('Mini-apps'),
+        title: const Text('Apps'),
         contentMaxWidth: pageMaxWidth,
         actions: [
           TRIconButton(
@@ -107,11 +107,11 @@ class _AppsState extends State<AppsSettings> {
         if (busy) const Center(child: TRSpinner()),
         Section(
           title: 'Installed apps',
-          description: 'Ask the assistant to create and test a TypeScript mini-app. Live runs follow your permission settings.',
+          description: 'Ask the assistant to create and test a TypeScript app. Live runs follow your permission settings.',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (!busy && names.isEmpty) const Text('No mini-apps installed.'),
+              if (!busy && names.isEmpty) const Text('No apps installed.'),
               for (final app in names)
                 TRNavigationRow(
                   label: Text(app),

@@ -224,7 +224,7 @@ impl Preset {
                 conversation: conv.id,
                 origin: info.origin,
                 public_key: info.public_key,
-                reason: format!("Mini-app (pointer only). Do not enter private information. {reason}"),
+                reason: format!("App (pointer only). Do not enter private information. {reason}"),
                 resume: resume.into(),
             }),
         )

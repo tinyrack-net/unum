@@ -176,6 +176,10 @@ GoRouter buildRouter(AppSession session) {
                     ),
                   ),
                   GoRoute(
+                    path: 'features',
+                    redirect: (context, state) => Routes.settingsCategory(SettingsCategory.notes),
+                  ),
+                  GoRoute(
                     path: ':category',
                     redirect: (context, state) =>
                         SettingsCategory.parse(state.pathParameters['category']) == null

@@ -891,7 +891,7 @@ class _ActivityState extends State<_Activity> {
               names.every(
                 (n) => const {'app_save', 'app_list', 'dry_run', 'runtime_run', 'skill_read'}.contains(n),
               )
-        ? 'Mini-app'
+        ? 'App'
         : 'Activity';
     // Keep the trailing status short even on narrow phones.
     final summary = issues.length > 1 ? '$count · ${issues.join(' · ')}' : count;

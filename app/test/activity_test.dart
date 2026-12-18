@@ -12,15 +12,15 @@ void main() {
     }) as Opened;
     final activity = opened.activity!;
     final now = activity.updatedAt;
-    expect(progressLabel(activity, now), 'Preparing the mini-app…');
+    expect(progressLabel(activity, now), 'Preparing the app…');
     expect(elapsed(activity, now), '1m 1s');
     expect(progressLabel(activity, now.add(const Duration(seconds: 20))), 'Waiting for a response…');
     expect(elapsed(activity, activity.startedAt.subtract(const Duration(seconds: 1))), isEmpty);
   });
 
-  test('labels explain mini-app actions without leaking tool arguments', () {
-    expect(describeAction('dry_run', {'tests': 'private'}).label, 'Test the mini-app');
-    expect(describeAction('runtime_run', {'app': 'private'}).label, 'Run the mini-app');
+  test('labels explain app actions without leaking tool arguments', () {
+    expect(describeAction('dry_run', {'tests': 'private'}).label, 'Test the app');
+    expect(describeAction('runtime_run', {'app': 'private'}).label, 'Run the app');
     expect(describeAction('mcp__github__list_issues', {}).label, 'Check issues on GitHub');
     expect(describeAction('mcp__shop__internal_method', {}).label, 'Use Shop');
     expect(describeAction('unknown_tool', {}).label, 'Work on your request');

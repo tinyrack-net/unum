@@ -163,11 +163,11 @@ pub fn specs() -> Vec<ToolSpec> {
             vec![],
         ),
         (
-            "Install or replace a TS mini-app with fixed grants. Resets private storage.",
+            "Install or replace a TS app with fixed grants. Resets private storage.",
             save,
             vec!["name", "code"],
         ),
-        ("List installed mini-apps", json!({}), vec![]),
+        ("List installed apps", json!({}), vec![]),
     ];
     TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|ToolSpec{kind:"function",function:FunctionSpec{name,description,parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}}).collect()
 }

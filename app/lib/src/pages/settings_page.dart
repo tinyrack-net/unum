@@ -15,13 +15,14 @@ import 'policy_page.dart';
 import 'provider_dialog.dart';
 import 'apps_page.dart';
 import 'files_page.dart';
-import 'features_page.dart';
+import 'notes_page.dart';
 import 'skills_page.dart';
 import 'this_device_page.dart';
 import 'vault_page.dart';
 
 enum _SettingsGroup {
   assistant('Assistant'),
+  features('Features'),
   workspace('Workspace'),
   security('Access & security');
 
@@ -31,16 +32,12 @@ enum _SettingsGroup {
 
 enum SettingsCategory {
   model(_SettingsGroup.assistant, LucideIcons.sparkles, 'Language model', 'Choose a provider and model'),
-  apps(
-    _SettingsGroup.assistant,
-    LucideIcons.blocks,
-    'Mini-apps',
-    'Review tools, permissions and stored data',
-  ),
-  files(_SettingsGroup.workspace, LucideIcons.folder, 'Files', 'Files shared with the assistant'),
-  features(_SettingsGroup.assistant, LucideIcons.notebook, 'Features', 'Built-in tools and saved notes'),
   skills(_SettingsGroup.assistant, LucideIcons.bookOpenText, 'Skills', 'Manage reusable instructions'),
   mcp(_SettingsGroup.assistant, LucideIcons.plug, 'MCP services', 'Connect tools and services'),
+  apps(_SettingsGroup.features, LucideIcons.blocks, 'Apps', 'Manage apps created by your assistant'),
+  notes(_SettingsGroup.features, LucideIcons.notebook, 'Notes', 'Manage saved notes and assistant access'),
+  vault(_SettingsGroup.features, LucideIcons.lockKeyhole, 'Vault', 'Manage saved sign-ins and credentials'),
+  files(_SettingsGroup.workspace, LucideIcons.folder, 'Files', 'Files shared with the assistant'),
   environments(
     _SettingsGroup.workspace,
     LucideIcons.server,
@@ -59,7 +56,6 @@ enum SettingsCategory {
     'Permissions',
     'Choose which actions need approval',
   ),
-  vault(_SettingsGroup.security, LucideIcons.lockKeyhole, 'Vault', 'Manage saved sign-ins and tokens'),
   devices(
     _SettingsGroup.security,
     LucideIcons.monitorSmartphone,
@@ -222,7 +218,7 @@ class SettingsCategoryPage extends StatelessWidget {
       ),
       SettingsCategory.apps => AppsSettings(session: session, leading: leading),
       SettingsCategory.files => FilesSettings(session: session, leading: leading),
-      SettingsCategory.features => FeaturesPage(session: session, leading: leading),
+      SettingsCategory.notes => NotesPage(session: session, leading: leading),
       SettingsCategory.skills => SkillsSettings(session: session, leading: leading),
       SettingsCategory.mcp => McpSettings(session: session, leading: leading),
       SettingsCategory.vault => VaultSettings(session: session, leading: leading),
