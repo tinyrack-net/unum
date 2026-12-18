@@ -398,7 +398,11 @@ class _ModelSettingsState extends State<ModelSettings> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    TRText(p.name, weight: TRTextWeight.medium, truncate: true),
+                    TRText(
+                      p.legacy ? context.l10n.providerInitial : p.name,
+                      weight: TRTextWeight.medium,
+                      truncate: true,
+                    ),
                     TRText(
                       p.legacy ? _saved!.model : p.model,
                       color: TRTextColor.muted,
@@ -585,16 +589,18 @@ class AccountSettings extends StatelessWidget {
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        Section(
-          title: context.l10n.authPassword,
-          description: context.l10n.settingsOnePasswordProtectsThisServerEveryApp,
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TRButton(
-              appearance: TRAppearance.outline,
-              onPressed: () => _changePassword(context),
-              leading: const Icon(LucideIcons.keyRound),
-              child: Text(context.l10n.settingsChangePassword),
+        if (session.status?.oidcOnly != true)
+          Section(
+            title: context.l10n.authPassword,
+            description: context.l10n.settingsOnePasswordProtectsThisServerEveryApp,
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TRButton(
+                appearance: TRAppearance.outline,
+                onPressed: () => _changePassword(context),
+                leading: const Icon(LucideIcons.keyRound),
+                child: Text(context.l10n.settingsChangePassword),
+              ),
             ),
           ),
         Section(
@@ -658,10 +664,7 @@ class _DeviceRow extends StatelessWidget {
                   ],
                 ),
                 TRText(
-                  context.l10n.settingsSessionActivity(
-                    context.l10n.relativeTime(s.lastSeen),
-                    context.l10n.relativeTime(s.createdAt),
-                  ),
+                  "${s.authMethod == 'oidc' ? 'OIDC' : context.l10n.authPassword} · ${context.l10n.settingsSessionActivity(context.l10n.relativeTime(s.lastSeen), context.l10n.relativeTime(s.createdAt))}",
                   variant: TRTextVariant.bodySm,
                   color: TRTextColor.muted,
                 ),

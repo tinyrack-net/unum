@@ -41,7 +41,7 @@ extension BrowserMessages on AppLocalizations {
   static const methodSuffix = ' needs to confirm it’s you. How would you like to verify?';
   static const phoneStart = 'Check your phone for a sign-in from ';
   static const phoneEnd = '. Approve only if it matches your request, then check the result here.';
-  static const pointer = 'Mini-app (pointer only). Do not enter private information. ';
+  static const pointer = 'App (pointer only). Do not enter private information. ';
 
   String browserPrompt(String text) {
     if (text.endsWith(methodSuffix)) {
@@ -53,7 +53,7 @@ extension BrowserMessages on AppLocalizations {
     if (text.startsWith(pointer)) return miniAppPointerOnly(text.substring(pointer.length));
     final account = RegExp(r'\nWhich account should I use on ([^\n]+)\?$').firstMatch(text);
     if (account != null) return text.substring(0, account.start + 1) + verifyAccount(account[1]!);
-    final mini = RegExp(r'^Verify (.+) at (\S+) for this mini-app only$').firstMatch(text);
+    final mini = RegExp(r'^Verify (.+) at (\S+) for this app only$').firstMatch(text);
     if (mini != null) return verifyMiniApp(mini[1]!, mini[2]!);
     return text;
   }

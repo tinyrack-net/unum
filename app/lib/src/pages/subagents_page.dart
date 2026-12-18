@@ -267,7 +267,8 @@ class _SubagentsPageState extends State<SubagentsPage> {
                   TRSelectItem(value: '', label: context.l10n.agentsInherit),
                   if (provider != null && !providers.any((p) => p.id == provider))
                     TRSelectItem(value: provider!, label: context.l10n.agentsRemovedProvider),
-                  for (final p in providers) TRSelectItem(value: p.id, label: p.name),
+                  for (final p in providers)
+                    TRSelectItem(value: p.id, label: p.legacy ? context.l10n.providerInitial : p.name),
                 ],
                 onValueChange: (v) {
                   if (v != null) {

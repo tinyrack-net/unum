@@ -911,7 +911,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       responder: this,
     ),
     _ImageItem(:final bytes) => _Screenshot(bytes: bytes),
-    _CommandItem(:final text) => TRText(text),
+    _CommandItem(:final text) => TRText(context.l10n.commandResult(text)),
     _NoticeItem(:final message) => TRChatStatusRow(
       label: message,
       status: TRChatToolStatus.denied,

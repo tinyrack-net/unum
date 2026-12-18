@@ -136,7 +136,13 @@ class _ProviderDialogState extends State<ProviderDialog> {
               width: double.infinity,
               value: preset.id,
               enabled: !busy,
-              items: [for (final p in widget.presets) TRSelectItem(value: p.id, label: p.name)],
+              items: [
+                for (final p in widget.presets)
+                  TRSelectItem(
+                    value: p.id,
+                    label: p.id == 'custom' ? context.l10n.settingsOpenAICompatibleProvider : p.name,
+                  ),
+              ],
               onValueChange: changePreset,
             ),
           if (preset.id == 'opencode-go')

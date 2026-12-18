@@ -281,7 +281,11 @@ class _SetupPageState extends State<SetupPage> {
           value: _llm.preset?.id ?? 'server',
           items: [
             TRSelectItem(value: 'server', label: context.l10n.setupDefaults),
-            for (final p in widget.status.llmDefaults.presets) TRSelectItem(value: p.id, label: p.name),
+            for (final p in widget.status.llmDefaults.presets)
+              TRSelectItem(
+                value: p.id,
+                label: p.id == 'custom' ? context.l10n.settingsOpenAICompatibleProvider : p.name,
+              ),
           ],
           onValueChange: (id) {
             if (id == null || id == (_llm.preset?.id ?? 'server')) return;
@@ -301,7 +305,12 @@ class _SetupPageState extends State<SetupPage> {
     _ => [
       _Summary(
         rows: [
-          (context.l10n.modelProvider, _llm.preset?.name ?? context.l10n.setupDefaults),
+          (
+            context.l10n.modelProvider,
+            _llm.preset?.id == 'custom'
+                ? context.l10n.settingsOpenAICompatibleProvider
+                : _llm.preset?.name ?? context.l10n.setupDefaults,
+          ),
           (context.l10n.modelName, _llm.model.text),
           ('API', _llm.baseUrl.text),
         ],

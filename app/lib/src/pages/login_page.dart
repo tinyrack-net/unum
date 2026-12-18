@@ -80,34 +80,45 @@ class _LoginPageState extends State<LoginPage> {
   Widget build(BuildContext context) {
     if (widget.confirmation case final code?) {
       return AuthScaffold(
-        title: 'Check your browser',
-        description: 'Approve sign-in only if the code matches.',
+        title: context.l10n.authCheckBrowser,
+        description: context.l10n.authMatchCode,
         fields: [Text(code)],
-        actions: [TRButton(onPressed: widget.onCancel, child: const Text('Cancel'))],
+        actions: [TRButton(onPressed: widget.onCancel, child: Text(context.l10n.commonCancel))],
       );
     }
     return AuthScaffold(
-      title: context.l10n.authSignInTitle(widget.status.name),
+      title: widget.signedOut ? context.l10n.authSignedOut : context.l10n.authSignInTitle(widget.status.name),
       description: CoreConfig.normalize(widget.config.baseUrl),
       fields: [
-        TRTextField(
-          label: context.l10n.authPassword,
-          controller: _password,
-          readOnly: _busy,
-          helperText: context.l10n.authPasswordHint,
-          errorText: _error,
-          onChanged: (_) => setState(() => _error = null),
-          obscureText: true,
-          autofocus: true,
-          onSubmitted: (_) => _submit(),
-        ),
-        TRTextField(
-          label: context.l10n.authDevice,
-          helperText: context.l10n.authDeviceHint,
-          readOnly: _busy,
-          onSubmitted: (_) => _submit(),
-          controller: _device,
-        ),
+        if (widget.oidcError case final error?) ErrorAlert(error),
+        if (widget.status.oidcName case final name?)
+          TRButton(
+            intent: TRIntent.primary,
+            onPressed: _busy ? null : widget.onOidc,
+            child: Text(
+              widget.oidcError == null ? context.l10n.authContinueWith(name) : context.l10n.authOtherAccount,
+            ),
+          ),
+        if (!widget.status.oidcOnly) ...[
+          TRTextField(
+            label: context.l10n.authPassword,
+            controller: _password,
+            readOnly: _busy,
+            helperText: context.l10n.authPasswordHint,
+            errorText: _error,
+            onChanged: (_) => setState(() => _error = null),
+            obscureText: true,
+            autofocus: true,
+            onSubmitted: (_) => _submit(),
+          ),
+          TRTextField(
+            label: context.l10n.authDevice,
+            helperText: context.l10n.authDeviceHint,
+            readOnly: _busy,
+            onSubmitted: (_) => _submit(),
+            controller: _device,
+          ),
+        ],
       ],
       actions: [
         if (widget.onChangeServer != null)
@@ -116,12 +127,13 @@ class _LoginPageState extends State<LoginPage> {
             onPressed: _busy ? null : widget.onChangeServer,
             child: Text(context.l10n.authChangeServer),
           ),
-        TRButton(
-          intent: TRIntent.primary,
-          loading: _busy,
-          onPressed: _busy || _password.text.isEmpty ? null : _submit,
-          child: Text(context.l10n.authSignIn),
-        ),
+        if (!widget.status.oidcOnly)
+          TRButton(
+            intent: TRIntent.primary,
+            loading: _busy,
+            onPressed: _busy || _password.text.isEmpty ? null : _submit,
+            child: Text(context.l10n.authSignIn),
+          ),
       ],
     );
   }

@@ -1,3 +1,5 @@
+import 'l10n/localization.dart';
+
 import 'dart:convert';
 import 'dart:math';
 
@@ -127,13 +129,13 @@ class AppSession extends ChangeNotifier {
         final uri = Uri.parse(url);
         if (!['http', 'https'].contains(uri.scheme) ||
             !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-          throw const ApiException(0, 'Could not open browser.');
+          throw ApiException(0, currentMessages.authBrowserFailed);
         }
         if (attempt != _attempt) return;
         confirmation = start['confirmation'] as String;
         _set(AppStage.login);
       }
-      if (!proof.containsKey('verifier')) throw const ApiException(403, 'Sign-in expired.');
+      if (!proof.containsKey('verifier')) throw ApiException(403, currentMessages.authExpired);
       while (attempt == _attempt) {
         final result = await client.oidc('exchange', proof);
         if (attempt != _attempt) return;
@@ -147,13 +149,13 @@ class AppSession extends ChangeNotifier {
           case 'signed_in':
             return await signedIn(result['token'] as String);
           default:
-            throw const ApiException(0, 'Invalid sign-in response.');
+            throw ApiException(0, currentMessages.authInvalidResponse);
         }
       }
     } catch (e) {
       if (attempt != _attempt) return;
       confirmation = null;
-      error = e is ApiException ? e.message : 'Sign-in failed. Please try again.';
+      error = e is ApiException ? e.message : currentMessages.authFailed;
       _set(AppStage.login);
     } finally {
       if (attempt != _attempt && proof != null && !kIsWeb) {

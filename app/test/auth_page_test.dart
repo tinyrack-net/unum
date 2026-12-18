@@ -21,6 +21,7 @@ void main() {
       var started = false;
       await tester.pumpWidget(
         MaterialApp(
+          localizationsDelegates: appDelegates,
           theme: TinyrackTheme.light(),
           home: LoginPage(
             config: config,

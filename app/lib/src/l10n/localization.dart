@@ -17,6 +17,7 @@ extension LocalizationContext on BuildContext {
 
 extension LocalizedMessages on AppLocalizations {
   String statusLabel(String status) => switch (status) {
+    'needs_attention' => statusAttention,
     'all' => statusAll,
     'active' => statusActive,
     'queued' => statusQueued,
@@ -47,7 +48,58 @@ extension LocalizedMessages on AppLocalizations {
   }
 
   // Older servers only return English messages. Preserve unknown diagnostics.
+  // Only format the server's built-in /context reply, never chat content.
+  String commandResult(String text) {
+    final match = RegExp(
+      r'^(.+) · estimated (\d+) / (\d+) tokens\nSystem & tools: (\d+) · History: (\d+) \(summary: (\d+)\)\nAuto compact at (\d+) history tokens$',
+    ).firstMatch(text);
+    if (match == null) return serverError(text);
+    return commandBudget(match[1]!, match[2]!, match[3]!, match[4]!, match[5]!, match[6]!, match[7]!);
+  }
+
   String serverError(String message) => switch (message) {
+    "Sign-in denied or expired" => authDenied,
+    "Identity provider unavailable" => authUnavailable,
+    "Too many sign-in attempts" => authRateLimit,
+    "Invalid date range" => errorDateRange,
+    "Invalid occurrence count" => errorOccurrences,
+    "Interval must be 5–525600 minutes" => errorInterval,
+    "Select weekdays (1–7)" => errorWeekdays,
+    "No valid time on this date" => errorDateTime,
+    "No matching calendar date" => errorCalendar,
+    "No occurrences remaining" => errorNoRuns,
+    "Choose a future schedule" => errorFuture,
+    "Enter a task name" => errorTaskName,
+    "Invalid timeout or grace period" => errorTimeout,
+    "Project unavailable" => errorScope,
+    "Invalid model" => errorModel,
+    "Apps require global scope and JSON object arguments" => errorAppScope,
+    "Enter instructions (up to 32 KiB)" => errorTaskInstructions,
+    "App changed. Review its new version first." => errorAppChanged,
+    "Task changed. Refresh and try again." => errorTaskChanged,
+    "Duplicate this task to change its scope" => errorTaskDuplicate,
+    "Stop the current run first" => errorStopFirst,
+    "Scheduled tasks are disabled" => errorTaskDisabled,
+    "Invalid task state" => errorTaskState,
+    "invalid base URL" => errorProviderUrl,
+    "use an HTTP(S) URL without credentials, query or fragment" => errorProviderUrlFormat,
+    "name and model are required" => errorProviderRequired,
+    "invalid header name" => errorHeaderName,
+    "reserved, duplicate or invalid header" => errorHeader,
+    "invalid API key" => errorApiKey,
+    "replace credentials when changing provider or endpoint" => errorEndpoint,
+    "Could not list models. Check the URL and credentials or enter a model ID." => errorModelList,
+    "Choose a valid model ID." => errorModelId,
+    "This provider was removed. Choose another model and resend." => errorRemovedProvider,
+    "Invalid context window" => errorContextWindow,
+    "Not enough new history to compact." => errorCompactHistory,
+    "Latest message exceeds the available context. Shorten it or select a larger model." => errorLongMessage,
+    "Not enough space for messages. Check context window, project instructions and tools." =>
+      errorContextSpace,
+    "Previous run still active" => errorTaskPrevious,
+    "Missed execution window" => errorTaskMissed,
+    "/compact [focus] — summarize older messages\n/context — show token budget\n/help — list commands\n// — send a literal slash" =>
+      commandHelpMessage,
     'sign in required' => errorSignIn,
     'session expired; sign in again' => errorExpired,
     'wrong setup code; find it in the agent-core logs (docker compose logs core)' => setupBadCode,
