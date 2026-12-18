@@ -45,7 +45,7 @@ pub struct Session {
 
 #[derive(Clone)]
 pub struct Store {
-    db: Db,
+    pub(crate) db: Db,
     policy_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -125,6 +125,13 @@ impl Store {
 
     pub async fn policy(&self) -> Result<crate::policy::Policy> {
         Ok(self.get(POLICY).await?.unwrap_or_default())
+    }
+
+    pub async fn features(&self) -> Result<agent_proto::features::FeatureSettings> {
+        Ok(self.get("features").await?.unwrap_or_default())
+    }
+    pub async fn set_features(&self, settings: &agent_proto::features::FeatureSettings) -> Result<()> {
+        self.put("features", settings).await
     }
 
     pub async fn skill_access(&self) -> agent_proto::skills::SkillAccess {

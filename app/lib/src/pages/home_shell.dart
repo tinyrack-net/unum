@@ -147,7 +147,7 @@ class _Sidebar extends StatelessWidget {
       builder: (context) => TRAlertDialog(
         title: Text('Delete ${p.name}?'),
         description: Text(
-          'The project and its $count conversation${count == 1 ? '' : 's'} are deleted for every device. '
+          'The project, its notes and its $count conversation${count == 1 ? '' : 's'} are deleted for every device. '
           'Files in ${p.path} are not touched.',
         ),
         actions: [

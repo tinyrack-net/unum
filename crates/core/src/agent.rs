@@ -129,7 +129,9 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
     // shows from the next message on.
     let mcp = mcp_tools::prepare(turn.mcp, turn.mcp_access).await;
     specs.extend(mcp.specs.iter().cloned());
-    let system = format!(
+    let features = crate::features::Prepared::prepare(&turn.store.features().await?, &turn.policy);
+    specs.extend(features.specs());
+    let mut system = format!(
         "{SYSTEM_PROMPT}{}{}{}{}{}",
         match (turn.project, &project_ctx) {
             (Some(p), Some(c)) => c.prompt(p),
@@ -140,6 +142,7 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
         skill_tools::prompt_section(turn.skills, turn.skill_access).await,
         mcp_tools::prompt_section(&mcp)
     );
+    system.push_str(&features.instructions());
     let mcp = &mcp;
     specs.retain(|s| {
         let name = s.function.name;
@@ -180,7 +183,7 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
             let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
             conv.tool_started(id, name, &args);
             let result = tokio::select! {
-                r = call_tool(turn, mcp, name, &args) => Some(r),
+                r = call_tool(turn, &features, mcp, name, &args) => Some(r),
                 _ = stopped(&mut stop) => None,
             };
             // A cancelled handoff must not run later tool calls in the same
@@ -220,7 +223,13 @@ fn is_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
 }
 
 /// Applies the policy, then runs the tool.
-async fn call_tool(turn: &Turn<'_>, mcp: &mcp_tools::McpTurn, name: &str, args: &Value) -> Result<String> {
+async fn call_tool(
+    turn: &Turn<'_>,
+    features: &crate::features::Prepared,
+    mcp: &mcp_tools::McpTurn,
+    name: &str,
+    args: &Value,
+) -> Result<String> {
     if crate::runtime::is_tool(name) {
         anyhow::ensure!(turn.project.is_none(), "runtime unavailable in projects");
         return crate::runtime::call(turn, name, args).await;
@@ -295,6 +304,7 @@ async fn call_tool(turn: &Turn<'_>, mcp: &mcp_tools::McpTurn, name: &str, args: 
         Decision::Auto => {}
     }
     match name {
+        n if crate::features::Prepared::owns(n) => features.call(turn, n, args).await,
         "ask_user" => ask_user(turn, args).await,
         "request_credential" => request_credential(turn, args).await,
         n if n == "mcp_add" || mcp.routes.contains_key(n) => {

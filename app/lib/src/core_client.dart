@@ -381,6 +381,44 @@ class CoreApi {
   Future<void> deleteConversation(String id) =>
       _json(_http.delete(config.http('/api/conversations/$id'), headers: _headers));
 
+  // Built-in notes
+
+  Future<String> noteAccess() async =>
+      ((await _json(_http.get(config.http('/api/settings/features'), headers: _headers))) as Map)['notes']
+          as String;
+  Future<void> setNoteAccess(String value) => _json(
+    _http.put(config.http('/api/settings/features'), headers: _headers, body: jsonEncode({'notes': value})),
+  );
+  Uri _notes(String path, String? project, [int? revision]) => config
+      .http('/api/notes$path')
+      .replace(queryParameters: {'project_id': ?project, 'revision': ?revision?.toString()});
+  Future<(List<Note>, bool)> searchNotes(String? project, String query, int offset) async {
+    final j = await _json(
+      _http.post(
+        _notes('/search', project),
+        headers: _headers,
+        body: jsonEncode({'query': query, 'offset': offset}),
+      ),
+    ) as Map<String, dynamic>;
+    return (
+      (j['results'] as List).cast<Map<String, dynamic>>().map(Note.fromJson).toList(),
+      j['has_more'] as bool,
+    );
+  }
+
+  Future<Note> readNote(Note n) async => Note.fromJson(
+    await _json(_http.get(_notes('/${n.id}', n.project), headers: _headers)) as Map<String, dynamic>,
+  );
+  Future<void> saveNote(String? project, Note? n, String title, String content) => _json(
+    _http.post(
+      _notes('', project),
+      headers: _headers,
+      body: jsonEncode({'id': ?n?.id, 'revision': ?n?.revision, 'title': title, 'content': content}),
+    ),
+  );
+  Future<void> deleteNote(Note n) =>
+      _json(_http.delete(_notes('/${n.id}', n.project, n.revision), headers: _headers));
+
   // Projects -------------------------------------------------------------------
 
   Future<List<Project>> projects() async {
@@ -719,6 +757,19 @@ class ConversationSummary {
 
   /// The project it belongs to; null for a global conversation.
   final String? project;
+}
+
+/// A saved note or a search hit (excerpt only, no revision).
+class Note {
+  Note.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String,
+      project = j['project_id'] as String?,
+      title = j['title'] as String,
+      content = (j['content'] ?? j['excerpt']) as String,
+      revision = j['revision'] as int?;
+  final String id, title, content;
+  final String? project;
+  final int? revision;
 }
 
 /// A folder in an environment (mirrors `proto::client::Project`).

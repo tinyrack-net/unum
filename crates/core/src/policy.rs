@@ -63,6 +63,8 @@ pub fn decide(
                 | "env_status"
                 | "env_read_file"
                 | "env_list_dir"
+                | "notes_search"
+                | "notes_read"
                 | "skill_read"
                 | "browser_request_help"
                 | "browser_snapshot"
@@ -81,7 +83,7 @@ pub fn decide(
     match name {
         "env_exec" if sandbox && inspection(args) => Auto,
         "env_write_file" | "skill_install" | "env_snapshot" if sandbox => Auto,
-        "skill_write" | "mcp_add" | "browser_login" | "device_location" => Auto,
+        "notes_write" | "skill_write" | "mcp_add" | "browser_login" | "device_location" => Auto,
         _ => Ask,
     }
 }

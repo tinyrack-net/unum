@@ -10,6 +10,7 @@ mod browser;
 mod chat;
 mod db;
 mod devices;
+mod features;
 mod hub;
 mod llm;
 mod mcp;
