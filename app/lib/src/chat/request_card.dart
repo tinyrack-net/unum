@@ -24,6 +24,7 @@ abstract interface class RequestResponder {
   CoreApi get api;
   void approve(String request, {ApprovalScope scope = ApprovalScope.once});
   void connected(String request);
+  void connectionFailed(String request);
   void submitForm(String request, Map<String, Object?> values);
   void linkDone(String request);
   void deny(String request);
@@ -398,6 +399,7 @@ String _resolved(AppLocalizations l, RequestState state, {bool approvals = false
   RequestChosen() => l.requestAnswered,
   RequestStored() => l.requestSavedToTheVault,
   RequestConnected() => l.requestConnected,
+  RequestConnectionFailed() => l.authConnectionFailed,
   RequestAnswered() => l.requestAnswered,
   RequestDismissed() => approvals ? l.requestDenied : l.requestSkipped,
   RequestCancelled() => l.chatCancelled,
@@ -686,7 +688,6 @@ class _McpConnectCard extends StatefulWidget {
 class _McpConnectCardState extends State<_McpConnectCard> {
   final _token = TextEditingController();
   bool _busy = false;
-  String? _error;
 
   @override
   void dispose() {
@@ -696,34 +697,34 @@ class _McpConnectCardState extends State<_McpConnectCard> {
   }
 
   Future<void> _connect() async {
+    if (_busy) return;
     final r = widget.request;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
+    setState(() => _busy = true);
+    bool connected;
     try {
       final api = widget.responder.api;
       switch (r.auth) {
         case 'oauth':
           await signInMcp(api, r.server);
+          connected = true;
         case 'token':
           final s = await api.setMcpToken(r.server, _token.text.trim());
-          _token.clear();
-          if (s.status != 'connected') {
-            throw ApiException(0, s.lastError ?? currentMessages.requestTheTokenWasNotAccepted);
-          }
+          connected = s.status == 'connected';
         default:
           final s = await api.refreshMcp(r.server);
-          if (s.status != 'connected') {
-            throw ApiException(0, s.lastError ?? currentMessages.requestTheServiceDidNotAnswer);
-          }
+          connected = s.status == 'connected';
       }
-      widget.responder.connected(widget.id);
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    } on Exception {
+      connected = false;
     }
+    if (!mounted) return;
+    _token.clear();
+    if (connected) {
+      widget.responder.connected(widget.id);
+    } else {
+      widget.responder.connectionFailed(widget.id);
+    }
+    setState(() => _busy = false);
   }
 
   @override
@@ -755,7 +756,6 @@ class _McpConnectCardState extends State<_McpConnectCard> {
               variant: TRTextVariant.bodySm,
               color: TRTextColor.muted,
             ),
-          if (_error != null) TRText(_error!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
         ],
       ),
       actions: [

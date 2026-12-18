@@ -1402,6 +1402,7 @@ sealed class RequestState {
     'chosen' => RequestChosen(j['option'] as int),
     'stored' => RequestStored(j['secret'] as String),
     'connected' => const RequestConnected(),
+    'connection_failed' => const RequestConnectionFailed(),
     'answered' => const RequestAnswered(),
     'dismissed' => const RequestDismissed(),
     _ => const RequestCancelled(),
@@ -1432,6 +1433,10 @@ class RequestStored extends RequestState {
 
 class RequestConnected extends RequestState {
   const RequestConnected();
+}
+
+class RequestConnectionFailed extends RequestState {
+  const RequestConnectionFailed();
 }
 
 class RequestAnswered extends RequestState {
@@ -1669,6 +1674,7 @@ class ChatConnection {
   void choose(String request, int option) => _respond(request, {'type': 'choose', 'option': option});
   void dismiss(String request) => _respond(request, {'type': 'dismiss'});
   void connected(String request) => _respond(request, {'type': 'connected'});
+  void connectionFailed(String request) => _respond(request, {'type': 'connection_failed'});
   void submitForm(String request, Map<String, Object?> values) =>
       _respond(request, {'type': 'form', 'values': values});
   void linkDone(String request) => _respond(request, {'type': 'done'});

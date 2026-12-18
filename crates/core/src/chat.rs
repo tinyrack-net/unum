@@ -41,6 +41,7 @@ pub enum Answer {
     Stored(Uuid),
     Verification(Vec<u8>),
     Connected,
+    ConnectionFailed,
     /// Form values (MCP elicitation). Sent to the service, not kept.
     Form(serde_json::Map<String, serde_json::Value>),
     Done,
@@ -790,6 +791,9 @@ impl Conversation {
             }
             (RequestKind::McpConnect { .. }, RequestResponse::Connected) => {
                 (RequestState::Connected, Answer::Connected)
+            }
+            (RequestKind::McpConnect { .. }, RequestResponse::ConnectionFailed) => {
+                (RequestState::ConnectionFailed, Answer::ConnectionFailed)
             }
             (RequestKind::McpForm { fields, .. }, RequestResponse::Form { values }) => {
                 for f in fields {

@@ -697,7 +697,11 @@ impl Mcp {
         if !s.enabled {
             return;
         }
-        match self.list_tools(&s).await {
+        // Bound discovery, not interactive tool calls or the user's sign-in.
+        let result = tokio::time::timeout(Duration::from_secs(20), self.list_tools(&s))
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("MCP discovery timed out")));
+        match result {
             Ok(tools) => self.set_state(id, Some(&tools), None, None).await,
             Err(e) => self.set_state(id, None, None, Some(format!("{e:#}"))).await,
         }

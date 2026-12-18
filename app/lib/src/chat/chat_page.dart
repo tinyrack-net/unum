@@ -533,6 +533,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   @override
+  void connectionFailed(String request) {
+    _conn?.connectionFailed(request);
+    widget.session.notifyMcpChanged();
+  }
+
+  @override
   CoreApi get api => widget.session.api;
   @override
   void submitForm(String request, Map<String, Object?> values) => _conn?.submitForm(request, values);

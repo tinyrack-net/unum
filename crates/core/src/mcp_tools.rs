@@ -169,6 +169,25 @@ pub async fn call(
             })
             .await;
         return match answer {
+            Some(Answer::ConnectionFailed) => {
+                // A remote error may echo credentials. Only report known categories.
+                let s = mcp.get(server.id).await?.context("server vanished")?;
+                let reason = match s.last_error.as_deref() {
+                    Some("MCP discovery timed out") => "MCP discovery timed out after 20 seconds",
+                    Some(e) if e.starts_with("the server refused the credentials") => {
+                        "the server refused authentication (HTTP 401 or 403)"
+                    }
+                    Some(e) if e.contains("error sending request") => {
+                        "the request to the MCP endpoint could not be sent"
+                    }
+                    Some(_) => "the MCP handshake or tool discovery failed",
+                    None => "the connection attempt did not complete",
+                };
+                bail!(
+                    "Failed to connect {}: {reason}. Explain this to the user and suggest retrying                      in Settings → MCP. Do not add a duplicate or ask for credentials in chat.",
+                    a.title
+                );
+            }
             Some(Answer::Connected) => {
                 let s = mcp.get(server.id).await?.context("server vanished")?;
                 Ok(format!(
