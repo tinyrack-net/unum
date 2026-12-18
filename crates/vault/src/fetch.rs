@@ -1,4 +1,4 @@
-//! Narrower than MCP proxy: no arbitrary headers, redirects, proxies or private targets.
+//! Narrower than MCP proxy: no redirects, proxies or private targets.
 use super::{ApiError, AppState, SecretKind, authorize, origin_of};
 use agent_proto::runtime::{Fetch, FetchResult};
 use axum::{
@@ -82,6 +82,46 @@ fn protected(s: &super::store::Opened) -> Vec<Vec<u8>> {
 fn contains_secret(data: &[u8], needles: &[Vec<u8>]) -> bool {
     needles.iter().any(|s| data.windows(s.len()).any(|w| w == s))
 }
+fn request_headers(req: &Fetch, url: &reqwest::Url) -> Result<HeaderMap, ApiError> {
+    use reqwest::header::{HeaderName, HeaderValue, USER_AGENT};
+    let mut headers = HeaderMap::new();
+    let mut remaining = 32 * 1024usize;
+    for (key, value) in &req.headers {
+        remaining = remaining.checked_sub(key.len() + value.len() + 4).ok_or_else(denied)?;
+        let name = HeaderName::from_bytes(key.as_bytes()).map_err(|_| denied())?;
+        let value = HeaderValue::from_str(value).map_err(|_| denied())?;
+        match name.as_str() {
+            // Let the client derive authority and message framing from the URL and body.
+            "host" => {
+                let host = value.to_str().map_err(|_| denied())?;
+                if !host
+                    .strip_suffix(":443")
+                    .unwrap_or(host)
+                    .eq_ignore_ascii_case(url.domain().ok_or_else(denied)?)
+                {
+                    return Err(denied());
+                }
+                continue;
+            }
+            "content-length" | "transfer-encoding" => return Err(denied()),
+            // Keep method-based permissions and credential resource checks meaningful.
+            "x-http-method-override" | "x-http-method" | "x-method-override" => return Err(denied()),
+            "authorization" | "x-original-url" | "x-rewrite-url" | "x-forwarded-host"
+                if req.credential.is_some() =>
+            {
+                return Err(denied());
+            }
+            _ => {}
+        }
+        if headers.insert(name, value).is_some() {
+            return Err(denied());
+        }
+    }
+    headers
+        .entry(USER_AGENT)
+        .or_insert(HeaderValue::from_static(concat!("Tinyrack-Agent/", env!("CARGO_PKG_VERSION"))));
+    Ok(headers)
+}
 async fn request(
     app: &super::App,
     req: &Fetch,
@@ -96,6 +136,7 @@ async fn request(
     {
         return Err(denied());
     }
+    let headers = request_headers(req, &url)?;
     let host = url.domain().unwrap();
     let addr = tokio::net::lookup_host((host, 443))
         .await
@@ -113,17 +154,7 @@ async fn request(
     {
         return Err(denied());
     }
-    let mut request = client.request(req.method.parse().map_err(|_| denied())?, url.clone());
-    for (k, v) in &req.headers {
-        if !matches!(
-            k.to_ascii_lowercase().as_str(),
-            "accept" | "content-type" | "if-match" | "if-none-match" | "x-amz-target" | "range"
-        ) || v.len() > 2048
-        {
-            return Err(denied());
-        }
-        request = request.header(k, v);
-    }
+    let mut request = client.request(req.method.parse().map_err(|_| denied())?, url.clone()).headers(headers);
     if let Some(body) = &req.body {
         request = request.body(body.clone());
     }
@@ -209,6 +240,11 @@ fn sign_aws(
         },
         sign::v4,
     };
+    for name in ["authorization", "x-amz-date", "x-amz-security-token", "x-amz-content-sha256"] {
+        if req.headers().contains_key(name) {
+            return Err(denied());
+        }
+    }
     let domain = req.url().domain().and_then(|h| h.strip_suffix(".amazonaws.com")).ok_or_else(denied)?;
     let (service, region) = domain.rsplit_once('.').ok_or_else(denied)?;
     let service = service.rsplit('.').next().ok_or_else(denied)?;
@@ -260,10 +296,47 @@ fn sign_aws(
 }
 
 #[test]
+fn fetch_header_policy() {
+    let url = reqwest::Url::parse("https://api.github.com/").unwrap();
+    let mut req: Fetch = serde_json::from_value(serde_json::json!({"url":url.as_str(), "headers":{
+        "X-GitHub-Api-Version":"2022-11-28", "Cookie":"a=b", "Host":"API.GITHUB.COM:443"
+    }}))
+    .unwrap();
+    let headers = request_headers(&req, &url).ok().unwrap();
+    assert!(headers["user-agent"].to_str().unwrap().starts_with("Tinyrack-Agent/"));
+    assert_eq!(headers["x-github-api-version"], "2022-11-28");
+    assert_eq!(headers["cookie"], "a=b");
+    assert!(!headers.contains_key("host"));
+    for (name, value) in [
+        ("Host", "other.example"),
+        ("Content-Length", "1"),
+        ("Transfer-Encoding", "chunked"),
+        ("X-HTTP-Method-Override", "DELETE"),
+        ("Bad Name", "x"),
+        ("X-Test", "a\r\nb"),
+        ("cookie", "duplicate"),
+    ] {
+        let mut bad = req.clone();
+        bad.headers.insert(name.into(), value.into());
+        assert!(request_headers(&bad, &url).is_err(), "{name}");
+    }
+    req.headers.insert("User-Agent".into(), "custom".into());
+    req.headers.insert("AUTHORIZATION".into(), "Bearer example".into());
+    let headers = request_headers(&req, &url).ok().unwrap();
+    assert_eq!(headers["user-agent"], "custom");
+    assert_eq!(headers["authorization"], "Bearer example");
+    req.credential = Some(uuid::Uuid::nil());
+    assert!(request_headers(&req, &url).is_err());
+}
+
+#[test]
 fn signed_request_and_oauth_scope() {
     let mut r = reqwest::Client::new().get("https://ec2.us-east-1.amazonaws.com/").build().unwrap();
     let fields =
         [("access_key_id".into(), "EXAMPLE".into()), ("secret_access_key".into(), "fixture".into())].into();
+    r.headers_mut().insert("x-amz-date", "conflict".parse().unwrap());
+    assert!(sign_aws(&mut r, &fields).is_err());
+    r.headers_mut().remove("x-amz-date");
     assert!(sign_aws(&mut r, &fields).is_ok());
     assert!(r.headers()["authorization"].to_str().unwrap().contains("/us-east-1/ec2/aws4_request"));
     for (path, ok) in [("api/v1", true), ("api2", false), ("api/%2Fprivate", false)] {
