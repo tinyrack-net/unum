@@ -154,6 +154,9 @@ GoRouter buildRouter(AppSession session) {
             )
             .toString();
       }
+      if (path == Routes.settingsCategory(SettingsCategory.developer) && !session.developer) {
+        return Routes.settings;
+      }
       // Signed in: the one-time setup parameters have done their job; drop
       // them so they do not linger in the address bar or the history.
       const oneTime = {'setup_code', 'password'};

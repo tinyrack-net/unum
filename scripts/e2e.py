@@ -247,7 +247,11 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(dup.status_code == 400 and "already" in dup.text, "a folder is one project")
     check(any(p["id"] == proj["id"] for p in (await c.get(f"{BASE}/api/projects", headers=h)).json()), "projects listed")
 
+    instructions = BASE + '/api/settings/instructions'
+    await c.put(instructions, headers=h, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
     cid, ev = await chat(token, "@say {{system}}", project=proj["id"])
+    await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
+    check('TEST-INSTRUCTION-842' in answer(ev), 'project receives custom instructions')
     sys_prompt = answer(ev)
     check("ROOT-RULE-11" in sys_prompt, "the project's AGENTS.md is in the system prompt")
     check("greet: Greets in the project way" in sys_prompt and "other: Claude style skill" in sys_prompt,
@@ -946,6 +950,12 @@ async def subagent_checks(c, token, h):
     try:
         check(saved['subagents']['enabled'] and 'agents' not in saved['subagents'], 'inherited subagents enabled by default')
         await configure(enabled=True, max_concurrent=2, max_runs_per_turn=2)
+        instructions = BASE + '/api/settings/instructions'
+        await c.put(instructions, headers=h, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
+        task = delegate('@say CHECK_INSTRUCTIONS')
+        _, ev = await chat(token, script(task, '@say done'), on_request=approve)
+        await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
+        check('present' in outputs(ev), 'subagent inherits custom instructions')
         legacy = (await c.put(url, headers=h, json={'notes': saved['notes']})).raise_for_status().json()
         check(legacy['subagents']['enabled'], 'legacy note save preserves delegation')
         _, ev = await chat(token, script(delegate('@say first', '@say second'), delegate('@say over'), '@say done'), on_request=approve)
@@ -1025,7 +1035,7 @@ async def subagent_checks(c, token, h):
 async def schedule_checks(c, token, h):
     url = BASE + '/api/schedules'
     trigger = dict(frequency='weekly', weekdays=[1, 3], date='2026-01-01', time='09:00', timezone='Asia/Seoul')
-    definition = dict(name='Morning report', action=dict(type='agent', prompt='@say report-ready'),
+    definition = dict(name='Morning report', action=dict(type='agent', prompt='@say CHECK_INSTRUCTIONS'),
                       trigger=trigger, notify='always')
     check((await c.get(url)).status_code == 401, 'schedules require sign in')
     times = (await c.post(url + '/preview', headers=h, json=trigger)).json()
@@ -1045,9 +1055,12 @@ async def schedule_checks(c, token, h):
                 return runs[0]
             await asyncio.sleep(.1)
         raise AssertionError('scheduled run did not finish')
+    instructions = BASE + '/api/settings/instructions'
+    await c.put(instructions, headers=h, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
     check((await change('run')).is_success, 'manual dispatch')
     run = await result(1)
-    check(run['state'] == 'succeeded' and run['result'] == 'report-ready', 'agent returns scheduled result')
+    await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
+    check(run['state'] == 'succeeded' and run['result'] == 'present', 'scheduled run inherits current instructions')
     check(all(x['id'] != run['conversation'] for x in (await c.get(BASE + '/api/conversations', headers=h)).json()),
           'scheduled conversation hidden until follow-up')
     check((await c.get(url, headers=h)).json()['tasks'][0]['next_at'] == task['next_at'], 'manual runs keep schedule')

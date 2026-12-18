@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 
@@ -26,6 +27,26 @@ class AppSession extends ChangeNotifier {
   }
 
   final SettingsStore _store;
+  bool developer = false;
+  static const _developerKey = 'developer.server';
+  Future<void> setDeveloper(bool enabled) async {
+    final c = config!;
+    await CoreApi(c).diagnostics(enabled);
+    final prefs = await SharedPreferences.getInstance();
+    if (config != c) return;
+    if (enabled) {
+      await prefs.setString(_developerKey, c.baseUrl);
+    } else {
+      await prefs.remove(_developerKey);
+    }
+    developer = enabled;
+    notifyListeners();
+  }
+
+  Future<void> _forgetDeveloper() async {
+    developer = false;
+    await (await SharedPreferences.getInstance()).remove(_developerKey);
+  }
 
   /// This device's features and its connection to the server.
   late final DeviceFeatures device;
@@ -68,6 +89,7 @@ class AppSession extends ChangeNotifier {
     await device.computer?.signedOut();
     confirmation = null;
     setupTicket = null;
+    if (developer && config?.baseUrl != c.baseUrl) await setDeveloper(false);
     config = c;
     conversations = null;
     projects = null;
@@ -94,6 +116,12 @@ class AppSession extends ChangeNotifier {
         }
         conversationError = e.message;
       }
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getString(_developerKey) == c.baseUrl) {
+        await setDeveloper(true);
+      } else {
+        await _forgetDeveloper();
+      }
       _enter(c);
     } on ApiException catch (e) {
       error = e.message;
@@ -102,6 +130,7 @@ class AppSession extends ChangeNotifier {
   }
 
   Future<void> _loggedOut() async {
+    await _forgetDeveloper();
     if (status!.oidcOnly && !signedOut) return signInOidc();
     _set(AppStage.login);
   }
@@ -210,6 +239,7 @@ class AppSession extends ChangeNotifier {
 
   Future<void> signOut() async {
     signedOut = true;
+    await _forgetDeveloper();
     await device.computer?.signedOut();
     final c = config!;
     try {
@@ -222,6 +252,7 @@ class AppSession extends ChangeNotifier {
 
   /// A request was rejected: the session ended elsewhere.
   Future<void> unauthorized() async {
+    await _forgetDeveloper();
     final c = config;
     if (c == null) return;
     await _store.save(c.withToken(null));
@@ -230,6 +261,8 @@ class AppSession extends ChangeNotifier {
   }
 
   Future<void> changeServer() async {
+    if (developer) await setDeveloper(false);
+    await _forgetDeveloper();
     _attempt++;
     signedOut = false;
     await device.computer?.signedOut();

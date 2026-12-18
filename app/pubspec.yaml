@@ -41,6 +41,7 @@ dependencies:
   web: ^1.1.1
   web_socket_channel: ^3.0.3
   window_manager: ^0.7.2
+  package_info_plus: ^10.2.0
 
 dev_dependencies:
   flutter_test:

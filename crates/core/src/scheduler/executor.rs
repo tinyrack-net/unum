@@ -50,6 +50,8 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
         context_window: None,
     };
     let deps = chat::TurnDeps {
+        session: None,
+        instructions: app.store.instructions().await?,
         server: app.clone(),
         hub: app.hub.clone(),
         llm: llm.with_window(window),

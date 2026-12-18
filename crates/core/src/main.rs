@@ -11,6 +11,7 @@ mod chat;
 mod context;
 mod db;
 mod devices;
+mod diagnostics;
 mod features;
 mod hub;
 mod llm;
@@ -80,6 +81,7 @@ pub struct Args {
 }
 
 pub struct App {
+    diagnostics: diagnostics::Cache,
     auth: api::oidc::Auth,
     pub args: Args,
     pub detected_windows: std::sync::Mutex<std::collections::HashMap<String, usize>>,
@@ -129,6 +131,7 @@ async fn main() -> Result<()> {
     let conversations = chat::Conversations::load(db.clone()).await?;
     conversations.import_legacy(&args.data_dir.join("conversations")).await?;
     let app = Arc::new(App {
+        diagnostics: diagnostics::Cache::default(),
         auth,
         detected_windows: Default::default(),
         hub: HubClient::new(args.hub_url.clone(), args.hub_token.clone()),
@@ -148,6 +151,13 @@ async fn main() -> Result<()> {
         args,
     });
 
+    let cleanup = app.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            cleanup.diagnostics.expire();
+        }
+    });
     let listen = app.args.listen;
     tokio::spawn(scheduler::worker(app.clone()));
     let router = api::router(app);

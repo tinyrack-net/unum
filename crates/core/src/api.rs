@@ -39,6 +39,7 @@ use crate::{
     store::{LlmSettings, Session},
 };
 
+mod instructions;
 pub(crate) mod oidc;
 mod providers;
 type AppState = Arc<App>;
@@ -81,6 +82,7 @@ pub fn router(app: AppState) -> Router {
         .route("/projects/{id}", get(get_project).put(rename_project).delete(delete_project))
         .route("/vault/secrets", get(list_secrets).post(create_secret))
         .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
+        .merge(instructions::routes())
         .route("/settings/llm", get(get_llm).put(put_llm))
         .route("/settings/providers", get(providers::list).post(providers::create))
         .route("/settings/providers/{id}", delete(providers::remove).put(providers::replace))
@@ -419,6 +421,7 @@ async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> Ap
 
 async fn logout(State(app): State<AppState>, Authed(s): Authed) -> Result<StatusCode, ApiError> {
     app.store.delete_session(s.id).await?;
+    app.diagnostics.set(s.id, false);
     app.devices.drop_session(s.id);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -449,6 +452,7 @@ async fn delete_session(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if app.store.delete_session(id).await? {
+        app.diagnostics.set(id, false);
         app.devices.drop_session(id);
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -558,15 +562,49 @@ async fn list_env_dir(
 // ---------------------------------------------------------------------------
 // Chat WebSocket
 
+async fn turn_deps(
+    app: &AppState,
+    conv: &Conversation,
+    llm: LlmClient,
+    session: Uuid,
+) -> anyhow::Result<chat::TurnDeps> {
+    Ok(chat::TurnDeps {
+        session: Some(session),
+        instructions: app.store.instructions().await?,
+        server: app.clone(),
+        hub: app.hub.clone(),
+        llm,
+        runtime: app.runtime.clone(),
+        store: app.store.clone(),
+        policy: app.store.policy().await.map_err(|_| anyhow::anyhow!("Could not load permissions."))?,
+        skills: app.skills.clone(),
+        skill_access: app.store.skill_access().await,
+        mcp: app.mcp.clone(),
+        mcp_access: app.store.mcp_access().await,
+        browsers: app.browsers.clone(),
+        vault: app.vault.clone(),
+        devices: app.devices.clone(),
+        project: match conv.summary().project {
+            Some(pid) => Some(
+                app.projects
+                    .get(pid)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("This conversation's project was deleted."))?,
+            ),
+            None => None,
+        },
+    })
+}
+
 /// Browsers cannot set headers on WebSocket requests, so the token may also
 /// come from the `token` query parameter (see [`bearer`]).
-async fn ws_handler(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| chat_session(app, socket))
+async fn ws_handler(State(app): State<AppState>, Authed(session): Authed, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| chat_session(app, session.id, socket))
 }
 
 /// One WebSocket follows one conversation at a time. Turns run in their own
 /// task (see [`chat`]), so closing the socket does not cancel a reply.
-async fn chat_session(app: AppState, socket: WebSocket) {
+async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<CoreToClient>(256);
     let writer = tokio::spawn(async move {
@@ -719,36 +757,12 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                 llm = llm.with_window(selected_window);
                 let route =
                     TurnModel { provider, model: llm.model.clone(), pinned, context_window: override_window };
-                let deps = chat::TurnDeps {
-                    server: app.clone(),
-                    hub: app.hub.clone(),
-                    llm,
-                    runtime: app.runtime.clone(),
-                    store: app.store.clone(),
-                    policy: match app.store.policy().await {
-                        Ok(p) => p,
-                        Err(_) => {
-                            send_error("Could not load permissions.".into()).await;
-                            continue;
-                        }
-                    },
-                    skills: app.skills.clone(),
-                    skill_access: app.store.skill_access().await,
-                    mcp: app.mcp.clone(),
-                    mcp_access: app.store.mcp_access().await,
-                    browsers: app.browsers.clone(),
-                    vault: app.vault.clone(),
-                    devices: app.devices.clone(),
-                    project: match conv.summary().project {
-                        Some(pid) => match app.projects.get(pid).await {
-                            Ok(Some(p)) => Some(p),
-                            _ => {
-                                send_error("This conversation's project was deleted.".into()).await;
-                                continue;
-                            }
-                        },
-                        None => None,
-                    },
+                let deps = match turn_deps(&app, &conv, llm, session).await {
+                    Ok(d) => d,
+                    Err(e) => {
+                        send_error(e.to_string()).await;
+                        continue;
+                    }
                 };
                 if let Err(e) = chat::start_turn(conv, deps, text, command, route).await {
                     send_error(format!("{e:#}")).await;

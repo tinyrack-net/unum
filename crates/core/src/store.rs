@@ -208,6 +208,17 @@ impl Store {
         Ok(self.get(POLICY).await?.unwrap_or_default())
     }
 
+    pub async fn instructions(&self) -> Result<agent_proto::instructions::Instructions> {
+        Ok(self.get("instructions").await?.unwrap_or_default())
+    }
+    pub async fn set_instructions(&self, value: &agent_proto::instructions::Instructions) -> Result<()> {
+        anyhow::ensure!(
+            value.content.chars().count() <= agent_proto::instructions::MAX_CHARS,
+            "Instructions exceed 16000 characters"
+        );
+        self.put("instructions", value).await
+    }
+
     pub async fn features(&self) -> Result<agent_proto::features::FeatureSettings> {
         Ok(self.get("features").await?.unwrap_or_default())
     }

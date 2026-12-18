@@ -846,6 +846,8 @@ impl Conversation {
 /// Starts a turn in the background. Fails when one is already running.
 /// Everything a turn uses besides its conversation and message.
 pub struct TurnDeps {
+    pub session: Option<Uuid>,
+    pub instructions: agent_proto::instructions::Instructions,
     pub server: Arc<crate::App>,
     pub hub: HubClient,
     pub llm: LlmClient,
@@ -862,6 +864,29 @@ pub struct TurnDeps {
     pub project: Option<agent_proto::client::Project>,
 }
 
+impl TurnDeps {
+    pub fn turn<'a>(&'a self, conv: &'a Conversation) -> crate::agent::Turn<'a> {
+        crate::agent::Turn {
+            session: self.session,
+            instructions: &self.instructions,
+            server: &self.server,
+            conv,
+            hub: &self.hub,
+            llm: &self.llm,
+            policy: self.policy.clone(),
+            runtime: &self.runtime,
+            store: &self.store,
+            skills: &self.skills,
+            skill_access: self.skill_access,
+            mcp: &self.mcp,
+            mcp_access: self.mcp_access,
+            browsers: &self.browsers,
+            vault: &self.vault,
+            devices: &self.devices,
+            project: self.project.as_ref(),
+        }
+    }
+}
 pub async fn start_turn(
     conv: Arc<Conversation>,
     deps: TurnDeps,
@@ -914,23 +939,7 @@ pub async fn execute_turn(
     command: Option<agent_proto::client::ChatCommand>,
     app: Option<(String, serde_json::Value, String)>,
 ) -> Result<bool> {
-    let turn = crate::agent::Turn {
-        server: &deps.server,
-        conv: &conv,
-        hub: &deps.hub,
-        llm: &deps.llm,
-        policy: deps.policy,
-        runtime: &deps.runtime,
-        store: &deps.store,
-        skills: &deps.skills,
-        skill_access: deps.skill_access,
-        mcp: &deps.mcp,
-        mcp_access: deps.mcp_access,
-        browsers: &deps.browsers,
-        vault: &deps.vault,
-        devices: &deps.devices,
-        project: deps.project.as_ref(),
-    };
+    let turn = deps.turn(&conv);
 
     let outcome = if let Some((name, args, digest)) = app {
         let mut stop = conv.stop_signal();

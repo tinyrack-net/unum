@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:agent_app/src/core_client.dart';
 import 'package:agent_app/src/pages/policy_page.dart';
+import 'package:agent_app/src/pages/instructions_page.dart';
 import 'package:agent_app/src/pages/settings_page.dart';
 import 'package:agent_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +20,9 @@ class _Session implements AppSession {
 }
 
 class _Api implements CoreApi {
+  CustomInstructions saved = const CustomInstructions(content: 'original');
+  @override
+  Future<CustomInstructions> instructions([CustomInstructions? value]) async => saved = value ?? saved;
   @override
   Future<LlmProviders> providers() async => LlmProviders.fromJson({
     'default_id': 'initial',
@@ -66,6 +70,48 @@ class _Api implements CoreApi {
 }
 
 void main() {
+  testWidgets('instructions count Unicode, cancel edits, preserve disabled text and confirm reset', (
+    tester,
+  ) async {
+    final session = _Session();
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: InstructionsPage(session: session)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = find.byType(EditableText);
+    Future<void> press(String name) async {
+      final button = find.widgetWithText(TRButton, name).last;
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.enterText(field, '🍎' * 16001);
+    await tester.pumpAndSettle();
+    expect(find.text('16001 / 16000'), findsOneWidget);
+    expect(tester.widget<TRButton>(find.widgetWithText(TRButton, 'Save')).onPressed, isNull);
+    await press('Cancel');
+    expect(tester.widget<EditableText>(field).controller.text, 'original');
+    await tester.ensureVisible(find.byType(TRSwitch));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TRSwitch));
+    await tester.pumpAndSettle();
+    await press('Save');
+    expect(session.api.saved.enabled, isFalse);
+    expect(session.api.saved.content, 'original');
+    await press('Reset');
+    await press('Cancel');
+    expect(session.api.saved.content, 'original');
+    await press('Reset');
+    await press('Reset');
+    expect(session.api.saved.enabled, isTrue);
+    expect(session.api.saved.content, isEmpty);
+  });
   testWidgets('model changes enable Save without moving it, reverting disables it', (tester) async {
     await tester.pumpWidget(
       MaterialApp(

@@ -31,6 +31,7 @@ Placeholders in TEXT and in call arguments:
     {{tools}}          names of the tools offered in this request
     {{prev}}           the assistant's last answer before this user message
     {{system}}         the system prompt
+    @say CHECK_INSTRUCTIONS      check the instruction marker in this request
     {{out:N}}          output of the N-th tool call of this turn (from 0)
 
 `\\n` in TEXT is a line break (not in call arguments).
@@ -91,6 +92,8 @@ def plan(body: dict) -> tuple[str, list, dict]:
         return "say", ["mock: script finished"], ctx
     line = script[step]
     verb, _, rest = line.partition(" ")
+    if verb == 'say' and rest == 'CHECK_INSTRUCTIONS':
+        rest = 'present' if 'TEST-INSTRUCTION-842' in ctx['system'] else 'absent'
     return verb, [rest], ctx
 
 

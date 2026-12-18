@@ -11,6 +11,8 @@ import '../loading.dart';
 import '../widgets.dart';
 import 'environments_page.dart';
 import 'home_shell.dart';
+import 'instructions_page.dart';
+import 'developer_page.dart';
 import 'llm_fields.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
@@ -40,6 +42,7 @@ enum _SettingsGroup {
 
 enum SettingsCategory {
   model(_SettingsGroup.assistant, LucideIcons.sparkles),
+  instructions(_SettingsGroup.assistant, LucideIcons.notebook),
   skills(_SettingsGroup.assistant, LucideIcons.bookOpenText),
   mcp(_SettingsGroup.assistant, LucideIcons.plug),
   apps(_SettingsGroup.features, LucideIcons.blocks),
@@ -52,12 +55,15 @@ enum SettingsCategory {
   thisDevice(_SettingsGroup.workspace, LucideIcons.smartphone),
   policy(_SettingsGroup.security, LucideIcons.shieldCheck),
   devices(_SettingsGroup.security, LucideIcons.monitorSmartphone),
-  account(_SettingsGroup.security, LucideIcons.userRound);
+  account(_SettingsGroup.security, LucideIcons.userRound),
+  developer(_SettingsGroup.security, LucideIcons.code);
 
   const SettingsCategory(this._group, this.icon);
   final _SettingsGroup _group;
   final IconData icon;
   String label(AppLocalizations l) => switch (this) {
+    SettingsCategory.instructions => l.customInstructions,
+    SettingsCategory.developer => l.developerOptions,
     SettingsCategory.model => l.settingsModel,
     SettingsCategory.skills => l.settingsSkills,
     SettingsCategory.mcp => l.settingsMcp,
@@ -74,6 +80,8 @@ enum SettingsCategory {
     SettingsCategory.account => l.settingsAccount,
   };
   String description(AppLocalizations l) => switch (this) {
+    SettingsCategory.instructions => l.instructionsHint,
+    SettingsCategory.developer => l.promptInspector,
     SettingsCategory.model => l.settingsModelHint,
     SettingsCategory.skills => l.settingsSkillsHint,
     SettingsCategory.mcp => l.settingsMcpHint,
@@ -122,7 +130,12 @@ class SettingsShell extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           TRPaneHeader(leading: const _SettingsBack(), title: Text(context.l10n.settingsTitle)),
-          Expanded(child: SettingsCategoryList(selected: selected ?? SettingsCategory.values.first)),
+          Expanded(
+            child: SettingsCategoryList(
+              session: session,
+              selected: selected ?? SettingsCategory.values.first,
+            ),
+          ),
         ],
       ),
       contentPane: TRUiDensityScope(controlSize: TRUiSize.md, child: child),
@@ -131,7 +144,8 @@ class SettingsShell extends StatelessWidget {
 }
 
 class SettingsCategoryList extends StatelessWidget {
-  const SettingsCategoryList({this.selected, this.compact = false, super.key});
+  final AppSession session;
+  const SettingsCategoryList({required this.session, this.selected, this.compact = false, super.key});
 
   final SettingsCategory? selected;
 
@@ -139,33 +153,39 @@ class SettingsCategoryList extends StatelessWidget {
   final bool compact;
 
   @override
-  Widget build(BuildContext context) => TRNavigationPane(
-    children: [
-      const LanguagePicker(),
-      for (final group in _SettingsGroup.values)
-        TRNavigationSection(
-          label: Semantics(header: true, child: Text(group.label(context.l10n))),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final c in SettingsCategory.values.where((c) => c._group == group))
-                TRNavigationRow(
-                  leading: Icon(c.icon),
-                  label: Text(c.label(context.l10n)),
-                  description: compact ? Text(c.description(context.l10n)) : null,
-                  // A chevron promises a deeper page: true on phones, where the
-                  // category is pushed; beside the content it switches in place.
-                  disclosure: compact,
-                  selected: c == selected,
-                  // `go`, not `push`: /settings/<category> is a child route, so the
-                  // router stacks it over the list (with the push transition) and the
-                  // address bar and browser history follow.
-                  onPressed: () => context.go(Routes.settingsCategory(c)),
-                ),
-            ],
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: session,
+    builder: (context, _) => TRNavigationPane(
+      children: [
+        const LanguagePicker(),
+        for (final group in _SettingsGroup.values)
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(group.label(context.l10n))),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final c in SettingsCategory.values.where(
+                  (c) => c._group == group && (c != SettingsCategory.developer || session.developer),
+                ))
+                  TRNavigationRow(
+                    leading: Icon(c.icon),
+                    label: Text(c.label(context.l10n)),
+                    description: compact ? Text(c.description(context.l10n)) : null,
+                    // A chevron promises a deeper page: true on phones, where the
+                    // category is pushed; beside the content it switches in place.
+                    disclosure: compact,
+                    selected: c == selected,
+                    // `go`, not `push`: /settings/<category> is a child route, so the
+                    // router stacks it over the list (with the push transition) and the
+                    // address bar and browser history follow.
+                    onPressed: () => context.go(Routes.settingsCategory(c)),
+                  ),
+              ],
+            ),
           ),
-        ),
-    ],
+        VersionButton(session: session),
+      ],
+    ),
   );
 }
 
@@ -195,7 +215,7 @@ class SettingsIndexPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TRPaneHeader(leading: const _SettingsBack(), title: Text(context.l10n.settingsTitle)),
-        Expanded(child: SettingsCategoryList(compact: true)),
+        Expanded(child: SettingsCategoryList(session: session, compact: true)),
       ],
     );
   }
@@ -242,6 +262,12 @@ class SettingsCategoryPage extends StatelessWidget {
           )
         : null;
     return switch (category) {
+      SettingsCategory.instructions => InstructionsPage(session: session, leading: leading),
+      SettingsCategory.developer => DeveloperPage(
+        session: session,
+        leading: leading,
+        initialId: GoRouterState.of(context).uri.queryParameters['conversation'],
+      ),
       SettingsCategory.model => ModelSettings(session: session, leading: leading),
       SettingsCategory.environments => EnvironmentsPage(
         config: session.config!,

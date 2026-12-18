@@ -1,0 +1,161 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["playwright", "httpx", "websockets"]
+# ///
+"""Fresh isolated mock stack: instruction lifecycle and session-private inspection."""
+import asyncio
+import json
+import pathlib
+import re
+import sys
+
+import httpx
+from playwright.async_api import async_playwright
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import e2e
+
+BASE, CODE, OUT = sys.argv[1:4]
+
+
+def normalized(prompt):
+    # The scheduling hint intentionally includes a fresh UTC timestamp on every build.
+    return [(part['name'], re.sub(r'Server time: [^ ]+ ', 'Server time: CLOCK ', part['text']))
+            for part in prompt['sections']]
+
+
+async def main():
+    async with httpx.AsyncClient(base_url=BASE + '/api/') as c:
+        url = (await c.get('status')).json()['llm_defaults']['base_url']
+        assert 'host.docker.internal' in url
+        auth = {'password': '00000000', 'device_name': 'instructions'}
+        token = (await c.post('setup', json={**auth, 'setup_code': CODE,
+                 'llm': {'base_url': url, 'model': 'mock-model'}})).raise_for_status().json()['token']
+        other = (await c.post('auth/login', json=auth)).raise_for_status().json()['token']
+        second = {'authorization': 'Bearer ' + other}
+        key = 'settings/instructions'
+        assert (await c.get(key)).status_code == 401
+        c.headers['authorization'] = 'Bearer ' + token
+        default = {'enabled': True, 'content': ''}
+        assert (await c.get(key)).json() == default
+        for size, status in [(16000, 200), (16001, 400)]:
+            assert (await c.put(key, json={**default, 'content': '🍎' * size})).status_code == status
+        await c.put(key, json=default)
+        cid, _ = await e2e.chat(token, '@say Hello')
+        path = f'conversations/{cid}/prompt'
+        assert (await c.get(path)).status_code == 403
+        assert (await c.get(path + '/preview')).status_code == 403
+        assert (await c.put('diagnostics', headers={'authorization': ''}, json={'enabled': True})).status_code == 401
+        await c.put('diagnostics', json={'enabled': True})
+        assert (await c.get(path)).json() is None
+        assert (await c.get('conversations/00000000-0000-0000-0000-000000000000/prompt')).status_code == 404
+        before = (await c.get('conversations')).json()
+        baseline = (await c.get(path + '/preview')).raise_for_status().json()
+        assert before == (await c.get('conversations')).json()
+        value = {'enabled': True, 'content': 'Answer concisely.\n한글 日本語'}
+        await c.put(key, json=value)
+        assert (await c.get(key, headers=second)).json() == value
+        _, reply = await e2e.chat(token, '@say {{system}}', cid)
+        result = await c.get(path)
+        assert result.headers['cache-control'] == 'no-store'
+        data = result.json()
+        raw = ''.join(s['text'] for s in data['sections'])
+        assert raw == e2e.answer(reply)
+        assert value['content'] in raw and data['characters'] == len(raw) and data['tokens'] > baseline['tokens']
+        assert normalized(data) == normalized((await c.get(path + '/preview')).json())
+        await c.put('diagnostics', headers=second, json={'enabled': True})
+        assert (await c.get(path, headers=second)).json() is None
+        await c.post('auth/logout', headers=second)
+        assert (await c.get(path, headers=second)).status_code == 401
+        await c.put(key, json={**value, 'enabled': False})
+        assert (await c.get(key)).json()['content'] == value['content']
+        assert normalized((await c.get(path + '/preview')).json()) == normalized(baseline)
+        assert (await c.get(path)).json() == data
+        await c.put('diagnostics', json={'enabled': False})
+        await c.put('diagnostics', json={'enabled': True})
+        assert (await c.get(path)).json() is None
+        # Pause between two main generations. A settings change cannot affect the second one.
+        await c.put(key, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
+        async with e2e.Chat(token) as chat:
+            await chat.open(cid)
+            script = e2e.script(e2e.call('ask_user', {'question': 'Continue?', 'options': ['Yes', 'No']}),
+                                '@say CHECK_INSTRUCTIONS')
+            await chat.ws.send(json.dumps({'type': 'user_message', 'text': script}))
+            events = []
+            while True:
+                event = await chat.recv(5)
+                events.append(event)
+                if event['type'] == 'request':
+                    await c.put(key, json=value)
+                    await chat.ws.send(json.dumps({'type': 'respond', 'request': event['id'],
+                                                  'response': {'type': 'choose', 'option': 0}}))
+                if event['type'] == 'turn_done':
+                    break
+            assert e2e.answer(events) == 'present'
+            assert e2e.answer(await chat.turn('@say CHECK_INSTRUCTIONS')) == 'absent'
+        await c.put('diagnostics', json={'enabled': False})
+        print('API, isolation, limits and byte parity OK', flush=True)
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page()
+            page.set_default_timeout(5000)
+            errors = []
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            await page.add_init_script(f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+                                       f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));")
+            host = page.locator('flt-semantics-host')
+
+            async def visit(route):
+                await page.goto(BASE + route)
+                await page.wait_for_selector('flt-semantics-placeholder', state='attached')
+                await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+
+            async def capture(name):
+                for width, height in [(1280, 800), (390, 844)]:
+                    await page.set_viewport_size({'width': width, 'height': height})
+                    for scheme in ('dark', 'light'):
+                        await page.emulate_media(color_scheme=scheme)
+                        await page.wait_for_timeout(300)
+                        await page.screenshot(path=pathlib.Path(OUT) / f'{name}-{width}-{scheme}.png')
+                await page.set_viewport_size({'width': 1280, 'height': 800})
+
+            try:
+                await visit('/settings/instructions')
+                await host.get_by_role('switch', name='Use custom instructions').wait_for()
+                await capture('instructions')
+                version = host.get_by_role('button', name='App version')
+                for _ in range(3):
+                    await version.click()
+                for count in (2, 1):
+                    hint = f'{count} more taps to enable developer options'
+                    await host.get_by_text(hint, exact=True).or_(host.get_by_label(hint)).first.wait_for()
+                    await version.click()
+                await host.get_by_role('button', name='Developer options').first.wait_for()
+                await e2e.chat(token, '@say Captured', cid)
+                await visit('/c/' + cid)
+                await host.get_by_role('button', name='Options for @say Hello').first.click()
+                await host.get_by_text('System prompt inspector', exact=True).first.click()
+                await page.wait_for_url('**/settings/developer?conversation=' + cid)
+                await host.get_by_role('button', name='Current preview').wait_for()
+                await host.get_by_role('button', name='Base rules').first.wait_for()
+                await capture('actual')
+                await host.get_by_role('button', name='Current preview').click()
+                await host.get_by_role('button', name='Base rules').first.wait_for()
+                await capture('preview')
+                await host.get_by_role('button', name='Base rules').first.click()
+                await host.get_by_role('button', name='Base rules').first.click()
+                search = host.get_by_role('textbox').and_(host.locator(':not([disabled])')).last
+                await search.click()
+                await page.wait_for_timeout(200)
+                await page.keyboard.type('concisely')
+                await host.get_by_text('Matches: 1', exact=True).or_(host.get_by_label('Matches: 1')).first.wait_for()
+                await capture('search')
+                await host.get_by_role('switch', name='Developer options').click()
+                await page.wait_for_url('**/settings')
+                assert (await c.get(path)).status_code == 403
+                assert not errors, errors
+            finally:
+                await browser.close()
+
+
+asyncio.run(main())

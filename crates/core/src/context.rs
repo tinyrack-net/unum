@@ -13,6 +13,7 @@ pub struct Manager<'a> {
     llm: &'a LlmClient,
     system: &'a str,
     fixed: usize,
+    pub(crate) system_tokens: usize,
     budget: usize,
     tokenizer: &'static tiktoken_rs::CoreBPE,
     totals: std::sync::Mutex<agent_proto::subagents::TokenUsage>,
@@ -57,10 +58,11 @@ impl<'a> Manager<'a> {
     pub fn new(llm: &'a LlmClient, system: &'a str, tools: &[ToolSpec]) -> Result<Self> {
         let tokenizer = tiktoken_rs::bpe_for_model(llm.model.rsplit('/').next().unwrap_or_default())
             .unwrap_or_else(|_| tiktoken_rs::o200k_base_singleton());
-        let fixed = count(tokenizer, system) + count(tokenizer, &serde_json::to_string(tools)?) + 32;
+        let system_tokens = count(tokenizer, system);
+        let fixed = system_tokens + count(tokenizer, &serde_json::to_string(tools)?) + 32;
         let window = llm.window.min(100_000_000);
         let budget = window.saturating_sub(fixed + window / 20 + (window / 8).min(16384));
-        Ok(Self { llm, system, fixed, budget, tokenizer, totals: Default::default() })
+        Ok(Self { llm, system, fixed, system_tokens, budget, tokenizer, totals: Default::default() })
     }
     fn tokens(&self, s: &str) -> usize {
         count(self.tokenizer, s)

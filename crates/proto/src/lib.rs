@@ -14,6 +14,7 @@ pub mod device;
 pub mod envd;
 pub mod features;
 pub mod hub;
+pub mod instructions;
 pub mod mcp;
 pub mod policy;
 pub mod runtime;
