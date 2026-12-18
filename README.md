@@ -18,8 +18,9 @@ bump the version in both `Cargo.toml` and `app/pubspec.yaml`.
 
 ### Standalone envd and desktop reuse
 
-The release contains `envd-<version>-<os>-<arch>` for `linux`, `darwin`
-(macOS) and `windows`, each for `amd64` and `arm64`. Verify the checksum,
+The release contains `envd-<version>-<os>-<arch>` for Linux and Windows
+(`amd64` and `arm64`) and Apple Silicon Macs (`darwin-arm64` only).
+Verify the checksum,
 extract the `.tar.gz` or Windows `.zip`, and run `envd --help`. The standalone
 binaries are not yet code-signed or notarized. Pair only with your own server
 and choose the access mode and roots on the machine running envd.

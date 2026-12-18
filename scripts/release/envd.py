@@ -10,7 +10,6 @@ from pathlib import Path
 TARGETS = {
     'linux-amd64': 'x86_64-unknown-linux-gnu',
     'linux-arm64': 'aarch64-unknown-linux-gnu',
-    'darwin-amd64': 'x86_64-apple-darwin',
     'darwin-arm64': 'aarch64-apple-darwin',
     'windows-amd64': 'x86_64-pc-windows-msvc',
     'windows-arm64': 'aarch64-pc-windows-msvc',
