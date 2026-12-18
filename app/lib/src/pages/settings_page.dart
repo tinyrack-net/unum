@@ -270,7 +270,7 @@ class _ModelSettingsState extends State<ModelSettings> {
         baseUrl: llm.baseUrl,
         model: llm.model,
         serverHasKey: llm.keySource != 'none',
-      );
+      )..window.text = llm.contextWindow?.toString() ?? '';
     });
   });
 
@@ -280,24 +280,35 @@ class _ModelSettingsState extends State<ModelSettings> {
     if (llm == null || saved == null) return false;
     return llm.baseUrl.text.trim() != saved.baseUrl ||
         llm.model.text.trim() != saved.model ||
+        llm.window.text.trim() != (saved.contextWindow?.toString() ?? '') ||
         llm.apiKeyOrNull != null;
   }
 
   Future<void> _save() async {
     if (_saving || !_hasChanges) return;
     final llm = _llm!;
+    final value = llm.window.text.trim();
+    final window = int.tryParse(value);
+    if (value.isNotEmpty && (window == null || window < 1024 || window > 100000000)) {
+      snack(context, 'Enter a context window between 1024 and 100000000 tokens.');
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
     });
     await _guard(widget.session, (e) => setState(() => _error = e), () async {
       final saved = await _api.saveLlmSettings(
+        contextWindow:
+            window ??
+            (llm.model.text.trim() == _saved?.model && llm.baseUrl.text.trim() == _saved?.baseUrl ? 0 : null),
         baseUrl: llm.baseUrl.text.trim(),
         apiKey: llm.apiKeyOrNull,
         model: llm.model.text.trim(),
       );
       if (!mounted) return;
       llm.apiKey.clear();
+      llm.window.text = saved.contextWindow?.toString() ?? '';
       setState(() => _saved = saved);
       snack(context, 'Saved. New messages use ${saved.model}.');
     });
@@ -325,7 +336,7 @@ class _ModelSettingsState extends State<ModelSettings> {
           },
           footer: [
             ListenableBuilder(
-              listenable: Listenable.merge([llm?.baseUrl, llm?.apiKey, llm?.model]),
+              listenable: Listenable.merge([llm?.baseUrl, llm?.apiKey, llm?.model, llm?.window]),
               builder: (context, _) => TRButton(
                 intent: TRIntent.primary,
                 loading: _saving,

@@ -8,6 +8,7 @@ mod agent;
 mod api;
 mod browser;
 mod chat;
+mod context;
 mod db;
 mod devices;
 mod hub;
@@ -77,6 +78,7 @@ pub struct Args {
 
 pub struct App {
     pub args: Args,
+    pub detected_windows: std::sync::Mutex<std::collections::HashMap<String, usize>>,
     pub store: Store,
     pub conversations: chat::Conversations,
     pub runtime: Arc<runtime::Resources>,
@@ -121,6 +123,7 @@ async fn main() -> Result<()> {
     let conversations = chat::Conversations::load(db.clone()).await?;
     conversations.import_legacy(&args.data_dir.join("conversations")).await?;
     let app = Arc::new(App {
+        detected_windows: Default::default(),
         hub: HubClient::new(args.hub_url.clone(), args.hub_token.clone()),
         vault: vault::VaultClient::new(args.vault_url.clone(), args.vault_token.clone()),
         store,

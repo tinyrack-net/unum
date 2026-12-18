@@ -153,6 +153,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(404, {"error": {"message": "not found"}})
         n = int(self.headers.get("content-length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}")
+        # Treat historical scripts as data, not instructions, just as the compact prompt requires.
+        if body["messages"][0]["content"].startswith("AGENT context checkpoint."):
+            if body.get("tools") or not body.get("max_tokens"):
+                return self.send_json(400, {"error": {"message": "invalid compaction request"}})
+            return self.send_json(200, {"choices": [{"message": {"role": "assistant",
+                "content": "Handoff from " + body["model"]}}]})
         verb, (rest,), ctx = plan(body)
         stream = bool(body.get("stream"))
         chunks: list[tuple[float, dict]] = []  # (delay before, delta)

@@ -216,18 +216,39 @@ fn llm_settings(input: LlmSettingsInput, current: Option<&LlmSettings>) -> LlmSe
         Some(k) => Some(k.trim().to_string()),
         None => current.and_then(|c| c.api_key.clone()),
     };
+    let mut windows = current.map(|s| s.windows.clone()).unwrap_or_default();
+    let key = window_key(&input.base_url, &input.model);
+    if let Some(n) = input.context_window {
+        if n == 0 {
+            windows.remove(&key);
+        } else {
+            windows.insert(key, n);
+        }
+    }
     LlmSettings {
+        windows,
         base_url: input.base_url.trim().to_string(),
         api_key,
         model: input.model.trim().to_string(),
     }
 }
 
+fn window_key(url: &str, model: &str) -> String {
+    format!("{}\n{}", url.trim().trim_end_matches('/'), model.trim())
+}
+fn window(s: &LlmSettings) -> Option<usize> {
+    s.windows.get(&window_key(&s.base_url, &s.model)).copied()
+}
+
 /// LLM client for the stored settings, falling back to the server
 /// environment key when no key was saved.
 pub fn llm_client(app: &App, s: &LlmSettings) -> LlmClient {
     let key = s.api_key.clone().or_else(|| app.args.llm_api_key.clone());
-    LlmClient::new(s.base_url.clone(), key, s.model.clone())
+    LlmClient::new(s.base_url.clone(), key, s.model.clone()).with_window(
+        window(s).or_else(|| {
+            app.detected_windows.lock().unwrap().get(&window_key(&s.base_url, &s.model)).copied()
+        }),
+    )
 }
 
 async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> ApiResult<AuthResponse> {
@@ -277,12 +298,18 @@ async fn llm_models(
         .filter(|k| !k.trim().is_empty())
         .or_else(|| stored.and_then(|s| s.api_key))
         .or_else(|| app.args.llm_api_key.clone());
-    let client = LlmClient::new(req.base_url, key, String::new());
+    let client = LlmClient::new(req.base_url.clone(), key, String::new());
     let models = tokio::time::timeout(Duration::from_secs(20), client.models())
         .await
         .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("could not list models: {e:#}")))?;
-    Ok(Json(models))
+    let mut detected = app.detected_windows.lock().unwrap();
+    for (id, n) in &models {
+        if let Some(n) = n {
+            detected.insert(window_key(&req.base_url, id), *n);
+        }
+    }
+    Ok(Json(models.into_iter().map(|(id, _)| id).collect()))
 }
 
 async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<AuthResponse> {
@@ -348,7 +375,12 @@ fn llm_view(app: &App, s: &LlmSettings) -> LlmSettingsView {
     } else {
         "none"
     };
-    LlmSettingsView { base_url: s.base_url.clone(), model: s.model.clone(), key_source: key_source.into() }
+    LlmSettingsView {
+        context_window: window(s),
+        base_url: s.base_url.clone(),
+        model: s.model.clone(),
+        key_source: key_source.into(),
+    }
 }
 
 async fn get_llm(State(app): State<AppState>, _: Authed) -> ApiResult<LlmSettingsView> {
@@ -514,7 +546,26 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                 forward = Some(follow(opened.events, out_tx.clone()));
                 current = Some(conv);
             }
-            Ok(ClientToCore::UserMessage { text }) => {
+            Ok(input @ (ClientToCore::UserMessage { .. } | ClientToCore::ExecuteCommand { .. })) => {
+                use agent_proto::client::ChatCommand;
+                let (text, command) = match input {
+                    ClientToCore::UserMessage { text } => (text, None),
+                    ClientToCore::ExecuteCommand { command } => {
+                        let notice = match command {
+                            ChatCommand::Help => Some(
+                                "/compact [focus] — summarize older messages\n/context — show token budget\n/help — list commands\n// — send a literal slash",
+                            ),
+                            _ if current.is_none() => Some("No conversation to inspect or compact yet."),
+                            _ => None,
+                        };
+                        if let Some(text) = notice {
+                            let _ = out_tx.send(CoreToClient::CommandResult { text: text.into() }).await;
+                            continue;
+                        }
+                        (String::new(), Some(command))
+                    }
+                    _ => unreachable!(),
+                };
                 let Some(settings) = app.store.llm().await else {
                     send_error("the server is not set up".into()).await;
                     continue;
@@ -564,7 +615,7 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                         None => None,
                     },
                 };
-                if let Err(e) = chat::start_turn(conv, deps, text).await {
+                if let Err(e) = chat::start_turn(conv, deps, text, command).await {
                     send_error(format!("{e:#}")).await;
                 }
             }

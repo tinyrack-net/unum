@@ -1,0 +1,84 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["httpx", "playwright", "websockets"]
+# ///
+"""Fresh mock stack: context window switch, persisted marker, command picker."""
+import asyncio
+import json
+import pathlib
+import sys
+
+import httpx
+import websockets
+from playwright.async_api import async_playwright
+
+BASE, CODE, OUT = sys.argv[1:4]
+
+
+async def exercise(token, url):
+    async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token, max_size=None) as ws:
+        async def turn(**request):
+            await ws.send(json.dumps(request))
+            events = []
+            while True:
+                ev = json.loads(await asyncio.wait_for(ws.recv(), 8))
+                assert ev['type'] != 'error', ev
+                events.append(ev)
+                if ev['type'] == 'turn_done':
+                    return events
+
+        await ws.send('{"type":"open"}')
+        assert json.loads(await ws.recv())['type'] == 'opened'
+        events = await turn(type='user_message', text='Previous work ' + ' foo' * 40000 + ' @say ready')
+        cid = next(e['conversation']['id'] for e in events if e['type'] == 'created')
+        assert not any(e['type'] == 'compacted' for e in events)
+        httpx.put(BASE + '/api/settings/llm', headers={'authorization': 'Bearer ' + token},
+                  json={'model': 'mock-other', 'base_url': url, 'context_window': 32768}).raise_for_status()
+        events = await turn(type='user_message', text='Continue @say resumed')
+        marker = next(e['checkpoint'] for e in events if e['type'] == 'compacted')
+        assert marker['trigger'] == 'auto' and marker['summary'] == 'Handoff from mock-other'
+        assert ''.join(e['text'] for e in events if e['type'] == 'assistant_delta') == 'resumed'
+        await turn(type='user_message', text='More work ' + ' bar' * 250 + ' @say done')
+        events = await turn(type='execute_command', command={'name': 'compact', 'instructions': 'keep paths'})
+        assert any(e['type'] == 'compacted' and e['checkpoint']['trigger'] == 'manual' for e in events)
+        assert not any(e['type'] == 'assistant_delta' for e in events)
+        await ws.send(json.dumps({'type': 'open', 'id': cid}))
+        opened = json.loads(await ws.recv())
+        assert sum(i['type'] == 'compacted' for i in opened['items']) == 2
+        assert sum(i['type'] == 'user' for i in opened['items']) == 3
+
+
+async def main():
+    url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
+    token = httpx.post(BASE + '/api/setup', json={'setup_code': CODE, 'password': '00000000',
+        'device_name': 'context-test', 'llm': {'base_url': url, 'model': 'mock-model', 'context_window': 131072}}).raise_for_status().json()['token']
+    await exercise(token, url)
+    print('auto, manual, switch, replay OK', flush=True)
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        page = await browser.new_page()
+        page.set_default_timeout(5000)
+        await page.add_init_script(f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+                                   f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));")
+        await page.goto(BASE)
+        await page.wait_for_selector('flt-semantics-placeholder', state='attached')
+        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+        host = page.locator('flt-semantics-host')
+        box = host.get_by_role('textbox').last
+        await box.click()
+        await page.wait_for_timeout(200)
+        await page.keyboard.type('/')
+        await host.get_by_role('button', name='/compact').first.wait_for()
+        for size, w, h in [('desktop', 1280, 800), ('mobile', 390, 844)]:
+            await page.set_viewport_size({'width': w, 'height': h})
+            for scheme in ('dark', 'light'):
+                await page.emulate_media(color_scheme=scheme)
+                await page.wait_for_timeout(250)
+                await page.screenshot(path=pathlib.Path(OUT) / f'{size}-{scheme}.png')
+        await host.get_by_role('button', name='/help').first.click()
+        await host.get_by_text('list commands', exact=False).or_(host.get_by_label('list commands', exact=False)).first.wait_for()
+        print('command picker OK')
+        await browser.close()
+
+
+asyncio.run(main())

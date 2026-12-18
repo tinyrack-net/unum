@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 agent-proto.workspace = true
 anyhow.workspace = true
+tiktoken-rs = "0.12.1"
 argon2 = "0.5"
 axum.workspace = true
 clap.workspace = true

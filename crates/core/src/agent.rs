@@ -19,7 +19,7 @@ use agent_proto::skills::SkillAccess;
 use crate::{
     chat::{Answer, Conversation},
     hub::HubClient,
-    llm::{FunctionSpec, LlmClient, Message, ToolSpec},
+    llm::{FunctionSpec, LlmClient, ToolSpec},
     mcp_tools,
     policy::{Decision, Policy},
     skill_tools,
@@ -104,7 +104,7 @@ fn user_tools() -> Vec<ToolSpec> {
 
 /// Runs one turn on `conv`, whose history already ends with the user
 /// message. Returns true when the user stopped it.
-pub async fn run(turn: &Turn<'_>) -> Result<bool> {
+pub async fn run(turn: &Turn<'_>, command: Option<&agent_proto::client::ChatCommand>) -> Result<bool> {
     let conv = turn.conv;
     let mut specs = tools::specs();
     specs.extend(user_tools());
@@ -147,6 +147,7 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
         crate::policy::decide(&turn.policy, name, key.as_deref(), is_read(mcp, name), false, &Value::Null)
             != Decision::Deny
     });
+    let manager = crate::context::Manager::new(turn.llm, &system, &specs)?;
     let mut stop = conv.stop_signal();
     for step in 0..MAX_STEPS {
         use agent_proto::client::Phase;
@@ -154,22 +155,50 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
             conv.progress(Phase::Reviewing, None);
         }
         let summary_id = Uuid::new_v4();
-        let mut messages = vec![Message::system(system.clone())];
-        messages.extend(conv.history());
-        let reply = tokio::select! {
-            r = turn.llm.chat_stream(&messages, &specs, |t| conv.on_text(t), |name| {
-                if let Some(name) = name {
-                    conv.progress(Phase::Generating, specs.iter().find(|s| s.function.name == name).map(|s| s.function.name));
-                } else {
-                    conv.progress(Phase::Reasoning, None);
+        let mut overflow = false;
+        let (reply, usage) = loop {
+            let (messages, usage, checkpoint) = tokio::select! {
+                biased;
+                _=stopped(&mut stop)=>return Ok(true),
+                result=manager.prepare(conv,command,overflow)=>result?,
+            };
+            if let Some(cp) = checkpoint {
+                conv.checkpoint(cp).await?;
+                conv.progress(Phase::Preparing, None);
+            }
+            if !messages.is_empty() {
+                manager.report(conv, usage.history, usage.summary);
+            }
+            if command.is_some() {
+                return Ok(false);
+            }
+            let result = tokio::select! {
+                r = turn.llm.chat_stream(&messages, &specs,None, |t| conv.on_text(t), |name| {
+                    if let Some(name) = name {
+                        conv.progress(Phase::Generating, specs.iter().find(|s| s.function.name == name).map(|s| s.function.name));
+                    } else {
+                        conv.progress(Phase::Reasoning, None);
+                    }
+                }, |s| conv.summary_delta(summary_id, s)) => r,
+                _ = stopped(&mut stop) => {
+                    conv.commit_partial().await;
+                    return Ok(true);
                 }
-            }, |s| conv.summary_delta(summary_id, s)) => r?,
-            _ = stopped(&mut stop) => {
-                conv.commit_partial().await;
-                return Ok(true);
+            };
+            match result {
+                Err(e) if !overflow && e.is::<crate::llm::Overflow>() => overflow = true,
+                r => {
+                    let (reply, actual) = r?;
+                    let mut usage = usage;
+                    if let Some(n) = actual {
+                        usage.history = n.saturating_sub(usage.fixed);
+                    }
+                    break (reply, usage);
+                }
             }
         };
         conv.commit_reply(&reply).await;
+        manager.report(conv, usage.history + manager.cost(&reply), usage.summary);
         if reply.tool_calls.is_empty() {
             return Ok(false);
         }

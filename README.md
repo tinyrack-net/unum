@@ -77,6 +77,24 @@ Server state (admin password hash, LLM settings, device sessions) lives in the
 When the LLM endpoint is a Bifrost gateway, core asks Bifrost not to inject its
 own MCP tools; AGENT only uses its `env_*` tools.
 
+## Conversation context
+
+Type `/` in the composer for commands. `/context` reports the estimated input
+budget, `/compact [focus]` requests a handoff without starting a normal reply,
+and `/help` lists commands. Escape a leading slash with `//`.
+
+Core checks the active model before each generation, including after tools.
+At 80% of the available history budget it summarizes older exchanges in bounded
+batches with that same model. Switching models affects the next turn, not
+other idle chats. The original transcript stays available; expand the compact
+marker to inspect the handoff. Summaries can lose details and incur model fees.
+Settings → Language model → Context window overrides provider metadata and
+built-in model limits. Unknown models default to 32,768 tokens. Counts are
+estimates, particularly for models without a matching tokenizer.
+
+Run `scripts/test.sh ui-context` for the mock switch and command flow, or
+`cargo test -p agent-core million_to_256k -- --ignored` for the large fixture.
+
 ## Tests
 
 ```bash

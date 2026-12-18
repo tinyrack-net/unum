@@ -78,7 +78,9 @@ class LlmSettings {
   LlmSettings.fromJson(Map<String, dynamic> j)
     : baseUrl = j['base_url'] as String,
       model = j['model'] as String,
+      contextWindow = j['context_window'] as int?,
       keySource = j['key_source'] as String;
+  final int? contextWindow;
 
   final String baseUrl;
   final String model;
@@ -426,6 +428,7 @@ class CoreApi {
   );
 
   Future<LlmSettings> saveLlmSettings({
+    int? contextWindow,
     required String baseUrl,
     String? apiKey,
     required String model,
@@ -434,7 +437,12 @@ class CoreApi {
       _http.put(
         config.http('/api/settings/llm'),
         headers: _headers,
-        body: jsonEncode({'base_url': baseUrl, 'api_key': ?apiKey, 'model': model}),
+        body: jsonEncode({
+          'base_url': baseUrl,
+          'api_key': ?apiKey,
+          'model': model,
+          'context_window': ?contextWindow,
+        }),
       ),
     ) as Map<String, dynamic>,
   );
@@ -741,6 +749,7 @@ sealed class TranscriptItem {
 
   static TranscriptItem fromJson(Map<String, dynamic> j) => switch (j['type']) {
     'user' => UserItem(j['text'] as String),
+    'compacted' => CompactItem(Checkpoint.fromJson(j['checkpoint'])),
     'summary' => SummaryItem(j['id'] as String, j['text'] as String),
     'assistant' => AssistantItem(j['text'] as String),
     'tool' => ToolItem(
@@ -1071,6 +1080,49 @@ class RequestCancelled extends RequestState {
 }
 
 /// Events sent by core on the chat socket.
+class Checkpoint {
+  Checkpoint.fromJson(Map<String, dynamic> j)
+    : summary = j['summary'],
+      model = j['model'],
+      before = j['before'],
+      after = j['after'],
+      coveredUntil = j['covered_until'],
+      createdAt = j['created_at'],
+      trigger = j['trigger'];
+  final String summary, model, trigger;
+  final int before, after, coveredUntil, createdAt;
+}
+
+class CompactItem extends TranscriptItem {
+  CompactItem(this.checkpoint);
+  final Checkpoint checkpoint;
+}
+
+class Compacted extends CoreEvent {
+  Compacted(this.checkpoint);
+  final Checkpoint checkpoint;
+}
+
+class CommandResult extends CoreEvent {
+  CommandResult(this.text);
+  final String text;
+}
+
+class ContextUsage extends CoreEvent {
+  ContextUsage.fromJson(Map<String, dynamic> j)
+    : model = j['model'],
+      window = j['window'],
+      fixed = j['fixed'],
+      history = j['history'],
+      budget = j['budget'],
+      summary = j['summary'];
+  final String model;
+  final int window, fixed, history, budget, summary;
+  int get percent => window > 0 ? ((fixed + history) * 100 / window).round() : 0;
+}
+
+enum ChatCommand { compact, context, help }
+
 sealed class CoreEvent {
   const CoreEvent();
 
@@ -1081,6 +1133,9 @@ sealed class CoreEvent {
       running: j['running'] as bool,
       activity: j['activity'] == null ? null : TurnActivity.fromJson(j['activity']),
     ),
+    'compacted' => Compacted(Checkpoint.fromJson(j['checkpoint'])),
+    'command_result' => CommandResult(j['text']),
+    'context_usage' => ContextUsage.fromJson(j['usage']),
     'activity' => TurnActivity.fromJson(j['activity']),
     'summary_delta' => SummaryDelta(j['id'] as String, j['text'] as String),
     'created' => Created(ConversationSummary.fromJson(j['conversation'] as Map<String, dynamic>)),
@@ -1111,7 +1166,7 @@ class SummaryDelta extends CoreEvent {
   final String text;
 }
 
-enum TurnPhase { preparing, reasoning, generating, executing, reviewing, responding }
+enum TurnPhase { compacting, preparing, reasoning, generating, executing, reviewing, responding }
 
 class TurnActivity extends CoreEvent {
   const TurnActivity(this.phase, this.tool, this.startedAt, this.updatedAt);
@@ -1217,6 +1272,12 @@ class ChatConnection {
   void open(String? id, {String? project}) =>
       _channel?.sink.add(jsonEncode({'type': 'open', 'id': id, 'project': project}));
 
+  void execute(ChatCommand command, String instructions) => _channel?.sink.add(
+    jsonEncode({
+      'type': 'execute_command',
+      'command': {'name': command.name, if (command == ChatCommand.compact) 'instructions': instructions},
+    }),
+  );
   void send(String text) => _channel?.sink.add(jsonEncode({'type': 'user_message', 'text': text}));
 
   void stop() => _channel?.sink.add(jsonEncode({'type': 'stop'}));

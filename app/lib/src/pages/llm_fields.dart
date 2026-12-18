@@ -11,6 +11,7 @@ class LlmFieldsController extends ChangeNotifier {
       model = TextEditingController(text: model);
 
   final TextEditingController baseUrl;
+  final TextEditingController window = TextEditingController();
   final TextEditingController model;
   final TextEditingController apiKey = TextEditingController();
 
@@ -44,6 +45,7 @@ class LlmFieldsController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     baseUrl.dispose();
+    window.dispose();
     model.dispose();
     apiKey.dispose();
     super.dispose();
@@ -147,7 +149,12 @@ class _LlmFieldsState extends State<LlmFields> {
                     : const TRSelectPresentation.layer(),
                 items: [for (final m in models) TRSelectItem(value: m, label: m)],
                 onValueChange: (v) {
-                  if (v != null) setState(() => c.model.text = v);
+                  if (v != null && v != current) {
+                    setState(() {
+                      c.window.clear();
+                      c.model.text = v;
+                    });
+                  }
                 },
               ),
             ),
@@ -160,6 +167,14 @@ class _LlmFieldsState extends State<LlmFields> {
             ),
           ],
         ),
+        if (widget.setupCode == null)
+          TRTextField(
+            label: 'Context window (tokens)',
+            placeholder: 'Automatic',
+            enabled: widget.enabled,
+            controller: c.window,
+            keyboardType: TextInputType.number,
+          ),
         if (c.error != null)
           TRAlert(
             variant: TRStatusVariant.warning,

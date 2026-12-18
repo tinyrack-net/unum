@@ -14,7 +14,17 @@ pub struct LlmClient {
     base_url: String,
     api_key: Option<String>,
     pub model: String,
+    pub window: usize,
 }
+
+#[derive(Debug)]
+pub struct Overflow;
+impl std::fmt::Display for Overflow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Model context exceeded; check the configured context window")
+    }
+}
+impl std::error::Error for Overflow {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
@@ -95,17 +105,27 @@ struct ChatRequest<'a> {
     tools: &'a [ToolSpec],
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_completion_tokens: Option<usize>,
 }
 
 /// One server-sent chunk of a streamed completion.
 #[derive(Deserialize)]
+struct Usage {
+    prompt_tokens: Option<usize>,
+}
+#[derive(Deserialize)]
 struct StreamChunk {
+    usage: Option<Usage>,
     #[serde(default)]
     choices: Vec<StreamChoice>,
 }
 
 #[derive(Deserialize)]
 struct StreamChoice {
+    finish_reason: Option<String>,
     #[serde(default)]
     delta: StreamDelta,
 }
@@ -143,11 +163,13 @@ struct FunctionDelta {
 
 #[derive(Deserialize)]
 struct ChatResponse {
+    usage: Option<Usage>,
     choices: Vec<Choice>,
 }
 
 #[derive(Deserialize)]
 struct Choice {
+    finish_reason: Option<String>,
     message: Message,
 }
 
@@ -159,6 +181,9 @@ struct ModelsResponse {
 #[derive(Deserialize)]
 struct ModelEntry {
     id: String,
+    context_window: Option<serde_json::Value>,
+    context_length: Option<serde_json::Value>,
+    max_model_len: Option<serde_json::Value>,
 }
 
 impl LlmClient {
@@ -167,8 +192,17 @@ impl LlmClient {
             http: reqwest::Client::builder().timeout(Duration::from_secs(300)).build().expect("http client"),
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: api_key.filter(|k| !k.is_empty()),
+            window: tiktoken_rs::model::get_context_size(model.rsplit('/').next().unwrap_or_default())
+                .unwrap_or(32768),
             model,
         }
+    }
+
+    pub fn with_window(mut self, window: Option<usize>) -> Self {
+        if let Some(n) = window {
+            self.window = n;
+        }
+        self
     }
 
     fn request(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -189,22 +223,52 @@ impl LlmClient {
         &self,
         messages: &[Message],
         tools: &[ToolSpec],
+        max_tokens: Option<usize>,
         mut on_text: impl FnMut(&str),
         mut on_progress: impl FnMut(Option<&str>),
         mut on_summary: impl FnMut(&str),
-    ) -> Result<Message> {
-        let req = self.http.post(format!("{}/chat/completions", self.base_url)).json(&ChatRequest {
-            model: &self.model,
-            messages,
-            tools,
-            stream: true,
-        });
-        let resp = self.request(req).send().await.context("LLM request failed")?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            bail!("LLM returned {status}: {}", body.chars().take(500).collect::<String>());
-        }
+    ) -> Result<(Message, Option<usize>)> {
+        let mut modern = false;
+        let resp = loop {
+            let req = self.http.post(format!("{}/chat/completions", self.base_url)).json(&ChatRequest {
+                model: &self.model,
+                messages,
+                tools,
+                stream: true,
+                max_tokens: if modern { None } else { max_tokens },
+                max_completion_tokens: if modern { max_tokens } else { None },
+            });
+            let resp = self.request(req).send().await.context("LLM request failed")?;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                let lower = body.to_ascii_lowercase();
+                if !modern
+                    && max_tokens.is_some()
+                    && lower.contains("max_tokens")
+                    && lower.contains("max_completion_tokens")
+                {
+                    modern = true;
+                    continue;
+                }
+                if status.as_u16() == 413
+                    || [
+                        "context_length_exceeded",
+                        "context window",
+                        "maximum context length",
+                        "too many tokens",
+                        "prompt is too long",
+                        "input is too long",
+                    ]
+                    .iter()
+                    .any(|s| lower.contains(s))
+                {
+                    return Err(Overflow.into());
+                }
+                bail!("LLM returned {status}: {}", body.chars().take(500).collect::<String>());
+            }
+            break resp;
+        };
         let is_sse = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -212,14 +276,20 @@ impl LlmClient {
             .is_some_and(|v| v.starts_with("text/event-stream"));
         if !is_sse {
             let body: ChatResponse = resp.json().await.context("invalid LLM response")?;
+            if max_tokens.is_some()
+                && body.choices.iter().any(|c| c.finish_reason.as_deref() == Some("length"))
+            {
+                bail!("Compaction response was truncated");
+            }
             let msg =
                 body.choices.into_iter().next().map(|c| c.message).context("LLM returned no choices")?;
             if let Some(text) = msg.content.as_deref() {
                 on_text(text);
             }
-            return Ok(msg);
+            return Ok((msg, body.usage.and_then(|u| u.prompt_tokens)));
         }
 
+        let mut tokens = None;
         let mut content = String::new();
         let mut reasoning = String::new();
         let mut calls: Vec<ToolCall> = Vec::new();
@@ -237,7 +307,13 @@ impl LlmClient {
                     break 'outer;
                 }
                 let Ok(chunk) = serde_json::from_str::<StreamChunk>(data) else { continue };
+                if let Some(u) = chunk.usage {
+                    tokens = u.prompt_tokens;
+                }
                 for choice in chunk.choices {
+                    if max_tokens.is_some() && choice.finish_reason.as_deref() == Some("length") {
+                        bail!("Compaction response was truncated");
+                    }
                     let d = choice.delta;
                     if let Some(t) = d.content.filter(|t| !t.is_empty()) {
                         on_text(&t);
@@ -283,16 +359,19 @@ impl LlmClient {
                 call.id = format!("call_{i}");
             }
         }
-        Ok(Message {
-            role: "assistant".into(),
-            content: (!content.is_empty()).then_some(content),
-            tool_calls: calls,
-            tool_call_id: None,
-            reasoning_content: (!reasoning.is_empty()).then_some(reasoning),
-        })
+        Ok((
+            Message {
+                role: "assistant".into(),
+                content: (!content.is_empty()).then_some(content),
+                tool_calls: calls,
+                tool_call_id: None,
+                reasoning_content: (!reasoning.is_empty()).then_some(reasoning),
+            },
+            tokens,
+        ))
     }
 
-    pub async fn models(&self) -> Result<Vec<String>> {
+    pub async fn models(&self) -> Result<Vec<(String, Option<usize>)>> {
         let req = self.http.get(format!("{}/models", self.base_url));
         let resp = self.request(req).send().await.context("request failed")?;
         let status = resp.status();
@@ -301,7 +380,20 @@ impl LlmClient {
             bail!("{status}: {}", body.chars().take(300).collect::<String>());
         }
         let body: ModelsResponse = resp.json().await.context("invalid response")?;
-        let mut ids: Vec<String> = body.data.into_iter().map(|m| m.id).collect();
+        let mut ids: Vec<_> = body
+            .data
+            .into_iter()
+            .map(|m| {
+                let window = m
+                    .context_window
+                    .or(m.context_length)
+                    .or(m.max_model_len)
+                    .and_then(|n| n.as_u64())
+                    .filter(|n| (1024..=100_000_000).contains(n))
+                    .map(|n| n as usize);
+                (m.id, window)
+            })
+            .collect();
         ids.sort();
         Ok(ids)
     }
