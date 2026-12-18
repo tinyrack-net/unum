@@ -1,10 +1,10 @@
 //! Session-private, process-local main inference snapshots. Never serialize the cache.
-use unum_proto::instructions::Prompt;
 use std::{
     collections::{HashSet, VecDeque},
     sync::Mutex,
     time::{Duration, Instant},
 };
+use unum_proto::instructions::Prompt;
 use uuid::Uuid;
 
 const TTL: Duration = Duration::from_secs(1800);
