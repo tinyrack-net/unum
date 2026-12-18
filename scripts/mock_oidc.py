@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["cryptography"]
 # ///
-"""Run cargo build -p agent-core && uv run scripts/mock_oidc.py.
+"""Run cargo build -p unum-core && uv run scripts/mock_oidc.py.
 
 Use OIDC_TEST_DATABASE_URL only with a fresh disposable test database.
 For local UI testing, build app/build/web, then append --preview PORT mixed|oidc.
@@ -59,7 +59,7 @@ class Provider(BaseHTTPRequestHandler):
         q = codes.pop(body['code'][0])
         assert b64(hashlib.sha256(body['code_verifier'][0].encode()).digest()) == q['code_challenge'][0]
         now = int(time.time())
-        claims = dict(iss=issuer, sub='owner', aud='agent', iat=now, exp=now+300, nonce=q['nonce'][0])
+        claims = dict(iss=issuer, sub='owner', aud='unum', iat=now, exp=now+300, nonce=q['nonce'][0])
         claims.update(overrides)
         message = encode(dict(kid='mock', alg='RS256'))+'.'+encode(claims)
         signature = key.sign(message.encode(), padding.PKCS1v15(), hashes.SHA256())
@@ -116,10 +116,10 @@ def urlopen_redirect(url):
 
 def run(mode, subject='owner'):
     env = dict(os.environ, CORE_LISTEN=origin.split('//')[1], CORE_PUBLIC_URL=origin, CORE_AUTH_MODE=mode,
-               CORE_OIDC_CLIENT_ID='agent', CORE_OIDC_ALLOWED_SUBJECT=subject, CORE_OIDC_ISSUER=issuer,
+               CORE_OIDC_CLIENT_ID='unum', CORE_OIDC_ALLOWED_SUBJECT=subject, CORE_OIDC_ISSUER=issuer,
                CORE_OIDC_CLIENT_SECRET_FILE=secret, CORE_SETUP_CODE='MOCK-CODE', HUB_API_TOKEN='mock',
                VAULT_API_TOKEN='mock', CORE_WEB_DIR='app/build/web', CORE_DATA_DIR=tmp, DATABASE_URL=os.getenv('OIDC_TEST_DATABASE_URL', 'sqlite://'+tmp+'/test.db'))
-    proc = subprocess.Popen(['target/debug/agent-core'], env=env, stdout=subprocess.DEVNULL)
+    proc = subprocess.Popen(['target/debug/unum-core'], env=env, stdout=subprocess.DEVNULL)
     for _ in range(100):
         assert proc.poll() is None, 'core exited'
         try:

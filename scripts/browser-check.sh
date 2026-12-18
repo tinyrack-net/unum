@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 set -a; source "${ENV_FILE:-deploy/.env}"; set +a
-stack=${STACK:-agent}
+stack=${STACK:-unum}
 name=$stack-browser-check
 docker rm -f "$name" >/dev/null 2>&1 || true
 docker create --name "$name" --network ${stack}_vault-egress --add-host host.docker.internal:host-gateway \

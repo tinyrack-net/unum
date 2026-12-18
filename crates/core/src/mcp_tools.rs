@@ -7,13 +7,13 @@
 
 use std::collections::HashMap;
 
-use agent_proto::{
-    client::RequestKind,
-    mcp::{McpAccess, McpAuth, McpServer, McpStatus, PutMcpServer},
-};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use unum_proto::{
+    client::RequestKind,
+    mcp::{McpAccess, McpAuth, McpServer, McpStatus, PutMcpServer},
+};
 
 use crate::{
     chat::{Answer, Conversation},

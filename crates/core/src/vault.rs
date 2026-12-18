@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use agent_proto::vault::{
+use anyhow::{Context, Result, bail};
+use unum_proto::vault::{
     OAuthFinish, OAuthStart, OAuthStarted, ProxyRequest, ProxyResponse, PutSecret, SecretInfo, VaultError,
 };
-use anyhow::{Context, Result, bail};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -35,7 +35,7 @@ impl VaultClient {
         resp.json().await.context("invalid vault response")
     }
 
-    pub async fn download(&self, req: &agent_proto::runtime::Fetch) -> Result<reqwest::Response> {
+    pub async fn download(&self, req: &unum_proto::runtime::Fetch) -> Result<reqwest::Response> {
         let response = self
             .http
             .post(format!("{}/download", self.base))
@@ -48,10 +48,7 @@ impl VaultClient {
         }
         Ok(response)
     }
-    pub async fn fetch(
-        &self,
-        req: &agent_proto::runtime::Fetch,
-    ) -> Result<agent_proto::runtime::FetchResult> {
+    pub async fn fetch(&self, req: &unum_proto::runtime::Fetch) -> Result<unum_proto::runtime::FetchResult> {
         self.send(self.http.post(format!("{}/fetch", self.base)).json(req)).await
     }
 

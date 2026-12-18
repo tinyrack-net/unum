@@ -6,7 +6,7 @@ automation: selectors are visible labels, and failures print the tree.
 
 ```bash
 scripts/ui/dev.sh build    # flutter build web --profile (source maps)
-scripts/ui/dev.sh start    # local agent-core on :7002, fresh data, prints setup code
+scripts/ui/dev.sh start    # local unum-core on :7002, fresh data, prints setup code
 uv run scripts/ui/tour.py http://127.0.0.1:7002 <setup-code> out/ [--chat]
 uv run scripts/ui/probe.py http://127.0.0.1:7002 shot.png dark 1280x800
 scripts/ui/dev.sh stop

@@ -1,6 +1,5 @@
 //! Single-tab handoff. The same lock covers agent operations, frames, input and return.
 use super::{Session, origin_of};
-use agent_proto::browser::{Handoff, ViewerAction, ViewerCommand, ViewerFrame, ViewerPacket, ViewerReply};
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crypto_box::{
@@ -9,6 +8,7 @@ use crypto_box::{
 };
 use serde_json::json;
 use std::time::{Duration, Instant};
+use unum_proto::browser::{Handoff, ViewerAction, ViewerCommand, ViewerFrame, ViewerPacket, ViewerReply};
 use uuid::Uuid;
 
 pub(super) struct Lease {
@@ -81,7 +81,7 @@ impl Session {
             ViewerAction::Frame => {}
             ViewerAction::Return => {
                 // Do not return a login form or an unfinished challenge to the agent.
-                let safe=cdp.eval(r#"!Array.from(document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],[data-agent-filled]')).some(e=>e.value && e.getClientRects().length)"#).await?;
+                let safe=cdp.eval(r#"!Array.from(document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],[data-unum-filled]')).some(e=>e.value && e.getClientRects().length)"#).await?;
                 ensure!(safe == true, "finish signing in or clear private fields before returning control");
                 self.shared.save().await?;
                 *state = None;
@@ -110,7 +110,7 @@ impl Session {
                 ensure!(!text.is_empty() && text.len() <= 2048, "invalid text length");
                 // Keep typed strings out of agent-visible page text, including echoes.
                 self.secrets.lock().unwrap().push(text.clone());
-                let focused=cdp.eval(r#"(() => {const el=document.activeElement; if(!el || !el.matches('input,textarea,[contenteditable=true]'))return false;el.setAttribute('data-agent-filled','');return true;})()"#).await?;
+                let focused=cdp.eval(r#"(() => {const el=document.activeElement; if(!el || !el.matches('input,textarea,[contenteditable=true]'))return false;el.setAttribute('data-unum-filled','');return true;})()"#).await?;
                 ensure!(focused == true, "select a field first");
                 cdp.call("Input.insertText", json!({"text":text})).await?;
             }

@@ -5,8 +5,8 @@ use crate::{
     llm::{FunctionSpec, ToolSpec},
     policy::{self, Decision},
 };
-use agent_proto::{client::RequestKind, features::Access};
 use serde_json::Value;
+use unum_proto::{client::RequestKind, features::Access};
 const READ: [&str; 3] = ["schedule_list", "schedule_get", "schedule_history"];
 const WRITE: [&str; 6] = [
     "schedule_create",

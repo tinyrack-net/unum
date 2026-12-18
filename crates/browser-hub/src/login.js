@@ -1,5 +1,5 @@
 // Runs in the page. Finds the next sign-in fields to fill and marks them with
-// data-agent-login="username|password|otp". Never sees any value: browser-hub
+// data-unum-login="username|password|otp". Never sees any value: browser-hub
 // types the values into the marked fields afterwards.
 (() => {
   const visible = (el) => {
@@ -11,7 +11,7 @@
     (el) => visible(el) && !el.disabled && !el.readOnly,
   );
   const hint = (el) => `${el.name} ${el.id} ${el.autocomplete} ${el.placeholder} ${el.getAttribute('aria-label') || ''}`;
-  document.querySelectorAll('[data-agent-login]').forEach((e) => e.removeAttribute('data-agent-login'));
+  document.querySelectorAll('[data-unum-login]').forEach((e) => e.removeAttribute('data-unum-login'));
 
   const otp = inputs.find(
     (el) =>
@@ -34,7 +34,7 @@
   const marked = {};
   const mark = (el, kind) => {
     if (!el) return;
-    el.setAttribute('data-agent-login', kind);
+    el.setAttribute('data-unum-login', kind);
     marked[kind] = true;
   };
   if (password) {
@@ -49,7 +49,7 @@
   }
 
   // What to press afterwards: the form's submit button, or a likely button.
-  const target = document.querySelector('[data-agent-login]');
+  const target = document.querySelector('[data-unum-login]');
   if (target) {
     const scope = target.form || document;
     const buttons = [...scope.querySelectorAll('button, input[type=submit], [role=button]')].filter(visible);
@@ -60,7 +60,7 @@
           (b.innerText || b.value || '').trim(),
         ),
       );
-    if (submit) submit.setAttribute('data-agent-login', 'submit');
+    if (submit) submit.setAttribute('data-unum-login', 'submit');
     marked.submit = !!submit;
   }
   return marked;

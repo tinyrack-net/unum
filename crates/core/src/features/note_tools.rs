@@ -4,9 +4,9 @@ use crate::{
     llm::{FunctionSpec, ToolSpec},
     policy::{self, Decision, Policy},
 };
-use agent_proto::features::{Access, FeatureSettings};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
+use unum_proto::features::{Access, FeatureSettings};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Tool {

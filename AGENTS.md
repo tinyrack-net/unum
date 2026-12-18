@@ -1,4 +1,4 @@
-# AGENT repository guidance
+# Unum repository guidance
 
 Read `README.md` for the architecture. Keep these invariants:
 
@@ -22,7 +22,7 @@ Read `README.md` for the architecture. Keep these invariants:
 * Conversations are global or belong to a project (a folder in one
   environment). A project conversation must not use other environments;
   its folder's AGENTS.md and skills are read from the environment every turn
-  and never copied into AGENT.
+  and never copied into Unum.
 * Device capabilities are offered by the device itself (Settings → This
   device); nothing remote turns one on. "This computer" runs the bundled
   envd as a child of the app with the mode and folders chosen on that
@@ -47,10 +47,10 @@ scripts/test.sh 'ui-requests*4' # a suite 4 times side by side (flakiness)
 * Tests never call a real LLM. `scripts/mock_llm.py` is an OpenAI-compatible
   server that plays scripts written into the chat message (`@call tool
   {args}`, `@say text`, `@count`, `@slow`, `@fail`; see its docstring). Write
-  new chat tests as scripts: they check AGENT, not a model's choices, and
+  new chat tests as scripts: they check Unum, not a model's choices, and
   give the same result every run.
 * Checks and builds run in parallel, then every suite gets its own stack
-  (`STACK=t<n>`, own networks, volumes, ports and Docker names) with its own
+  (`STACK=unum-t<n>`, own networks, volumes, ports and Docker names) with its own
   mock LLM, MCP test server and test site, all side by side. Keep suites
   independent and keep a suite under about a minute; split long ones into
   parts instead (see `ui-flows`, `ui-tour`).
@@ -59,9 +59,9 @@ scripts/test.sh 'ui-requests*4' # a suite 4 times side by side (flakiness)
 * Logs and screenshots: `out/test/<suite>.log`, `out/test/<suite>.out/`.
 * On WSL2 the loop also runs natively on the Windows host: `desktop-windows`
   (Windows build of the desktop integration test) and `android` (the phone
-  test on the dedicated `agent_test` emulator, Google APIs image without Play
+  test on the dedicated `unum_test` emulator, Google APIs image without Play
   Store so adb needs no confirmation). Both check out the pushed commit in
-  `%USERPROFILE%\Workspaces\tinyrack\agent`, so push before running them.
+  `%USERPROFILE%\Workspaces\tinyrack\unum`, so push before running them.
   Never use another project's emulator.
 * Debug builds include the Marionette binding (driving the app over the VM
   service, `debugPrint` in its logs); release builds do not.

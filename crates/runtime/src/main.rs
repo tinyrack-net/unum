@@ -1,6 +1,5 @@
 //! No filesystem, network, module loader or host bindings. The child receives
 //! a snapshot and returns a proposal; only core may commit approved outputs.
-use agent_proto::runtime::{Execution, Output};
 use anyhow::{Result, anyhow, ensure};
 use oxc::{
     allocator::Allocator,
@@ -16,6 +15,7 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+use unum_proto::runtime::{Execution, Output};
 
 #[cfg(target_os = "linux")]
 fn isolate() -> Result<()> {
@@ -128,10 +128,10 @@ fn execute(req: Execution) -> Result<Output> {
                 "hostCall",
                 Function::new(ctx.clone(), move |s: String| -> Option<String> {
                     let begin = Instant::now();
-                    let frame: agent_proto::runtime::Frame = serde_json::from_str(&s).ok()?;
+                    let frame: unum_proto::runtime::Frame = serde_json::from_str(&s).ok()?;
                     if !matches!(
                         frame,
-                        agent_proto::runtime::Frame::Fetch(_) | agent_proto::runtime::Frame::Read { .. }
+                        unum_proto::runtime::Frame::Fetch(_) | unum_proto::runtime::Frame::Read { .. }
                     ) {
                         return None;
                     }
@@ -174,7 +174,7 @@ fn main() -> Result<()> {
         storage: Default::default(),
     });
     if live {
-        println!("{}", serde_json::to_string(&agent_proto::runtime::Frame::Done(Box::new(out)))?);
+        println!("{}", serde_json::to_string(&unum_proto::runtime::Frame::Done(Box::new(out)))?);
     } else {
         println!("{}", serde_json::to_string(&out)?);
     }

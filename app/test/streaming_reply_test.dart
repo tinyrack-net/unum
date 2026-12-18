@@ -1,6 +1,6 @@
-import 'package:agent_app/src/l10n/localization.dart';
-import 'package:agent_app/src/chat/chat_markdown.dart';
-import 'package:agent_app/src/chat/streaming_reply.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/chat/chat_markdown.dart';
+import 'package:unum_app/src/chat/streaming_reply.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';

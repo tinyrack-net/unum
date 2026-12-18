@@ -1,7 +1,9 @@
-# AGENT (working title)
+# Unum
+
+**Your one and only agent.**
 
 A personal AI assistant whose agent runtime is separated from the
-environments where code runs. You operate the environments; AGENT only connects to them.
+environments where code runs. You operate the environments; Unum only connects to them.
 
 Design document: https://notes.winetree94.com/doc/agent-ai-UXkZppJtfh
 
@@ -10,7 +12,7 @@ Design document: https://notes.winetree94.com/doc/agent-ai-UXkZppJtfh
 ```text
 crates/
   proto/     wire types shared by every component
-  core/      agent-core: client gateway (WebSocket + REST) and agent loop
+  core/      unum-core: client gateway (WebSocket + REST) and agent loop
   env-hub/   envd pairing and operation relay
   browser-hub/ private CDP sessions on one fixed Chromium service
   envd/      daemon inside every environment (sandbox or "My Computer")
@@ -39,7 +41,7 @@ Flutter app ──ws/REST──► core ──HTTP──► env-hub ◄──ws 
   profile (BROWSER_SECCOMP_PROFILE, default /usr/share/containers/seccomp.json
   from containers-common). Keep Chromium sandboxing enabled. Restrict browser
   egress to public sites using host or cluster firewall policies.
-* Sandboxes join the `agent-sandbox` network and cannot reach core.
+* Sandboxes join the `unum-sandbox` network and cannot reach core.
 * Secrets inside a sandbox are readable by the agent by design. Secrets in
   the vault (logins, API tokens, OAuth tokens) are kept from the agent.
 * The vault (`crates/vault`) seals every value with AES-256-GCM under a master
@@ -126,7 +128,7 @@ skills from its own environment. For Kubernetes see deploy/kubernetes/README.md.
 
 For a consistent server backup stop writes (stop core, browser-hub, env-hub and
 vault), dump all three databases with pg_dump, and copy the entire object bucket
-including agent/ prefixes. With local storage copy the stopped services' data
+including unum/ prefixes. With local storage copy the stopped services' data
 directories instead. Securely back up the original Vault key and deployment
 secrets separately. Restore to empty databases and a matching bucket, supply the
 same secrets and start one instance per service. Check sign-in, a known file,
@@ -155,7 +157,7 @@ New preset connections store keys and custom header values in Vault. Leave the
 key blank for unauthenticated servers. Editing the name or model keeps credentials;
 replacing credentials replaces the entire set. Server defaults use the original
 settings slot and environment key, only at the configured endpoint. Bifrost and
-legacy connections request an empty gateway MCP selection so AGENT owns its tools.
+legacy connections request an empty gateway MCP selection so Unum owns its tools.
 
 Use the model button above the composer to pin a provider and model to a chat or
 follow the server default. The next message saves the choice. Changing providers
@@ -183,7 +185,7 @@ built-in model limits. Unknown models default to 32,768 tokens. Counts are
 estimates, particularly for models without a matching tokenizer.
 
 Run `scripts/test.sh ui-context` for the mock switch and command flow, or
-`cargo test -p agent-core million_to_256k -- --ignored` for the large fixture.
+`cargo test -p unum-core million_to_256k -- --ignored` for the large fixture.
 
 ## Tests
 

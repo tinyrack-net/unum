@@ -8,7 +8,7 @@ fn run(code: &str) -> Output {
     run_tests(code, "")
 }
 fn run_tests(code: &str, tests: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-runtime"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_unum-runtime"))
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

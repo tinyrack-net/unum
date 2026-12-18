@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:io' show Platform;
 
@@ -271,7 +271,7 @@ class _ComputerSwitchState extends State<_ComputerSwitch> {
                   children: [
                     TRText(l.thisUseThisComputer),
                     TRText(
-                      ThisComputer.bundled ? l.computerFullAccess : l.thisThisBuildOfAGENTDoesNotInclude,
+                      ThisComputer.bundled ? l.computerFullAccess : l.thisThisBuildOfUnumDoesNotInclude,
                       variant: TRTextVariant.bodySm,
                       color: TRTextColor.muted,
                     ),

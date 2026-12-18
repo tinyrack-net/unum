@@ -2,12 +2,12 @@
 //! all credentials together, never borrowing defaults from another connection.
 use super::*;
 use crate::store::{Connections, Provider};
-use agent_proto::{
+use reqwest::header::{HeaderName, HeaderValue};
+use std::collections::BTreeMap;
+use unum_proto::{
     client::{LlmPreset, LlmProviderView, LlmProviders, PutLlmProvider},
     vault::SecretKind,
 };
-use reqwest::header::{HeaderName, HeaderValue};
-use std::collections::BTreeMap;
 
 pub(super) fn presets() -> Vec<LlmPreset> {
     [

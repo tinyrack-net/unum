@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 
 import '../core_client.dart';
 

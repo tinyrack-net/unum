@@ -9,9 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_proto::envd::{Hello, HubToEnvd, Op, OpResult};
 use anyhow::{Result, bail};
 use tokio::sync::{mpsc, oneshot};
+use unum_proto::envd::{Hello, HubToEnvd, Op, OpResult};
 use uuid::Uuid;
 
 pub struct Conn {

@@ -4,10 +4,6 @@ use crate::{
     llm::{FunctionSpec, ToolSpec},
     policy::Decision,
 };
-use agent_proto::{
-    client::RequestKind,
-    runtime::{Execution, Fetch, Frame, Grant, Output},
-};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::{SinkExt, StreamExt, TryStreamExt};
@@ -15,6 +11,10 @@ use object_store::{ObjectStore, aws::AmazonS3Builder, local::LocalFileSystem, pa
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
+use unum_proto::{
+    client::RequestKind,
+    runtime::{Execution, Fetch, Frame, Grant, Output},
+};
 
 pub struct Resources {
     store: Arc<dyn ObjectStore>,
@@ -30,7 +30,7 @@ fn key(area: &str, name: &str) -> Result<Path> {
             && name.trim() == name,
         "invalid object name"
     );
-    Ok(Path::from(format!("agent/{area}/{}", hex::encode(name))))
+    Ok(Path::from(format!("unum/{area}/{}", hex::encode(name))))
 }
 impl Resources {
     pub fn new(data: &std::path::Path) -> Result<Self> {
@@ -44,7 +44,7 @@ impl Resources {
         Ok(Self { store, apps: Default::default() })
     }
     pub async fn list(&self, area: &str) -> Result<Vec<String>> {
-        let mut stream = self.store.list(Some(&Path::from(format!("agent/{area}"))));
+        let mut stream = self.store.list(Some(&Path::from(format!("unum/{area}"))));
         let mut names = vec![];
         while let Some(item) = stream.try_next().await? {
             if let Some(s) = item.location.filename()
@@ -149,7 +149,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ("Read shared UTF-8 file", json!({"name":string}), vec!["name"]),
         ("Write shared UTF-8 file", json!({"name":string,"text":string}), vec!["name", "text"]),
         (
-            "HTTPS request with optional Vault UUID (Bearer, OAuth or regional AWS SigV4). AGENT handles approvals according to settings.",
+            "HTTPS request with optional Vault UUID (Bearer, OAuth or regional AWS SigV4). Unum handles approvals according to settings.",
             json!({"url":string,"credential":string,"save_to":string,"method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE"]},"body":string,"headers":{"type":"object","additionalProperties":string},"binary":{"type":"boolean"}}),
             vec!["url"],
         ),

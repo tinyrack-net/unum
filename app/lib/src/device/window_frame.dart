@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 import 'package:flutter/foundation.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -78,7 +78,7 @@ class _DesktopFrameState extends State<DesktopFrame> {
       child: Column(
         children: [
           if (!_fullscreen)
-            AgentTitleBar(
+            UnumTitleBar(
               maximized: _maximized,
               onMinimize: () => window.minimize(),
               onToggle: () => window.isMaximized ? window.unmaximize() : window.maximize(),
@@ -92,8 +92,8 @@ class _DesktopFrameState extends State<DesktopFrame> {
   }
 }
 
-class AgentTitleBar extends StatelessWidget {
-  const AgentTitleBar({
+class UnumTitleBar extends StatelessWidget {
+  const UnumTitleBar({
     required this.maximized,
     required this.onMinimize,
     required this.onToggle,
@@ -122,7 +122,7 @@ class AgentTitleBar extends StatelessWidget {
             child: wm.DragToMoveArea(
               child: const Align(
                 alignment: Alignment.centerLeft,
-                child: TRWindowFrameTitle(child: Text('AGENT', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                child: TRWindowFrameTitle(child: Text('Unum', maxLines: 1, overflow: TextOverflow.ellipsis)),
               ),
             ),
           ),

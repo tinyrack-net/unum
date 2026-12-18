@@ -1,5 +1,5 @@
 //! Session-private, process-local main inference snapshots. Never serialize the cache.
-use agent_proto::instructions::Prompt;
+use unum_proto::instructions::Prompt;
 use std::{
     collections::{HashSet, VecDeque},
     sync::Mutex,

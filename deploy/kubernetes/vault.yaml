@@ -12,22 +12,22 @@ spec:
       enableServiceLinks: false
       containers:
         - name: vault
-          image: agent-vault:dev
+          image: unum-vault:dev
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
-          envFrom: [{secretRef: {name: agent-vault}}]
+          envFrom: [{secretRef: {name: unum-vault}}]
           readinessProbe:
             httpGet: {path: /healthz, port: 7200}
           env:
-            - {name: VAULT_DATABASE_URL, valueFrom: {secretKeyRef: {name: agent-vault, key: VAULT_DATABASE_URL}}}
+            - {name: VAULT_DATABASE_URL, valueFrom: {secretKeyRef: {name: unum-vault, key: VAULT_DATABASE_URL}}}
             - {name: VAULT_KEY_FILE, value: /run/keys/master.key}
           volumeMounts:
             - {name: key, mountPath: /run/keys, readOnly: true}
       volumes:
         - name: key
-          secret: {secretName: agent-master-key}
+          secret: {secretName: unum-master-key}
 ---
 apiVersion: v1
 kind: Service

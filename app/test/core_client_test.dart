@@ -1,4 +1,4 @@
-import 'package:agent_app/src/core_client.dart';
+import 'package:unum_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -66,18 +66,18 @@ void main() {
   });
 
   test('builds websocket url with token', () {
-    const config = CoreConfig(baseUrl: 'https://agent.example/', token: 't');
-    expect(config.ws('/ws').toString(), 'wss://agent.example/ws?token=t');
+    const config = CoreConfig(baseUrl: 'https://unum.example/', token: 't');
+    expect(config.ws('/ws').toString(), 'wss://unum.example/ws?token=t');
   });
 
   test('normalizes server addresses', () {
     expect(CoreConfig.normalize(' 192.168.0.10:7000/ '), 'http://192.168.0.10:7000');
-    expect(CoreConfig.normalize('https://agent.example'), 'https://agent.example');
+    expect(CoreConfig.normalize('https://unum.example'), 'https://unum.example');
   });
 
   test('parses server status', () {
     final s = ServerStatus.fromJson({
-      'name': 'AGENT',
+      'name': 'Unum',
       'version': '0.1.0',
       'configured': false,
       'llm_defaults': {'base_url': 'https://x/v1', 'model': 'm', 'has_key': true},

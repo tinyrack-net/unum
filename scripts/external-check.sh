@@ -2,9 +2,10 @@
 # Disposable PostgreSQL + Moto S3. Run after building the Compose images.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export STACK="external-check-$$" AGENT_BIND=127.0.0.1 AGENT_PORT=0 HUB_PORT=0
-export POSTGRES_PASSWORD=agent DATABASE_URL=postgres://agent:agent@postgres/agent
-export HUB_DATABASE_URL=postgres://agent:agent@postgres/hub VAULT_DATABASE_URL=postgres://agent:agent@postgres/vault
+# Reserve the last test subnet for this standalone stack.
+export STACK="unum-external-check-$$" NET=10.241.255 UNUM_BIND=127.0.0.1 UNUM_PORT=0 HUB_PORT=0
+export POSTGRES_PASSWORD=unum DATABASE_URL=postgres://unum:unum@postgres/unum
+export HUB_DATABASE_URL=postgres://unum:unum@postgres/hub VAULT_DATABASE_URL=postgres://unum:unum@postgres/vault
 export CORE_FILES_S3_BUCKET=test AWS_REGION=us-east-1 AWS_ALLOW_HTTP=true
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
 export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)"
@@ -12,7 +13,7 @@ export HUB_API_TOKEN="$(openssl rand -hex 24)" VAULT_API_TOKEN="$(openssl rand -
 export BROWSER_HUB_TOKEN="$(openssl rand -hex 24)" VAULT_BROWSER_TOKEN="$(openssl rand -hex 24)"
 tmp=$(mktemp -d)
 export VAULT_KEY_PATH="$tmp/key"
-compose=(docker compose --env-file /dev/null -f deploy/compose.yaml -f deploy/compose.external.yaml -f "$tmp/test.yaml" --profile postgres)
+compose=(docker compose --env-file /dev/null -f deploy/compose.yaml -f deploy/compose.test.yaml -f deploy/compose.external.yaml -f "$tmp/test.yaml" --profile postgres)
 cleanup() {
   "${compose[@]}" down -t 1 -v >/dev/null 2>&1 || true
   kill "$server" 2>/dev/null || true
@@ -58,19 +59,19 @@ curl -fsS "${auth[@]}" -X DELETE "$hub/envs/sandbox-1"
 token=$(curl -fsS --json '{"setup_code":"TEST-ONLY","password":"00000000","device_name":"test","llm":{"base_url":"https://invalid.example/v1","model":"test"}}' "$core/api/setup" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
 user=(-H "Authorization: Bearer $token")
 curl -fsS "${user[@]}" -X PUT --data-binary 'round-trip' "$core/api/files/probe.txt"
-pg() { "${compose[@]}" exec -T postgres psql -U agent -d agent -At -v ON_ERROR_STOP=1 -c "$1"; }
+pg() { "${compose[@]}" exec -T postgres psql -U unum -d unum -At -v ON_ERROR_STOP=1 -c "$1"; }
 pg "INSERT INTO conversations(id,title,created_at,updated_at,history,items,running) VALUES ('00000000-0000-4000-8000-000000000000','test',1,1,'[]','[]',1)"
 # Restore the three databases into new databases; retain the external bucket and key.
 "${compose[@]}" stop -t 1 core vault env-hub browser-hub
-for db in agent hub vault; do
+for db in unum hub vault; do
   pg "CREATE DATABASE restored_$db"
-  "${compose[@]}" exec -T postgres pg_dump -U agent "$db" | "${compose[@]}" exec -T postgres psql -U agent -v ON_ERROR_STOP=1 -d "restored_$db" >/dev/null
+  "${compose[@]}" exec -T postgres pg_dump -U unum "$db" | "${compose[@]}" exec -T postgres psql -U unum -v ON_ERROR_STOP=1 -d "restored_$db" >/dev/null
 done
-export DATABASE_URL=postgres://agent:agent@postgres/restored_agent HUB_DATABASE_URL=postgres://agent:agent@postgres/restored_hub VAULT_DATABASE_URL=postgres://agent:agent@postgres/restored_vault
+export DATABASE_URL=postgres://unum:unum@postgres/restored_unum HUB_DATABASE_URL=postgres://unum:unum@postgres/restored_hub VAULT_DATABASE_URL=postgres://unum:unum@postgres/restored_vault
 start
 curl -fsS "${auth[@]}" "$hub/envs/desktop" | python3 -c 'import json,sys; assert json.load(sys.stdin)["name"] == "desktop"'
 test "$(curl -s -o /dev/null -w '%{http_code}' "${auth[@]}" "$hub/envs/sandbox-1")" = 404
 test -n "$("${compose[@]}" ps -q sandbox)"
 test "$(curl -fsS "${user[@]}" "$core/api/files/probe.txt")" = round-trip
-"${compose[@]}" exec -T postgres psql -U agent -d restored_agent -Atc 'SELECT running,items FROM conversations' | grep -q '^0|.*Server restarted'
+"${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc 'SELECT running,items FROM conversations' | grep -q '^0|.*Server restarted'
 echo 'PostgreSQL restore, interrupted turn, S3 round trip and persistent unlink passed.'

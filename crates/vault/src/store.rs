@@ -7,13 +7,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use agent_proto::vault::{SecretInfo, SecretKind};
 use anyhow::{Context, Result};
 use sqlx::{
     AnyPool, Row,
     any::{AnyConnectOptions, AnyPoolOptions, AnyRow, install_default_drivers},
     migrate::Migrator,
 };
+use unum_proto::vault::{SecretInfo, SecretKind};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -60,7 +60,7 @@ fn kind_from(s: &str) -> Result<SecretKind> {
 }
 
 fn aad(id: Uuid, kind: SecretKind) -> Vec<u8> {
-    format!("agent-vault/v1/{id}/{}", kind_str(kind)).into_bytes()
+    format!("unum-vault/v1/{id}/{}", kind_str(kind)).into_bytes()
 }
 
 fn info_from(row: &AnyRow) -> Result<SecretInfo> {

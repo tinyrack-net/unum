@@ -12,8 +12,8 @@ spec:
       enableServiceLinks: false
       containers:
         - name: browser-hub
-          image: agent-browser-hub:dev
-          envFrom: [{secretRef: {name: agent-browser-hub}}]
+          image: unum-browser-hub:dev
+          envFrom: [{secretRef: {name: unum-browser-hub}}]
           env:
             - {name: BROWSER_CDP_URL, value: 'http://browser:9222'}
             - {name: VAULT_URL, value: 'http://vault:7200'}
@@ -47,7 +47,7 @@ spec:
       securityContext: {fsGroup: 1000}
       containers:
         - name: browser
-          image: agent-browser:dev
+          image: unum-browser:dev
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false

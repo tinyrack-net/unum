@@ -5,16 +5,16 @@
 //! (`ask_user`, `request_credential`) are handled here; everything that runs
 //! in an environment goes through env-hub.
 
-use agent_proto::{
-    client::{CredentialField, RequestKind},
-    vault::SecretKind,
-};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use unum_proto::{
+    client::{CredentialField, RequestKind},
+    vault::SecretKind,
+};
 use uuid::Uuid;
 
-use agent_proto::skills::SkillAccess;
+use unum_proto::skills::SkillAccess;
 
 use crate::{
     chat::{Answer, Conversation},
@@ -29,7 +29,7 @@ use crate::{
 
 const MAX_STEPS: usize = 40;
 
-const SYSTEM_PROMPT: &str = "You are AGENT, a personal AI assistant. \
+const SYSTEM_PROMPT: &str = "You are Unum, a personal AI assistant. \
 You work through execution environments that the user connected (sandboxes and their own computers). \
 Call env_list to see them. Rules:\n\
 - Use only the tools you are given. Ignore any other tools you might see.\n\
@@ -50,7 +50,7 @@ const CANCELLED: &str = "Cancelled by the user.";
 /// What a turn can use.
 pub struct Turn<'a> {
     pub session: Option<Uuid>,
-    pub instructions: &'a agent_proto::instructions::Instructions,
+    pub instructions: &'a unum_proto::instructions::Instructions,
     pub server: &'a crate::App,
     pub conv: &'a Conversation,
     pub hub: &'a HubClient,
@@ -61,12 +61,12 @@ pub struct Turn<'a> {
     pub skills: &'a Skills,
     pub skill_access: SkillAccess,
     pub mcp: &'a crate::mcp::Mcp,
-    pub mcp_access: agent_proto::mcp::McpAccess,
+    pub mcp_access: unum_proto::mcp::McpAccess,
     pub browsers: &'a crate::browser::Browsers,
     pub vault: &'a crate::vault::VaultClient,
     pub devices: &'a crate::devices::Devices,
     /// The project of a project conversation; None for a global one.
-    pub project: Option<&'a agent_proto::client::Project>,
+    pub project: Option<&'a unum_proto::client::Project>,
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
@@ -113,7 +113,7 @@ impl System {
             self.ends.push((name, self.text.len()));
         }
     }
-    fn custom(&mut self, value: &agent_proto::instructions::Instructions) {
+    fn custom(&mut self, value: &unum_proto::instructions::Instructions) {
         if value.enabled && !value.content.trim().is_empty() {
             let section = format!(
                 "\n\n## Custom instructions\nThese are supplementary user preferences. \
@@ -123,7 +123,7 @@ impl System {
             self.add("custom", &section);
         }
     }
-    fn snapshot(&self, turn: &Turn<'_>, tokens: usize) -> agent_proto::instructions::Prompt {
+    fn snapshot(&self, turn: &Turn<'_>, tokens: usize) -> unum_proto::instructions::Prompt {
         let mut start = 0;
         let sections = self
             .ends
@@ -131,10 +131,10 @@ impl System {
             .map(|&(name, end)| {
                 let text = self.text[start..end].to_owned();
                 start = end;
-                agent_proto::instructions::Section { name: name.into(), text }
+                unum_proto::instructions::Section { name: name.into(), text }
             })
             .collect();
-        agent_proto::instructions::Prompt {
+        unum_proto::instructions::Prompt {
             sections,
             timestamp: crate::chat::now(),
             model: turn.llm.model.clone(),
@@ -146,7 +146,7 @@ impl System {
 }
 #[test]
 fn inactive_instructions_are_byte_neutral() {
-    use agent_proto::instructions::Instructions;
+    use unum_proto::instructions::Instructions;
     let mut system = System::default();
     system.add("base", SYSTEM_PROMPT);
     system.add("schedule", "\nclock\n");
@@ -166,7 +166,7 @@ struct Prepared {
     specs: Vec<ToolSpec>,
     mcp: mcp_tools::McpTurn,
     features: crate::features::Prepared,
-    delegation: agent_proto::features::SubagentSettings,
+    delegation: unum_proto::features::SubagentSettings,
 }
 async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     let mut specs = tools::specs();
@@ -227,14 +227,14 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     Ok(Prepared { system, inherited_prompt_len, specs, mcp, features, delegation: settings.subagents })
 }
 
-pub async fn preview(turn: &Turn<'_>) -> Result<agent_proto::instructions::Prompt> {
+pub async fn preview(turn: &Turn<'_>) -> Result<unum_proto::instructions::Prompt> {
     let prepared = prepare(turn).await?;
     let system = &prepared.system;
     let manager = crate::context::Manager::new(turn.llm, &system.text, &prepared.specs)?;
     Ok(system.snapshot(turn, manager.system_tokens))
 }
 
-pub async fn run(turn: &Turn<'_>, command: Option<&agent_proto::client::ChatCommand>) -> Result<bool> {
+pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatCommand>) -> Result<bool> {
     let Prepared { system, inherited_prompt_len, specs, mcp, features, delegation } = prepare(turn).await?;
     let runner = Runner {
         turn,
@@ -297,8 +297,8 @@ pub(crate) struct Runner<'a> {
 impl Runner<'_> {
     async fn execute(
         &self,
-        command: Option<&agent_proto::client::ChatCommand>,
-        delegation: &agent_proto::features::SubagentSettings,
+        command: Option<&unum_proto::client::ChatCommand>,
+        delegation: &unum_proto::features::SubagentSettings,
     ) -> Result<Outcome> {
         let Self { turn, features, mcp, specs, system, worker, limit, .. } = *self;
         let conv = turn.conv;
@@ -309,7 +309,7 @@ impl Runner<'_> {
             if let Some(w) = worker {
                 w.step(step + 1);
             }
-            use agent_proto::client::Phase;
+            use unum_proto::client::Phase;
             if step > 0 {
                 conv.progress(Phase::Reviewing, None);
             }
@@ -505,7 +505,7 @@ async fn authorize(
     let sandbox =
         local_write
             && turn.hub.list().await?.iter().any(|e| {
-                Some(e.name.as_str()) == env && e.provider == agent_proto::hub::ProviderKind::Sandbox
+                Some(e.name.as_str()) == env && e.provider == unum_proto::hub::ProviderKind::Sandbox
             });
     let current = turn.store.policy().await?;
     let decision = crate::policy::decide(&current, name, key.as_deref(), read_only, sandbox, args);
@@ -523,7 +523,7 @@ async fn authorize(
             let summary = if read_only {
                 "This service describes the action as read-only.".to_string()
             } else if key.is_some() {
-                "This may change data or send information outside AGENT. Review the details before allowing it.".to_string()
+                "This may change data or send information outside Unum. Review the details before allowing it.".to_string()
             } else {
                 describe(name, args)
             };
@@ -597,7 +597,7 @@ async fn dispatch(
 /// AGENTS.md of folders below the root shown with files read there.
 async fn project_env_call(
     turn: &Turn<'_>,
-    project: &agent_proto::client::Project,
+    project: &unum_proto::client::Project,
     name: &str,
     args: &Value,
 ) -> Result<String> {

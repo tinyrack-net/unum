@@ -13,18 +13,18 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use agent_proto::{
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use tokio::sync::{RwLock, broadcast, oneshot, watch};
+use tracing::{info, warn};
+use unum_proto::{
     client::{
         Activity, ConversationSummary, CoreToClient, ModelSelection, Phase, RequestKind, RequestResponse,
         RequestState, TranscriptItem, TurnModel,
     },
     vault::PutSecret,
 };
-use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
-use sqlx::Row;
-use tokio::sync::{RwLock, broadcast, oneshot, watch};
-use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::{db::Db, hub::HubClient, llm::LlmClient, llm::Message, vault::VaultClient};
@@ -157,7 +157,7 @@ impl Conversations {
                         if let TranscriptItem::Subagent { run } = item
                             && run.status.active()
                         {
-                            run.status = agent_proto::subagents::Status::Interrupted;
+                            run.status = unum_proto::subagents::Status::Interrupted;
                             run.finished_at = Some(now());
                             interrupted = true;
                         }
@@ -346,7 +346,7 @@ impl Conversation {
         child
     }
 
-    pub(crate) fn publish_run(&self, run: &agent_proto::subagents::Run) {
+    pub(crate) fn publish_run(&self, run: &unum_proto::subagents::Run) {
         self.with(|st| {
             if let Some(TranscriptItem::Subagent { run: old }) = st
                 .stored
@@ -428,7 +428,7 @@ impl Conversation {
 
     // Stage the timeline marker and checkpoint in the same existing row. Publish only
     // after a successful write, while still holding the per-conversation save lock.
-    async fn save_with(&self, checkpoint: Option<agent_proto::client::Checkpoint>) -> Result<()> {
+    async fn save_with(&self, checkpoint: Option<unum_proto::client::Checkpoint>) -> Result<()> {
         if self.ephemeral {
             if let Some(checkpoint) = checkpoint {
                 self.with(|st| st.stored.items.push(TranscriptItem::Compacted { checkpoint }));
@@ -510,7 +510,7 @@ impl Conversation {
             (offset, summary, st.stored.history[offset..].to_vec())
         })
     }
-    pub(crate) async fn checkpoint(&self, cp: agent_proto::client::Checkpoint) -> Result<()> {
+    pub(crate) async fn checkpoint(&self, cp: unum_proto::client::Checkpoint) -> Result<()> {
         self.save_with(Some(cp)).await
     }
     pub(crate) fn notify(&self, event: CoreToClient) {
@@ -847,7 +847,7 @@ impl Conversation {
 /// Everything a turn uses besides its conversation and message.
 pub struct TurnDeps {
     pub session: Option<Uuid>,
-    pub instructions: agent_proto::instructions::Instructions,
+    pub instructions: unum_proto::instructions::Instructions,
     pub server: Arc<crate::App>,
     pub hub: HubClient,
     pub llm: LlmClient,
@@ -855,13 +855,13 @@ pub struct TurnDeps {
     pub runtime: Arc<crate::runtime::Resources>,
     pub store: crate::store::Store,
     pub skills: Arc<crate::skills::Skills>,
-    pub skill_access: agent_proto::skills::SkillAccess,
+    pub skill_access: unum_proto::skills::SkillAccess,
     pub mcp: crate::mcp::Mcp,
-    pub mcp_access: agent_proto::mcp::McpAccess,
+    pub mcp_access: unum_proto::mcp::McpAccess,
     pub browsers: crate::browser::Browsers,
     pub vault: crate::vault::VaultClient,
     pub devices: crate::devices::Devices,
-    pub project: Option<agent_proto::client::Project>,
+    pub project: Option<unum_proto::client::Project>,
 }
 
 impl TurnDeps {
@@ -891,7 +891,7 @@ pub async fn start_turn(
     conv: Arc<Conversation>,
     deps: TurnDeps,
     text: String,
-    command: Option<agent_proto::client::ChatCommand>,
+    command: Option<unum_proto::client::ChatCommand>,
     route: TurnModel,
 ) -> Result<()> {
     prepare_turn(&conv, text, command.as_ref(), route, false).await?;
@@ -903,7 +903,7 @@ pub async fn start_turn(
 pub async fn prepare_turn(
     conv: &Conversation,
     text: String,
-    command: Option<&agent_proto::client::ChatCommand>,
+    command: Option<&unum_proto::client::ChatCommand>,
     route: TurnModel,
     scheduled: bool,
 ) -> Result<()> {
@@ -936,7 +936,7 @@ pub async fn prepare_turn(
 pub async fn execute_turn(
     conv: Arc<Conversation>,
     deps: TurnDeps,
-    command: Option<agent_proto::client::ChatCommand>,
+    command: Option<unum_proto::client::ChatCommand>,
     app: Option<(String, serde_json::Value, String)>,
 ) -> Result<bool> {
     let turn = deps.turn(&conv);

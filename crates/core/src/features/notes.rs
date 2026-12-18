@@ -1,7 +1,7 @@
 use crate::db::Db;
-use agent_proto::features::*;
 use anyhow::{Result, ensure};
 use sqlx::{Row, any::AnyRow};
+use unum_proto::features::*;
 use uuid::Uuid;
 
 pub struct Notes<'a> {

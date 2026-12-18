@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local UI dev loop: build the Flutter web client and serve it from a local
-# agent-core that talks to the env-hub of the compose stack.
+# unum-core that talks to the env-hub of the compose stack.
 #
 #   scripts/ui/dev.sh build     # flutter build web (profile, source maps)
 #   scripts/ui/dev.sh start     # (re)start core on :7002 with a fresh data dir
@@ -24,12 +24,12 @@ case "${1:-}" in
     ;;
   start)
     stop
-    cargo build -q -p agent-core
+    cargo build -q -p unum-core
     rm -rf "$DATA"; mkdir -p "$DATA"
     set -a; source deploy/.env; set +a
     CORE_LISTEN=127.0.0.1:$PORT CORE_DATA_DIR=$DATA CORE_WEB_DIR=app/build/web \
-      HUB_URL=http://127.0.0.1:7100 RUST_LOG=agent_core=info \
-      nohup target/debug/agent-core >.tmp/ui-core.log 2>&1 &
+      HUB_URL=http://127.0.0.1:7100 RUST_LOG=unum_core=info \
+      nohup target/debug/unum-core >.tmp/ui-core.log 2>&1 &
     echo $! >$PIDFILE
     for _ in $(seq 50); do curl -sf "http://127.0.0.1:$PORT/healthz" >/dev/null && break; sleep 0.1; done
     sed -n 's/.*setup code \([A-Z0-9-]*\).*/\1/p' .tmp/ui-core.log | tail -1 >.tmp/ui-core.code

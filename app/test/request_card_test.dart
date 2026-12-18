@@ -1,11 +1,11 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:agent_app/src/chat/request_card.dart';
+import 'package:unum_app/src/chat/request_card.dart';
 import 'package:pinenacl/x25519.dart' as nacl;
-import 'package:agent_app/src/core_client.dart';
+import 'package:unum_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';

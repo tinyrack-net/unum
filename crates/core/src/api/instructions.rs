@@ -1,5 +1,5 @@
 use super::*;
-use agent_proto::instructions::{Diagnostics, Instructions, Prompt};
+use unum_proto::instructions::{Diagnostics, Instructions, Prompt};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()

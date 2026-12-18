@@ -9,7 +9,7 @@ license = "UNLICENSED"
 publish = false
 
 [workspace.dependencies]
-agent-proto = { path = "crates/proto" }
+unum-proto = { path = "crates/proto" }
 cdp = { path = "crates/cdp" }
 
 anyhow = "1.0.105"

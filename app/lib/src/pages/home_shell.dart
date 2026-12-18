@@ -283,7 +283,7 @@ class _Sidebar extends StatelessWidget {
                 const _Logo(),
                 Expanded(
                   child: TRText(
-                    session.status?.name ?? 'AGENT',
+                    session.status?.name ?? 'Unum',
                     variant: TRTextVariant.headingSm,
                     truncate: true,
                   ),

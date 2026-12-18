@@ -2,9 +2,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agent_proto::skills::{PutSkill, Skill, SkillFile, SkillSource, SkillSummary};
 use anyhow::{Context, Result, bail};
 use sqlx::Row;
+use unum_proto::skills::{PutSkill, Skill, SkillFile, SkillSource, SkillSummary};
 use uuid::Uuid;
 
 use crate::db::Db;

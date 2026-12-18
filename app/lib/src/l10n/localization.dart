@@ -102,7 +102,7 @@ extension LocalizedMessages on AppLocalizations {
       commandHelpMessage,
     'sign in required' => errorSignIn,
     'session expired; sign in again' => errorExpired,
-    'wrong setup code; find it in the agent-core logs (docker compose logs core)' => setupBadCode,
+    'wrong setup code; find it in the unum-core logs (docker compose logs core)' => setupBadCode,
     'this server is already set up' => errorConfigured,
     'this server is not set up yet' || 'not set up' || 'the server is not set up' => errorNotConfigured,
     'choose a model' => setupNoModel,

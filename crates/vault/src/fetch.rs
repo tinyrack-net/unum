@@ -1,12 +1,12 @@
 //! Narrower than MCP proxy: no redirects, proxies or private targets.
 use super::{ApiError, AppState, SecretKind, authorize, origin_of};
-use agent_proto::runtime::{Fetch, FetchResult};
 use axum::{
     Json,
     extract::State,
     http::{HeaderMap, StatusCode},
 };
 use std::{net::Ipv4Addr, time::Duration};
+use unum_proto::runtime::{Fetch, FetchResult};
 
 fn public(ip: Ipv4Addr) -> bool {
     !matches!(
@@ -145,7 +145,7 @@ fn request_headers(req: &Fetch, url: &reqwest::Url) -> Result<HeaderMap, ApiErro
     }
     headers
         .entry(USER_AGENT)
-        .or_insert(HeaderValue::from_static(concat!("Tinyrack-Agent/", env!("CARGO_PKG_VERSION"))));
+        .or_insert(HeaderValue::from_static(concat!("Tinyrack-Unum/", env!("CARGO_PKG_VERSION"))));
     Ok(headers)
 }
 async fn request(
@@ -308,7 +308,7 @@ fn fetch_header_policy() {
     }}))
     .unwrap();
     let headers = request_headers(&req, &url).ok().unwrap();
-    assert!(headers["user-agent"].to_str().unwrap().starts_with("Tinyrack-Agent/"));
+    assert!(headers["user-agent"].to_str().unwrap().starts_with("Tinyrack-Unum/"));
     assert_eq!(headers["x-github-api-version"], "2022-11-28");
     assert_eq!(headers["cookie"], "a=b");
     assert!(!headers.contains_key("host"));

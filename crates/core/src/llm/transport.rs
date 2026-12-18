@@ -1,9 +1,9 @@
 //! Endpoint-bound transport shared by model discovery and inference.
 use crate::{store::Provider, vault::VaultClient};
-use agent_proto::vault::ProxyRequest;
 use futures::StreamExt;
 use reqwest::{Client, RequestBuilder, header::HeaderMap, redirect::Policy};
 use std::time::Duration;
+use unum_proto::vault::ProxyRequest;
 
 #[derive(Clone)]
 pub(super) struct Transport {
@@ -17,7 +17,7 @@ pub(super) struct Transport {
 
 impl Transport {
     pub(super) fn legacy(base_url: String, key: Option<String>) -> Self {
-        // Preserve the previous Bifrost opt-out: AGENT owns its tool set.
+        // Preserve the previous Bifrost opt-out: Unum owns its tool set.
         let mut headers = HeaderMap::new();
         headers.insert("x-bf-mcp-include-clients", "".parse().unwrap());
         headers.insert("x-bf-mcp-include-tools", "".parse().unwrap());
@@ -76,7 +76,7 @@ impl Transport {
     }
 
     // Unsaved setup credentials exist only for this request. No temporary Vault records.
-    pub(super) fn preview(mut self, secret: Option<agent_proto::vault::PutSecret>) -> anyhow::Result<Self> {
+    pub(super) fn preview(mut self, secret: Option<unum_proto::vault::PutSecret>) -> anyhow::Result<Self> {
         if let Some(secret) = secret {
             for (name, value) in secret.fields {
                 if name == "token" && self.key_header.is_none() {
@@ -168,11 +168,11 @@ mod tests {
     #[test]
     fn provider_headers_are_scoped_to_one_connection() {
         let mut headers = HeaderMap::new();
-        headers.insert("x-client", "agent".parse().unwrap());
+        headers.insert("x-client", "unum".parse().unwrap());
         let t = Transport::new("https://example.test/api".into(), headers, None);
         for req in [t.get("models"), t.post("chat/completions")] {
             let req = req.build().unwrap();
-            assert_eq!(req.headers()["x-client"], "agent");
+            assert_eq!(req.headers()["x-client"], "unum");
             assert!(!req.headers().contains_key("authorization"));
             assert!(!req.headers().contains_key("x-bf-mcp-include-tools"));
         }

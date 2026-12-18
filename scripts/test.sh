@@ -8,7 +8,7 @@
 #
 # 1. Static checks and builds run in parallel: cargo fmt/clippy/test, flutter
 #    analyze/test, and the Docker images (built once, shared by all stacks).
-# 2. Every suite then gets its own stack (STACK=t<n>, own networks, volumes,
+# 2. Every suite then gets its own stack (STACK=unum-t<n>, own networks, volumes,
 #    ports and Docker names) and its own fixtures: the scripted mock LLM, the
 #    MCP test server and the browser test site. Suites run side by side.
 #
@@ -17,14 +17,14 @@ set -uo pipefail
 # Bash reads scripts as it runs; run from a copy so edits mid-run are safe.
 if [[ -z "${TEST_ROOT:-}" ]]; then
   TEST_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-  copy=$(mktemp /tmp/agent-test.XXXXXX.sh) && cp "$0" "$copy"
+  copy=$(mktemp /tmp/unum-test.XXXXXX.sh) && cp "$0" "$copy"
   TEST_ROOT=$TEST_ROOT exec bash "$copy" "$@"
 fi
 cd "$TEST_ROOT"
-# One run at a time: stacks t1.. are shared names.
+# One run at a time: stacks unum-t1.. are shared names.
 # The lock is held by this shell only: children close fd 9 (see run_suite),
 # so a stray child cannot keep it after the run.
-exec 9>/tmp/agent-test.lock
+exec 9>/tmp/unum-test.lock
 flock -n 9 || { echo "another scripts/test.sh is running"; exit 2; }
 export PATH="$HOME/.cargo/bin:$PATH" PYTHONUNBUFFERED=1
 OUT=out/test
@@ -49,7 +49,7 @@ declare -A SUITES=(
   [ui-tour]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --chat --part setup'
   [android]='scripts/android-test.sh "$BASE"'
   [desktop-windows]='scripts/desktop-windows.sh "$BASE"'
-  [desktop-linux]='AGENT_TEST_BASE="$BASE" AGENT_TEST_ROOT="$OUT/root" xvfb-run -a dbus-run-session -- app/build/linux/x64/debug/bundle/agent'
+  [desktop-linux]='UNUM_TEST_BASE="$BASE" UNUM_TEST_ROOT="$OUT/root" xvfb-run -a dbus-run-session -- app/build/linux/x64/debug/bundle/unum'
   [ui-tour-settings]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --part settings'
 )
 # android and desktop-windows run on the Windows host (WSL2 with Windows
@@ -95,18 +95,18 @@ fi
 
 # ---------------------------------------------------------------------------
 # 2. One stack per suite.
-# Stack n: ports 17n00 (core) .. ; networks 10.240.n.0/24.
+# Stack n: ports 27000 + 10n (core) .. ; networks 10.241.n.0/24.
 stack_env() {
   local n=$1
   cat <<EOF
-STACK=t$n
-NET=10.240.$n
-AGENT_BIND=127.0.0.1
-AGENT_PORT=$((17000 + n * 10))
-HUB_PORT=$((17001 + n * 10))
-MOCK_LLM_PORT=$((17002 + n * 10))
-MCP_TEST_PORT=$((17003 + n * 10))
-TEST_SITE_PORT=$((17004 + n * 10))
+STACK=unum-t$n
+NET=10.241.$n
+UNUM_BIND=127.0.0.1
+UNUM_PORT=$((27000 + n * 10))
+HUB_PORT=$((27001 + n * 10))
+MOCK_LLM_PORT=$((27002 + n * 10))
+MCP_TEST_PORT=$((27003 + n * 10))
+TEST_SITE_PORT=$((27004 + n * 10))
 EOF
 }
 
@@ -125,7 +125,7 @@ run_suite() {
   stack_env "$n" >"$envf.vars"
   set -a; source "$envf.vars"; set +a
   {
-    grep -vE '^(LLM_|AGENT_|HUB_PORT|STACK)' deploy/.env
+    grep -vE '^(LLM_|UNUM_|HUB_PORT|STACK)' deploy/.env
     echo "LLM_BASE_URL=http://host.docker.internal:$MOCK_LLM_PORT/v1"
     echo "LLM_API_KEY=mock"
     echo "LLM_MODEL=mock-model"
@@ -139,7 +139,7 @@ run_suite() {
   python3 scripts/mcp_test_server.py --port "$MCP_TEST_PORT" --ask-timeout 20 --token-ttl "$ttl" \
     --public-url "http://host.docker.internal:$MCP_TEST_PORT" >"$OUT/$id.mcp.log" 2>&1 & fixtures+=($!)
   python3 scripts/browser_test_site.py --port "$TEST_SITE_PORT" >"$OUT/$id.site.log" 2>&1 & fixtures+=($!)
-  export BASE="http://127.0.0.1:$AGENT_PORT"
+  export BASE="http://127.0.0.1:$UNUM_PORT"
   export MCP_TEST_URL="http://host.docker.internal:$MCP_TEST_PORT" MCP_TEST_LOCAL="http://127.0.0.1:$MCP_TEST_PORT"
   export TEST_SITE_URL="http://host.docker.internal:$TEST_SITE_PORT" TEST_SITE_LOCAL="http://127.0.0.1:$TEST_SITE_PORT"
   local OUT=$OUT/$id.out

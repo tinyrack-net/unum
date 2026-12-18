@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:convert';
 import 'dart:typed_data';
@@ -141,7 +141,7 @@ class RequestCard extends StatelessWidget {
           children: [
             TRText(context.l10n.browserPrompt(r.reason)),
             TRText(context.l10n.requestResume(r.resume.toString()), variant: TRTextVariant.bodySm),
-            TRText(context.l10n.requestAGENTIsPausedOnlyYouCanSee, variant: TRTextVariant.bodySm),
+            TRText(context.l10n.requestUnumIsPausedOnlyYouCanSee, variant: TRTextVariant.bodySm),
           ],
         ),
         actions: [
@@ -346,7 +346,7 @@ class _ApprovalCard extends StatelessWidget {
               ? null
               : switch (request.summary) {
                   'This service describes the action as read-only.' => context.l10n.approvalReadOnly,
-                  'This may change data or send information outside AGENT. Review the details before allowing it.' =>
+                  'This may change data or send information outside Unum. Review the details before allowing it.' =>
                     context.l10n.approvalExternal,
                   _ => request.summary,
                 },

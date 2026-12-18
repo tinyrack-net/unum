@@ -1,5 +1,5 @@
-import 'package:agent_app/src/chat/commands.dart';
-import 'package:agent_app/src/core_client.dart';
+import 'package:unum_app/src/chat/commands.dart';
+import 'package:unum_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -304,7 +304,7 @@ class _SetupPageState extends State<SetupPage> {
       LlmFields(controller: _llm, api: _api, setupCode: _code.text),
     ],
     _ => [
-      TRText(context.l10n.policyWhenShouldAGENTAsk, variant: TRTextVariant.headingSm),
+      TRText(context.l10n.policyWhenShouldUnumAsk, variant: TRTextVariant.headingSm),
       PermissionModePicker(
         value: _permissionMode,
         disabled: _busy,

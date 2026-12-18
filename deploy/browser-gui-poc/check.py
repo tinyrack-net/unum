@@ -12,7 +12,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
-OUT = Path(sys.argv[1] if len(sys.argv) > 1 else '/tmp/agent-gui')
+OUT = Path(sys.argv[1] if len(sys.argv) > 1 else '/tmp/unum-gui')
 OUT.mkdir(parents=True, exist_ok=True)
 URL = 'https://127.0.0.1:7090'
 
@@ -59,7 +59,7 @@ with sync_playwright() as pw:
     wait_frame(page, lambda f: max(f.getpixel((856, 410))) < 70)
     page.mouse.click(550, 410)
     page.keyboard.press('Control+a')
-    page.keyboard.type('Hello AGENT 7090', delay=40)
+    page.keyboard.type('Hello Unum 7090', delay=40)
     page.mouse.click(880, 414)
     def result_visible(f):
         return sum(1 for r, g, b in f.get_flattened_data()

@@ -2,13 +2,13 @@
 //! the user allows it in Settings → Skills. Files are copied into an
 //! environment to run there; core never runs them.
 
-use agent_proto::{
-    envd::Op,
-    skills::{PutSkill, SkillAccess, SkillFile, SkillSource},
-};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use unum_proto::{
+    envd::Op,
+    skills::{PutSkill, SkillAccess, SkillFile, SkillSource},
+};
 
 use crate::{
     hub::HubClient,
@@ -73,7 +73,7 @@ pub async fn prompt_section(skills: &Skills, access: SkillAccess) -> String {
     };
     let Ok(list) = skills.list().await else { return String::new() };
     let enabled: Vec<_> = list.into_iter().filter(|s| s.enabled).collect();
-    let mut s = format!("\n\nSkills: saved procedures stored by AGENT. {rule}\n");
+    let mut s = format!("\n\nSkills: saved procedures stored by Unum. {rule}\n");
     if enabled.is_empty() {
         s += "No skills are saved yet.\n";
         return s;
@@ -150,7 +150,7 @@ pub async fn call(
                         &Op::WriteFile { path: format!("{dir}/{}", f.path), content: f.content.clone() },
                     )
                     .await?;
-                if let agent_proto::envd::OpResult::Err { message } = r {
+                if let unum_proto::envd::OpResult::Err { message } = r {
                     bail!("writing {}: {message}", f.path);
                 }
             }

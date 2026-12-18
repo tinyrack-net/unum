@@ -1,4 +1,4 @@
-name: agent-browser-gui-poc
+name: unum-browser-gui-poc
 services:
   viewer:
     build: .

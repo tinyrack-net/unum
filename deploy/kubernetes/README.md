@@ -6,12 +6,12 @@ Create these Secrets in that namespace using your secret manager. Use nonempty v
 
 | Secret | Keys |
 |---|---|
-| agent-core | DATABASE_URL, CORE_FILES_S3_BUCKET, AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, HUB_API_TOKEN, VAULT_API_TOKEN, BROWSER_HUB_TOKEN; optionally AWS_ENDPOINT |
-| agent-hub | HUB_DATABASE_URL, HUB_API_TOKEN (same as core) |
-| agent-vault | VAULT_DATABASE_URL, VAULT_API_TOKEN (same as core), VAULT_BROWSER_TOKEN |
-| agent-browser-hub | BROWSER_HUB_TOKEN (same as core), VAULT_BROWSER_TOKEN (same as vault) |
-| agent-master-key | master.key (32 raw bytes, not a hex string; retain for restores) |
-| agent-pairing | token (unique 32+ character random string for sandbox-1) |
+| unum-core | DATABASE_URL, CORE_FILES_S3_BUCKET, AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, HUB_API_TOKEN, VAULT_API_TOKEN, BROWSER_HUB_TOKEN; optionally AWS_ENDPOINT |
+| unum-hub | HUB_DATABASE_URL, HUB_API_TOKEN (same as core) |
+| unum-vault | VAULT_DATABASE_URL, VAULT_API_TOKEN (same as core), VAULT_BROWSER_TOKEN |
+| unum-browser-hub | BROWSER_HUB_TOKEN (same as core), VAULT_BROWSER_TOKEN (same as vault) |
+| unum-master-key | master.key (32 raw bytes, not a hex string; retain for restores) |
+| unum-pairing | token (unique 32+ character random string for sandbox-1) |
 
 Use a different random token for each purpose. The initial environment is paired once per hub DB. Keep the pairing token stable across updates. Do not share service credentials with the sandbox.
 

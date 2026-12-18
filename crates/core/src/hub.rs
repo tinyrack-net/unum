@@ -1,11 +1,11 @@
 //! env-hub control API client.
 
-use agent_proto::{
+use anyhow::{Result, bail};
+use serde::de::DeserializeOwned;
+use unum_proto::{
     envd::{Op, OpResult},
     hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, ErrorBody},
 };
-use anyhow::{Result, bail};
-use serde::de::DeserializeOwned;
 
 #[derive(Clone)]
 pub struct HubClient {
@@ -21,7 +21,7 @@ impl HubClient {
 
     pub async fn live(
         &self,
-        req: &agent_proto::runtime::Execution,
+        req: &unum_proto::runtime::Execution,
     ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>>
     {
         use futures::SinkExt;
@@ -32,10 +32,7 @@ impl HubClient {
         ws.send(Message::Text(serde_json::to_string(req)?.into())).await?;
         Ok(ws)
     }
-    pub async fn execute(
-        &self,
-        req: &agent_proto::runtime::Execution,
-    ) -> Result<agent_proto::runtime::Output> {
+    pub async fn execute(&self, req: &unum_proto::runtime::Execution) -> Result<unum_proto::runtime::Output> {
         self.send(self.http.post(self.url("/runtime/execute")).json(req)).await
     }
 
@@ -43,7 +40,7 @@ impl HubClient {
         Ok(self.all().await?.into_iter().filter(|e| e.enabled).collect())
     }
 
-    pub async fn set_enabled(&self, name: &str, body: &agent_proto::hub::EnvEnabled) -> Result<EnvInfo> {
+    pub async fn set_enabled(&self, name: &str, body: &unum_proto::hub::EnvEnabled) -> Result<EnvInfo> {
         self.send(self.http.put(self.url(&format!("/envs/{name}/enabled"))).json(body)).await
     }
 

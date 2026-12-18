@@ -7,14 +7,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_proto::browser::{
-    Action, BrowserState, FillRequest, FillValues, LoginForm, PageView, Screenshot, SiteState,
-};
 use anyhow::{Context, Result, anyhow, bail};
 use cdp::{BrowserContext, Cdp};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OnceCell};
 use tracing::{debug, warn};
+use unum_proto::browser::{
+    Action, BrowserState, FillRequest, FillValues, LoginForm, PageView, Screenshot, SiteState,
+};
 use uuid::Uuid;
 
 const PAGE_JS: &str = include_str!("page.js");
@@ -275,7 +275,7 @@ impl Session {
                     .on_element(
                         r#ref,
                         "el.focus(); if ('value' in el) { el.select && el.select(); } \
-                         return (el.type || '').toLowerCase() === 'password' || el.hasAttribute('data-agent-filled') || el.dataset.agentLogin === 'otp' || el.autocomplete === 'one-time-code' \
+                         return (el.type || '').toLowerCase() === 'password' || el.hasAttribute('data-unum-filled') || el.dataset.unumLogin === 'otp' || el.autocomplete === 'one-time-code' \
                          ? 'secret' : 'ok';",
                     )
                     .await?;
@@ -390,7 +390,7 @@ impl Session {
             .shared
             .cdp
             .eval(&format!(
-                "(() => {{ const el = document.querySelector('[data-agent-ref=\"{r}\"]'); \
+                "(() => {{ const el = document.querySelector('[data-unum-ref=\"{r}\"]'); \
                  if (!el) return '__missing'; {body} }})()"
             ))
             .await?;
@@ -437,15 +437,15 @@ impl Session {
         let cdp = &self.shared.cdp;
         // Hide what is in password and vault-filled fields while capturing.
         cdp.eval(
-            "(() => { const s = document.createElement('style'); s.id = '__agent_mask'; \
-             s.textContent = 'input[type=password], [data-agent-filled] { color: transparent !important; \
+            "(() => { const s = document.createElement('style'); s.id = '__unum_mask'; \
+             s.textContent = 'input[type=password], [data-unum-filled] { color: transparent !important; \
              text-shadow: none !important; -webkit-text-fill-color: transparent !important; }'; \
              document.documentElement.appendChild(s); })()",
         )
         .await
         .ok();
         let r = cdp.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 70})).await;
-        cdp.eval("document.getElementById('__agent_mask')?.remove()").await.ok();
+        cdp.eval("document.getElementById('__unum_mask')?.remove()").await.ok();
         let jpeg = r?.get("data").and_then(Value::as_str).context("no screenshot")?.to_string();
         Ok(Screenshot { jpeg_base64: jpeg })
     }
@@ -498,7 +498,7 @@ impl Session {
                 let Some(ciphertext) = sealed_code.take() else {
                     let key = crypto_box::SecretKey::generate(&mut crypto_box::aead::OsRng);
                     let marker = Uuid::new_v4();
-                    cdp.eval(&format!(r#"document.querySelector('[data-agent-login="otp"]').dataset.agentChallenge = '{marker}'"#)).await?;
+                    cdp.eval(&format!(r#"document.querySelector('[data-unum-login="otp"]').dataset.unumChallenge = '{marker}'"#)).await?;
                     let mut view = self.view().await?;
                     view.filled = steps;
                     view.verification_key = Some(*key.public_key().as_bytes());
@@ -519,7 +519,7 @@ impl Session {
                 }
                 let code = String::from_utf8(bytes).map_err(|_| anyhow!("invalid code"))?;
                 self.secrets.lock().unwrap().push(code.clone());
-                marker = format!("[data-agent-challenge='{}']", p.marker);
+                marker = format!("[data-unum-challenge='{}']", p.marker);
                 otp = Some(code);
             }
             let mut step = Vec::new();
@@ -536,9 +536,9 @@ impl Session {
                 let script = format!(
                     r#"(() => {{
                     if (location.origin !== {} || location.href !== {}) return false;
-                    const el = document.querySelector(`[data-agent-login="{kind}"]{marker}`);
+                    const el = document.querySelector(`[data-unum-login="{kind}"]{marker}`);
                     if (!el) return false;
-                    el.focus(); el.value = ''; el.setAttribute('data-agent-filled', '');
+                    el.focus(); el.value = ''; el.setAttribute('data-unum-filled', '');
                     return document.activeElement === el;
                 }})()"#,
                     json!(values.as_ref().unwrap().0),
@@ -552,7 +552,7 @@ impl Session {
             }
             steps.push(step.join(" + "));
             if has("submit") {
-                cdp.eval("document.querySelector('[data-agent-login=\"submit\"]').click()").await?;
+                cdp.eval("document.querySelector('[data-unum-login=\"submit\"]').click()").await?;
             } else {
                 self.key("Enter").await?;
             }
@@ -633,9 +633,9 @@ impl Shared {
             let data = serde_json::to_string(&state.local_storage).unwrap_or_default();
             let src = format!(
                 "(() => {{ const d = {data}[location.origin]; if (!d) return; try {{ \
-                 if (sessionStorage.getItem('__agent_restored')) return; \
+                 if (sessionStorage.getItem('__unum_restored')) return; \
                  for (const [k, v] of Object.entries(d)) if (localStorage.getItem(k) === null) localStorage.setItem(k, v); \
-                 sessionStorage.setItem('__agent_restored', '1'); }} catch (e) {{}} }})()"
+                 sessionStorage.setItem('__unum_restored', '1'); }} catch (e) {{}} }})()"
             );
             self.scripts.lock().await.push(src);
         }

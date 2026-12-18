@@ -1,4 +1,4 @@
-// Phone app on the dedicated emulator (agent_test) against a test stack:
+// Phone app on the dedicated emulator (unum_test) against a test stack:
 // Settings → This device turns location on, the device comes online, and the
 // assistant gets the emulator's GPS fix through device_location.
 //
@@ -9,9 +9,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:agent_app/main.dart';
-import 'package:agent_app/src/device/feature.dart';
-import 'package:agent_app/src/session.dart';
+import 'package:unum_app/main.dart';
+import 'package:unum_app/src/device/feature.dart';
+import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
@@ -19,7 +19,7 @@ import 'package:material_ui/material_ui.dart' show Row;
 import 'package:tinyrack_ui/tinyrack_ui.dart' show TRSwitch;
 import 'package:shared_preferences/shared_preferences.dart';
 
-const base = String.fromEnvironment('AGENT_TEST_BASE');
+const base = String.fromEnvironment('UNUM_TEST_BASE');
 
 Future<void> _until(WidgetTester t, bool Function() ok, {int seconds = 20}) async {
   for (var i = 0; i < seconds * 10; i++) {
@@ -49,7 +49,7 @@ void main() {
     SharedPreferences.setMockInitialValues({'core.url': base, 'core.token': token});
 
     final session = AppSession();
-    await t.pumpWidget(AgentApp(session: session..boot()));
+    await t.pumpWidget(UnumApp(session: session..boot()));
     await _until(t, () => session.stage == AppStage.ready);
     await _until(t, () => session.device.link.online);
     expect(session.device.link.online, isTrue);

@@ -1,4 +1,4 @@
-import 'package:agent_app/src/l10n/localization.dart';
+import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -163,14 +163,14 @@ class _McpSettingsState extends State<McpSettings> {
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         ],
         Section(
-          title: context.l10n.mcpLetAGENTAddServices,
+          title: context.l10n.mcpLetUnumAddServices,
           description: context.l10n.mcpYouStillChooseWhetherToSignIn,
           trailing: _access == null
               ? _error == null
                     ? const LoadingRegion(child: loadingSwitch)
                     : const SizedBox.shrink()
               : TRSwitch(
-                  semanticLabel: context.l10n.mcpLetAGENTAddServices,
+                  semanticLabel: context.l10n.mcpLetUnumAddServices,
                   checked: _access == 'manage',
                   disabled: _changingAccess,
                   onCheckedChange: (v) => _setAccess(v ? 'manage' : 'use'),

@@ -13,9 +13,9 @@ COPY crates ./crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
     find crates -type f -exec touch {} + \
- && cargo build --release --locked -p agent-runtime -p agent-core -p env-hub -p envd -p vault -p browser-hub \
+ && cargo build --release --locked -p unum-runtime -p unum-core -p env-hub -p envd -p vault -p browser-hub \
  && mkdir -p /out \
- && cp target/release/agent-runtime target/release/agent-core target/release/env-hub target/release/envd target/release/agent-vault target/release/browser-hub /out/
+ && cp target/release/unum-runtime target/release/unum-core target/release/env-hub target/release/envd target/release/unum-vault target/release/browser-hub /out/
 
 # ---------------------------------------------------------------------------
 # Flutter web client (same app as mobile/desktop)
@@ -49,22 +49,22 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 FROM runtime-base AS core
-COPY --from=builder /out/agent-core /usr/local/bin/agent-core
+COPY --from=builder /out/unum-core /usr/local/bin/unum-core
 COPY --from=web-builder /out/web /srv/web
 ENV CORE_WEB_DIR=/srv/web CORE_DATA_DIR=/data
 RUN mkdir -p /data && chown 65532:65532 /data
 USER 65532:65532
-ENTRYPOINT ["agent-core"]
+ENTRYPOINT ["unum-core"]
 
 FROM runtime-base AS vault
-COPY --from=builder /out/agent-vault /usr/local/bin/agent-vault
+COPY --from=builder /out/unum-vault /usr/local/bin/unum-vault
 ENV VAULT_DATA_DIR=/data
 RUN mkdir -p /data && chown 65532:65532 /data
 USER 65532:65532
-ENTRYPOINT ["agent-vault"]
+ENTRYPOINT ["unum-vault"]
 
 FROM runtime-base AS env-hub
-COPY --from=builder /out/agent-runtime /usr/local/bin/agent-runtime
+COPY --from=builder /out/unum-runtime /usr/local/bin/unum-runtime
 COPY --from=builder /out/env-hub /usr/local/bin/env-hub
 ENV HUB_DATA_DIR=/data
 RUN mkdir -p /data && chown 65532:65532 /data

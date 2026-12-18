@@ -4,10 +4,10 @@ project(runner LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "agent")
+set(BINARY_NAME "unum")
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
-set(APPLICATION_ID "net.tinyrack.agent_app")
+set(APPLICATION_ID "net.tinyrack.unum")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -129,12 +129,12 @@ endif()
 
 # envd, so the app can offer this computer as an environment (Settings →
 # This device). Built by `cargo build -p envd` (scripts/desktop-build.*);
-# AGENT_ENVD overrides the path. Without it the feature says it is missing.
-if(DEFINED ENV{AGENT_ENVD})
-  set(AGENT_ENVD_BIN "$ENV{AGENT_ENVD}")
+# UNUM_ENVD overrides the path. Without it the feature says it is missing.
+if(DEFINED ENV{UNUM_ENVD})
+  set(UNUM_ENVD_BIN "$ENV{UNUM_ENVD}")
 else()
-  set(AGENT_ENVD_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/envd")
+  set(UNUM_ENVD_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/envd")
 endif()
-if(EXISTS "${AGENT_ENVD_BIN}")
-  install(PROGRAMS "${AGENT_ENVD_BIN}" DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
+if(EXISTS "${UNUM_ENVD_BIN}")
+  install(PROGRAMS "${UNUM_ENVD_BIN}" DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
 endif()

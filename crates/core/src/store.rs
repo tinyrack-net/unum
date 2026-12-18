@@ -208,40 +208,40 @@ impl Store {
         Ok(self.get(POLICY).await?.unwrap_or_default())
     }
 
-    pub async fn instructions(&self) -> Result<agent_proto::instructions::Instructions> {
+    pub async fn instructions(&self) -> Result<unum_proto::instructions::Instructions> {
         Ok(self.get("instructions").await?.unwrap_or_default())
     }
-    pub async fn set_instructions(&self, value: &agent_proto::instructions::Instructions) -> Result<()> {
+    pub async fn set_instructions(&self, value: &unum_proto::instructions::Instructions) -> Result<()> {
         anyhow::ensure!(
-            value.content.chars().count() <= agent_proto::instructions::MAX_CHARS,
+            value.content.chars().count() <= unum_proto::instructions::MAX_CHARS,
             "Instructions exceed 16000 characters"
         );
         self.put("instructions", value).await
     }
 
-    pub async fn features(&self) -> Result<agent_proto::features::FeatureSettings> {
+    pub async fn features(&self) -> Result<unum_proto::features::FeatureSettings> {
         Ok(self.get("features").await?.unwrap_or_default())
     }
-    pub async fn set_features(&self, settings: &agent_proto::features::FeatureSettings) -> Result<()> {
+    pub async fn set_features(&self, settings: &unum_proto::features::FeatureSettings) -> Result<()> {
         self.put("features", settings).await
     }
 
-    pub async fn skill_access(&self) -> agent_proto::skills::SkillAccess {
+    pub async fn skill_access(&self) -> unum_proto::skills::SkillAccess {
         self.get(SKILL_ACCESS)
             .await
-            .unwrap_or(Some(agent_proto::skills::SkillAccess::Read))
+            .unwrap_or(Some(unum_proto::skills::SkillAccess::Read))
             .unwrap_or_default()
     }
 
-    pub async fn set_skill_access(&self, access: agent_proto::skills::SkillAccess) -> Result<()> {
+    pub async fn set_skill_access(&self, access: unum_proto::skills::SkillAccess) -> Result<()> {
         self.put(SKILL_ACCESS, &access).await
     }
 
-    pub async fn mcp_access(&self) -> agent_proto::mcp::McpAccess {
-        self.get(MCP_ACCESS).await.unwrap_or(Some(agent_proto::mcp::McpAccess::Use)).unwrap_or_default()
+    pub async fn mcp_access(&self) -> unum_proto::mcp::McpAccess {
+        self.get(MCP_ACCESS).await.unwrap_or(Some(unum_proto::mcp::McpAccess::Use)).unwrap_or_default()
     }
 
-    pub async fn set_mcp_access(&self, access: agent_proto::mcp::McpAccess) -> Result<()> {
+    pub async fn set_mcp_access(&self, access: unum_proto::mcp::McpAccess) -> Result<()> {
         self.put(MCP_ACCESS, &access).await
     }
 

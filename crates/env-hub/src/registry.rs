@@ -3,9 +3,9 @@
 use sqlx::{AnyPool, Row, any::AnyPoolOptions};
 use std::{collections::BTreeMap, path::Path};
 
-use agent_proto::hub::ProviderKind;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use unum_proto::hub::ProviderKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvRecord {

@@ -1,6 +1,6 @@
 //! Only the server classifies actions. Model descriptions never confer permission.
-pub use agent_proto::policy::{Decision, Mode, Policy};
 use serde_json::Value;
+pub use unum_proto::policy::{Decision, Mode, Policy};
 
 pub fn rule(p: &Policy, name: &str) -> Option<Decision> {
     p.rules.get(name).copied().or_else(|| {

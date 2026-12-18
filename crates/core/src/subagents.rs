@@ -6,14 +6,14 @@ use crate::{
     mcp_tools::McpTurn,
     policy::{self, Decision},
 };
-use agent_proto::{
-    features::SubagentSettings,
-    subagents::{Batch, Run, Status, Step, Task},
-};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 use tokio::sync::{Notify, watch};
+use unum_proto::{
+    features::SubagentSettings,
+    subagents::{Batch, Run, Status, Step, Task},
+};
 use uuid::Uuid;
 
 pub fn spec(s: &SubagentSettings) -> ToolSpec {
@@ -108,7 +108,7 @@ impl Worker<'_> {
             let live = turn.mcp.get(server.id).await?.context("Service removed")?;
             ensure!(
                 live.enabled
-                    && live.status == agent_proto::mcp::McpStatus::Connected
+                    && live.status == unum_proto::mcp::McpStatus::Connected
                     && live.url == server.url
                     && live.name == server.name
                     && live.secret_id == server.secret_id
@@ -119,7 +119,7 @@ impl Worker<'_> {
         self.update(|r| r.status = Status::Running);
         Ok(())
     }
-    pub fn usage(&self, usage: agent_proto::subagents::TokenUsage) {
+    pub fn usage(&self, usage: unum_proto::subagents::TokenUsage) {
         self.update(|r| r.usage = usage);
     }
     fn update(&self, f: impl FnOnce(&mut Run)) {
@@ -253,7 +253,7 @@ mod tests {
     #[tokio::test]
     async fn child_history_is_private_and_restart_interrupts_unfinished_work() -> Result<()> {
         use crate::{chat::Conversations, db::Db, llm::Message};
-        use agent_proto::client::TranscriptItem;
+        use unum_proto::client::TranscriptItem;
         let db = Db::connect("sqlite::memory:").await?;
         let conversations = Conversations::load(db.clone()).await?;
         let parent = conversations.create("parent", None).await?;
