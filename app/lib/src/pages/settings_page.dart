@@ -182,7 +182,10 @@ class SettingsCategoryList extends StatelessWidget {
               ],
             ),
           ),
-        VersionButton(session: session),
+        TRNavigationSection(
+          label: Semantics(header: true, child: Text(context.l10n.settingsAbout)),
+          child: VersionButton(session: session),
+        ),
       ],
     ),
   );
