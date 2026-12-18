@@ -33,3 +33,5 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+chrono = "0.4.46"
+chrono-tz = "0.10.4"

@@ -501,6 +501,38 @@ class CoreApi {
     return SubagentSettings.fromJson((body as Map)['subagents'] as Map<String, dynamic>);
   }
 
+  Future<int> unreadSchedules() async =>
+      await _json(_http.get(config.http('/api/schedules/unread'), headers: _headers)) as int;
+  Future<ScheduleIndex> schedules() async => ScheduleIndex.fromJson(
+    await _json(_http.get(config.http('/api/schedules'), headers: _headers)) as ScheduleJson,
+  );
+  Future<void> scheduleSettings(bool enabled, String access) => _json(
+    _http.put(
+      config.http('/api/schedules'),
+      headers: _headers,
+      body: jsonEncode({'enabled': enabled, 'access': access}),
+    ),
+  );
+  Future<List<int>> previewSchedule(ScheduleJson trigger) async => (await _json(
+    _http.post(config.http('/api/schedules/preview'), headers: _headers, body: jsonEncode(trigger)),
+  ) as List).cast<int>();
+  Future<String> createSchedule(ScheduleJson definition) async =>
+      await _json(_http.post(config.http('/api/schedules'), headers: _headers, body: jsonEncode(definition)))
+          as String;
+  Future<void> changeSchedule(ScheduledTask task, String operation, [ScheduleJson? definition]) => _json(
+    _http.post(
+      config.http('/api/schedules/${task.id}'),
+      headers: _headers,
+      body: jsonEncode({'operation': operation, 'revision': task.revision, 'definition': definition}),
+    ),
+  );
+  Future<List<ScheduleRun>> scheduleHistory(String id, int offset) async => (await _json(
+    _http.get(
+      config.http('/api/schedules/$id').replace(queryParameters: {'offset': '$offset'}),
+      headers: _headers,
+    ),
+  ) as List).cast<ScheduleJson>().map(ScheduleRun.fromJson).toList();
+
   // Built-in notes
 
   Future<String> noteAccess() async =>
@@ -990,6 +1022,52 @@ class SubagentSettings {
     maxRunsPerTurn: json['max_runs_per_turn'] as int,
     agents: (json['agents'] as List).map((a) => AgentDefinition.fromJson(a as Map<String, dynamic>)).toList(),
   );
+}
+
+typedef ScheduleJson = Map<String, dynamic>;
+
+class ScheduleIndex {
+  ScheduleIndex.fromJson(ScheduleJson j)
+    : enabled = j['settings']['enabled'] as bool,
+      access = j['settings']['access'] as String,
+      tasks = (j['tasks'] as List).cast<ScheduleJson>().map(ScheduledTask.fromJson).toList();
+  final bool enabled;
+  final String access;
+  final List<ScheduledTask> tasks;
+}
+
+class ScheduledTask {
+  ScheduledTask.fromJson(ScheduleJson j)
+    : id = j['id'] as String,
+      revision = j['revision'] as int,
+      definition = j['definition'] as ScheduleJson,
+      state = j['state'] as String,
+      next = j['next_at'] as int,
+      last = j['last_state'] as String?,
+      unread = j['unread'] as int;
+  final String id, state;
+  final String? last;
+  final int revision, next, unread;
+  final ScheduleJson definition;
+  String get name => definition['name'] as String;
+  ScheduleJson get trigger => definition['trigger'] as ScheduleJson;
+  ScheduleJson get action => definition['action'] as ScheduleJson;
+}
+
+class ScheduleRun {
+  ScheduleRun.fromJson(ScheduleJson j)
+    : state = j['state'] as String,
+      result = j['result'] as String,
+      at = j['scheduled_at'] as int,
+      manual = j['manual'] as bool,
+      conversation = j['conversation'] as String?,
+      started = j['started_at'] as int?,
+      finished = j['finished_at'] as int?;
+  final String state, result;
+  final int at;
+  final bool manual;
+  final String? conversation;
+  final int? started, finished;
 }
 
 class Note {

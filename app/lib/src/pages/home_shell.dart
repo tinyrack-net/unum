@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -34,6 +36,24 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   final _shell = TRAppShellController();
+  Timer? _poll;
+  int _unread = 0;
+  @override
+  void initState() {
+    super.initState();
+    _refreshUnread();
+  }
+
+  Future<void> _refreshUnread() async {
+    try {
+      final count = await widget.session.api.unreadSchedules();
+      if (mounted && count != _unread) setState(() => _unread = count);
+    } on ApiException {
+      // Offline: retry on the next poll.
+    } finally {
+      if (mounted) _poll = Timer(const Duration(seconds: 15), _refreshUnread);
+    }
+  }
 
   // The shell lays the main pane out in a different tree below and above its
   // breakpoint. A global key moves the routed content instead of rebuilding
@@ -42,6 +62,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    _poll?.cancel();
     _shell.dispose();
     super.dispose();
   }
@@ -67,7 +88,8 @@ class _HomeShellState extends State<HomeShell> {
         scroll: false,
         child: ListenableBuilder(
           listenable: widget.session,
-          builder: (context, _) => _Sidebar(session: widget.session, location: widget.location, onGo: _go),
+          builder: (context, _) =>
+              _Sidebar(unread: _unread, session: widget.session, location: widget.location, onGo: _go),
         ),
       ),
       main: TRAppShellMain(
@@ -78,7 +100,8 @@ class _HomeShellState extends State<HomeShell> {
 }
 
 class _Sidebar extends StatelessWidget {
-  const _Sidebar({required this.session, required this.location, required this.onGo});
+  final int unread;
+  const _Sidebar({required this.unread, required this.session, required this.location, required this.onGo});
 
   final AppSession session;
   final String location;
@@ -323,6 +346,13 @@ class _Sidebar extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: TRSpacing.extraSmall,
             children: [
+              if (unread > 0)
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.bell),
+                  label: Text('Task updates ($unread)'),
+                  disclosure: false,
+                  onPressed: () => onGo('/settings/scheduled-tasks'),
+                ),
               TRNavigationRow(
                 leading: const Icon(LucideIcons.settings),
                 label: const Text('Settings'),

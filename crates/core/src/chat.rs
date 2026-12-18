@@ -52,6 +52,8 @@ const EVENT_BUFFER: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Stored {
+    #[serde(default)]
+    scheduled: bool,
     summary: ConversationSummary,
     /// Model-facing history without the system prompt.
     history: Vec<Message>,
@@ -69,6 +71,8 @@ struct State {
     /// Assistant text streamed in the current step, not yet committed.
     partial: Option<String>,
     deleted: bool,
+    unattended: bool,
+    attention: bool,
 }
 
 pub struct Conversation {
@@ -108,7 +112,7 @@ impl Conversations {
     /// keeping them in memory is simpler than paging.
     pub async fn load(db: Db) -> Result<Self> {
         let rows = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history, items, project_id FROM conversations",
+            "SELECT id, title, created_at, updated_at, history, items, project_id, scheduled FROM conversations",
         )
         .fetch_all(&db.pool)
         .await?;
@@ -205,7 +209,8 @@ impl Conversations {
     /// Newest first.
     pub async fn list(&self) -> Vec<ConversationSummary> {
         let map = self.map.read().await;
-        let mut list: Vec<_> = map.values().map(|c| c.summary()).collect();
+        let mut list: Vec<_> =
+            map.values().filter(|c| !c.with(|s| s.stored.scheduled)).map(|c| c.summary()).collect();
         list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.created_at.cmp(&a.created_at)));
         list
     }
@@ -216,9 +221,18 @@ impl Conversations {
 
     /// Creates a conversation titled after its first message.
     pub async fn create(&self, first_message: &str, project: Option<Uuid>) -> Result<Arc<Conversation>> {
+        self.create_run(first_message, project, false).await
+    }
+    pub async fn create_run(
+        &self,
+        first_message: &str,
+        project: Option<Uuid>,
+        scheduled: bool,
+    ) -> Result<Arc<Conversation>> {
         let id = Uuid::new_v4();
         let now = now();
         let stored = Stored {
+            scheduled,
             summary: ConversationSummary {
                 id,
                 title: title_from(first_message),
@@ -237,8 +251,26 @@ impl Conversations {
 
     /// Deletes a conversation, stopping its turn if one is running.
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
-        let Some(c) = self.map.write().await.remove(&id) else { return Ok(false) };
-        c.state.lock().unwrap().deleted = true;
+        self.remove(id, false).await
+    }
+    pub async fn delete_scheduled(&self, id: Uuid) -> Result<bool> {
+        self.remove(id, true).await
+    }
+    async fn remove(&self, id: Uuid, scheduled_only: bool) -> Result<bool> {
+        let c = {
+            let mut map = self.map.write().await;
+            let Some(c) = map.get(&id) else { return Ok(false) };
+            if !c.with(|s| {
+                if scheduled_only && !s.stored.scheduled {
+                    return false;
+                }
+                s.deleted = true;
+                true
+            }) {
+                return Ok(false);
+            }
+            map.remove(&id).unwrap()
+        };
         c.stop.send_replace(true);
         let _guard = c.save.lock().await;
         sqlx::query("DELETE FROM conversations WHERE id = $1")
@@ -251,6 +283,7 @@ impl Conversations {
 
 fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
     Ok(Stored {
+        scheduled: row.try_get::<i64, _>("scheduled")? != 0,
         summary: ConversationSummary {
             id: row.get::<String, _>("id").parse()?,
             title: row.get("title"),
@@ -286,6 +319,8 @@ impl Conversation {
                 grants: Default::default(),
                 partial: None,
                 deleted: false,
+                unattended: false,
+                attention: false,
             }),
             events,
             stop,
@@ -298,8 +333,10 @@ impl Conversation {
         let mut summary = self.summary();
         summary.id = Uuid::new_v4();
         summary.title.clear();
-        let mut child =
-            Self::new(self.db.clone(), Stored { summary, history: vec![Message::user(task)], items: vec![] });
+        let mut child = Self::new(
+            self.db.clone(),
+            Stored { summary, history: vec![Message::user(task)], items: vec![], scheduled: false },
+        );
         child.ephemeral = true;
         child
     }
@@ -394,7 +431,7 @@ impl Conversation {
             return Ok(());
         }
         let _guard = self.save.lock().await;
-        let (summary, history, items) = {
+        let (summary, history, items, scheduled) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
                 return Ok(());
@@ -410,13 +447,14 @@ impl Conversation {
                 } else {
                     serde_json::to_string(&st.stored.items)?
                 },
+                st.stored.scheduled,
             )
         };
         sqlx::query(
-            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id, scheduled) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
              ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
-             history = excluded.history, items = excluded.items",
+             history = excluded.history, items = excluded.items, scheduled=excluded.scheduled",
         )
         .bind(summary.id.to_string())
         .bind(&summary.title)
@@ -424,7 +462,7 @@ impl Conversation {
         .bind(summary.updated_at as i64)
         .bind(history)
         .bind(items)
-        .bind(summary.project.map(|p| p.to_string()))
+        .bind(summary.project.map(|p| p.to_string())).bind(i64::from(scheduled))
         .execute(&self.db.pool)
         .await
         .context("save conversation")?;
@@ -621,7 +659,18 @@ impl Conversation {
 
     /// Shows a request to the user and waits for the answer. Returns `None`
     /// when the turn is stopped first.
+    pub fn unattended(&self) -> bool {
+        self.with(|s| s.unattended)
+    }
+    pub fn needs_attention(&self) -> bool {
+        self.with(|s| s.attention)
+    }
     pub(crate) async fn ask(&self, request: RequestKind) -> Option<Answer> {
+        if self.unattended() {
+            self.with(|s| s.attention = true);
+            self.stop();
+            return None;
+        }
         let id = Uuid::new_v4();
         let (tx, rx) = oneshot::channel();
         // An individual delegation can be cancelled while its parent stays live.
@@ -786,6 +835,7 @@ impl Conversation {
 /// Starts a turn in the background. Fails when one is already running.
 /// Everything a turn uses besides its conversation and message.
 pub struct TurnDeps {
+    pub server: Arc<crate::App>,
     pub hub: HubClient,
     pub llm: LlmClient,
     pub policy: crate::policy::Policy,
@@ -808,12 +858,31 @@ pub async fn start_turn(
     command: Option<agent_proto::client::ChatCommand>,
     route: TurnModel,
 ) -> Result<()> {
+    prepare_turn(&conv, text, command.as_ref(), route, false).await?;
+    tokio::spawn(async move {
+        let _ = execute_turn(conv, deps, command, None).await;
+    });
+    Ok(())
+}
+pub async fn prepare_turn(
+    conv: &Conversation,
+    text: String,
+    command: Option<&agent_proto::client::ChatCommand>,
+    route: TurnModel,
+    scheduled: bool,
+) -> Result<()> {
     conv.with(|st| {
+        if st.deleted {
+            bail!("Conversation deleted");
+        }
         if st.activity.is_some() {
             bail!("a reply is still in progress");
         }
         let time = now();
         let activity = Activity { phase: Phase::Preparing, tool: None, started_at: time, updated_at: time };
+        st.unattended = scheduled;
+        st.attention = false;
+        st.stored.scheduled = scheduled;
         st.activity = Some(activity.clone());
         conv.emit_locked(st, CoreToClient::Activity { activity });
         st.partial = None;
@@ -826,33 +895,46 @@ pub async fn start_turn(
     })?;
     conv.stop.send_replace(false);
     conv.persist_logged().await;
-    tokio::spawn(async move {
-        let turn = crate::agent::Turn {
-            conv: &conv,
-            hub: &deps.hub,
-            llm: &deps.llm,
-            policy: deps.policy,
-            runtime: &deps.runtime,
-            store: &deps.store,
-            skills: &deps.skills,
-            skill_access: deps.skill_access,
-            mcp: &deps.mcp,
-            mcp_access: deps.mcp_access,
-            browsers: &deps.browsers,
-            vault: &deps.vault,
-            devices: &deps.devices,
-            project: deps.project.as_ref(),
-        };
-        let stopped = match crate::agent::run(&turn, command.as_ref()).await {
-            Ok(stopped) => stopped,
-            Err(e) => {
-                warn!(id = %conv.id, "turn failed: {e:#}");
-                conv.commit_partial().await;
-                conv.error(format!("{e:#}")).await;
-                false
-            }
-        };
-        conv.finish(stopped).await;
-    });
     Ok(())
+}
+pub async fn execute_turn(
+    conv: Arc<Conversation>,
+    deps: TurnDeps,
+    command: Option<agent_proto::client::ChatCommand>,
+    app: Option<(String, serde_json::Value, String)>,
+) -> Result<bool> {
+    let turn = crate::agent::Turn {
+        server: &deps.server,
+        conv: &conv,
+        hub: &deps.hub,
+        llm: &deps.llm,
+        policy: deps.policy,
+        runtime: &deps.runtime,
+        store: &deps.store,
+        skills: &deps.skills,
+        skill_access: deps.skill_access,
+        mcp: &deps.mcp,
+        mcp_access: deps.mcp_access,
+        browsers: &deps.browsers,
+        vault: &deps.vault,
+        devices: &deps.devices,
+        project: deps.project.as_ref(),
+    };
+
+    let outcome = if let Some((name, args, digest)) = app {
+        let mut stop = conv.stop_signal();
+        tokio::select! {
+          r=crate::runtime::scheduled(&turn,&name,args,&digest)=>match r{Ok(output)=>{conv.on_text(&output);conv.commit_partial().await;Ok(false)},Err(e)=>Err(e)},
+          _=crate::agent::stopped(&mut stop)=>Ok(true),
+        }
+    } else {
+        crate::agent::run(&turn, command.as_ref()).await
+    };
+    if let Err(e) = &outcome {
+        warn!(id=%conv.id,"turn failed: {e:#}");
+        conv.commit_partial().await;
+        conv.error(format!("{e:#}")).await;
+    }
+    conv.finish(matches!(outcome, Ok(true))).await;
+    outcome
 }

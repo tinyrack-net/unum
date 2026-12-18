@@ -17,6 +17,7 @@ pub mod hub;
 pub mod mcp;
 pub mod policy;
 pub mod runtime;
+pub mod schedules;
 pub mod skills;
 pub mod subagents;
 pub mod vault;

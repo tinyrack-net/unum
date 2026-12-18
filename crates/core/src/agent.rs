@@ -53,6 +53,7 @@ const CANCELLED: &str = "Cancelled by the user.";
 
 /// What a turn can use.
 pub struct Turn<'a> {
+    pub server: &'a crate::App,
     pub conv: &'a Conversation,
     pub hub: &'a HubClient,
     pub llm: &'a LlmClient,
@@ -131,10 +132,11 @@ pub async fn run(turn: &Turn<'_>, command: Option<&agent_proto::client::ChatComm
     let settings = turn.store.features().await?;
     let features = crate::features::Prepared::prepare(&settings, &turn.policy);
     let delegation = &settings.subagents;
-    if delegation.enabled && delegation.agents.iter().any(|a| a.enabled) {
+    if !turn.conv.unattended() && delegation.enabled && delegation.agents.iter().any(|a| a.enabled) {
         specs.push(crate::subagents::spec(delegation));
     }
     specs.extend(features.specs());
+    let schedule_hint = crate::scheduler::tools::prepare(turn, &mut specs).await?;
     let mut system = format!(
         "{SYSTEM_PROMPT}{}{}{}{}{}",
         match (turn.project, &project_ctx) {
@@ -147,6 +149,7 @@ pub async fn run(turn: &Turn<'_>, command: Option<&agent_proto::client::ChatComm
         mcp_tools::prompt_section(&mcp)
     );
     system.push_str(&features.instructions());
+    system.push_str(&schedule_hint);
     let mcp = &mcp;
     specs.retain(|s| {
         let name = s.function.name;
@@ -343,8 +346,20 @@ impl Runner<'_> {
                 if let Some(w) = worker {
                     w.output(ok, &output);
                 }
+                if !ok && conv.unattended() {
+                    conv.tool_finished(id, &call.id, false, output.clone()).await;
+                    for rest in calls {
+                        let id = Uuid::new_v4();
+                        conv.tool_started(id, &rest.function.name, &Value::Null);
+                        conv.tool_finished(id, &rest.id, false, CANCELLED.into()).await;
+                    }
+                    bail!("{output}");
+                }
                 conv.tool_finished(id, &call.id, ok, output).await;
             }
+        }
+        if conv.unattended() {
+            bail!("Reached step limit");
         }
         conv.on_text(&format!("Stopped after {limit} steps."));
         conv.commit_partial().await;
@@ -366,6 +381,9 @@ async fn authorize(
     args: &Value,
     worker: Option<&crate::subagents::Worker<'_>>,
 ) -> Result<()> {
+    if name.starts_with("schedule_") {
+        return Ok(());
+    }
     if crate::runtime::is_tool(name) {
         anyhow::ensure!(turn.project.is_none(), "runtime unavailable in projects");
         return Ok(());
@@ -452,6 +470,7 @@ async fn dispatch(
     args: &Value,
 ) -> Result<String> {
     match name {
+        n if n.starts_with("schedule_") => crate::scheduler::tools::call(turn, n, args).await,
         n if crate::runtime::is_tool(n) => crate::runtime::call(turn, n, args).await,
         n if crate::features::Prepared::owns(n) => features.call(turn, n, args).await,
         "ask_user" => ask_user(turn, args).await,

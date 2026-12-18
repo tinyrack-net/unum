@@ -203,7 +203,19 @@ class _ApprovalCard extends StatelessWidget {
     final pending = state is RequestPending;
     final env = args is Map && args['env'] is String ? args['env'] as String : null;
     final repair = request.tool == 'env_repair' && args is Map ? args['level'] : null;
+    final schedule = request.tool.startsWith('schedule_');
     final title =
+        (schedule
+            ? switch (request.tool) {
+                'schedule_create' => 'Schedule this task',
+                'schedule_update' => 'Update scheduled task',
+                'schedule_run' => 'Run task now',
+                'schedule_pause' => 'Pause scheduled task',
+                'schedule_resume' => 'Resume scheduled task',
+                'schedule_delete' => 'Delete scheduled task',
+                _ => 'Read scheduled tasks',
+              }
+            : null) ??
         request.action ??
         repairAction(repair) ??
         switch (request.tool) {
@@ -233,7 +245,11 @@ class _ApprovalCard extends StatelessWidget {
       _ => null,
     };
     final target = env == null ? title : '$title on $env';
-    final destructive = repair == 'rollback' || repair == 'rebuild' || request.tool == 'skill_delete';
+    final destructive =
+        repair == 'rollback' ||
+        repair == 'rebuild' ||
+        request.tool == 'skill_delete' ||
+        request.tool == 'schedule_delete';
     Widget? body;
     if (pending) {
       // Show the literal shell input, including newlines. With cwd, stdin or
@@ -264,7 +280,7 @@ class _ApprovalCard extends StatelessWidget {
     }
     return TRChatRequestCard(
       maxWidth: TRMeasurements.overlayWidthMd,
-      icon: LucideIcons.shieldQuestionMark,
+      icon: schedule ? LucideIcons.calendarClock : LucideIcons.shieldQuestionMark,
       intent: destructive ? TRIntent.danger : TRIntent.warning,
       title: pending ? '$target?' : target,
       description:
@@ -290,7 +306,13 @@ class _ApprovalCard extends StatelessWidget {
         TRButton(
           intent: destructive ? TRIntent.danger : TRIntent.primary,
           onPressed: () => responder.approve(id),
-          child: Text(request.rememberChat || request.rememberService ? 'Allow once' : 'Allow'),
+          child: Text(
+            request.tool == 'schedule_create'
+                ? 'Schedule'
+                : request.rememberChat || request.rememberService
+                ? 'Allow once'
+                : 'Allow',
+          ),
         ),
         if (request.rememberChat || request.rememberService)
           TRMenu.icon(

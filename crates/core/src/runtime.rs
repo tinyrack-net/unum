@@ -268,7 +268,7 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
     let mut ask = allowed(turn, name).await? == Decision::Ask;
     let r = turn.runtime;
     if matches!(name, "runtime_run" | "dry_run") {
-        return run(turn, name, args.clone(), ask).await;
+        return run(turn, name, args.clone(), ask, None).await;
     }
     // A download also needs permission to write its destination.
     if name == "fetch" && args.get("save_to").is_some() {
@@ -408,7 +408,21 @@ fn scopes_are_segment_and_origin_bound() {
         assert_eq!(in_scope(&g, &url.parse().unwrap()), ok);
     }
 }
-async fn run(turn: &Turn<'_>, name: &str, mut data: Value, mut ask: bool) -> Result<String> {
+pub fn script_digest(script: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(script.to_string()))
+}
+pub async fn scheduled(turn: &Turn<'_>, name: &str, args: Value, digest: &str) -> Result<String> {
+    let ask = allowed(turn, "runtime_run").await? == Decision::Ask;
+    run(turn, "runtime_run", json!({"app":name,"args":args}), ask, Some(digest)).await
+}
+async fn run(
+    turn: &Turn<'_>,
+    name: &str,
+    mut data: Value,
+    mut ask: bool,
+    digest: Option<&str>,
+) -> Result<String> {
     let dry = name == "dry_run";
     if dry && ask {
         approve(turn, name, data.clone()).await?;
@@ -433,6 +447,12 @@ async fn run(turn: &Turn<'_>, name: &str, mut data: Value, mut ask: bool) -> Res
     let mut app = if let Some(name) = &app_name {
         let bytes = r.read("apps", name.as_str().context("app name")?).await?;
         let installed = serde_json::from_slice::<App>(&bytes)?;
+        if let Some(expected) = digest {
+            ensure!(
+                script_digest(&json!(installed.script)) == expected,
+                "App changed. Review and save the task again."
+            );
+        }
         original = Some(bytes);
         ensure!(obj.keys().all(|k| k == "args"), "cannot change installed grants");
         installed

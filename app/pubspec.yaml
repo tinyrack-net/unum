@@ -11,6 +11,7 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_markdown_plus: ^1.1.0
+  flutter_timezone: ^5.1.1
   flutter_web_plugins:
     sdk: flutter
   geolocator: ^14.2.0
