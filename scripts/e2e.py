@@ -993,8 +993,8 @@ async def note_checks(c, token, h):
         return answer((await chat(token, '@say {{tools}} {{system}}'))[1])
     url = BASE + '/api/notes'
     text = await prompt()
-    check('notes_search' not in text and 'Persistent notes' not in text, 'notes absent by default')
-    await access('read_write')
+    check(all(name in text for name in ('notes_search', 'notes_read', 'notes_write', 'Persistent notes')),
+          'notes and instructions available by default')
     _, events = await chat(token, script(call('notes_write', {'title':'배포하기','content':'marker-345 %_'}), '@say {{last}}'))
     check('revision' in outputs(events), 'agent can create a note')
     rows = (await c.post(url+'/search', headers=h, json={'query':'배포 %_'})).raise_for_status().json()['results']
@@ -1006,6 +1006,8 @@ async def note_checks(c, token, h):
     _, events = await chat(token, script(call('notes_read', {'id':note}), '@say {{last}}'))
     check('marker-345' in outputs(events), 'explicit read returns content')
     await access('off')
+    text = await prompt()
+    check('notes_' not in text and 'Persistent notes' not in text, 'explicit off removes tools and instructions')
     _, events = await chat(token, script(call('notes_read', {'id':note}), '@say {{last}}'))
     check('marker-345' not in outputs(events), 'disabled route rejects direct call')
     update = {'title':'Changed','id':note,'content':'New text','revision':1}
@@ -1035,7 +1037,7 @@ async def note_checks(c, token, h):
                     break
             check(denied, 'turning off access invalidates a pending write')
     finally:
-        await access('off')
+        await access('read_write')
         (await c.put(policy_url, headers=h, json={**policy, 'revision':saved['revision']})).raise_for_status()
 
 

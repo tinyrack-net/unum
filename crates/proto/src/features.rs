@@ -15,10 +15,16 @@ pub enum Access {
     ReadWrite,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
 pub struct FeatureSettings {
-    #[serde(default)]
     pub notes: Access,
+}
+
+impl Default for FeatureSettings {
+    fn default() -> Self {
+        Self { notes: Access::ReadWrite }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
