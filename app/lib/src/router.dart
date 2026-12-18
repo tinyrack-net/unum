@@ -37,6 +37,7 @@ class _BootLoading extends StatelessWidget {
     final settings = path == Routes.settings || path.startsWith('${Routes.settings}/');
     return Scaffold(
       body: TRAppShell(
+        chrome: settings ? TRAppShellChrome.standalone : TRAppShellChrome.app,
         breakpoint: TRAppShellBreakpoint.sm,
         layout: TRAppShellLayout.sidebarFirst,
         sidebar: TRAppShellSidebar(

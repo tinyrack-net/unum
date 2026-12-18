@@ -55,11 +55,15 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
       final match = data.providers.where((p) => p.id == selected.provider).firstOrNull;
       setState(() {
         catalog = data;
-        if (selected.provider != null && match == null) {
-          warning = context.l10n.modelProviderRemoved;
-        }
       });
-      if (match != null) _select(match.id, selected.model);
+      if (match != null) {
+        _select(match.id, selected.model);
+      } else {
+        await _select(follow);
+        if (mounted && selected.provider != null && provider == follow) {
+          setState(() => warning = context.l10n.modelProviderRemoved);
+        }
+      }
     } on ApiException catch (e) {
       if (e.unauthorized) {
         await widget.session.unauthorized();
@@ -71,7 +75,8 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
 
   Future<void> _select(String id, [String? current]) async {
     final request = ++generation;
-    final p = catalog!.providers.where((p) => p.id == id).firstOrNull;
+    final effective = id == follow ? catalog!.defaultId : id;
+    final p = catalog!.providers.where((p) => p.id == effective).firstOrNull;
     setState(() {
       provider = id;
       warning = null;
@@ -81,7 +86,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
     });
     if (p == null) return;
     try {
-      final options = await widget.session.api.providerModels(id);
+      final options = await widget.session.api.providerModels(effective);
       if (mounted && request == generation) setState(() => models = options.toSet().toList());
     } on ApiException catch (e) {
       if (e.unauthorized) {
@@ -116,7 +121,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
   @override
   Widget build(BuildContext context) {
     final data = catalog;
-    final active = data?.providers.firstWhere((p) => p.id == data.defaultId);
+    final active = data?.providers.where((p) => p.id == data.defaultId).firstOrNull;
     return TRDialog(
       title: Text(context.l10n.modelChat),
       content: Column(
@@ -166,31 +171,35 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                 if (id != null && id != provider) _select(id);
               },
             ),
-            if (provider == follow)
+            if (provider == follow && active != null)
               TRText(
                 context.l10n.modelFollowingDefault(
-                  active!.legacy ? context.l10n.providerInitial : active.name,
+                  active.legacy ? context.l10n.providerInitial : active.name,
                   active.model,
                 ),
                 color: TRTextColor.muted,
-              )
-            else ...[
-              if (loading) LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable)),
-              if (models.isNotEmpty)
-                ValueListenableBuilder(
-                  valueListenable: model,
-                  builder: (context, value, _) => TRSelect<String>.controlled(
-                    label: context.l10n.modelAvailable,
-                    width: double.infinity,
-                    value: models.contains(value.text) ? value.text : null,
-                    placeholder: context.l10n.modelChoose,
-                    searchable: true,
-                    items: [for (final m in models) TRSelectItem(value: m, label: m)],
-                    onValueChange: (v) {
-                      if (v != null) model.text = v;
-                    },
-                  ),
+              ),
+            if (loading) LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable)),
+            if (models.isNotEmpty)
+              ValueListenableBuilder(
+                valueListenable: model,
+                builder: (context, value, _) => TRSelect<String>.controlled(
+                  label: context.l10n.modelAvailable,
+                  width: double.infinity,
+                  value: models.contains(value.text) ? value.text : null,
+                  placeholder: context.l10n.modelChoose,
+                  searchable: true,
+                  items: [for (final m in models) TRSelectItem(value: m, label: m)],
+                  onValueChange: (v) {
+                    if (v == null) return;
+                    setState(() {
+                      if (provider == follow) provider = data.defaultId;
+                      model.text = v;
+                    });
+                  },
                 ),
+              ),
+            if (provider != follow) ...[
               TRTextField(label: context.l10n.modelIdentifier, controller: model),
               TRTextField(
                 label: context.l10n.modelWindow,

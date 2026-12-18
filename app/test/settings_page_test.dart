@@ -126,7 +126,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Run commands').hitTestable(), findsNothing);
-    await tester.tap(find.text('Smart · Recommended'));
+    await tester.tap(find.text('Smart'));
     await tester.pump();
     final next = session.api.writes.single;
     expect(next.mode, 'smart');

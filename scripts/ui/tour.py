@@ -355,7 +355,7 @@ async def main():
         await click(page, "Finish setup")
         await page.wait_for_timeout(2500)
         await shot(page, "05-chat-empty")
-        await click(page, "Server default", exact=True)
+        await click(page, "mock-other" if PART == "setup" and CHAT else "mock-model", exact=True)
         await shot(page, "05a-chat-model")
         await click(page, "Cancel", exact=True)
 

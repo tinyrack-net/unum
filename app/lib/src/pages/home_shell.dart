@@ -24,6 +24,11 @@ class HomeShell extends StatefulWidget {
   final String location;
   final Widget child;
 
+  static void leaveSettings(BuildContext context) {
+    final shell = context.findAncestorStateOfType<_HomeShellState>();
+    context.go(shell?._returnLocation ?? Routes.chat);
+  }
+
   /// Opens the phone drawer or toggles the desktop sidebar.
   static Widget get menuButton => Builder(
     builder: (context) => Row(
@@ -43,6 +48,16 @@ class _HomeShellState extends State<HomeShell> {
   final _shell = TRAppShellController();
   Timer? _poll;
   int _unread = 0;
+  String _returnLocation = Routes.chat;
+
+  @override
+  void didUpdateWidget(HomeShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.location.startsWith(Routes.settings) && widget.location.startsWith(Routes.settings)) {
+      _returnLocation = oldWidget.location;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -79,7 +94,9 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    final settings = widget.location == Routes.settings || widget.location.startsWith('${Routes.settings}/');
     return TRAppShell(
+      chrome: settings ? TRAppShellChrome.standalone : TRAppShellChrome.app,
       loadingLabel: context.l10n.homeLoadingPage,
       controller: _shell,
       // Tablets (768-1023 px) keep the sidebar; phones get the drawer.

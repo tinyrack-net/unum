@@ -2,7 +2,7 @@
 use crate::{
     agent::{self, Outcome, Turn},
     chat::{Conversation, now},
-    llm::{FunctionSpec, LlmClient, ToolSpec},
+    llm::{FunctionSpec, ToolSpec},
     mcp_tools::McpTurn,
     policy::{self, Decision},
 };
@@ -12,33 +12,22 @@ use std::{collections::HashMap, sync::Mutex, time::Duration};
 use tokio::sync::{Notify, watch};
 use unum_proto::{
     features::SubagentSettings,
-    subagents::{Batch, Definition, Run, Status, Step, Task},
+    subagents::{Batch, Run, Status, Step, Task},
 };
 use uuid::Uuid;
 
 pub fn spec(s: &SubagentSettings) -> ToolSpec {
-    let choices: Vec<_> = s.agents.iter().filter(|a| a.enabled).map(|a| a.name.as_str()).collect();
-    let roles = s
-        .agents
-        .iter()
-        .filter(|a| a.enabled)
-        .map(|a| {
-            format!("{} ({}): {}", a.name, if a.read_only { "read only" } else { "standard" }, a.description)
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
     ToolSpec {
         kind: "function",
         function: FunctionSpec {
             name: "subagent_run",
             description: "Delegate independent tasks and wait for their reports.",
-            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"maxItems":s.max_runs_per_turn,"items":{"type":"object","required":["agent","title","task"],"properties":{"agent":{"type":"string","enum":choices,"description":roles},"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
+            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"maxItems":s.max_runs_per_turn,"items":{"type":"object","required":["title","task"],"properties":{"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
         },
     }
 }
 
 struct Entry {
-    definition: Definition,
     cancel: watch::Sender<bool>,
     running: bool,
 }
@@ -46,12 +35,11 @@ struct Entry {
 pub struct Coordinator {
     jobs: Mutex<HashMap<Uuid, Entry>>,
     changed: Notify,
-    writer: tokio::sync::Mutex<()>,
 }
 impl Coordinator {
     pub fn refresh(&self, s: &SubagentSettings) {
         for job in self.jobs.lock().unwrap().values() {
-            if !s.enabled || !s.agents.contains(&job.definition) {
+            if !s.enabled {
                 job.cancel.send_replace(true);
             }
         }
@@ -72,7 +60,6 @@ impl Coordinator {
                 let mut jobs = self.jobs.lock().unwrap();
                 if jobs.values().filter(|j| j.running).count() < s.max_concurrent as usize {
                     let j = jobs.get_mut(&id).context("Task cancelled")?;
-                    ensure!(s.agents.contains(&j.definition), "Agent settings changed");
                     j.running = true;
                     return Ok(());
                 }
@@ -84,7 +71,6 @@ impl Coordinator {
 
 pub struct Worker<'a> {
     pub parent: &'a Conversation,
-    pub definition: &'a Definition,
     coordinator: &'a Coordinator,
     run: Mutex<Run>,
 }
@@ -103,36 +89,13 @@ impl Drop for Worker<'_> {
 fn clipped(s: &str, n: usize) -> String {
     if s.len() <= n { s.into() } else { format!("{}…", &s[..s.floor_char_boundary(n)]) }
 }
-fn allowed(read_only: bool, name: &str) -> bool {
-    matches!(
-        name,
-        "env_read_file"
-            | "env_list_dir"
-            | "env_list"
-            | "env_status"
-            | "notes_read"
-            | "notes_search"
-            | "skill_read"
-    ) || !read_only && matches!(name, "env_exec" | "env_write_file" | "notes_write")
-}
 impl Worker<'_> {
     pub fn task(&self) -> String {
         self.run.lock().unwrap().task.task.clone()
     }
-    pub fn allowed(&self, name: &str, mcp: &McpTurn) -> bool {
-        if let Some((server, _)) = mcp.routes.get(name) {
-            return self.definition.mcp_servers.contains(&server.id)
-                && (!self.definition.read_only || mcp.read_only.iter().any(|n| n == name));
-        }
-        allowed(self.definition.read_only, name)
-            && (name != "skill_read" || !self.definition.skills.is_empty())
-    }
     pub async fn recheck(&self, turn: &Turn<'_>, name: &str, mcp: &McpTurn) -> Result<()> {
         let s = turn.store.features().await?.subagents;
-        ensure!(
-            s.enabled && s.agents.contains(self.definition) && self.allowed(name, mcp),
-            "Agent access revoked"
-        );
+        ensure!(s.enabled && name != "subagent_run", "Agent access revoked");
         let p = turn.store.policy().await?;
         let key = agent::service_key(mcp, name);
         ensure!(
@@ -141,23 +104,20 @@ impl Worker<'_> {
                 && policy::decide(&p, "subagent_run", None, false, false, &Value::Null) != Decision::Deny,
             "Tool access revoked"
         );
+        if let Some((server, tool)) = mcp.routes.get(name) {
+            let live = turn.mcp.get(server.id).await?.context("Service removed")?;
+            ensure!(
+                live.enabled
+                    && live.status == unum_proto::mcp::McpStatus::Connected
+                    && live.url == server.url
+                    && live.name == server.name
+                    && live.secret_id == server.secret_id
+                    && live.tools.iter().any(|t| t.name == *tool && t.read_only == agent::is_read(mcp, name)),
+                "Service changed; start a new turn"
+            );
+        }
         self.update(|r| r.status = Status::Running);
         Ok(())
-    }
-    pub async fn service(&self, turn: &Turn<'_>, mcp: &McpTurn, name: &str, args: &Value) -> Result<String> {
-        let (server, tool) = mcp.routes.get(name).context("Service unavailable")?;
-        let live = turn.mcp.get(server.id).await?.context("Service removed")?;
-        ensure!(
-            live.enabled
-                && live.status == unum_proto::mcp::McpStatus::Connected
-                && live.url == server.url
-                && live.name == server.name
-                && live.secret_id == server.secret_id
-                && live.tools.iter().any(|t| t.name == *tool && t.read_only == agent::is_read(mcp, name)),
-            "Service changed; start a new turn"
-        );
-        // A child must never launch its own interactive elicitation or authentication flow.
-        turn.mcp.call_tool(&live, tool, args.clone(), None).await
     }
     pub fn usage(&self, usage: unum_proto::subagents::TokenUsage) {
         self.update(|r| r.usage = usage);
@@ -198,29 +158,13 @@ impl Worker<'_> {
     }
     pub fn waiting(&self, summary: &str) -> String {
         self.update(|r| r.status = Status::WaitingForApproval);
-        format!("{} · {} — {summary}", self.definition.name, self.run.lock().unwrap().task.title)
+        format!("{} — {summary}", self.run.lock().unwrap().task.title)
     }
-    async fn execute(&self, turn: &Turn<'_>, mcp: &McpTurn, specs: &[ToolSpec]) -> Result<Outcome> {
+    async fn execute(&self, parent: &agent::Runner<'_>) -> Result<Outcome> {
         let id = self.run.lock().unwrap().id;
-        let _writer =
-            if self.definition.read_only { None } else { Some(self.coordinator.writer.lock().await) };
-        self.coordinator.acquire(turn, id).await?;
-        let llm = if let (Some(id_provider), Some(model)) = (self.definition.provider, &self.definition.model)
-        {
-            let connections = turn.store.llm().await?;
-            let p =
-                connections.providers.iter().find(|p| p.id == id_provider).context("Provider was removed")?;
-            let mut client = LlmClient::provider(p, turn.vault, id);
-            client.model.clone_from(model);
-            client.with_window(None)
-        } else {
-            turn.llm.clone()
-        };
-        self.update(|r| {
-            r.status = Status::Running;
-            r.model.clone_from(&llm.model);
-        });
-        agent::run_child(turn, self, &llm, mcp, specs).await
+        self.coordinator.acquire(parent.turn, id).await?;
+        self.update(|r| r.status = Status::Running);
+        agent::run_child(parent, self).await
     }
 }
 
@@ -237,20 +181,19 @@ fn validate(tasks: &[Task], s: &SubagentSettings, remaining: u32) -> Result<()> 
                 && t.task.len() <= 16384,
             "Invalid task or title"
         );
-        ensure!(s.agents.iter().any(|a| a.enabled && a.name == t.agent), "Unknown or disabled agent");
+        ensure!(t.agent == "general", "Unknown or disabled agent");
     }
     Ok(())
 }
 
-pub async fn batch(
-    turn: &Turn<'_>,
-    mcp: &McpTurn,
-    specs: &[ToolSpec],
+pub(crate) async fn batch(
+    parent: &agent::Runner<'_>,
     prepared: &SubagentSettings,
     batch: Uuid,
     args: &Value,
     remaining: &mut u32,
 ) -> Result<String> {
+    let turn = parent.turn;
     let Batch { tasks } = serde_json::from_value(args.clone())?;
     validate(&tasks, prepared, *remaining)?;
     let current = turn.store.features().await?.subagents;
@@ -260,19 +203,14 @@ pub async fn batch(
     let workers: Vec<_> = tasks
         .into_iter()
         .map(|task| {
-            let definition = prepared.agents.iter().find(|a| a.name == task.agent).unwrap();
             let id = Uuid::new_v4();
             let (cancel, rx) = watch::channel(false);
-            coordinator
-                .jobs
-                .lock()
-                .unwrap()
-                .insert(id, Entry { definition: definition.clone(), cancel, running: false });
+            coordinator.jobs.lock().unwrap().insert(id, Entry { cancel, running: false });
             let run = Run {
                 id,
                 batch,
                 task,
-                model: definition.model.clone().unwrap_or_else(|| turn.llm.model.clone()),
+                model: turn.llm.model.clone(),
                 status: Status::Queued,
                 steps: 0,
                 usage: Default::default(),
@@ -282,7 +220,7 @@ pub async fn batch(
                 activity: vec![],
             };
             turn.conv.publish_run(&run);
-            (Worker { parent: turn.conv, definition, coordinator, run: Mutex::new(run) }, rx)
+            (Worker { parent: turn.conv, coordinator, run: Mutex::new(run) }, rx)
         })
         .collect();
     turn.conv.persist_logged().await;
@@ -291,7 +229,7 @@ pub async fn batch(
             biased;
             _=agent::stopped(&mut cancel)=>(Status::Cancelled,String::new()),
             _=tokio::time::sleep(Duration::from_secs(300))=>(Status::LimitReached,"Time limit reached".into()),
-            res=worker.execute(turn,mcp,specs)=>match res {
+            res=worker.execute(parent)=>match res {
                 Ok(Outcome::Cancelled)=>(Status::Cancelled,String::new()),
                 Ok(Outcome::Limit)=>(Status::LimitReached,"Step limit reached".into()),
                 Ok(Outcome::Completed(s)) if s.trim_start().starts_with("BLOCKED:")=>(Status::Blocked,s),
@@ -359,34 +297,14 @@ mod tests {
     }
 
     #[test]
-    fn child_permissions_fail_closed() {
-        for name in [
-            "subagent_run",
-            "ask_user",
-            "request_credential",
-            "browser_login",
-            "mcp_add",
-            "env_snapshot",
-            "unknown",
-        ] {
-            assert!(!allowed(false, name));
-        }
-        for name in ["env_write_file", "env_exec", "notes_write"] {
-            assert!(!allowed(true, name));
-            assert!(allowed(false, name));
-        }
-        assert!(allowed(true, "env_read_file"));
-    }
-    #[test]
     fn validate_whole_batch_before_spending_budget() {
         let mut s = SubagentSettings::default();
-        let task = Task { agent: "explorer".into(), title: "test".into(), task: "inspect".into() };
+        let task: Task = serde_json::from_value(json!({"title":"test","task":"inspect"})).unwrap();
         let tasks = [task.clone(), task];
-        assert!(validate(&tasks, &s, 3).is_err());
-        s.enabled = true;
+        assert!(s.enabled);
         assert!(validate(&tasks, &s, 1).is_err());
         assert!(validate(&tasks, &s, 2).is_ok());
-        s.agents.retain(|a| a.name != "explorer");
+        s.enabled = false;
         assert!(validate(&tasks, &s, 2).is_err());
     }
 }

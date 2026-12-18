@@ -71,6 +71,7 @@ impl App {
         };
         let capabilities = conn.as_ref().map(|c| c.hello.capabilities.clone()).unwrap_or_default();
         EnvInfo {
+            enabled: rec.enabled,
             name: rec.name.clone(),
             provider: rec.provider,
             state,
@@ -124,6 +125,7 @@ async fn serve() -> Result<()> {
         .route("/runtime/live", get(runtime::live))
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", get(get_env).delete(delete_env))
+        .route("/envs/{name}/enabled", axum::routing::put(set_enabled))
         .route("/envs/{name}/ops", post(run_op))
         .route(unum_proto::envd::ENVD_PATH, get(envd_connect))
         .with_state(app.clone());
@@ -194,9 +196,23 @@ async fn create_env(
     if req.provider != ProviderKind::Node {
         return Err(ApiError::bad_request("only external envd pairing is supported"));
     }
-    let rec = EnvRecord { name: req.name, provider: ProviderKind::Node, token: token.clone() };
+    let rec = EnvRecord { enabled: true, name: req.name, provider: ProviderKind::Node, token: token.clone() };
     app.registry.insert(rec.clone()).await.map_err(ApiError::bad_request)?;
     Ok(Json(CreateEnvResponse { env: app.info(&rec), pairing_token: Some(token) }))
+}
+
+async fn set_enabled(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<unum_proto::hub::EnvEnabled>,
+) -> Result<Json<EnvInfo>, ApiError> {
+    authorize(&app, &headers)?;
+    let _guard = app.pairing.lock().await;
+    let mut rec = app.record(&name).await?;
+    rec.enabled = body.enabled;
+    app.registry.update(&rec).await?;
+    Ok(Json(app.info(&rec)))
 }
 
 async fn delete_env(
@@ -220,6 +236,10 @@ async fn run_op(
 ) -> Result<Json<OpResult>, ApiError> {
     authorize(&app, &headers)?;
     let rec = app.record(&name).await?;
+    let disabled = || ApiError(StatusCode::FORBIDDEN, format!("environment {name} is disabled"));
+    if !rec.enabled {
+        return Err(disabled());
+    }
     let conn = match app.conns.get(&name) {
         Some(c) => c,
         None => app.conns.wait_connected(&name, Duration::from_secs(15)).await.ok_or_else(|| {
@@ -229,6 +249,11 @@ async fn run_op(
             )
         })?,
     };
+    // Waiting for a connection may outlive a disable or a re-pairing.
+    let current = app.record(&name).await?;
+    if !current.enabled || current.token != rec.token {
+        return Err(disabled());
+    }
     let required = match &op {
         Op::Exec(_) => Some(Capability::Exec),
         Op::WriteFile { .. } => Some(Capability::FsWrite),

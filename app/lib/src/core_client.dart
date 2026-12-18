@@ -183,8 +183,10 @@ class SessionInfo {
 }
 
 class EnvInfo {
+  final bool enabled;
   EnvInfo.fromJson(Map<String, dynamic> j)
-    : name = j['name'] as String,
+    : enabled = j['enabled'] as bool? ?? true,
+      name = j['name'] as String,
       provider = j['provider'] as String,
       state = j['state'] as String,
       mode = j['mode'] as String,
@@ -399,6 +401,7 @@ class CoreApi {
 
   /// Returns the session token.
   Future<String> setup({
+    String permissionMode = 'auto',
     required String setupCode,
     required String password,
     required String baseUrl,
@@ -413,6 +416,7 @@ class CoreApi {
         headers: _headers,
         body: jsonEncode({
           'setup_code': setupCode,
+          'permission_mode': permissionMode,
           'setup_ticket': ?setupTicket,
           'password': password,
           if (provider != null)
@@ -494,7 +498,6 @@ class CoreApi {
     int? maxConcurrent,
     int? maxSteps,
     int? maxRunsPerTurn,
-    List<AgentDefinition>? agents,
   }) async {
     final body = await _json(
       _http.patch(
@@ -506,7 +509,6 @@ class CoreApi {
             'max_concurrent': ?maxConcurrent,
             'max_steps': ?maxSteps,
             'max_runs_per_turn': ?maxRunsPerTurn,
-            'agents': ?agents,
           },
         }),
       ),
@@ -895,6 +897,16 @@ class CoreApi {
     );
   }
 
+  Future<EnvInfo> setEnvEnabled(String name, bool enabled) async => EnvInfo.fromJson(
+    await _json(
+      _http.put(
+        config.http('/api/envs/$name/enabled'),
+        headers: _headers,
+        body: jsonEncode({'enabled': enabled}),
+      ),
+    ) as Map<String, dynamic>,
+  );
+
   Future<void> deleteEnv(String name) =>
       _json(_http.delete(config.http('/api/envs/$name'), headers: _headers));
 
@@ -942,49 +954,6 @@ class ConversationSummary {
 }
 
 /// A saved note or a search hit (excerpt only, no revision).
-class AgentDefinition {
-  const AgentDefinition({
-    required this.name,
-    required this.description,
-    required this.instructions,
-    required this.enabled,
-    required this.readOnly,
-    this.skills = const [],
-    this.mcpServers = const [],
-    this.provider,
-    this.model,
-    this.maxSteps,
-  });
-  final String name, description, instructions;
-  final bool enabled, readOnly;
-  final List<String> skills, mcpServers;
-  final String? provider, model;
-  final int? maxSteps;
-  AgentDefinition.fromJson(Map<String, dynamic> j)
-    : name = j['name'] as String,
-      description = j['description'] as String,
-      instructions = j['instructions'] as String,
-      enabled = j['enabled'] as bool,
-      readOnly = j['read_only'] as bool,
-      skills = (j['skills'] as List? ?? const []).cast<String>(),
-      mcpServers = (j['mcp_servers'] as List? ?? const []).cast<String>(),
-      provider = j['provider'] as String?,
-      model = j['model'] as String?,
-      maxSteps = j['max_steps'] as int?;
-  Map<String, dynamic> toJson() => {
-    'name': name,
-    'description': description,
-    'instructions': instructions,
-    'enabled': enabled,
-    'read_only': readOnly,
-    'skills': skills,
-    'mcp_servers': mcpServers,
-    'provider': provider,
-    'model': model,
-    'max_steps': maxSteps,
-  };
-}
-
 class SubagentRun {
   SubagentRun.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
@@ -1017,20 +986,17 @@ class SubagentSettings {
     required this.maxConcurrent,
     required this.maxSteps,
     required this.maxRunsPerTurn,
-    required this.agents,
   });
   final bool enabled;
   final int maxConcurrent;
   final int maxSteps;
   final int maxRunsPerTurn;
-  final List<AgentDefinition> agents;
 
   factory SubagentSettings.fromJson(Map<String, dynamic> json) => SubagentSettings(
     enabled: json['enabled'] as bool,
     maxConcurrent: json['max_concurrent'] as int,
     maxSteps: json['max_steps'] as int,
     maxRunsPerTurn: json['max_runs_per_turn'] as int,
-    agents: (json['agents'] as List).map((a) => AgentDefinition.fromJson(a as Map<String, dynamic>)).toList(),
   );
 }
 
@@ -1436,6 +1402,7 @@ sealed class RequestState {
     'chosen' => RequestChosen(j['option'] as int),
     'stored' => RequestStored(j['secret'] as String),
     'connected' => const RequestConnected(),
+    'connection_failed' => const RequestConnectionFailed(),
     'answered' => const RequestAnswered(),
     'dismissed' => const RequestDismissed(),
     _ => const RequestCancelled(),
@@ -1466,6 +1433,10 @@ class RequestStored extends RequestState {
 
 class RequestConnected extends RequestState {
   const RequestConnected();
+}
+
+class RequestConnectionFailed extends RequestState {
+  const RequestConnectionFailed();
 }
 
 class RequestAnswered extends RequestState {
@@ -1703,6 +1674,7 @@ class ChatConnection {
   void choose(String request, int option) => _respond(request, {'type': 'choose', 'option': option});
   void dismiss(String request) => _respond(request, {'type': 'dismiss'});
   void connected(String request) => _respond(request, {'type': 'connected'});
+  void connectionFailed(String request) => _respond(request, {'type': 'connection_failed'});
   void submitForm(String request, Map<String, Object?> values) =>
       _respond(request, {'type': 'form', 'values': values});
   void linkDone(String request) => _respond(request, {'type': 'done'});

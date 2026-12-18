@@ -198,6 +198,21 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   String? _open;
   ModelSelection _selection = const ModelSelection.server();
   ModelSelection? _pendingModel;
+  String? _defaultModel;
+
+  Future<void> _loadDefaultModel() async {
+    try {
+      final data = await widget.session.api.providers();
+      if (mounted) {
+        setState(
+          () => _defaultModel = data.providers.where((p) => p.id == data.defaultId).firstOrNull?.model,
+        );
+      }
+    } on ApiException catch (e) {
+      if (mounted && e.unauthorized) await widget.session.unauthorized();
+    }
+  }
+
   ContextUsage? _usage;
   int _selected = 0;
   bool _dismissed = false;
@@ -226,6 +241,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   void initState() {
     super.initState();
+    _loadDefaultModel();
     _input.addListener(() {
       if (_input.text.startsWith('/') || _lastSlash) {
         setState(() {
@@ -463,6 +479,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         _usage = null;
         _pendingModel = result;
       });
+      if (result.provider == null) await _loadDefaultModel();
     }
   }
 
@@ -512,6 +529,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   void connected(String request) {
     _conn?.connected(request);
+    widget.session.notifyMcpChanged();
+  }
+
+  @override
+  void connectionFailed(String request) {
+    _conn?.connectionFailed(request);
     widget.session.notifyMcpChanged();
   }
 
@@ -611,20 +634,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TRButton(
-                      appearance: TRAppearance.ghost,
-                      uiSize: TRUiSize.sm,
-                      leading: const Icon(LucideIcons.cpu),
-                      onPressed: _running || _loading || secureEntry ? null : _chooseModel,
-                      child: Text(
-                        _selection.model ?? context.l10n.environmentsServerDefault,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
                   for (final (i, c) in _choices.indexed)
                     TRButton(
                       appearance: i == _selected ? TRAppearance.outline : TRAppearance.ghost,
@@ -652,10 +661,28 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                               ? context.l10n.chatOpenTheBrowserAbove
                               : context.l10n.chatUseTheSecureFormAbove)
                         : context.l10n.chatMessageUnum,
-                    scope: project == null
-                        ? context.l10n.chatAllEnvironments
-                        : '${project.name} · ${project.env}:${project.path}',
-                    scopeIcon: project == null ? LucideIcons.server : LucideIcons.folder,
+                    toolbar: TRButton(
+                      appearance: TRAppearance.ghost,
+                      uiSize: TRUiSize.sm,
+                      leading: const Icon(LucideIcons.cpu),
+                      onPressed: _running || _loading || secureEntry ? null : _chooseModel,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: TRSpacing.extraSmall,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              _selection.model ?? _defaultModel ?? context.l10n.modelChat,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const Icon(LucideIcons.chevronDown),
+                        ],
+                      ),
+                    ),
+                    scope: project == null ? null : '${project.name} · ${project.env}:${project.path}',
+                    scopeIcon: project == null ? null : LucideIcons.folder,
                     onSend: (text) {
                       final matches = suggestions(text);
                       _send(matches.isEmpty || _dismissed ? text : matches[_selected % matches.length].label);

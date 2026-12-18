@@ -108,6 +108,7 @@ pub fn router(app: AppState) -> Router {
         .route("/devices", get(list_devices))
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", delete(delete_env))
+        .route("/envs/{name}/enabled", axum::routing::put(set_env_enabled))
         .route("/envs/{name}/dir", get(list_env_dir))
         // An unknown API path is an error, not the web client.
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") });
@@ -337,7 +338,10 @@ async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> Ap
         }
         _ => return Err(ApiError::new(StatusCode::BAD_REQUEST, "choose one connection and a model")),
     };
-    if let Err(e) = app.store.setup(app.auth.password().then_some(req.password.as_str()), &connections).await
+    if let Err(e) = app
+        .store
+        .setup(app.auth.password().then_some(req.password.as_str()), &connections, req.permission_mode)
+        .await
     {
         providers::discard(&app, connections.selected().and_then(|p| p.credential)).await;
         return Err(ApiError::new(StatusCode::BAD_REQUEST, e));
@@ -497,7 +501,16 @@ async fn put_llm(
 // Environments (proxied to env-hub)
 
 async fn list_envs(State(app): State<AppState>, _: Authed) -> Result<Response, ApiError> {
-    Ok(Json(app.hub.list().await?).into_response())
+    Ok(Json(app.hub.all().await?).into_response())
+}
+
+async fn set_env_enabled(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+    Json(body): Json<unum_proto::hub::EnvEnabled>,
+) -> Result<Response, ApiError> {
+    Ok(Json(app.hub.set_enabled(&name, &body).await?).into_response())
 }
 
 async fn create_env(

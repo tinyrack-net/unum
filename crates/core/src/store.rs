@@ -246,7 +246,12 @@ impl Store {
     }
 
     /// Completes first-run setup. Fails if setup already happened.
-    pub async fn setup(&self, password: Option<&str>, llm: &Connections) -> Result<()> {
+    pub async fn setup(
+        &self,
+        password: Option<&str>,
+        llm: &Connections,
+        mode: Option<crate::policy::Mode>,
+    ) -> Result<()> {
         let hash = password.map(hash_password).transpose()?;
         let mut tx = self.db.pool.begin().await?;
         // The insert fails on an existing key, so two concurrent setups cannot
@@ -269,6 +274,15 @@ impl Store {
         .bind(serde_json::to_string(&llm)?)
         .execute(&mut *tx)
         .await?;
+        let policy = crate::policy::Policy {
+            mode: Some(mode.unwrap_or(crate::policy::Mode::Auto)),
+            ..Default::default()
+        };
+        sqlx::query("INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO NOTHING")
+            .bind(POLICY)
+            .bind(serde_json::to_string(&policy)?)
+            .execute(&mut *tx)
+            .await?;
         if let Some(hash) = hash {
             sqlx::query("INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=excluded.value").bind(ADMIN_PASSWORD).bind(serde_json::to_string(&hash)?).execute(&mut *tx).await?;
         }

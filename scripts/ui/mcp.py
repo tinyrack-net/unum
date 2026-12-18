@@ -75,7 +75,7 @@ async def main():
     c = httpx.Client(timeout=60)
     st = c.get(f"{BASE}/api/status").json()
     token = c.post(f"{BASE}/api/setup", json={
-        "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "mcp-ui",
+        "setup_code": "DEV-SETUP", "permission_mode": "smart", "password": "00000000", "device_name": "mcp-ui",
         "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
     }).json()["token"]
     h = {"authorization": f"Bearer {token}"}
@@ -166,7 +166,7 @@ async def main():
 
         # A legacy service asks a question while a tool runs.
         c.post(f"{BASE}/api/mcp", headers=h, json={"title": "Old", "url": f"{HOST}/legacy/mcp", "auth": "none"})
-        await sem(page).get_by_role("button", name="New chat").first.click()
+        await sem(page).get_by_role("button", name="New chat", exact=True).first.click()
         await page.wait_for_timeout(800)
         await sem(page).get_by_role("textbox", name="Message Unum").click()
         await page.wait_for_timeout(200)
@@ -185,6 +185,25 @@ async def main():
         check(await wait(page, r"Old asks.*Answered$", 30), "the form card collapses to Answered")
         check(await wait(page, r"hello Ada \(blue\)", 120), "the answer reached the service")
         await shot(page, "06-form-done")
+        # Failure closes the card and resumes the same turn with a safe tool error.
+        await sem(page).get_by_role("button", name="New chat").first.click()
+        await sem(page).get_by_role("textbox", name="Message Unum").click()
+        await page.wait_for_timeout(200)
+        bad = json.dumps({"title": "Denied", "url": f"{HOST}/token/mcp", "auth": "token", "purpose": "ui test"})
+        await page.keyboard.type(f"Add Denied @call mcp_add {bad} @say {{{{last}}}}")
+        await page.keyboard.press("Enter")
+        check(await wait(page, r"Connect Denied", 5), "failure test card shown")
+        await fill(page, 0, "invalid-test-token")
+        await sem(page).get_by_role("button", name="Connect", exact=True).click()
+        check(await wait(page, r"Connect Denied.*Could not connect$", 5), "failed card closes")
+        check(await wait(page, r"server refused authentication", 5), "agent received the failure without another prompt")
+        check("invalid-test-token" not in await page.content(), "failed token is not in the transcript")
+        for width in (1280, 390):
+            await page.set_viewport_size({"width": width, "height": 844})
+            for scheme in ("dark", "light"):
+                await page.emulate_media(color_scheme=scheme)
+                await page.wait_for_timeout(300)
+                await shot(page, f"07-failed-{width}-{scheme}")
         check(not errors, f"no page errors {errors[:2]}")
         await b.close()
     print(f"\n{len(fails)} failure(s)")

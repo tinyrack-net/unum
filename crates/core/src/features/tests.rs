@@ -8,7 +8,7 @@ use uuid::Uuid;
 fn feature_patch_preserves_legacy_settings_and_limits() {
     use unum_proto::features::FeaturePatch;
     let legacy: FeatureSettings = serde_json::from_str(r#"{"notes":"off"}"#).unwrap();
-    assert!(!legacy.subagents.enabled);
+    assert!(legacy.subagents.enabled);
     let patch = |text: &str| serde_json::from_str::<FeaturePatch>(text).unwrap();
     let settings = legacy.patched(patch(r#"{"subagents":{"enabled":true,"max_steps":12}}"#)).unwrap();
     assert_eq!(settings.notes, Access::Off);

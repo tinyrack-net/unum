@@ -25,6 +25,8 @@ async def main():
             'llm': {'base_url': url, 'model': 'mock-model'}, 'create_sandbox': False})
         token = auth.raise_for_status().json()['token']
         headers = {'authorization': 'Bearer ' + token}
+        policy = (await client.get(BASE+'/api/settings/policy', headers=headers)).raise_for_status().json()
+        assert policy['mode'] == 'auto'
         async with async_playwright() as pw:
             browser = await pw.chromium.launch()
             page = await browser.new_page()
@@ -50,29 +52,29 @@ async def main():
                         await page.screenshot(path=pathlib.Path(OUT) / f'{screen}-{size}-{scheme}.png')
 
             try:
+                await open_page('/settings/environments')
+                for enabled in (False, True):
+                    async with page.expect_response(lambda r: r.request.method == 'PUT' and r.url.endswith('/envs/sandbox-1/enabled')) as response:
+                        await host.get_by_role('switch', name='sandbox-1', exact=True).click()
+                    assert (await (await response.value).json())['enabled'] == enabled
+                await open_page('/settings/skills')
+                await host.get_by_role('switch').first.wait_for()
+                await capture('skills')
                 await open_page('/settings/subagents')
-                async with page.expect_response(lambda r: r.request.method == 'PATCH' and r.url.endswith('/settings/features')) as response:
-                    await host.get_by_role('switch', name='Enable subagents',exact=True).click()
-                assert (await (await response.value).json())['subagents']['enabled']
+                for enabled in (False, True):
+                    async with page.expect_response(lambda r: r.request.method == 'PATCH' and r.url.endswith('/settings/features')) as response:
+                        await host.get_by_role('switch', name='Enable subagents',exact=True).click()
+                    settings = (await (await response.value).json())['subagents']
+                    assert settings['enabled'] == enabled and 'agents' not in settings
                 await capture('settings')
-                await host.get_by_role('button', name='explorer', exact=True).first.click()
-                await host.get_by_role('switch', name='Read only', exact=True).wait_for()
-                await capture('editor')
-                await host.get_by_role('switch', name='files', exact=True).click()
-                await page.set_viewport_size({'width': 1280, 'height': 1600})
-                async with page.expect_response(lambda r: r.request.method == 'PATCH' and r.url.endswith('/settings/features')) as saved:
-                    await host.get_by_role('button', name='Save', exact=True).click()
-                agents = (await (await saved.value).json())['subagents']['agents']
-                assert any(a['name']=='explorer' and a['read_only'] and a['skills'] for a in agents)
-                assert (await client.get(BASE+'/api/settings/features',headers=headers)).json()['subagents']['enabled']
-                tasks = [{'agent': 'explorer', 'title': 'Check files', 'task': '@say Found files'},
-                         {'agent': 'reviewer', 'title': 'Review changes', 'task': '@say Reviewed'}]
+                tasks = [{'title': 'Check files', 'task': '@say Found files'},
+                         {'title': 'Review changes', 'task': '@say Reviewed'}]
                 cid, events = await e2e.chat(token, e2e.script(e2e.call('subagent_run', {'tasks': tasks}), '@say Reports ready'),
                                              on_request=lambda _: {'type': 'approve'})
                 assert e2e.answer(events) == 'Reports ready'
                 await open_page('/c/' + cid)
                 await host.get_by_role('button',name='Subagents · 2 completed').first.click()
-                await host.get_by_role('button',name='explorer · Check files').first.click()
+                await host.get_by_role('button',name='general · Check files').first.click()
                 await host.get_by_role('group', name='mock-model · 1 step').first.wait_for()
                 await capture('chat')
                 assert not errors, errors

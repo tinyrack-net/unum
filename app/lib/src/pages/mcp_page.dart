@@ -165,19 +165,16 @@ class _McpSettingsState extends State<McpSettings> {
         Section(
           title: context.l10n.mcpLetUnumAddServices,
           description: context.l10n.mcpYouStillChooseWhetherToSignIn,
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: _access == null
-                ? _error == null
-                      ? const LoadingRegion(child: loadingSwitch)
-                      : const SizedBox.shrink()
-                : TRSwitch(
-                    semanticLabel: context.l10n.mcpLetUnumAddServices,
-                    checked: _access == 'manage',
-                    disabled: _changingAccess,
-                    onCheckedChange: (v) => _setAccess(v ? 'manage' : 'use'),
-                  ),
-          ),
+          trailing: _access == null
+              ? _error == null
+                    ? const LoadingRegion(child: loadingSwitch)
+                    : const SizedBox.shrink()
+              : TRSwitch(
+                  semanticLabel: context.l10n.mcpLetUnumAddServices,
+                  checked: _access == 'manage',
+                  disabled: _changingAccess,
+                  onCheckedChange: (v) => _setAccess(v ? 'manage' : 'use'),
+                ),
         ),
         Section(
           title: context.l10n.mcpServers,

@@ -76,7 +76,7 @@ async def main():
     c = httpx.Client(timeout=60)
     st = c.get(f"{BASE}/api/status").json()
     r = c.post(f"{BASE}/api/setup", json={
-        "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "requests",
+        "setup_code": "DEV-SETUP", "permission_mode": "smart", "password": "00000000", "device_name": "requests",
         "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
     })
     token = r.json()["token"]
@@ -153,9 +153,15 @@ async def main():
         def answer(text):
             return sem(page).get_by_text(text, exact=True).or_(sem(page).get_by_label(text, exact=True)).last
 
-        streaming = answer('Steady')
-        await streaming.wait_for(state='visible', timeout=5000)
-        before = await streaming.bounding_box()
+        # Read the temporary label and its geometry in the same frame.
+        before = await page.wait_for_function("""() => {
+            for (const node of document.querySelectorAll('flt-semantics')) {
+                if ((node.getAttribute('aria-label') || node.innerText || '').trim() !== 'Steady') continue;
+                const rect = node.getBoundingClientRect();
+                if (rect.height && rect.width) return {y: rect.y};
+            }
+        }""", timeout=5000)
+        before = await before.json_value()
         await sem(page).get_by_role('button', name='Send', exact=True).wait_for(timeout=5000)
         after = await answer('Steady baseline').bounding_box(timeout=3000)
         check(before and after and before['y'] == after['y'],

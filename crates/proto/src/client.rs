@@ -218,6 +218,8 @@ pub enum RequestResponse {
     /// An MCP connect request was completed (the client connected the
     /// server through the REST API first).
     Connected,
+    /// Failed attempt; never include credentials or raw errors.
+    ConnectionFailed,
     /// Answers an MCP form: field name -> value.
     Form {
         values: serde_json::Map<String, serde_json::Value>,
@@ -244,6 +246,7 @@ pub enum RequestState {
     },
     /// MCP server connected.
     Connected,
+    ConnectionFailed,
     /// MCP form or link answered (the values are not kept).
     Answered,
     Dismissed,
@@ -597,6 +600,7 @@ pub struct LlmSettingsView {
 /// `POST /api/setup` (public, requires the setup code from the server logs).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SetupRequest {
+    pub permission_mode: Option<crate::policy::Mode>,
     pub setup_ticket: Option<String>,
     pub setup_code: String,
     pub password: String,

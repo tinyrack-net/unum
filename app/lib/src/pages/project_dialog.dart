@@ -45,7 +45,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   Future<void> _load() async {
     if (_error != null) setState(() => _error = null);
     try {
-      final envs = (await _api.envs()).where((e) => e.state == 'connected').toList();
+      final envs = (await _api.envs()).where((e) => e.enabled && e.state == 'connected').toList();
       if (!mounted) return;
       setState(() => _envs = envs);
       if (envs.isNotEmpty) _pickEnv(envs.first);

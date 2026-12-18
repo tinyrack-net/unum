@@ -121,11 +121,11 @@ class SettingsShell extends StatelessWidget {
       navigationPane: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TRPaneHeader(leading: HomeShell.menuButton, title: Text(context.l10n.settingsTitle)),
+          TRPaneHeader(leading: const _SettingsBack(), title: Text(context.l10n.settingsTitle)),
           Expanded(child: SettingsCategoryList(selected: selected ?? SettingsCategory.values.first)),
         ],
       ),
-      contentPane: child,
+      contentPane: TRUiDensityScope(controlSize: TRUiSize.md, child: child),
     );
   }
 }
@@ -169,6 +169,18 @@ class SettingsCategoryList extends StatelessWidget {
   );
 }
 
+class _SettingsBack extends StatelessWidget {
+  const _SettingsBack();
+  @override
+  Widget build(BuildContext context) => TRIconButton(
+    uiSize: TRUiSize.sm,
+    appearance: TRAppearance.ghost,
+    label: context.l10n.commonBack,
+    icon: const Icon(LucideIcons.arrowLeft),
+    onPressed: () => HomeShell.leaveSettings(context),
+  );
+}
+
 /// `/settings`: the category list on phones, the first category elsewhere.
 class SettingsIndexPage extends StatelessWidget {
   const SettingsIndexPage({required this.session, super.key});
@@ -182,7 +194,7 @@ class SettingsIndexPage extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TRPaneHeader(leading: HomeShell.menuButton, title: Text(context.l10n.settingsTitle)),
+        TRPaneHeader(leading: const _SettingsBack(), title: Text(context.l10n.settingsTitle)),
         Expanded(child: SettingsCategoryList(compact: true)),
       ],
     );
