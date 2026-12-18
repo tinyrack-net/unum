@@ -116,6 +116,11 @@ def main():
             file = out / name
             shutil.copyfile(ROOT / 'out/desktop' / name, file)
             assets[name] = sha256(file)
+    for suffix in ('android-universal.apk', 'ios-unsigned.ipa'):
+        name = f'unum-{version}-{suffix}'
+        file = out / name
+        shutil.copyfile(ROOT / 'out/mobile' / name, file)
+        assets[name] = sha256(file)
     metadata = dict(version=version, commit=commit, images=images, sha256=assets)
     manifest = out / 'release.json'
     manifest.write_text(json.dumps(metadata, indent=2, sort_keys=True) + '\n')

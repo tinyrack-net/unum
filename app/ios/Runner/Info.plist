@@ -24,6 +24,10 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Share your location with your Unum server while the app is open if you enable location on this device.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connect to the Unum server you choose on your local network.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

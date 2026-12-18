@@ -16,6 +16,15 @@ It checks the source run, commit and checksums, then creates a draft for
 review. It does not publish a release or update `latest`. For the next release,
 bump the version in both `Cargo.toml` and `app/pubspec.yaml`.
 
+### Mobile downloads
+
+- Android: `unum-<version>-android-universal.apk` is signed for direct installation
+  on ARMv7, ARM64 and x86-64. Keep the signing identity stable for upgrades.
+- iOS: `unum-<version>-ios-unsigned.ipa` is an unsigned device build, not a
+  directly installable app. It requires a valid iOS signing identity and a
+  provisioning profile covering the device. The macOS Developer ID certificate
+  cannot be used for this. Neither build is submitted to a store.
+
 ### Standalone envd and desktop reuse
 
 The release contains `envd-<version>-<os>-<arch>` for Linux and Windows

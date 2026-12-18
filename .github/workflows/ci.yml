@@ -185,8 +185,21 @@ jobs:
       APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
       APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
 
+  mobile:
+    if: github.repository == 'tinyrack-net/unum' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [version, flutter]
+    uses: ./.github/workflows/mobile.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
   installation-bundles:
-    needs: [publish-preview, envd, desktop]
+    needs: [publish-preview, envd, desktop, mobile]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -203,6 +216,11 @@ jobs:
           pattern: desktop-*
           merge-multiple: true
           path: out/desktop
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: mobile-*
+          merge-multiple: true
+          path: out/mobile
       - name: Resolve public image digests and verify both installation formats
         run: python3 scripts/release/package.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
