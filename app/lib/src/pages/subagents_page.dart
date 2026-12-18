@@ -4,6 +4,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 
 class SubagentsPage extends StatefulWidget {
@@ -169,7 +170,46 @@ class _SubagentsPageState extends State<SubagentsPage> {
       ),
       children: [
         if (error != null) ErrorAlert(error!),
-        if (busy) const Center(child: TRSpinner()),
+        if (s == null && busy) ...[
+          Section(
+            title: context.l10n.agentsDelegation,
+            description: context.l10n.agentsDelegationHint,
+            child: LoadingRegion(
+              child: group([
+                Row(
+                  children: [
+                    Expanded(child: TRText(context.l10n.agentsEnable)),
+                    loadingSwitch,
+                  ],
+                ),
+                for (final label in [
+                  context.l10n.agentsConcurrent,
+                  context.l10n.agentsSteps,
+                  context.l10n.agentsMaxTasks,
+                ])
+                  LoadingField(label: label),
+              ]),
+            ),
+          ),
+          Section(
+            title: context.l10n.agentsTitle,
+            description: context.l10n.agentsSelect,
+            child: LoadingRegion(
+              child: group([
+                for (final width in const [.37, .48])
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: TRSpacing.small,
+                    children: [
+                      FractionallySizedBox(widthFactor: width, child: const LoadingField()),
+                      const LoadingLine(.8),
+                      const LoadingLine(.63),
+                    ],
+                  ),
+              ]),
+            ),
+          ),
+        ],
         if (s == null && !busy) TRButton(onPressed: load, child: Text(context.l10n.routerRetry)),
         if (s != null && editIndex == null) ...[
           Section(

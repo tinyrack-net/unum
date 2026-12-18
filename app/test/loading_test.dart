@@ -1,0 +1,159 @@
+import 'dart:async';
+
+import 'package:agent_app/src/chat/chat_page.dart';
+import 'package:agent_app/src/core_client.dart';
+import 'package:agent_app/src/l10n/localization.dart';
+import 'package:agent_app/src/loading.dart';
+import 'package:agent_app/src/pages/files_page.dart';
+import 'package:agent_app/src/pages/home_shell.dart';
+import 'package:agent_app/src/pages/project_dialog.dart';
+import 'package:agent_app/src/pages/skills_page.dart';
+import 'package:agent_app/src/session.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+
+class _Session implements AppSession {
+  @override
+  final _Api api = _Api();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
+}
+
+class _Api implements CoreApi {
+  final files = <Completer<List<String>>>[];
+  final access = Completer<String>();
+  final rows = Completer<List<SkillSummary>>();
+  final environments = <Completer<List<EnvInfo>>>[];
+  final folders = Completer<List<String>>();
+
+  @override
+  Future<List<EnvInfo>> envs() {
+    environments.add(Completer<List<EnvInfo>>());
+    return environments.last.future;
+  }
+
+  @override
+  Future<List<String>> envDirs(String env, String path) => folders.future;
+
+  @override
+  Future<List<String>> sharedFiles() {
+    files.add(Completer<List<String>>());
+    return files.last.future;
+  }
+
+  @override
+  Future<String> skillAccess() => access.future;
+
+  @override
+  Future<List<SkillSummary>> skills() => rows.future;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
+}
+
+Widget _app(Widget child, {bool reduceMotion = false}) => MaterialApp(
+  supportedLocales: AppLocalizations.supportedLocales,
+  localizationsDelegates: appDelegates,
+  theme: TinyrackTheme.light(),
+  home: Builder(
+    builder: (context) => MediaQuery(
+      data: MediaQuery.of(context).copyWith(disableAnimations: reduceMotion),
+      child: Scaffold(body: child),
+    ),
+  ),
+);
+
+void main() {
+  testWidgets('pending files reserve the real rows; refresh keeps data until empty response', (tester) async {
+    final session = _Session();
+    await tester.pumpWidget(_app(FilesSettings(session: session)));
+    expect(find.byType(TRSpinner), findsNothing);
+    expect(find.bySemanticsLabel('Loading page'), findsOneWidget);
+    final rows = find.byType(TRNavigationRow);
+    expect(rows, findsNWidgets(3));
+    final bounds = tester.getRect(rows.first);
+    session.api.files.single.complete(['demo.txt']);
+    await tester.pumpAndSettle();
+    expect(find.byType(TRSkeleton), findsNothing);
+    expect(tester.getRect(rows), bounds);
+    await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Refresh files'));
+    await tester.pump();
+    expect(find.text('demo.txt'), findsOneWidget);
+    expect(find.byType(TRSkeleton), findsNothing);
+    session.api.files.last.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text('No shared files yet.'), findsOneWidget);
+  });
+
+  testWidgets('independent skill sections settle separately and failures stop loading', (tester) async {
+    final session = _Session();
+    await tester.pumpWidget(_app(SkillsSettings(session: session)));
+    expect(find.byType(LoadingRegion), findsNWidgets(2));
+    session.api.access.complete('read');
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(LoadingRegion), findsOneWidget);
+    session.api.rows.completeError(const ApiException(500, 'Load failed'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TRSkeleton), findsNothing);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.byType(TRSwitch), findsOneWidget);
+  });
+
+  testWidgets('project retry replaces the form, then only the directory list is pending', (tester) async {
+    final session = _Session();
+    await tester.pumpWidget(_app(NewProjectDialog(session: session)));
+    expect(find.byType(LoadingField), findsNWidgets(3));
+    session.api.environments.single.completeError(const ApiException(500, 'Offline'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TRSkeleton), findsNothing);
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(find.byType(LoadingField), findsNWidgets(3));
+    session.api.environments.last.complete([
+      EnvInfo.fromJson({
+        'name': 'example',
+        'provider': 'node',
+        'state': 'connected',
+        'mode': 'read_only',
+        'capabilities': [],
+        'roots': ['/work'],
+        'snapshots': [],
+      }),
+    ]);
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(LoadingField), findsNothing);
+    expect(find.byType(LoadingRows), findsOneWidget);
+    expect(find.byType(TRTextField), findsNWidgets(2));
+    session.api.folders.complete(['docs']);
+    await tester.pumpAndSettle();
+    expect(find.byType(TRSkeleton), findsNothing);
+    expect(find.text('docs'), findsOneWidget);
+  });
+
+  testWidgets('transcript and navigation are static and non-interactive with reduced motion', (tester) async {
+    await tester.pumpWidget(
+      _app(
+        const Row(
+          children: [
+            SizedBox(width: 272, child: SidebarLoading()),
+            Expanded(child: TranscriptLoading()),
+          ],
+        ),
+        reduceMotion: true,
+      ),
+    );
+    await tester.pumpAndSettle(
+      const Duration(milliseconds: 50),
+      EnginePhase.sendSemanticsUpdate,
+      const Duration(seconds: 2),
+    );
+    expect(find.byType(TRChatUserBubble), findsWidgets);
+    expect(find.byType(TRSkeleton), findsWidgets);
+    expect(find.bySemanticsLabel('Loading page'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+}

@@ -42,6 +42,7 @@ class AppSession extends ChangeNotifier {
   bool _handledCallback = false;
 
   List<ConversationSummary>? conversations;
+  String? conversationError;
   List<Project>? projects;
 
   Project? project(String? id) => id == null ? null : projects?.where((p) => p.id == id).firstOrNull;
@@ -68,6 +69,9 @@ class AppSession extends ChangeNotifier {
     confirmation = null;
     setupTicket = null;
     config = c;
+    conversations = null;
+    projects = null;
+    conversationError = null;
     error = null;
     _set(AppStage.loading);
     try {
@@ -88,7 +92,7 @@ class AppSession extends ChangeNotifier {
           config = c.withToken(null);
           return await _loggedOut();
         }
-        // Other failures must not block the app; the list retries later.
+        conversationError = e.message;
       }
       _enter(c);
     } on ApiException catch (e) {
@@ -187,6 +191,8 @@ class AppSession extends ChangeNotifier {
     final c = config!.withToken(token);
     await _store.save(c);
     config = c;
+    projects = null;
+    conversationError = null;
     conversations = null;
     _enter(c);
     await refreshConversations();
@@ -236,13 +242,26 @@ class AppSession extends ChangeNotifier {
   bool get canChangeServer => webOrigin() == null;
 
   Future<void> refreshConversations() async {
-    if (config?.token == null) return;
+    final current = config;
+    if (current?.token == null) return;
+    conversationError = null;
+    notifyListeners();
     try {
-      projects = await api.projects();
-      conversations = await api.conversations();
+      final client = api;
+      final folders = await client.projects();
+      final rows = await client.conversations();
+      if (!identical(current, config)) return;
+      projects = folders;
+      conversations = rows;
       notifyListeners();
     } on ApiException catch (e) {
-      if (e.unauthorized) await unauthorized();
+      if (!identical(current, config)) return;
+      if (e.unauthorized) {
+        await unauthorized();
+      } else {
+        conversationError = e.message;
+        notifyListeners();
+      }
     }
   }
 

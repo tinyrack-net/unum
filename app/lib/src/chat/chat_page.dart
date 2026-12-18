@@ -16,6 +16,7 @@ import '../pages/home_shell.dart';
 import '../router.dart';
 import '../session.dart';
 import '../widgets.dart' show pageMaxWidth;
+import '../loading.dart';
 import 'activity.dart';
 import 'commands.dart';
 
@@ -268,6 +269,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _retry?.cancel();
     await _sub?.cancel();
     await _conn?.close();
+    if (!mounted) return;
     final conn = ChatConnection(widget.session.config!);
     _conn = conn;
     setState(() => _link = _Link.connecting);
@@ -276,7 +278,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       await conn.connect();
       if (!mounted || !identical(conn, _conn)) return;
       setState(() => _link = _Link.online);
-      _switchTo(_open);
+      // Reconnecting refreshes the same conversation. Keep its transcript
+      // and scroll position until the new snapshot arrives.
+      conn.open(_open, project: _open == null ? widget.projectId : null);
     } catch (_) {
       _lost();
     }
@@ -546,11 +550,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           title: Row(
             children: [
               Expanded(
-                child: Text(
-                  title ?? context.l10n.chatNewConversation,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                child: _loading && title == null
+                    ? const LoadingRegion(child: LoadingLine(.42))
+                    : Text(
+                        title ?? context.l10n.chatNewConversation,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
               ),
               if (_usage case final usage?)
                 TRButton(
@@ -580,8 +586,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           ),
         ),
         Expanded(
-          child: _loading
-              ? const Center(child: TRSpinner())
+          child: _loading && _link == _Link.offline
+              ? Center(
+                  child: TRButton(onPressed: _connect, child: Text(context.l10n.routerRetry)),
+                )
+              : _loading
+              ? const TranscriptLoading()
               : empty
               ? _EmptyState(onPick: _pickSuggestion, project: project)
               : _transcript(),
@@ -867,17 +877,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   Widget _buildItem(_Item item, {required bool endsTurn, Widget? progress}) => switch (item) {
-    _UserItem(:final text) => Align(
-      alignment: Alignment.centerRight,
-      child: FractionallySizedBox(
-        widthFactor: 0.85,
-        alignment: Alignment.centerRight,
-        child: Align(
-          alignment: Alignment.centerRight,
-          child: TRChatUserBubble(maxWidth: TRMeasurements.overlayWidthMd, child: TRText(text)),
-        ),
-      ),
-    ),
+    _UserItem(:final text) => _userBubble(TRText(text)),
     final _SummaryItem summary => TRChatToolDisclosure(
       icon: LucideIcons.bookOpenText,
       label: summary.checkpoint == null
@@ -937,6 +937,90 @@ Widget _centered(Widget child) => Center(
     child: SizedBox(width: double.infinity, child: child),
   ),
 );
+
+Widget _userBubble(Widget content) => Align(
+  alignment: Alignment.centerRight,
+  child: FractionallySizedBox(
+    widthFactor: 0.85,
+    alignment: Alignment.centerRight,
+    child: Align(
+      alignment: Alignment.centerRight,
+      child: TRChatUserBubble(maxWidth: TRMeasurements.overlayWidthMd, child: content),
+    ),
+  ),
+);
+
+/// Boot uses only public labels. Never mount a live composer or open a
+/// socket until the stored session has been checked.
+class ChatBootLoading extends StatelessWidget {
+  const ChatBootLoading({required this.conversation, super.key});
+  final bool conversation;
+
+  @override
+  Widget build(BuildContext context) => LoadingRegion(
+    child: Column(
+      children: [
+        TRPaneHeader(
+          leading: HomeShell.menuButton,
+          title: conversation ? const LoadingLine(.38) : Text(context.l10n.chatNewConversation),
+        ),
+        Expanded(
+          child: conversation ? const TranscriptLoading() : _EmptyState(onPick: (_) {}, loading: true),
+        ),
+        _centered(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              TRSpacing.large,
+              TRSpacing.small,
+              TRSpacing.large,
+              TRSpacing.large,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LoadingSlot(
+                  TRButton(
+                    appearance: TRAppearance.ghost,
+                    uiSize: TRUiSize.sm,
+                    leading: const Icon(LucideIcons.cpu),
+                    onPressed: null,
+                    child: Text(context.l10n.environmentsServerDefault),
+                  ),
+                ),
+                const LoadingField(lines: 3),
+              ],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class TranscriptLoading extends StatelessWidget {
+  const TranscriptLoading({super.key});
+
+  @override
+  Widget build(BuildContext context) => LoadingRegion(
+    child: ListView(
+      primary: false,
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge),
+      children: [
+        for (final width in const [.65, .42]) ...[
+          _centered(
+            _hPad(_userBubble(FractionallySizedBox(widthFactor: width, child: const LoadingLine(1)))),
+          ),
+          const SizedBox(height: TRSpacing.extraLarge),
+          _centered(
+            _hPad(Column(children: [const LoadingLine(.94), const LoadingLine(.86), LoadingLine(width)])),
+          ),
+          const SizedBox(height: TRSpacing.twoExtraLarge),
+        ],
+      ],
+    ),
+  );
+}
 
 Widget _hPad(Widget child) => Padding(
   padding: const EdgeInsets.symmetric(horizontal: TRSpacing.large),
@@ -1126,7 +1210,8 @@ class _LinkBadge extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.onPick, this.project});
+  const _EmptyState({required this.onPick, this.project, this.loading = false});
+  final bool loading;
 
   final ValueChanged<String> onPick;
   final Project? project;
@@ -1178,12 +1263,22 @@ class _EmptyState extends StatelessWidget {
                     runSpacing: TRSpacing.small,
                     children: [
                       for (final (icon, label, prompt) in suggestions)
-                        TRButton(
-                          appearance: TRAppearance.outline,
-                          leading: Icon(icon),
-                          onPressed: () => onPick(prompt),
-                          child: Text(label),
-                        ),
+                        if (loading)
+                          LoadingSlot(
+                            TRButton(
+                              appearance: TRAppearance.outline,
+                              leading: Icon(icon),
+                              onPressed: null,
+                              child: Text(label),
+                            ),
+                          )
+                        else
+                          TRButton(
+                            appearance: TRAppearance.outline,
+                            leading: Icon(icon),
+                            onPressed: () => onPick(prompt),
+                            child: Text(label),
+                          ),
                     ],
                   ),
                 ],

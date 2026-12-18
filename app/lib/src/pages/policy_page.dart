@@ -7,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 
 class PolicySettings extends StatefulWidget {
@@ -72,6 +73,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
   bool saving = false;
   String? error;
   Future<void> loadPolicy() async {
+    if (error != null) setState(() => error = null);
     try {
       final p = await session.api.policy();
       if (mounted) {
@@ -106,8 +108,8 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
     }
   }
 
-  Widget get loading => error == null
-      ? const Center(child: TRSpinner())
+  Widget loading(Widget child) => error == null
+      ? LoadingRegion(child: child)
       : Column(
           children: [
             ErrorAlert(error!, title: context.l10n.policyCouldNotLoadPermissions),
@@ -140,37 +142,40 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
         save(p.change(rules: rules));
       },
     );
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: TRSpacing.small),
-      child: LayoutBuilder(
-        builder: (context, c) {
-          final text = Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TRText(label),
-              if (description != null)
-                TRText(description, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-            ],
-          );
-          final control = Semantics(label: label, child: select);
-          if (c.maxWidth < 480) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRSpacing.small,
-              children: [text, control],
-            );
-          }
-          return Row(
-            spacing: TRSpacing.medium,
-            children: [
-              Expanded(child: text),
-              SizedBox(width: TRMeasurements.measureMd, child: control),
-            ],
-          );
-        },
+    return _ruleLayout(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TRText(label),
+          if (description != null)
+            TRText(description, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+        ],
       ),
+      Semantics(label: label, child: select),
     );
   }
+
+  Widget _ruleLayout(Widget text, Widget control) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: TRSpacing.small),
+    child: LayoutBuilder(
+      builder: (context, c) {
+        if (c.maxWidth < 480) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: TRSpacing.small,
+            children: [text, control],
+          );
+        }
+        return Row(
+          spacing: TRSpacing.medium,
+          children: [
+            Expanded(child: text),
+            SizedBox(width: TRMeasurements.measureMd, child: control),
+          ],
+        );
+      },
+    ),
+  );
 }
 
 class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
@@ -181,6 +186,15 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
     super.initState();
     loadPolicy();
   }
+
+  Widget _modeLabel(String name, String help) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    spacing: TRSpacing.extraSmall,
+    children: [
+      TRText(name, weight: TRTextWeight.medium),
+      TRText(help, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+    ],
+  );
 
   Future<void> _reset() async {
     final p = policy!;
@@ -222,8 +236,8 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        if (p == null)
-          loading
+        if (p == null && error != null)
+          loading(const SizedBox.shrink())
         else ...[
           Section(
             title: context.l10n.policyWhenShouldAGENTAsk,
@@ -232,90 +246,102 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: TRSpacing.medium,
               children: [
-                if (p.mode == null)
+                if (p != null && p.mode == null)
                   TRText(
                     context.l10n.policyLegacyMode(_labels[p.defaultDecision].toString()),
                     color: TRTextColor.muted,
                   ),
-                TRRadioGroup(
-                  value: p.mode,
-                  disabled: saving,
-                  onValueChange: (v) {
-                    if (v != p.mode) save(p.change(mode: v));
-                  },
-                  children: [
-                    for (final (id, name, help) in _modes)
-                      TRRadio(
-                        value: id,
-                        label: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          spacing: TRSpacing.extraSmall,
-                          children: [
-                            TRText(name, weight: TRTextWeight.medium),
-                            TRText(help, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
+                if (p == null)
+                  LoadingRegion(
+                    child: Column(
+                      spacing: TRSpacing.medium,
+                      children: [
+                        for (final (_, name, help) in _modes)
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: TRSpacing.small,
+                            children: [
+                              const SizedBox.square(
+                                dimension: TRSpacing.large,
+                                child: TRSkeleton(shape: TRSkeletonShape.circle),
+                              ),
+                              Expanded(child: _modeLabel(name, help)),
+                            ],
+                          ),
+                      ],
+                    ),
+                  )
+                else
+                  TRRadioGroup(
+                    value: p.mode,
+                    disabled: saving,
+                    onValueChange: (v) {
+                      if (v != p.mode) save(p.change(mode: v));
+                    },
+                    children: [
+                      for (final (id, name, help) in _modes)
+                        TRRadio(value: id, label: _modeLabel(name, help)),
+                    ],
+                  ),
               ],
             ),
           ),
-          Semantics(
-            container: true,
-            explicitChildNodes: true,
-            child: TRCollapsible(
-              trigger: Text(
-                p.rules.isEmpty
-                    ? context.l10n.policyAdvancedPermissions
-                    : context.l10n.policyExceptionCount(p.rules.length),
-              ),
-              content: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: TRSpacing.large,
-                children: [
-                  TRText(
-                    context.l10n.policyExceptionsOverrideTheModeManageIndividualServices,
-                    variant: TRTextVariant.bodySm,
-                    color: TRTextColor.muted,
-                  ),
-                  for (final group in _groups.entries)
-                    Section(
-                      title: group.key,
-                      child: Column(
-                        children: [
-                          for (final (i, (key, label)) in group.value.indexed) ...[
-                            if (i > 0) const TRSeparator(),
-                            rule(key, label),
+          if (p != null)
+            Semantics(
+              container: true,
+              explicitChildNodes: true,
+              child: TRCollapsible(
+                trigger: Text(
+                  p.rules.isEmpty
+                      ? context.l10n.policyAdvancedPermissions
+                      : context.l10n.policyExceptionCount(p.rules.length),
+                ),
+                content: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: TRSpacing.large,
+                  children: [
+                    TRText(
+                      context.l10n.policyExceptionsOverrideTheModeManageIndividualServices,
+                      variant: TRTextVariant.bodySm,
+                      color: TRTextColor.muted,
+                    ),
+                    for (final group in _groups.entries)
+                      Section(
+                        title: group.key,
+                        child: Column(
+                          children: [
+                            for (final (i, (key, label)) in group.value.indexed) ...[
+                              if (i > 0) const TRSeparator(),
+                              rule(key, label),
+                            ],
                           ],
-                        ],
+                        ),
+                      ),
+                    if (others.isNotEmpty)
+                      Section(
+                        title: context.l10n.policyPreviousExceptions,
+                        child: Column(
+                          children: [
+                            for (final key in others)
+                              rule(
+                                key,
+                                key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
+                              ),
+                          ],
+                        ),
+                      ),
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TRButton(
+                        appearance: TRAppearance.outline,
+                        onPressed: saving ? null : _reset,
+                        child: Text(context.l10n.policyResetAction),
                       ),
                     ),
-                  if (others.isNotEmpty)
-                    Section(
-                      title: context.l10n.policyPreviousExceptions,
-                      child: Column(
-                        children: [
-                          for (final key in others)
-                            rule(
-                              key,
-                              key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
-                            ),
-                        ],
-                      ),
-                    ),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TRButton(
-                      appearance: TRAppearance.outline,
-                      onPressed: saving ? null : _reset,
-                      child: Text(context.l10n.policyResetAction),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
         ],
       ],
     );
@@ -342,7 +368,25 @@ class _ServicePermissionsState extends State<ServicePermissions> with _PolicyEdi
   @override
   Widget build(BuildContext context) {
     final s = widget.server;
-    if (policy == null) return loading;
+    if (policy == null) {
+      return loading(
+        Column(
+          children: [
+            for (final name in [
+              context.l10n.policyServicePermission,
+              ...s.tools.map((t) => t.name.replaceAll('_', ' ')),
+            ])
+              _ruleLayout(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [TRText(name), const LoadingLine(.72)],
+                ),
+                const LoadingField(),
+              ),
+          ],
+        ),
+      );
+    }
     final prefix = 'service:${s.id}:';
     final old = 'mcp__${s.name}__';
     return Column(

@@ -5,6 +5,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import 'provider_headers.dart';
+import '../loading.dart';
 
 /// State shared by the setup wizard and the settings page.
 class LlmFieldsController extends ChangeNotifier {
@@ -202,13 +203,15 @@ class _LlmFieldsState extends State<LlmFields> {
                       controller: c.model,
                       enabled: widget.enabled,
                     )
+                  : c.loading && models.isEmpty
+                  ? LoadingRegion(child: LoadingField(label: context.l10n.modelName))
                   : TRSelect<String>.controlled(
                       label: context.l10n.modelName,
                       // Fill the row like the text fields above; without a width the
                       // trigger shrinks to the selected name.
                       width: double.infinity,
                       value: current.isEmpty ? null : current,
-                      placeholder: c.loading ? context.l10n.modelLoading : context.l10n.modelChoose,
+                      placeholder: context.l10n.modelChoose,
                       enabled: widget.enabled && models.isNotEmpty,
                       searchable: true,
                       searchPlaceholder: context.l10n.modelSearch,

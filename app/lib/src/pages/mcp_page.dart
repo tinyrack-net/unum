@@ -6,6 +6,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../mcp_connect.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 import 'policy_page.dart';
 
@@ -63,17 +64,19 @@ class _McpSettingsState extends State<McpSettings> {
     }
   }
 
-  Future<void> _load() => _guard(() async {
-    final servers = await _api.mcpServers();
-    final access = await _api.mcpAccess();
-    if (mounted) {
-      setState(() {
-        _servers = servers;
-        _access = access;
-        _error = null;
-      });
-    }
-  });
+  Future<void> _load() async {
+    if (_error != null) setState(() => _error = null);
+    await Future.wait([
+      _guard(() async {
+        final rows = await _api.mcpServers();
+        if (mounted) setState(() => _servers = rows);
+      }),
+      _guard(() async {
+        final access = await _api.mcpAccess();
+        if (mounted) setState(() => _access = access);
+      }),
+    ]);
+  }
 
   Future<void> _setAccess(String access) => _guard(() async {
     if (_changingAccess) return;
@@ -155,14 +158,19 @@ class _McpSettingsState extends State<McpSettings> {
       ),
       children: [
         TRText(context.l10n.mcpConnectExternalToolsUsingMCPSignIns, color: TRTextColor.muted),
-        if (_error != null) ErrorAlert(_error!),
+        if (_error != null) ...[
+          ErrorAlert(_error!),
+          TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
+        ],
         Section(
           title: context.l10n.mcpLetAGENTAddServices,
           description: context.l10n.mcpYouStillChooseWhetherToSignIn,
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: _access == null
-                ? const TRSpinner()
+                ? _error == null
+                      ? const LoadingRegion(child: loadingSwitch)
+                      : const SizedBox.shrink()
                 : TRSwitch(
                     semanticLabel: context.l10n.mcpLetAGENTAddServices,
                     checked: _access == 'manage',
@@ -174,7 +182,14 @@ class _McpSettingsState extends State<McpSettings> {
         Section(
           title: context.l10n.mcpServers,
           child: servers == null
-              ? const Center(child: TRSpinner())
+              ? _error != null
+                    ? const SizedBox.shrink()
+                    : const LoadingRegion(
+                        child: LoadingIdentities(
+                          icon: Icon(LucideIcons.plug),
+                          actions: [loadingSwitch, loadingMenu],
+                        ),
+                      )
               : servers.isEmpty
               ? Padding(
                   padding: EdgeInsets.symmetric(vertical: TRSpacing.medium),

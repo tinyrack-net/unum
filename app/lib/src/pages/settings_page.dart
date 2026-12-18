@@ -7,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../router.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 import 'environments_page.dart';
 import 'home_shell.dart';
@@ -283,6 +284,7 @@ class _ModelSettingsState extends State<ModelSettings> {
   }
 
   Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
+    if (_error != null) setState(() => _error = null);
     final connections = await _api.providers();
     final initial = connections.providers.where((p) => p.legacy).firstOrNull;
     final llm = initial == null ? null : LlmSettings.fromProvider(initial);
@@ -467,7 +469,26 @@ class _ModelSettingsState extends State<ModelSettings> {
         if (connections != null) _providers(connections),
         if (connections == null && _error != null)
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
-        if (connections == null && _error == null) const Center(child: TRSpinner()),
+        if (connections == null && _error == null)
+          Section(
+            title: context.l10n.providerDefault,
+            description: context.l10n.providerDefaultHint,
+            child: LoadingRegion(
+              child: Column(
+                spacing: TRSpacing.medium,
+                children: [
+                  for (final width in const [.5, .32])
+                    Row(
+                      spacing: TRSpacing.small,
+                      children: [
+                        Expanded(child: Column(children: [LoadingLine(width), LoadingLine(width + .2)])),
+                        LoadingSlot(TRButton(onPressed: null, child: Text(context.l10n.providerUse))),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
         if (connections != null &&
             connections.providers.any((p) => p.legacy && p.id == connections.defaultId))
           Section(
@@ -490,7 +511,16 @@ class _ModelSettingsState extends State<ModelSettings> {
               ),
             ],
             child: llm == null
-                ? const Center(child: TRSpinner())
+                ? LoadingRegion(
+                    child: Column(
+                      spacing: TRSpacing.large,
+                      children: [
+                        LoadingField(label: context.l10n.modelUrl),
+                        LoadingField(label: context.l10n.modelKey),
+                        LoadingField(label: context.l10n.modelName),
+                      ],
+                    ),
+                  )
                 : LlmFields(controller: llm, api: _api, enabled: !_saving),
           ),
       ],
@@ -521,6 +551,7 @@ class _DeviceSettingsState extends State<DeviceSettings> {
   }
 
   Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
+    if (_error != null) setState(() => _error = null);
     final sessions = await _api.sessions();
     if (mounted) setState(() => _sessions = sessions);
   });
@@ -550,7 +581,16 @@ class _DeviceSettingsState extends State<DeviceSettings> {
           title: context.l10n.settingsActiveSessions,
           description: context.l10n.settingsSignOutAnyAppOrBrowserYou,
           child: sessions == null
-              ? const Center(child: TRSpinner())
+              ? _error != null
+                    ? TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
+                    : LoadingRegion(
+                        child: LoadingIdentities(
+                          icon: const Icon(LucideIcons.monitor, size: 18),
+                          actions: [
+                            LoadingSlot(TRButton(onPressed: null, child: Text(context.l10n.settingsRevoke))),
+                          ],
+                        ),
+                      )
               : Column(
                   children: [
                     for (final (i, s) in sessions.indexed) ...[

@@ -4,6 +4,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 
 class NotesPage extends StatefulWidget {
@@ -21,13 +22,19 @@ class _NotesPageState extends State<NotesPage> {
   List<Note> notes = [];
   String? access, project, error;
   bool busy = false, editing = false, more = false;
-  Note? current;
+  Note? current, opening;
+  bool initialized = false, appending = false, fetching = false;
   @override
   void initState() {
     super.initState();
+    initialize();
+  }
+
+  void initialize() {
     run(() async {
       access = await api.noteAccess();
       projects = await api.projects();
+      initialized = true;
       await load();
     });
   }
@@ -55,17 +62,30 @@ class _NotesPageState extends State<NotesPage> {
         error = e.message;
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          opening = null;
+          appending = false;
+          fetching = false;
+        });
+      }
     }
   }
 
   Future<void> load({bool append = false}) async {
+    if (!mounted) return;
+    setState(() {
+      appending = append;
+      fetching = true;
+    });
     final (rows, hasMore) = await api.searchNotes(project, search.text, append ? notes.length : 0);
     notes = append ? [...notes, ...rows] : rows;
     more = hasMore;
   }
 
   void open(Note? note) => run(() async {
+    opening = note;
     current = note == null ? null : await api.readNote(note);
     if (!mounted) return;
     title.text = current?.title ?? '';
@@ -109,13 +129,29 @@ class _NotesPageState extends State<NotesPage> {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: Text(editing ? context.l10n.notesSingle : context.l10n.notesTitle),
+        title: Text(editing || opening != null ? context.l10n.notesSingle : context.l10n.notesTitle),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
         if (error != null) ErrorAlert(error!),
-        if (busy) const Center(child: TRSpinner()),
-        if (editing)
+        if (!initialized && error != null)
+          TRButton(onPressed: initialize, child: Text(context.l10n.routerRetry)),
+        if (opening case final note?)
+          Section(
+            title: label(note.project),
+            description: context.l10n.notesMarkdown,
+            child: LoadingRegion(
+              child: Column(
+                spacing: TRSpacing.large,
+                children: [
+                  LoadingField(label: context.l10n.notesName),
+                  const LoadingField(lines: 8),
+                  const LoadingLine(.36),
+                ],
+              ),
+            ),
+          )
+        else if (editing)
           Section(
             title: label(scope),
             description: context.l10n.notesMarkdown,
@@ -165,23 +201,25 @@ class _NotesPageState extends State<NotesPage> {
           Section(
             title: context.l10n.notesAccess,
             description: context.l10n.notesAccessHint,
-            child: TRSelect<String>.controlled(
-              enabled: !busy,
-              value: access,
-              items: [
-                TRSelectItem(value: 'off', label: context.l10n.mcpOff),
-                TRSelectItem(value: 'read', label: context.l10n.commonReadOnly),
-                TRSelectItem(value: 'read_write', label: context.l10n.environmentsReadWrite),
-              ],
-              onValueChange: (v) {
-                if (v != null) {
-                  run(() async {
-                    await api.setNoteAccess(v);
-                    access = v;
-                  });
-                }
-              },
-            ),
+            child: !initialized
+                ? (error == null ? const LoadingRegion(child: LoadingField()) : const SizedBox.shrink())
+                : TRSelect<String>.controlled(
+                    enabled: !busy,
+                    value: access,
+                    items: [
+                      TRSelectItem(value: 'off', label: context.l10n.mcpOff),
+                      TRSelectItem(value: 'read', label: context.l10n.commonReadOnly),
+                      TRSelectItem(value: 'read_write', label: context.l10n.environmentsReadWrite),
+                    ],
+                    onValueChange: (v) {
+                      if (v != null) {
+                        run(() async {
+                          await api.setNoteAccess(v);
+                          access = v;
+                        });
+                      }
+                    },
+                  ),
           ),
           Section(
             title: context.l10n.notesSaved,
@@ -191,7 +229,7 @@ class _NotesPageState extends State<NotesPage> {
               spacing: TRSpacing.medium,
               children: [
                 TRSelect<String>.controlled(
-                  enabled: !busy,
+                  enabled: initialized && !busy,
                   value: project ?? '',
                   items: [
                     TRSelectItem(value: '', label: context.l10n.notesGlobal),
@@ -228,7 +266,12 @@ class _NotesPageState extends State<NotesPage> {
                     ),
                   ],
                 ),
-                if (notes.isEmpty && !busy) TRText(context.l10n.notesEmpty, color: TRTextColor.muted),
+                if (notes.isEmpty && busy && (!initialized || fetching))
+                  const LoadingRegion(
+                    child: LoadingRows(description: true, trailing: Icon(Icons.chevron_right)),
+                  ),
+                if (notes.isEmpty && !busy && error == null)
+                  TRText(context.l10n.notesEmpty, color: TRTextColor.muted),
                 for (final n in notes)
                   TRNavigationRow(
                     label: Text(n.title),
@@ -239,7 +282,9 @@ class _NotesPageState extends State<NotesPage> {
                     ),
                     onPressed: () => open(n),
                   ),
-                if (more)
+                if (appending)
+                  const LoadingRegion(child: LoadingRows(description: true, widths: [.52, .36]))
+                else if (more)
                   TRButton(
                     onPressed: busy ? null : () => run(() => load(append: true)),
                     child: Text(context.l10n.commonLoadMore),

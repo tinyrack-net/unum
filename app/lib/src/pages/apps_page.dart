@@ -8,6 +8,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 
 class AppsSettings extends StatefulWidget {
@@ -20,7 +21,8 @@ class AppsSettings extends StatefulWidget {
 
 class _AppsState extends State<AppsSettings> {
   CoreApi get api => widget.session.api;
-  List<String> names = [];
+  List<String>? names;
+  String? opening;
   Map<String, dynamic>? selected;
   String? error;
   bool busy = false;
@@ -34,6 +36,7 @@ class _AppsState extends State<AppsSettings> {
     if (busy) return;
     setState(() {
       busy = true;
+      if (name != selected?['name']) opening = name;
       error = null;
     });
     try {
@@ -83,7 +86,12 @@ class _AppsState extends State<AppsSettings> {
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          opening = null;
+        });
+      }
     }
   }
 
@@ -106,15 +114,22 @@ class _AppsState extends State<AppsSettings> {
       ),
       children: [
         if (error != null) ErrorAlert(error!),
-        if (busy) const Center(child: TRSpinner()),
+
         Section(
           title: context.l10n.appsInstalledApps,
           description: context.l10n.appsAskTheAssistantToCreateAndTest,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (!busy && names.isEmpty) Text(context.l10n.appsNoMiniAppsInstalled),
-              for (final app in names)
+              if (names == null && busy)
+                const LoadingRegion(
+                  child: LoadingRows(
+                    leading: Icon(LucideIcons.blocks),
+                    trailing: Icon(LucideIcons.chevronRight),
+                  ),
+                ),
+              if (names?.isEmpty ?? false) Text(context.l10n.appsNoMiniAppsInstalled),
+              for (final app in names ?? const <String>[])
                 TRNavigationRow(
                   label: Text(app),
                   leading: const Icon(LucideIcons.blocks),
@@ -123,7 +138,36 @@ class _AppsState extends State<AppsSettings> {
             ],
           ),
         ),
-        if (script != null && name != null) ...[
+        if (opening case final pending?) ...[
+          Section(
+            title: pending,
+            child: LoadingRegion(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: TRSpacing.medium,
+                children: [
+                  const LoadingLine(.4),
+                  Wrap(
+                    spacing: TRSpacing.medium,
+                    runSpacing: TRSpacing.small,
+                    children: [
+                      for (final action in [context.l10n.appsResetData, context.l10n.appsUninstall])
+                        LoadingSlot(TRButton(onPressed: null, child: Text(action))),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const Section(
+            title: 'TypeScript',
+            child: LoadingRegion(
+              child: Column(
+                children: [LoadingLine(.5), LoadingLine(.75), LoadingLine(.62), LoadingLine(.32)],
+              ),
+            ),
+          ),
+        ] else if (script != null && name != null) ...[
           Section(
             title: name,
             description: context.l10n.appsPrivateStorage(selected!['stored_keys'].toString()),

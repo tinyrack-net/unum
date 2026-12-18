@@ -6,6 +6,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../session.dart';
 import '../widgets.dart';
+import '../loading.dart';
 import 'provider_headers.dart';
 
 class ProviderDialog extends StatefulWidget {
@@ -233,7 +234,9 @@ class _ProviderDialogState extends State<ProviderDialog> {
                 ),
             ],
           ),
-          if (canLoad && models.isNotEmpty)
+          if (canLoad && loading && models.isEmpty)
+            LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable))
+          else if (canLoad && models.isNotEmpty)
             TRSelect<String>.controlled(
               width: double.infinity,
               label: context.l10n.modelAvailable,

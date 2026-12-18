@@ -5,6 +5,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../session.dart';
+import '../loading.dart';
 
 /// New project: pick an environment and a folder in it (browsed through the
 /// server), then a name. Returns the created project.
@@ -42,6 +43,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   }
 
   Future<void> _load() async {
+    if (_error != null) setState(() => _error = null);
     try {
       final envs = (await _api.envs()).where((e) => e.state == 'connected').toList();
       if (!mounted) return;
@@ -86,7 +88,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     return parent.endsWith(':') ? '$parent$sep' : parent;
   }
 
+  int _request = 0;
   Future<void> _browse(String path) async {
+    final request = ++_request;
     final env = _env;
     if (env == null) return;
     setState(() {
@@ -97,11 +101,11 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     });
     try {
       final dirs = await _api.envDirs(env, path);
-      if (mounted && _env == env && _path.text == path) {
+      if (mounted && request == _request) {
         setState(() => _dirs = dirs);
       }
     } on ApiException catch (e) {
-      if (mounted && _env == env && _path.text == path) setState(() => _error = e.message);
+      if (mounted && request == _request) setState(() => _error = e.message);
     }
   }
 
@@ -141,9 +145,15 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       description: Text(context.l10n.projectAProjectIsAFolderInAn),
       content: SizedBox(
         width: 520,
-        child: envs == null
-            ? const Center(child: TRSpinner())
-            : envs.isEmpty
+        child: envs == null && _error != null
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TRText(_error!, color: TRTextColor.danger),
+                  TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
+                ],
+              )
+            : envs != null && envs.isEmpty
             ? const TRText(
                 'No environment is connected. Connect one in Settings → Environments.',
                 color: TRTextColor.muted,
@@ -153,19 +163,37 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: TRSpacing.medium,
                 children: [
-                  TRSelect<String>.controlled(
-                    label: context.l10n.projectEnvironment,
-                    width: double.infinity,
-                    value: _env,
-                    items: [for (final e in envs) TRSelectItem(value: e.name, label: e.name)],
-                    onValueChange: (v) => _pickEnv(envs.firstWhere((e) => e.name == v)),
-                  ),
-                  TRTextField(
-                    label: context.l10n.projectFolder,
-                    controller: _path,
-                    onSubmitted: (v) => _browse(v.trim()),
-                    helperText: context.l10n.projectTypeAPathAndPressEnterOr,
-                  ),
+                  if (envs == null)
+                    LoadingRegion(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: TRSpacing.medium,
+                        children: [
+                          LoadingField(label: context.l10n.projectEnvironment),
+                          LoadingField(label: context.l10n.projectFolder),
+                          TRText(
+                            context.l10n.projectTypeAPathAndPressEnterOr,
+                            variant: TRTextVariant.bodySm,
+                            color: TRTextColor.muted,
+                          ),
+                        ],
+                      ),
+                    )
+                  else ...[
+                    TRSelect<String>.controlled(
+                      label: context.l10n.projectEnvironment,
+                      width: double.infinity,
+                      value: _env,
+                      items: [for (final e in envs) TRSelectItem(value: e.name, label: e.name)],
+                      onValueChange: (v) => _pickEnv(envs.firstWhere((e) => e.name == v)),
+                    ),
+                    TRTextField(
+                      label: context.l10n.projectFolder,
+                      controller: _path,
+                      onSubmitted: (v) => _browse(v.trim()),
+                      helperText: context.l10n.projectTypeAPathAndPressEnterOr,
+                    ),
+                  ],
                   Container(
                     constraints: const BoxConstraints(maxHeight: 220),
                     decoration: BoxDecoration(
@@ -173,9 +201,14 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                       borderRadius: const BorderRadius.all(TRRadii.large),
                     ),
                     child: dirs == null && _error == null
-                        ? const Padding(
-                            padding: EdgeInsets.all(TRSpacing.large),
-                            child: Center(child: TRSpinner()),
+                        ? const LoadingRegion(
+                            child: SingleChildScrollView(
+                              padding: EdgeInsets.all(TRSpacing.extraSmall),
+                              child: LoadingRows(
+                                leading: Icon(LucideIcons.folder),
+                                widths: [.5, .34, .56, .41],
+                              ),
+                            ),
                           )
                         : ListView(
                             shrinkWrap: true,
@@ -207,13 +240,22 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                             ],
                           ),
                   ),
-                  TRTextField(
-                    label: context.l10n.commonName,
-                    controller: _name,
-                    onChanged: (_) => _nameTouched = true,
-                  ),
-                  if (_error != null)
+                  if (envs == null)
+                    LoadingRegion(child: LoadingField(label: context.l10n.commonName))
+                  else
+                    TRTextField(
+                      label: context.l10n.commonName,
+                      controller: _name,
+                      onChanged: (_) => _nameTouched = true,
+                    ),
+                  if (_error != null) ...[
                     TRText(_error!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
+                    if (dirs == null)
+                      TRButton(
+                        onPressed: () => _browse(_path.text.trim()),
+                        child: Text(context.l10n.routerRetry),
+                      ),
+                  ],
                 ],
               ),
       ),

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../session.dart';
+import '../loading.dart';
 import '../core_client.dart';
 import '../widgets.dart';
 
@@ -120,7 +121,15 @@ class _FilesState extends State<FilesSettings> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (busy) const Center(child: TRSpinner()),
+            if (busy && names == null)
+              const LoadingRegion(
+                child: LoadingRows(
+                  leading: Icon(LucideIcons.download),
+                  trailing: LoadingSlot(
+                    TRIconButton(label: '', icon: Icon(LucideIcons.trash2), onPressed: null),
+                  ),
+                ),
+              ),
             if (names?.isEmpty ?? false) Text(context.l10n.filesNoSharedFilesYet),
             for (final name in names ?? <String>[])
               TRNavigationRow(

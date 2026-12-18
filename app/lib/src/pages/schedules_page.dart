@@ -13,6 +13,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../router.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 
 part 'schedule_editor.dart';
@@ -83,6 +84,7 @@ class _SchedulesState extends State<SchedulesPage> {
   bool busy = false, more = false, editing = false, duplicate = false;
   ScheduledTask? get task => index?.tasks.where((t) => t.id == selected).firstOrNull;
   Timer? timer;
+  bool historyReady = false, appending = false;
   @override
   void initState() {
     super.initState();
@@ -112,6 +114,7 @@ class _SchedulesState extends State<SchedulesPage> {
       }
     } finally {
       busy = false;
+      appending = false;
       if (mounted) setState(() {});
     }
   }
@@ -129,6 +132,7 @@ class _SchedulesState extends State<SchedulesPage> {
     if (runs.length > 30) return;
     final page = await api.scheduleHistory(id!, 0);
     if (selected == id) {
+      historyReady = true;
       runs = page;
       more = page.length == 30;
     }
@@ -137,6 +141,7 @@ class _SchedulesState extends State<SchedulesPage> {
   void open(String? id) {
     setState(() {
       selected = id;
+      historyReady = false;
       runs = [];
       error = null;
       more = false;
@@ -212,7 +217,47 @@ class _SchedulesState extends State<SchedulesPage> {
       ),
       children: [
         if (error != null) ErrorAlert(error!),
-        if (data == null && busy) const Center(child: TRSpinner()),
+        if (data == null && busy) ...[
+          Section(
+            title: context.l10n.schedulesTasks,
+            description: context.l10n.schedulesHint,
+            child: LoadingRegion(
+              child: _stack([
+                _buttons([
+                  LoadingSlot(
+                    TRButton(
+                      intent: TRIntent.primary,
+                      leading: const Icon(LucideIcons.plus),
+                      onPressed: null,
+                      child: Text(context.l10n.scheduleNew),
+                    ),
+                  ),
+                  LoadingSlot(TRButton(onPressed: null, child: Text(_state(filter)))),
+                ]),
+                const LoadingRows(
+                  leading: Icon(LucideIcons.calendarClock),
+                  description: true,
+                  trailing: Icon(LucideIcons.chevronRight),
+                ),
+              ]),
+            ),
+          ),
+          Section(
+            title: context.l10n.schedulesExecution,
+            description: context.l10n.schedulesExecutionHint,
+            child: LoadingRegion(
+              child: _stack([
+                Row(
+                  children: [
+                    Expanded(child: Text(context.l10n.schedulesEnable)),
+                    loadingSwitch,
+                  ],
+                ),
+                LoadingField(label: context.l10n.schedulesAccess),
+              ]),
+            ),
+          ),
+        ],
         if (data != null && t == null) ...[
           Section(
             title: context.l10n.schedulesTasks,
@@ -355,7 +400,10 @@ class _SchedulesState extends State<SchedulesPage> {
                   onPressed: busy ? null : () => run(() => change('read')),
                   child: Text(context.l10n.schedulesMarkRead((t.unread).toString())),
                 ),
-              if (runs.isEmpty) Text(context.l10n.appsNoRuns),
+              if (!historyReady && error == null)
+                const LoadingRegion(child: LoadingRows(leading: Icon(LucideIcons.chevronRight)))
+              else if (historyReady && runs.isEmpty)
+                Text(context.l10n.appsNoRuns),
               for (final r in runs)
                 TRCollapsible(
                   trigger: Text(
@@ -372,11 +420,16 @@ class _SchedulesState extends State<SchedulesPage> {
                       ),
                   ]),
                 ),
-              if (more)
+              if (appending)
+                const LoadingRegion(
+                  child: LoadingRows(leading: Icon(LucideIcons.chevronRight), widths: [.66, .56]),
+                )
+              else if (more)
                 TRButton(
                   onPressed: busy
                       ? null
                       : () => run(() async {
+                          appending = true;
                           final page = await api.scheduleHistory(t.id, runs.length);
                           if (selected == t.id) {
                             runs.addAll(page);

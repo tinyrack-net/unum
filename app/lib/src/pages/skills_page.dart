@@ -8,6 +8,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../router.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 
 Future<void> _guard(
@@ -56,17 +57,19 @@ class _SkillsSettingsState extends State<SkillsSettings> {
     if (mounted) setState(() => _error = m);
   }
 
-  Future<void> _load() => _guard(context, widget.session, _fail, () async {
-    final skills = await _api.skills();
-    final access = await _api.skillAccess();
-    if (mounted) {
-      setState(() {
-        _skills = skills;
-        _access = access;
-        _error = null;
-      });
-    }
-  });
+  Future<void> _load() async {
+    if (_error != null) setState(() => _error = null);
+    await Future.wait([
+      _guard(context, widget.session, _fail, () async {
+        final rows = await _api.skills();
+        if (mounted) setState(() => _skills = rows);
+      }),
+      _guard(context, widget.session, _fail, () async {
+        final access = await _api.skillAccess();
+        if (mounted) setState(() => _access = access);
+      }),
+    ]);
+  }
 
   Future<void> _setAccess(String access) => _guard(context, widget.session, _fail, () async {
     if (_changingAccess) return;
@@ -125,14 +128,19 @@ class _SkillsSettingsState extends State<SkillsSettings> {
       ),
       children: [
         TRText(context.l10n.skillsSavedProceduresTheAssistantFollowsForRecurring, color: TRTextColor.muted),
-        if (_error != null) ErrorAlert(_error!),
+        if (_error != null) ...[
+          ErrorAlert(_error!),
+          TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
+        ],
         Section(
           title: context.l10n.skillsLetAGENTManageSkills,
           description: context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval,
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: _access == null
-                ? const TRSpinner()
+                ? _error == null
+                      ? const LoadingRegion(child: loadingSwitch)
+                      : const SizedBox.shrink()
                 : TRSwitch(
                     semanticLabel: context.l10n.skillsLetAGENTManageSkills,
                     checked: _access == 'read_write',
@@ -145,7 +153,26 @@ class _SkillsSettingsState extends State<SkillsSettings> {
           title: context.l10n.settingsSkills,
           description: context.l10n.skillsTurnedOffSkillsAreKeptButThe,
           child: skills == null
-              ? const Center(child: TRSpinner())
+              ? _error != null
+                    ? const SizedBox.shrink()
+                    : LoadingRegion(
+                        child: Column(
+                          children: [
+                            for (final width in const [.56, .42, .64]) ...[
+                              if (width != .56) const TRSeparator(),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraSmall),
+                                child: LoadingRows(
+                                  widths: [width],
+                                  leading: const Icon(LucideIcons.bookOpenText),
+                                  description: true,
+                                  trailing: loadingSwitch,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      )
               : skills.isEmpty
               ? Padding(
                   padding: EdgeInsets.symmetric(vertical: TRSpacing.medium),
@@ -230,7 +257,7 @@ class _SkillEditorState extends State<SkillEditor> {
   final _files = <(TextEditingController, TextEditingController)>[];
   bool _system = false;
   bool _enabled = true;
-  bool _loading = true;
+  bool _loading = true, _loadFailed = false;
   bool _saving = false;
   String? _error;
 
@@ -260,6 +287,13 @@ class _SkillEditorState extends State<SkillEditor> {
   }
 
   Future<void> _load() async {
+    if (_loadFailed) {
+      setState(() {
+        _loadFailed = false;
+        _loading = true;
+        _error = null;
+      });
+    }
     if (_isNew) {
       setState(() => _loading = false);
       return;
@@ -278,7 +312,12 @@ class _SkillEditorState extends State<SkillEditor> {
         }
       });
     });
-    if (mounted) setState(() => _loading = false);
+    if (mounted) {
+      setState(() {
+        _loading = false;
+        _loadFailed = _error != null;
+      });
+    }
   }
 
   Future<void> _save() async {
@@ -351,7 +390,7 @@ class _SkillEditorState extends State<SkillEditor> {
         ),
         contentMaxWidth: pageMaxWidth,
         actions: [
-          if (!_isNew && !_loading)
+          if (!_isNew && !_loading && !_loadFailed)
             TRIconButton(
               appearance: TRAppearance.ghost,
               label: context.l10n.requestDeleteSkill,
@@ -361,16 +400,47 @@ class _SkillEditorState extends State<SkillEditor> {
           TRButton(
             intent: TRIntent.primary,
             loading: _saving,
-            onPressed: _loading || _saving ? null : _save,
+            onPressed: _loading || _loadFailed || _saving ? null : _save,
             child: Text(context.l10n.commonSave),
           ),
         ],
       ),
       children: [
         if (_error != null) ErrorAlert(_error!),
-        if (_loading)
-          const Center(child: TRSpinner())
-        else ...[
+        if (_loadFailed)
+          TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
+        else if (_loading) ...[
+          Section(
+            title: context.l10n.skillsAbout,
+            child: LoadingRegion(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: TRSpacing.large,
+                children: [
+                  LoadingField(label: context.l10n.commonName),
+                  LoadingField(label: context.l10n.skillsWhenToUseIt),
+                  Row(
+                    spacing: TRSpacing.medium,
+                    children: [
+                      loadingSwitch,
+                      Flexible(child: TRText(context.l10n.skillsUseThisSkill)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Section(
+            title: context.l10n.skillsInstructions,
+            description: context.l10n.skillsMarkdownTheAssistantReadsThisBeforeFollowing,
+            child: const LoadingRegion(child: LoadingField(lines: 10)),
+          ),
+          Section(
+            title: context.l10n.settingsFiles,
+            description: context.l10n.skillsScriptsAndTemplatesTheInstructionsReferTo,
+            child: const LoadingRegion(child: LoadingRows()),
+          ),
+        ] else ...[
           Section(
             title: context.l10n.skillsAbout,
             child: Column(

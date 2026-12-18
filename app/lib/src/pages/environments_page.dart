@@ -7,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../chat/chat_markdown.dart';
 import '../core_client.dart';
 import '../widgets.dart';
+import '../loading.dart';
 
 class EnvironmentsPage extends StatefulWidget {
   const EnvironmentsPage({required this.config, required this.onUnauthorized, this.leading, super.key});
@@ -40,6 +41,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   }
 
   Future<void> _refresh() async {
+    if (_envs == null && _error != null && mounted) setState(() => _error = null);
     try {
       final envs = await _api.envs();
       if (mounted) setState(() => _envs = envs);
@@ -149,11 +151,12 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
           color: TRTextColor.muted,
         ),
         if (_error != null) ErrorAlert(_error!),
-        if (envs == null)
-          const Padding(
-            padding: EdgeInsets.all(TRSpacing.twoExtraLarge),
-            child: Center(child: TRSpinner()),
+        if (envs == null && _error == null)
+          const LoadingRegion(
+            child: Column(spacing: TRSpacing.large, children: [_loadingEnvironment, _loadingEnvironment]),
           )
+        else if (envs == null)
+          TRButton(onPressed: _refresh, child: Text(context.l10n.routerRetry))
         else if (envs.isEmpty)
           _Empty(onAdd: _create)
         else
@@ -197,6 +200,32 @@ class _Empty extends StatelessWidget {
     );
   }
 }
+
+const _loadingEnvironment = TRCard(
+  padding: TRCardPadding.lg,
+  child: Row(
+    spacing: TRSpacing.medium,
+    children: [
+      SizedBox.square(dimension: 40, child: TRSkeleton(shape: TRSkeletonShape.rectangle)),
+      Expanded(
+        child: Column(
+          spacing: TRSpacing.extraSmall,
+          children: [
+            Row(
+              spacing: TRSpacing.small,
+              children: [
+                Flexible(child: LoadingLine(.8)),
+                Flexible(child: LoadingLine(.45)),
+              ],
+            ),
+            LoadingLine(.65),
+          ],
+        ),
+      ),
+      loadingMenu,
+    ],
+  ),
+);
 
 class _EnvCard extends StatelessWidget {
   const _EnvCard({required this.env, required this.busy, required this.onDelete});

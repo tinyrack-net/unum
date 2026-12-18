@@ -1,5 +1,6 @@
 import 'package:agent_app/src/l10n/localization.dart';
 import 'package:go_router/go_router.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -11,6 +12,90 @@ import 'pages/settings_page.dart';
 import 'pages/setup_page.dart';
 import 'pages/this_device_page.dart';
 import 'session.dart';
+import 'widgets.dart';
+import 'loading.dart';
+
+class _BootLoading extends StatelessWidget {
+  const _BootLoading({required this.session, required this.destination});
+  final AppSession session;
+  final String? destination;
+
+  @override
+  Widget build(BuildContext context) {
+    if (session.config?.token == null) {
+      return const LoadingRegion(
+        child: AuthScaffold(
+          title: '',
+          description: '',
+          loading: true,
+          fields: [LoadingField()],
+          actions: [SizedBox(width: 110, child: LoadingField())],
+        ),
+      );
+    }
+    final path = Uri.tryParse(destination ?? '/')?.path ?? '/';
+    final settings = path == Routes.settings || path.startsWith('${Routes.settings}/');
+    return Scaffold(
+      body: TRAppShell(
+        breakpoint: TRAppShellBreakpoint.sm,
+        layout: TRAppShellLayout.sidebarFirst,
+        sidebar: TRAppShellSidebar(
+          width: 272,
+          muted: true,
+          scroll: false,
+          child: Column(
+            children: [
+              const TRPaneHeader(title: Brand()),
+              TRNavigationRow(
+                leading: const Icon(LucideIcons.squarePen),
+                label: Text(context.l10n.chatNewConversation),
+              ),
+              const Expanded(child: SidebarLoading()),
+              Padding(
+                padding: const EdgeInsets.all(TRSpacing.medium),
+                child: TRNavigationRow(
+                  leading: const Icon(LucideIcons.settings),
+                  label: Text(context.l10n.settingsTitle),
+                ),
+              ),
+            ],
+          ),
+        ),
+        main: TRAppShellMain(
+          viewportLabel: context.l10n.homeContent,
+          child: settings
+              ? LoadingRegion(
+                  child: SettingsShell(
+                    session: session,
+                    location: path,
+                    child: PageBody(
+                      header: TRPaneHeader(
+                        title: Text(
+                          SettingsCategory.parse(Uri.parse(path).pathSegments.elementAtOrNull(1))
+                                  ?.label(context.l10n) ??
+                              context.l10n.settingsTitle,
+                        ),
+                        contentMaxWidth: pageMaxWidth,
+                      ),
+                      children: const [
+                        TRCard(
+                          padding: TRCardPadding.lg,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            spacing: TRSpacing.large,
+                            children: [LoadingLine(.4), LoadingLine(.72), LoadingField()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ChatBootLoading(conversation: path.startsWith('/c/')),
+        ),
+      ),
+    );
+  }
+}
 
 /// URL scheme. Every screen has an address, so the browser history, reload
 /// and deep links work on the web, and Android Back follows the same stack.
@@ -91,8 +176,12 @@ GoRouter buildRouter(AppSession session) {
       ),
       GoRoute(
         path: Routes.loading,
-        pageBuilder: (context, state) => const NoTransitionPage(
-          child: Scaffold(body: Center(child: TRSpinner())),
+        pageBuilder: (context, state) => NoTransitionPage(
+          child: ListenableBuilder(
+            listenable: session,
+            builder: (context, _) =>
+                _BootLoading(session: session, destination: state.uri.queryParameters['from']),
+          ),
         ),
       ),
       GoRoute(

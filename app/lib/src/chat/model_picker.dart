@@ -4,6 +4,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 
 /// A choice is local until the next message is accepted by core.
@@ -124,9 +125,29 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
         spacing: TRSpacing.large,
         children: [
           if (failure != null)
-            ErrorAlert(failure!)
+            Column(
+              children: [
+                ErrorAlert(failure!),
+                TRButton(
+                  onPressed: () {
+                    setState(() => failure = null);
+                    _load();
+                  },
+                  child: Text(context.l10n.routerRetry),
+                ),
+              ],
+            )
           else if (data == null)
-            const Center(child: TRSpinner())
+            LoadingRegion(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                spacing: TRSpacing.large,
+                children: [
+                  LoadingField(label: context.l10n.modelProvider),
+                  const LoadingLine(.7),
+                ],
+              ),
+            )
           else ...[
             TRSelect<String>.controlled(
               label: context.l10n.modelProvider,
@@ -154,7 +175,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                 color: TRTextColor.muted,
               )
             else ...[
-              if (loading) TRText(context.l10n.modelLoading, color: TRTextColor.muted),
+              if (loading) LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable)),
               if (models.isNotEmpty)
                 ValueListenableBuilder(
                   valueListenable: model,

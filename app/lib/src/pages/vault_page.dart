@@ -5,6 +5,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 
 /// Settings → Vault. Lists stored credentials by name and site only. A value
@@ -43,6 +44,7 @@ class _VaultSettingsState extends State<VaultSettings> {
   }
 
   Future<void> _load() => _guard(() async {
+    if (_error != null) setState(() => _error = null);
     final s = await _api.secrets();
     if (mounted) {
       setState(() {
@@ -107,7 +109,9 @@ class _VaultSettingsState extends State<VaultSettings> {
           title: context.l10n.vaultStoredCredentials,
           description: context.l10n.vaultAddedWhenTheAssistantAsksYouTo,
           child: secrets == null
-              ? const Center(child: TRSpinner())
+              ? _error != null
+                    ? TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
+                    : const LoadingRegion(child: LoadingIdentities(icon: Icon(LucideIcons.keyRound)))
               : secrets.isEmpty
               ? Padding(
                   padding: EdgeInsets.symmetric(vertical: TRSpacing.medium),

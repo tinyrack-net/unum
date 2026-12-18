@@ -1,4 +1,5 @@
 import 'l10n/localization.dart';
+import 'loading.dart';
 
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +13,7 @@ class AuthScaffold extends StatelessWidget {
   const AuthScaffold({
     required this.title,
     required this.description,
+    this.loading = false,
     required this.fields,
     required this.actions,
     this.step,
@@ -21,6 +23,7 @@ class AuthScaffold extends StatelessWidget {
 
   final String title;
   final String description;
+  final bool loading;
   final List<Widget> fields;
   final List<Widget> actions;
 
@@ -69,9 +72,12 @@ class AuthScaffold extends StatelessWidget {
                         ),
                         const SizedBox(height: TRSpacing.large),
                       ],
-                      TRText(title, variant: TRTextVariant.headingLg),
+                      if (loading)
+                        const LoadingLine(.42)
+                      else
+                        TRText(title, variant: TRTextVariant.headingLg),
                       const SizedBox(height: TRSpacing.small),
-                      TRText(description, color: TRTextColor.muted),
+                      if (loading) const LoadingLine(.78) else TRText(description, color: TRTextColor.muted),
                       const SizedBox(height: TRSpacing.extraLarge),
                       ...[
                         for (final (i, f) in fields.indexed) ...[

@@ -7,6 +7,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../router.dart';
+import '../loading.dart';
+import '../widgets.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
 import '../settings.dart';
@@ -286,7 +288,18 @@ class _Sidebar extends StatelessWidget {
         ),
         Expanded(
           child: conversations == null
-              ? const Center(child: TRSpinner())
+              ? session.conversationError == null
+                    ? const SidebarLoading()
+                    : ListView(
+                        padding: const EdgeInsets.all(inset),
+                        children: [
+                          ErrorAlert(session.conversationError!),
+                          TRButton(
+                            onPressed: session.refreshConversations,
+                            child: Text(context.l10n.routerRetry),
+                          ),
+                        ],
+                      )
               : ListView(
                   padding: const EdgeInsets.fromLTRB(inset, 0, inset, inset),
                   children: [
@@ -378,6 +391,41 @@ class _Sidebar extends StatelessWidget {
       ],
     );
   }
+}
+
+class SidebarLoading extends StatelessWidget {
+  const SidebarLoading({super.key});
+
+  @override
+  Widget build(BuildContext context) => LoadingRegion(
+    child: ListView(
+      primary: false,
+      padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
+      children: [
+        _SectionLabel(
+          context.l10n.homeProjects,
+          action: const LoadingSlot(
+            TRIconButton(icon: Icon(LucideIcons.folderPlus), onPressed: null, label: '', uiSize: TRUiSize.sm),
+          ),
+        ),
+        const TRNavigationRow(leading: Icon(LucideIcons.folder), label: LoadingLine(.58)),
+        const Padding(
+          padding: EdgeInsetsDirectional.only(start: TRSpacing.extraLarge),
+          child: LoadingRows(widths: [.75, .46]),
+        ),
+        _SectionLabel(context.l10n.homeConversations),
+        for (final width in const [.78, .63, .84, .53, .72]) ...[
+          TRNavigationRow(
+            label: LoadingLine(width),
+            trailing: const LoadingSlot(
+              TRIconButton(icon: Icon(LucideIcons.ellipsis), onPressed: null, label: '', uiSize: TRUiSize.sm),
+            ),
+          ),
+          const SizedBox(height: TRSpacing.extraSmall),
+        ],
+      ],
+    ),
+  );
 }
 
 /// A sidebar section title, aligned with the row labels.
