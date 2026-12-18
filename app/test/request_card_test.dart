@@ -119,21 +119,47 @@ void main() {
       }
     });
   }
-  Widget approval(String tool, Map<String, Object> args, {RequestState state = const RequestPending()}) =>
-      MaterialApp(
-        localizationsDelegates: appDelegates,
-        theme: TinyrackTheme.light(),
-        home: Scaffold(
-          body: SingleChildScrollView(
-            child: RequestCard(
-              id: 'req',
-              responder: responses,
-              request: ApprovalRequest(tool: tool, arguments: args, summary: tool),
-              state: state,
-            ),
-          ),
+  Widget approval(
+    String tool,
+    Map<String, Object> args, {
+    RequestState state = const RequestPending(),
+    Locale? locale,
+  }) => MaterialApp(
+    locale: locale,
+    supportedLocales: AppLocalizations.supportedLocales,
+    localizationsDelegates: appDelegates,
+    theme: TinyrackTheme.light(),
+    home: Scaffold(
+      body: SingleChildScrollView(
+        child: RequestCard(
+          id: 'req',
+          responder: responses,
+          request: ApprovalRequest(tool: tool, arguments: args, summary: tool),
+          state: state,
         ),
+      ),
+    ),
+  );
+
+  testWidgets('localized runtime approval keeps scope and recording warnings', (tester) async {
+    for (final (tag, warning) in [('ko', '대화에 기록됩니다'), ('ja', 'チャットに記録されます')]) {
+      await tester.pumpWidget(
+        approval('runtime_run', {
+          'record_browser': true,
+          'script': {
+            'browser': {
+              'origins': ['example.test'],
+            },
+            'write': ['report.txt'],
+          },
+        }, locale: Locale(tag)),
       );
+      await tester.pumpAndSettle();
+      expect(find.textContaining(warning), findsOneWidget);
+      expect(find.textContaining('example.test'), findsWidgets);
+      expect(find.textContaining('report.txt'), findsWidgets);
+    }
+  });
 
   testWidgets('approval menu sends a scoped answer only when chosen', (tester) async {
     await tester.pumpWidget(

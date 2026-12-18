@@ -35,6 +35,48 @@ abstract interface class RequestResponder {
 
 /// A request from the agent in the transcript: pending, it asks; resolved,
 /// it collapses to one line.
+// Match only the built-in browser prompts. Custom questions, account names
+// and model-provided prose must retain their original text and choice index.
+extension BrowserMessages on AppLocalizations {
+  static const methodSuffix = ' needs to confirm it’s you. How would you like to verify?';
+  static const phoneStart = 'Check your phone for a sign-in from ';
+  static const phoneEnd = '. Approve only if it matches your request, then check the result here.';
+  static const pointer = 'Mini-app (pointer only). Do not enter private information. ';
+
+  String browserPrompt(String text) {
+    if (text.endsWith(methodSuffix)) {
+      return verifyMethod(text.substring(0, text.length - methodSuffix.length));
+    }
+    if (text.startsWith(phoneStart) && text.endsWith(phoneEnd)) {
+      return verifyPhone(text.substring(phoneStart.length, text.length - phoneEnd.length));
+    }
+    if (text.startsWith(pointer)) return miniAppPointerOnly(text.substring(pointer.length));
+    final account = RegExp(r'\nWhich account should I use on ([^\n]+)\?$').firstMatch(text);
+    if (account != null) return text.substring(0, account.start + 1) + verifyAccount(account[1]!);
+    final mini = RegExp(r'^Verify (.+) at (\S+) for this mini-app only$').firstMatch(text);
+    if (mini != null) return verifyMiniApp(mini[1]!, mini[2]!);
+    return text;
+  }
+
+  String choice(ChoiceRequest request, String value) {
+    if (request.question.endsWith(methodSuffix)) {
+      return switch (value) {
+        'Authenticator app' => verifyAuthenticator,
+        'Text message' => verifyText,
+        'Email' => verifyEmail,
+        'Phone prompt' => verifyPrompt,
+        _ => value,
+      };
+    }
+    if (request.question.startsWith(phoneStart) &&
+        request.question.endsWith(phoneEnd) &&
+        value == 'Check sign-in') {
+      return verifyCheck;
+    }
+    return value;
+  }
+}
+
 class RequestCard extends StatelessWidget {
   const RequestCard({
     required this.id,
@@ -57,12 +99,12 @@ class RequestCard extends StatelessWidget {
       final ChoiceRequest r => TRChatRequestCard(
         maxWidth: TRMeasurements.overlayWidthMd,
         icon: LucideIcons.messageCircleQuestionMark,
-        title: r.question,
+        title: context.l10n.browserPrompt(r.question),
         resolvedLabel: pending
             ? null
             : switch (state) {
                 RequestChosen(:final option) when option >= 0 && option < r.options.length =>
-                  r.options[option],
+                  context.l10n.choice(r, r.options[option]),
                 _ => _resolved(context.l10n, state),
               },
         body: Wrap(
@@ -74,7 +116,7 @@ class RequestCard extends StatelessWidget {
               TRButton(
                 appearance: TRAppearance.outline,
                 onPressed: () => responder.choose(id, i),
-                child: Text(o),
+                child: Text(context.l10n.choice(r, o)),
               ),
             TRButton(
               appearance: TRAppearance.ghost,
@@ -96,7 +138,7 @@ class RequestCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: TRSpacing.small,
           children: [
-            TRText(r.reason),
+            TRText(context.l10n.browserPrompt(r.reason)),
             TRText(context.l10n.requestResume(r.resume.toString()), variant: TRTextVariant.bodySm),
             TRText(context.l10n.requestAGENTIsPausedOnlyYouCanSee, variant: TRTextVariant.bodySm),
           ],
@@ -451,7 +493,7 @@ class _VerificationCardState extends State<_VerificationCard> {
       title: context.l10n.requestVerifyYourSignIn,
       icon: LucideIcons.shieldCheck,
       description: [
-        r.purpose,
+        context.l10n.browserPrompt(r.purpose),
         context.l10n.requestVerificationCode(r.origin.toString()),
         if (r.retry) context.l10n.requestTheSiteStillAsksForACode,
       ].join('\n'),

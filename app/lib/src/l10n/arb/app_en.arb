@@ -1309,5 +1309,53 @@
   "operationFill": "Fill",
   "operationSelect": "Select",
   "operationPress": "Press key",
-  "operationScroll": "Scroll"
+  "operationScroll": "Scroll",
+  "verifyMethod": "{origin} needs to confirm it’s you. How would you like to verify?",
+  "@verifyMethod": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "verifyAccount": "Which account should I use on {origin}?",
+  "@verifyAccount": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "verifyPhone": "Check your phone for a sign-in from {origin}. Approve only if it matches your request, then check the result here.",
+  "@verifyPhone": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "verifyCheck": "Check sign-in",
+  "verifyAuthenticator": "Authenticator app",
+  "verifyText": "Text message",
+  "verifyEmail": "Email",
+  "verifyPrompt": "Phone prompt",
+  "verifyMiniApp": "Verify {account} at {target} for this mini-app only",
+  "@verifyMiniApp": {
+    "placeholders": {
+      "account": {
+        "type": "String"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "miniAppPointerOnly": "Mini-app (pointer only). Do not enter private information. {reason}",
+  "@miniAppPointerOnly": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  }
 }

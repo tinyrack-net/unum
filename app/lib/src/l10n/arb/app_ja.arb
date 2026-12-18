@@ -636,5 +636,15 @@
   "operationFill": "入力",
   "operationSelect": "選択",
   "operationPress": "キーを押す",
-  "operationScroll": "スクロール"
+  "operationScroll": "スクロール",
+  "verifyMethod": "{origin} で本人確認が必要です。確認方法を選択してください。",
+  "verifyAccount": "{origin} でどのアカウントを使いますか？",
+  "verifyPhone": "スマートフォンで {origin} からのログイン通知を確認してください。ご自身のリクエストと一致する場合のみ承認し、ここで結果を確認してください。",
+  "verifyCheck": "ログインを確認",
+  "verifyAuthenticator": "認証アプリ",
+  "verifyText": "SMS",
+  "verifyEmail": "メール",
+  "verifyPrompt": "スマートフォンの通知",
+  "verifyMiniApp": "このミニアプリに限り、{target} で {account} を確認します。",
+  "miniAppPointerOnly": "ミニアプリ（ポインター操作のみ）。個人情報を入力しないでください。{reason}"
 }
