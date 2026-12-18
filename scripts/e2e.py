@@ -372,7 +372,7 @@ async def deny_list_checks(c: httpx.AsyncClient, token: str, h: dict):
 async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     url = f"{BASE}/api/settings/policy"
     p = (await c.get(url, headers=h)).json()
-    check(p['mode'] == 'smart' and p['rules'] == {}, 'new accounts start in Smart with no exceptions')
+    check(p['mode'] == 'smart' and p['rules'] == {}, 'setup saves selected Smart mode with no exceptions')
 
     async def save(mode, rules):
         current = (await c.get(url, headers=h)).json()
@@ -940,11 +940,11 @@ async def subagent_checks(c, token, h):
         return (await c.patch(url, headers=h, json={'subagents': settings})).raise_for_status().json()
     def delegate(*tasks):
         return call('subagent_run', {'tasks': [
-            {'agent': 'explorer', 'title': f'job-{i}', 'task': task} for i, task in enumerate(tasks)]})
+            {'title': f'job-{i}', 'task': task} for i, task in enumerate(tasks)]})
     def approve(_):
         return {'type': 'approve'}
     try:
-        check(not saved['subagents']['enabled'], 'subagents opt in')
+        check(saved['subagents']['enabled'] and 'agents' not in saved['subagents'], 'inherited subagents enabled by default')
         await configure(enabled=True, max_concurrent=2, max_runs_per_turn=2)
         legacy = (await c.put(url, headers=h, json={'notes': saved['notes']})).raise_for_status().json()
         check(legacy['subagents']['enabled'], 'legacy note save preserves delegation')
@@ -958,28 +958,22 @@ async def subagent_checks(c, token, h):
         skill = (await c.post(BASE+'/api/skills', headers=h, json={'name':'delegate-note','description':'Delegation test','body':'allowed-marker','files':[]})).raise_for_status().json()
         server = (await c.post(BASE+'/api/mcp', headers=h, json={'title':'Delegated','url':MCP_URL+'/open/mcp','auth':'none'})).raise_for_status().json()
         try:
-            agents = [dict(a,skills=[skill['id']],mcp_servers=[server['id']]) if a['name']=='explorer' else a for a in saved['subagents']['agents']]
-            await configure(agents=agents)
             tasks = [script(call('skill_read', {'name':'delegate-note'}),'@say ok'),script(call('mcp__delegated__echo',{'text':'test-allowed'}),'@say ok')]
             _, ev = await chat(token, script(delegate(*tasks), '@say done'), on_request=approve)
             runs = [e['run'] for e in ev if e['type']=='subagent' and e['run']['status']=='completed']
             logs = str([r['activity'][0]['output'] for r in runs])
             check(len(runs)==2 and 'allowed-marker' in logs and 'test-allowed' in logs, 'selected skill and read-only service available to child')
             check(all(r['usage']['input']>0 and r['usage']['output']>0 and r['usage']['estimated'] for r in runs), 'usage estimated when mock omits counts')
-            _, ev = await chat(token,script(delegate(script(call('mcp__delegated__delete_everything'),'@say ok'),script(call('skill_read',{'name':'other'}),'@say ok')),'@say done'),on_request=approve)
-            runs = [e['run'] for e in ev if e['type']=='subagent' and e['run']['status']=='completed']
-            check(len(runs)==2 and all(not r['activity'][0]['ok'] for r in runs), 'disallowed skill and mutating MCP tool blocked')
         finally:
-            await configure(agents=saved['subagents']['agents'])
             await c.delete(BASE+'/api/mcp/'+server['id'],headers=h)
             await c.delete(BASE+'/api/skills/'+skill['id'],headers=h)
         await configure(max_steps=1)
         _, ev = await chat(token, script(delegate(call('notes_search')), '@say done'), on_request=approve)
         check('limit_reached' in outputs(ev), 'child stops at step cap')
         await configure(max_steps=20)
-        cid, ev = await chat(token, script(delegate(script(call('subagent_run'), '@say safe'), script(call('env_exec'), '@say safe')), '@say done'), on_request=approve)
+        cid, ev = await chat(token, script(delegate(script(call('subagent_run'), '@say safe'), script(call('notes_write', {'title':'Inherited','content':'child write'}), '@say safe')), '@say done'), on_request=approve)
         runs = [e['run'] for e in ev if e['type'] == 'subagent' and e['run']['status'] == 'completed']
-        check(len(runs) == 2 and all(not r['activity'][0]['ok'] for r in runs) and calls(ev) == ['subagent_run'], 'direct recursion and read-only shell call blocked')
+        check(len(runs) == 2 and [r['activity'][0]['ok'] for r in sorted(runs, key=lambda r:r['task']['title'])] == [False, True] and calls(ev) == ['subagent_run'], 'recursion blocked and write inherited')
         async with Chat(token) as ch:
             opened = await ch.open(cid)
             check(len([i for i in opened['items'] if i['type'] == 'subagent']) == 2, 'reopen restores one record per child')
@@ -1169,7 +1163,7 @@ async def main():
         r = await c.post(f"{BASE}/api/llm/models", json={"setup_code": CODE, "base_url": st["llm_defaults"]["base_url"]})
         check(r.status_code == 200 and r.json() == ["mock-model", "mock-other"], f"models listed ({r.text[:80]})")
         r = await c.post(f"{BASE}/api/setup", json={
-            "setup_code": CODE, "password": PASSWORD, "device_name": "e2e web",
+            "setup_code": CODE, "password": PASSWORD, "device_name": "e2e web", "permission_mode": "smart",
             "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
         })
         if not check(r.status_code == 200, f"setup completed ({r.status_code} {r.text[:200]})"):
@@ -1202,7 +1196,7 @@ async def main():
             browser_checks(c, token, h), device_checks(c, token, h), node_checks(c, token, h),
             return_exceptions=True)
         envs = (await c.get(f"{BASE}/api/envs", headers=h)).json()
-        check(any(e['name']==ENV and e['state']=='connected' for e in envs), "deployed envd connected")
+        check(any(e['name']==ENV and e['state']=='connected' and e['enabled'] for e in envs), "deployed envd connected")
         dependent = asyncio.gather(environment_checks(c, token, h), request_checks(c, token, h),
                                    skill_checks(c, token, h), project_checks(c, token, h), return_exceptions=True)
         for res in [*await independent, *await dependent]:
@@ -1210,6 +1204,16 @@ async def main():
                 check(False, f"section crashed: {type(res).__name__}: {res}")
         await deny_list_checks(c, token, h)
         await permission_checks(c, token, h)
+        url = f"{BASE}/api/envs/{ENV}"
+        for enabled in (False, True):
+            info = (await c.put(url+'/enabled', headers=h, json={'enabled':enabled})).raise_for_status().json()
+            check(info['enabled'] == enabled and info['state']=='connected', 'toggle keeps envd connected')
+            _, ev = await chat(token, script(call('env_list'), '@say {{last}}'))
+            check((ENV in answer(ev)) == enabled, 'only enabled environments are advertised')
+            _, ev = await chat(token, script(call('env_status', {'env':ENV}), '@say done'))
+            check(next(e['ok'] for e in ev if e['type']=='tool_result') == enabled, 'status access follows toggle')
+            r = await c.get(url+'/dir', headers=h, params={'path':'/workspace'})
+            check(r.is_success == enabled, 'direct directory operations follow toggle')
         await c.delete(f"{BASE}/api/envs/{ENV}", headers=h)
 
         sid = next(s["id"] for s in (await c.get(f"{BASE}/api/sessions", headers=h)).json()

@@ -35,18 +35,11 @@ pub struct SubagentSettings {
     pub max_concurrent: u32,
     pub max_steps: u32,
     pub max_runs_per_turn: u32,
-    pub agents: Vec<crate::subagents::Definition>,
 }
 
 impl Default for SubagentSettings {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            max_concurrent: 3,
-            max_steps: 20,
-            max_runs_per_turn: 6,
-            agents: crate::subagents::defaults(),
-        }
+        Self { enabled: true, max_concurrent: 3, max_steps: 20, max_runs_per_turn: 6 }
     }
 }
 
@@ -64,7 +57,6 @@ pub struct SubagentPatch {
     pub max_concurrent: Option<u32>,
     pub max_steps: Option<u32>,
     pub max_runs_per_turn: Option<u32>,
-    pub agents: Option<Vec<crate::subagents::Definition>>,
 }
 
 impl FeatureSettings {
@@ -72,13 +64,11 @@ impl FeatureSettings {
         let old = self.subagents;
         let p = patch.subagents.unwrap_or_default();
         let subagents = SubagentSettings {
-            agents: p.agents.unwrap_or(old.agents),
             enabled: p.enabled.unwrap_or(old.enabled),
             max_concurrent: p.max_concurrent.unwrap_or(old.max_concurrent),
             max_steps: p.max_steps.unwrap_or(old.max_steps),
             max_runs_per_turn: p.max_runs_per_turn.unwrap_or(old.max_runs_per_turn),
         };
-        crate::subagents::validate(&subagents.agents)?;
         if !(1..=8).contains(&subagents.max_concurrent) {
             return Err("max_concurrent must be between 1 and 8");
         }

@@ -193,7 +193,7 @@ class PageBody extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        header,
+        TRUiDensityScope(controlSize: TRUiSize.sm, child: header),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: TRSpacing.large, vertical: TRSpacing.extraLarge),
@@ -219,11 +219,12 @@ class PageBody extends StatelessWidget {
 /// Titled settings section: heading and description outside, content in a
 /// card.
 class Section extends StatelessWidget {
-  const Section({required this.title, this.description, required this.child, this.footer, super.key});
+  const Section({required this.title, this.description, this.child, this.trailing, this.footer, super.key});
 
   final String title;
   final String? description;
-  final Widget child;
+  final Widget? child;
+  final Widget? trailing;
   final List<Widget>? footer;
 
   @override
@@ -234,13 +235,24 @@ class Section extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TRText(title, variant: TRTextVariant.headingSm),
-          if (description != null) ...[
-            const SizedBox(height: TRSpacing.extraSmall),
-            TRText(description!, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-          ],
-          const SizedBox(height: TRSpacing.large),
-          child,
+          Row(
+            spacing: TRSpacing.medium,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: TRSpacing.extraSmall,
+                  children: [
+                    TRText(title, variant: TRTextVariant.headingSm),
+                    if (description != null)
+                      TRText(description!, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+                  ],
+                ),
+              ),
+              if (trailing != null) Semantics(container: true, child: trailing),
+            ],
+          ),
+          if (child != null) ...[const SizedBox(height: TRSpacing.large), child!],
           if (footer != null) ...[
             const SizedBox(height: TRSpacing.large),
             Row(mainAxisAlignment: MainAxisAlignment.end, spacing: TRSpacing.small, children: footer),

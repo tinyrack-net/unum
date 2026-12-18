@@ -36,7 +36,13 @@ pub enum EnvState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvEnabled {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvInfo {
+    pub enabled: bool,
     pub name: String,
     pub provider: ProviderKind,
     pub state: EnvState,

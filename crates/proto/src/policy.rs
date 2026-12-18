@@ -34,6 +34,6 @@ fn legacy_default() -> Decision {
 }
 impl Default for Policy {
     fn default() -> Self {
-        Self { rules: BTreeMap::new(), default: Decision::Ask, mode: Some(Mode::Smart), revision: 0 }
+        Self { rules: BTreeMap::new(), default: Decision::Ask, mode: Some(Mode::Auto), revision: 0 }
     }
 }

@@ -597,6 +597,7 @@ pub struct LlmSettingsView {
 /// `POST /api/setup` (public, requires the setup code from the server logs).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SetupRequest {
+    pub permission_mode: Option<crate::policy::Mode>,
     pub setup_ticket: Option<String>,
     pub setup_code: String,
     pub password: String,

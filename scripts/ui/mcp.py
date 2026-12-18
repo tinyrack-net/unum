@@ -75,7 +75,7 @@ async def main():
     c = httpx.Client(timeout=60)
     st = c.get(f"{BASE}/api/status").json()
     token = c.post(f"{BASE}/api/setup", json={
-        "setup_code": "DEV-SETUP", "password": "00000000", "device_name": "mcp-ui",
+        "setup_code": "DEV-SETUP", "permission_mode": "smart", "password": "00000000", "device_name": "mcp-ui",
         "llm": {"base_url": st["llm_defaults"]["base_url"], "model": st["llm_defaults"]["model"]},
     }).json()["token"]
     h = {"authorization": f"Bearer {token}"}
@@ -166,7 +166,7 @@ async def main():
 
         # A legacy service asks a question while a tool runs.
         c.post(f"{BASE}/api/mcp", headers=h, json={"title": "Old", "url": f"{HOST}/legacy/mcp", "auth": "none"})
-        await sem(page).get_by_role("button", name="New chat").first.click()
+        await sem(page).get_by_role("button", name="New chat", exact=True).first.click()
         await page.wait_for_timeout(800)
         await sem(page).get_by_role("textbox", name="Message AGENT").click()
         await page.wait_for_timeout(200)

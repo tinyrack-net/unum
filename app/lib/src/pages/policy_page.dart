@@ -10,6 +10,45 @@ import '../session.dart';
 import '../loading.dart';
 import '../widgets.dart';
 
+class PermissionModePicker extends StatelessWidget {
+  const PermissionModePicker({
+    required this.value,
+    required this.disabled,
+    required this.onChanged,
+    super.key,
+  });
+  final String? value;
+  final bool disabled;
+  final ValueChanged<String> onChanged;
+  static List<(String, String, String)> modes(BuildContext context) => [
+    ('ask', context.l10n.policyAsk, context.l10n.policyCheckWithMeBeforeMakingChangesReading),
+    ('smart', context.l10n.policySmart, context.l10n.policyHandleRoutineWorkAutomaticallyAskBeforeDeleting),
+    ('auto', context.l10n.policyAuto, context.l10n.policyRunAllowedActionsWithoutAskingEvenIf),
+  ];
+  @override
+  Widget build(BuildContext context) {
+    return TRRadioGroup(
+      value: value,
+      disabled: disabled,
+      onValueChange: onChanged,
+      children: [
+        for (final (id, name, help) in modes(context))
+          TRRadio(
+            value: id,
+            label: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: TRSpacing.extraSmall,
+              children: [
+                TRText(name, weight: TRTextWeight.medium),
+                TRText(help, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class PolicySettings extends StatefulWidget {
   const PolicySettings({required this.session, this.leading, super.key});
   final AppSession session;
@@ -21,15 +60,6 @@ class PolicySettings extends StatefulWidget {
 // Both settings screens save the same versioned document. Never optimistically
 // display a grant: a concurrent edit or failed write must leave the old value.
 mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
-  List<(String, String, String)> get _modes => [
-    ('ask', context.l10n.policyAsk, context.l10n.policyCheckWithMeBeforeMakingChangesReading),
-    (
-      'smart',
-      context.l10n.policySmartRecommended,
-      context.l10n.policyHandleRoutineWorkAutomaticallyAskBeforeDeleting,
-    ),
-    ('auto', context.l10n.policyAuto, context.l10n.policyRunAllowedActionsWithoutAskingEvenIf),
-  ];
   Map<String, List<(String, String)>> get _groups => {
     context.l10n.policyFilesWorkspaces: [
       ('env_exec', context.l10n.policyRunCommands),
@@ -202,7 +232,7 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
       context: context,
       builder: (context) => TRAlertDialog(
         title: Text(context.l10n.policyResetPermissions),
-        description: Text(context.l10n.policySwitchToSmartAndRemoveAllExceptions),
+        description: Text(context.l10n.policyResetToAuto),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
@@ -217,7 +247,7 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
         ],
       ),
     );
-    if (ok == true && mounted) await save(p.change(mode: 'smart', rules: {}));
+    if (ok == true && mounted) await save(p.change(mode: 'auto', rules: {}));
   }
 
   @override
@@ -256,7 +286,7 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
                     child: Column(
                       spacing: TRSpacing.medium,
                       children: [
-                        for (final (_, name, help) in _modes)
+                        for (final (_, name, help) in PermissionModePicker.modes(context))
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             spacing: TRSpacing.small,
@@ -272,16 +302,12 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
                     ),
                   )
                 else
-                  TRRadioGroup(
+                  PermissionModePicker(
                     value: p.mode,
                     disabled: saving,
-                    onValueChange: (v) {
+                    onChanged: (v) {
                       if (v != p.mode) save(p.change(mode: v));
                     },
-                    children: [
-                      for (final (id, name, help) in _modes)
-                        TRRadio(value: id, label: _modeLabel(name, help)),
-                    ],
                   ),
               ],
             ),

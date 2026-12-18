@@ -135,7 +135,7 @@
   "setupWelcomeHint": "Enter the setup code to claim this server.",
   "setupPasswordHint": "Use this password to sign in on all your devices.",
   "setupProviderHint": "Choose a provider, then enter a model ID or refresh the model list.",
-  "setupReviewHint": "Check your model and decide whether to create a sandbox.",
+  "setupReviewHint": "Choose when to ask for approval and review your model.",
   "setupCode": "Setup code",
   "setupLogs": "See the server logs.",
   "setupFindCode": "How do I find the code?",
@@ -698,6 +698,7 @@
   "environmentsNoEnvironmentsYet": "No environments yet",
   "environmentsAddASandboxSoTheAgentHas": "Add a sandbox so the agent has somewhere to run code.",
   "environmentsAddEnvironment": "Add environment",
+  "environmentToggleHint": "Turn an environment off to pause access without disconnecting it.",
   "environmentsOnline": "Online",
   "environmentsStarting": "Starting",
   "environmentsRepairing": "Repairing",
@@ -899,7 +900,7 @@
   "commonSave": "Save",
   "policyAsk": "Ask",
   "policyCheckWithMeBeforeMakingChangesReading": "Check with me before making changes. Reading and browsing don’t need approval.",
-  "policySmartRecommended": "Smart · Recommended",
+  "policySmart": "Smart",
   "policyHandleRoutineWorkAutomaticallyAskBeforeDeleting": "Handle routine work automatically. Ask before deleting skills, running unfamiliar commands or taking actions with unclear effects.",
   "policyAuto": "Auto",
   "policyRunAllowedActionsWithoutAskingEvenIf": "Run allowed actions without asking, even if they change files or send information to others.",
@@ -934,7 +935,7 @@
   "commonTryAgain": "Try again",
   "policyUseDefault": "Use default",
   "policyResetPermissions": "Reset permissions?",
-  "policySwitchToSmartAndRemoveAllExceptions": "Switch to Smart and remove all exceptions, including blocked actions and service rules. Device and service switches won’t change.",
+  "policyResetToAuto": "Switch to Auto and remove all exceptions, including blocked actions and service rules. Device and service switches won’t change.",
   "policyResetAction": "Reset permissions",
   "policyWhenShouldAGENTAsk": "When should AGENT ask?",
   "policyAppliesToAllChatsChangesSaveAutomatically": "Applies to all chats. Changes save automatically.",
@@ -1663,7 +1664,7 @@
   "settingsFeatures": "Features",
   "settingsNotesHint": "Manage saved notes and assistant access",
   "settingsSubagents": "Subagents",
-  "settingsSubagentsHint": "Delegate tasks to specialized assistants",
+  "settingsSubagentsHint": "Delegate tasks and set limits",
   "settingsSchedulesHint": "Manage recurring and one-time tasks",
   "providerRemoveHint": "This deletes the connection and its saved key and headers from the vault.",
   "providerDefault": "Default provider",
@@ -1672,37 +1673,13 @@
   "providerUse": "Use",
   "providerInitial": "Initial connection",
   "setupDefaults": "Server defaults",
-  "agentsUseGlobal": "Use global limit",
-  "agentsNew": "New agent",
-  "agentsEdit": "Edit agent",
   "agentsDelegation": "Delegation",
-  "agentsDelegationHint": "Each agent gets its own context. Delegated tasks use extra model calls. Turning this off stops active agents.",
+  "agentsDelegationHint": "Subagents inherit the parent’s model, tools and permissions. Each task uses a separate context and additional model calls. Turning this off stops active tasks.",
   "agentsEnable": "Enable subagents",
   "agentsConcurrent": "Maximum concurrent agents",
   "agentsSteps": "Maximum steps per agent",
   "agentsMaxTasks": "Maximum tasks per turn",
-  "agentsTitle": "Agents",
-  "agentsSelect": "Select an agent to edit its instructions, permissions and model.",
-  "agentsStandard": "Standard",
   "agentsDisabled": "Disabled",
-  "agentsInherit": "Follow parent",
-  "agentsAdd": "Add agent",
-  "agentsSettings": "Agent settings",
-  "agentsSettingsHint": "Use a unique lowercase ID. The parent sees the description, not the instructions. Saving changes stops this agent’s current work.",
-  "agentsEnabled": "Enabled",
-  "agentsId": "Agent ID",
-  "agentsDescription": "Description",
-  "agentsRole": "Describe the role and expected report…",
-  "agentsStandardHint": "Standard agents can request command execution and file or note edits under your permission policy.",
-  "agentsNoSkills": "No saved skills. Project instructions are always included.",
-  "agentsNoServices": "No services connected.",
-  "agentsServicesHint": "Only selected services are available. Read-only agents can use tools marked read-only by the service. Calls may send data outside AGENT.",
-  "agentsProvider": "Model provider",
-  "agentsRemovedProvider": "Removed provider",
-  "agentsProviderHint": "This provider will receive the task, project instructions and tool results.",
-  "agentsStepLimit": "Step limit (capped by global limit)",
-  "agentsDelete": "Delete agent?",
-  "agentsDeleteHint": "Existing reports will remain in your chats.",
   "chatContextUsage": "~{percent}% context",
   "@chatContextUsage": {
     "placeholders": {
@@ -1716,14 +1693,6 @@
     "placeholders": {
       "count": {
         "type": "int"
-      }
-    }
-  },
-  "agentsUnavailable": "{name} (disabled)",
-  "@agentsUnavailable": {
-    "placeholders": {
-      "name": {
-        "type": "String"
       }
     }
   },

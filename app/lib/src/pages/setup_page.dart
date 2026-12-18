@@ -7,6 +7,7 @@ import '../settings.dart';
 import '../widgets.dart';
 import '../chat/chat_markdown.dart';
 import 'llm_fields.dart';
+import 'policy_page.dart';
 
 class _Summary extends StatelessWidget {
   const _Summary({required this.rows});
@@ -61,6 +62,7 @@ class SetupPage extends StatefulWidget {
 
 class _SetupPageState extends State<SetupPage> {
   int _step = 0;
+  String _permissionMode = 'auto';
   // `?setup_code=...` in the page URL pre-fills the code, so a link from the
   // operator opens setup ready to continue.
   late final _code = TextEditingController(text: Uri.base.queryParameters['setup_code'] ?? '');
@@ -163,6 +165,7 @@ class _SetupPageState extends State<SetupPage> {
     try {
       final token = await _api.setup(
         setupCode: _code.text,
+        permissionMode: _permissionMode,
         password: widget.status.oidcOnly ? '' : _password.text,
         baseUrl: _llm.baseUrl.text.trim(),
         apiKey: _llm.apiKeyOrNull,
@@ -221,7 +224,7 @@ class _SetupPageState extends State<SetupPage> {
     context.l10n.setupWelcomeHint,
     context.l10n.setupPasswordHint,
     context.l10n.setupProviderHint,
-    'Check your model and API before finishing setup.',
+    context.l10n.setupReviewHint,
   ];
 
   List<Widget> _body() => switch (_step) {
@@ -301,6 +304,12 @@ class _SetupPageState extends State<SetupPage> {
       LlmFields(controller: _llm, api: _api, setupCode: _code.text),
     ],
     _ => [
+      TRText(context.l10n.policyWhenShouldAGENTAsk, variant: TRTextVariant.headingSm),
+      PermissionModePicker(
+        value: _permissionMode,
+        disabled: _busy,
+        onChanged: (v) => setState(() => _permissionMode = v),
+      ),
       _Summary(
         rows: [
           (

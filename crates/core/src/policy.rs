@@ -95,7 +95,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn smart_checks_target_and_effect() {
-        let mut p = Policy::default();
+        let mut p = Policy { mode: Some(Mode::Smart), ..Default::default() };
         for (name, cmd, sandbox, d) in [
             ("env_exec", "pwd", true, Decision::Auto),
             ("env_exec", "pwd", false, Decision::Ask),

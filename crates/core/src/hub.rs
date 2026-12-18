@@ -40,11 +40,21 @@ impl HubClient {
     }
 
     pub async fn list(&self) -> Result<Vec<EnvInfo>> {
+        Ok(self.all().await?.into_iter().filter(|e| e.enabled).collect())
+    }
+
+    pub async fn set_enabled(&self, name: &str, body: &agent_proto::hub::EnvEnabled) -> Result<EnvInfo> {
+        self.send(self.http.put(self.url(&format!("/envs/{name}/enabled"))).json(body)).await
+    }
+
+    pub async fn all(&self) -> Result<Vec<EnvInfo>> {
         self.send(self.http.get(self.url("/envs"))).await
     }
 
     pub async fn get(&self, name: &str) -> Result<EnvInfo> {
-        self.send(self.http.get(self.url(&format!("/envs/{name}")))).await
+        let env: EnvInfo = self.send(self.http.get(self.url(&format!("/envs/{name}")))).await?;
+        anyhow::ensure!(env.enabled, "environment is disabled");
+        Ok(env)
     }
 
     pub async fn create(&self, req: &CreateEnvRequest) -> Result<CreateEnvResponse> {

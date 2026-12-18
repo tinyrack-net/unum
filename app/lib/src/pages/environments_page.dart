@@ -91,6 +91,30 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     });
   }
 
+  Future<void> _toggle(EnvInfo env, bool enabled) async {
+    if (_busy != null) return;
+    setState(() {
+      _busy = env.name;
+      _error = null;
+    });
+    try {
+      final saved = await _api.setEnvEnabled(env.name, enabled);
+      if (mounted) {
+        setState(
+          () => _envs = [
+            for (final item in _envs!)
+              if (item.name == saved.name) saved else item,
+          ],
+        );
+      }
+    } on ApiException catch (e) {
+      if (e.unauthorized) return widget.onUnauthorized();
+      if (mounted) _toast(e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _busy = null);
+    }
+  }
+
   Future<void> _delete(EnvInfo env) async {
     final ok = await showTRDialog<bool>(
       context: context,
@@ -146,10 +170,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
         ],
       ),
       children: [
-        const TRText(
-          'Connect an environment running envd. You manage its files, backups and resets.',
-          color: TRTextColor.muted,
-        ),
+        TRText(context.l10n.environmentToggleHint, color: TRTextColor.muted),
         if (_error != null) ErrorAlert(_error!),
         if (envs == null && _error == null)
           const LoadingRegion(
@@ -160,7 +181,13 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
         else if (envs.isEmpty)
           _Empty(onAdd: _create)
         else
-          for (final env in envs) _EnvCard(env: env, busy: _busy == env.name, onDelete: () => _delete(env)),
+          for (final env in envs)
+            _EnvCard(
+              env: env,
+              busy: _busy == env.name,
+              onToggle: _busy == null ? (v) => _toggle(env, v) : null,
+              onDelete: () => _delete(env),
+            ),
       ],
     );
   }
@@ -222,16 +249,18 @@ const _loadingEnvironment = TRCard(
           ],
         ),
       ),
+      loadingSwitch,
       loadingMenu,
     ],
   ),
 );
 
 class _EnvCard extends StatelessWidget {
-  const _EnvCard({required this.env, required this.busy, required this.onDelete});
+  const _EnvCard({required this.env, required this.busy, required this.onToggle, required this.onDelete});
 
   final EnvInfo env;
   final bool busy;
+  final ValueChanged<bool>? onToggle;
   final VoidCallback onDelete;
 
   @override
@@ -244,6 +273,7 @@ class _EnvCard extends StatelessWidget {
       _ => (colors.dangerForeground, context.l10n.environmentsOffline),
     };
     final meta = <String>[
+      if (!env.enabled) context.l10n.agentsDisabled,
       isNode ? 'Computer' : 'Sandbox',
       if (env.hostname != null && isNode) env.hostname!,
       if (env.mode == 'read_only')
@@ -283,6 +313,15 @@ class _EnvCard extends StatelessWidget {
                     ),
                     TRText(meta.join('  ·  '), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
                   ],
+                ),
+              ),
+              Semantics(
+                container: true,
+                child: TRSwitch(
+                  semanticLabel: env.name,
+                  checked: env.enabled,
+                  disabled: onToggle == null,
+                  onCheckedChange: onToggle,
                 ),
               ),
               if (busy)

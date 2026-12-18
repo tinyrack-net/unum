@@ -9,10 +9,16 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvRecord {
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
     pub name: String,
     pub provider: ProviderKind,
     /// Token envd presents when it dials home.
     pub token: String,
+}
+
+fn enabled_by_default() -> bool {
+    true
 }
 
 pub struct Registry {
@@ -118,8 +124,12 @@ impl Registry {
             .rows_affected()
             == 1
         {
-            let rec =
-                EnvRecord { name: "sandbox-1".into(), provider: ProviderKind::Sandbox, token: token.into() };
+            let rec = EnvRecord {
+                enabled: true,
+                name: "sandbox-1".into(),
+                provider: ProviderKind::Sandbox,
+                token: token.into(),
+            };
             let added =
                 sqlx::query("INSERT INTO environments (name,record) VALUES ($1,$2) ON CONFLICT DO NOTHING")
                     .bind(&rec.name)
@@ -133,6 +143,17 @@ impl Registry {
         tx.commit().await?;
         Ok(())
     }
+    // Caller serializes pairing changes. Never insert or recreate a removed pairing.
+    pub async fn update(&self, rec: &EnvRecord) -> Result<()> {
+        let result = sqlx::query("UPDATE environments SET record = $1 WHERE name = $2")
+            .bind(serde_json::to_string(rec)?)
+            .bind(&rec.name)
+            .execute(&self.pool)
+            .await?;
+        anyhow::ensure!(result.rows_affected() == 1, "pairing no longer exists");
+        Ok(())
+    }
+
     pub async fn remove(&self, name: &str) -> Result<()> {
         sqlx::query("DELETE FROM environments WHERE name = $1").bind(name).execute(&self.pool).await?;
         Ok(())
@@ -163,7 +184,12 @@ mod tests {
     async fn import_once_and_reopen_without_local_state() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
-        let rec = EnvRecord { name: "desktop".into(), provider: ProviderKind::Node, token: new_token() };
+        let rec = EnvRecord {
+            enabled: true,
+            name: "desktop".into(),
+            provider: ProviderKind::Node,
+            token: new_token(),
+        };
         let legacy = dir.join("envs.json");
         std::fs::write(&legacy, serde_json::to_vec(&BTreeMap::from([(&rec.name, &rec)]))?)?;
         let db = Registry::load(dir, None).await?;
@@ -174,6 +200,7 @@ mod tests {
         let db = Registry::load(dir, None).await?;
         assert!(db.list().await?.is_empty());
         db.insert(rec.clone()).await?;
+        db.update(&EnvRecord { enabled: false, ..rec.clone() }).await?;
         db.seed(&new_token()).await?;
         db.remove("sandbox-1").await?;
         db.pool.close().await;
@@ -182,6 +209,7 @@ mod tests {
         let db = Registry::load(&fresh, Some(&url)).await?;
         let saved = db.get(&rec.name).await?.unwrap();
         assert_eq!(saved.token, rec.token);
+        assert!(!saved.enabled);
         db.seed(&new_token()).await?;
         assert!(db.get("sandbox-1").await?.is_none());
         assert!(!fresh.exists());

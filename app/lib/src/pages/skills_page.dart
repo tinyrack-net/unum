@@ -135,19 +135,16 @@ class _SkillsSettingsState extends State<SkillsSettings> {
         Section(
           title: context.l10n.skillsLetAGENTManageSkills,
           description: context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval,
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: _access == null
-                ? _error == null
-                      ? const LoadingRegion(child: loadingSwitch)
-                      : const SizedBox.shrink()
-                : TRSwitch(
-                    semanticLabel: context.l10n.skillsLetAGENTManageSkills,
-                    checked: _access == 'read_write',
-                    disabled: _changingAccess,
-                    onCheckedChange: (v) => _setAccess(v ? 'read_write' : 'read'),
-                  ),
-          ),
+          trailing: _access == null
+              ? _error == null
+                    ? const LoadingRegion(child: loadingSwitch)
+                    : const SizedBox.shrink()
+              : TRSwitch(
+                  semanticLabel: context.l10n.skillsLetAGENTManageSkills,
+                  checked: _access == 'read_write',
+                  disabled: _changingAccess,
+                  onCheckedChange: (v) => _setAccess(v ? 'read_write' : 'read'),
+                ),
         ),
         Section(
           title: context.l10n.settingsSkills,
@@ -422,8 +419,8 @@ class _SkillEditorState extends State<SkillEditor> {
                   Row(
                     spacing: TRSpacing.medium,
                     children: [
+                      Expanded(child: TRText(context.l10n.skillsUseThisSkill)),
                       loadingSwitch,
-                      Flexible(child: TRText(context.l10n.skillsUseThisSkill)),
                     ],
                   ),
                 ],
@@ -462,12 +459,12 @@ class _SkillEditorState extends State<SkillEditor> {
                 Row(
                   spacing: TRSpacing.medium,
                   children: [
+                    Expanded(child: TRText(context.l10n.skillsUseThisSkill)),
                     TRSwitch(
                       checked: _enabled,
                       onCheckedChange: (v) => setState(() => _enabled = v),
                       semanticLabel: context.l10n.skillsUseThisSkill,
                     ),
-                    TRText(context.l10n.skillsUseThisSkill),
                   ],
                 ),
               ],

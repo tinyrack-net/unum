@@ -74,7 +74,7 @@ async def capture(browser, name, size, theme):
                     await host.get_by_role('button', name='Open navigation').click(timeout=5000)
                 await host.get_by_role('button', name='New project').click(timeout=5000)
             if screen == 'picker':
-                await host.get_by_role('button', name='Server default').click(timeout=5000)
+                await host.get_by_role('button', name='Chat model').click(timeout=5000)
             await asyncio.wait_for(pending.wait(), 5)
             await host.get_by_text('Loading page', exact=True).first.wait_for(state='attached', timeout=5000)
             if screen == 'chat':

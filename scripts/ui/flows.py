@@ -111,6 +111,7 @@ async def desktop(page: Page):
     check(path(page) == "/settings", f"settings opens /settings ({path(page)})")
     check(await has(page, "Language model") and await has(page, "Signed-in devices"), "settings shows its category list")
     categories = await sem(page).aria_snapshot()
+    check("New chat" not in categories, "settings replaces the main navigation")
     check(all(label in categories for label in ("Assistant", "Features", "Apps", "Notes", "Vault", "Workspace", "Access & security", "Permissions", "MCP services")), "settings groups are visible")
     await button(page, "Signed-in devices")
     check(path(page) == "/settings/devices", f"category has its own address ({path(page)})")
@@ -142,11 +143,11 @@ async def desktop(page: Page):
     check(path(page) == "/settings/skills", f"editor Back returns to the list ({path(page)})")
 
     # Chat: stream, stop, sidebar entry, reload, delete.
-    await button(page, "New chat")
+    await button(page, "Back")
     check(path(page) == "/", f"new chat is / ({path(page)})")
-    await button(page, "Server default")
-    await sem(page).get_by_role("button", name=re.compile("Server default")).last.click(timeout=3000)
-    await sem(page).get_by_text(re.compile(r"^Initial connection")).or_(sem(page).get_by_label(re.compile(r"^Initial connection"))).last.click(timeout=3000)
+    check(not await has(page, "All environments"), "global composer omits environment label")
+    await button(page, "mock-model")
+    await sem(page).get_by_role("button", name=re.compile("mock-model")).last.wait_for(timeout=3000)
     await sem(page).get_by_role("button", name=re.compile("mock-model")).last.click(timeout=3000)
     await sem(page).get_by_text("mock-other").or_(sem(page).get_by_label("mock-other")).last.click(timeout=3000)
     await button(page, "Apply")
@@ -228,6 +229,7 @@ async def phone(page: Page):
     await button(page, "Back to settings")
     check(path(page) == "/settings", f"phone Back from a deep link reaches the list ({path(page)})")
     # Drawer navigation.
+    await button(page, "Back")
     await button(page, "Open navigation")
     check(await has(page, "New chat"), "phone drawer opens")
     await button(page, "New chat")
