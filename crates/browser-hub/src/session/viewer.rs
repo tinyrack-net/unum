@@ -32,6 +32,9 @@ impl Session {
 
     pub async fn handoff(&self) -> Result<Handoff> {
         let _busy = self.agent_lock().await?;
+        if self.is_preset() {
+            self.check_handoff().await?;
+        }
         let origin = self.viewer_origin().await?;
         self.verification.lock().unwrap().take();
         let key = SecretKey::generate(&mut OsRng);
@@ -74,6 +77,13 @@ impl Session {
         let origin = self.viewer_origin().await?;
         if !matches!(command.action, ViewerAction::Frame) {
             ensure!(origin == command.origin, "site changed; refresh before continuing");
+        }
+        if self.is_preset() {
+            self.check_handoff().await?;
+            ensure!(
+                !matches!(command.action, ViewerAction::Text { .. } | ViewerAction::Key { .. }),
+                "Public preset: use pointer only, no credentials"
+            );
         }
         match command.action {
             ViewerAction::Frame => {}

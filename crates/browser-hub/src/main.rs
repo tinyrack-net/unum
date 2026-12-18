@@ -84,6 +84,9 @@ async fn main() -> Result<()> {
     let router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/sessions", post(open))
+        .route("/presets", post(open_preset))
+        .route("/presets/{id}", post(preset_step))
+        .route("/presets/{id}/transfer", post(preset_transfer))
         .route("/sessions/{id}", axum::routing::delete(close))
         .route("/sessions/{id}/handoff", post(handoff))
         .route("/sessions/{id}/viewer/{device}", post(viewer))
@@ -144,6 +147,13 @@ fn authorize(app: &App, headers: &HeaderMap) -> Result<(), ApiError> {
 }
 
 async fn session(app: &App, id: Uuid) -> Result<Arc<Session>, ApiError> {
+    let s = lookup(app, id).await?;
+    if s.is_preset() {
+        return Err(ApiError(StatusCode::FORBIDDEN, "isolated session".into()));
+    }
+    Ok(s)
+}
+async fn lookup(app: &App, id: Uuid) -> Result<Arc<Session>, ApiError> {
     app.sessions
         .lock()
         .await
@@ -163,6 +173,36 @@ async fn open(State(app): State<AppState>, headers: HeaderMap) -> Result<Json<Se
     Ok(Json(SessionInfo { id }))
 }
 
+async fn open_preset(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(grant): Json<agent_proto::runtime::BrowserGrant>,
+) -> Result<Json<SessionInfo>, ApiError> {
+    authorize(&app, &headers)?;
+    let s = Session::preset(app.services.clone(), grant).await?;
+    let id = s.id;
+    app.sessions.lock().await.insert(id, Arc::new(s));
+    Ok(Json(SessionInfo { id }))
+}
+async fn preset_step(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(step): Json<agent_proto::runtime::BrowserStep>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize(&app, &headers)?;
+    let s = lookup(&app, id).await?;
+    Ok(Json(s.step(step).await?))
+}
+async fn preset_transfer(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(action): Json<agent_proto::runtime::PresetAction>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize(&app, &headers)?;
+    Ok(Json(lookup(&app, id).await?.transfer(action).await?))
+}
 async fn close(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -184,7 +224,7 @@ async fn handoff(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Handoff>, ApiError> {
     authorize(&app, &headers)?;
-    Ok(Json(session(&app, id).await?.handoff().await?))
+    Ok(Json(lookup(&app, id).await?.handoff().await?))
 }
 
 async fn viewer(
@@ -194,7 +234,7 @@ async fn viewer(
     Json(packet): Json<ViewerPacket>,
 ) -> Result<Json<ViewerReply>, ApiError> {
     authorize(&app, &headers)?;
-    Ok(Json(session(&app, id).await?.viewer(device, packet).await?))
+    Ok(Json(lookup(&app, id).await?.viewer(device, packet).await?))
 }
 
 async fn act(

@@ -61,8 +61,12 @@ impl Services {
         bail!("{}", body.get("error").and_then(Value::as_str).unwrap_or(status.as_str()))
     }
 
-    async fn create_browser(&self) -> Result<BrowserContainer> {
-        let r = self.http.post(format!("{}/browsers", self.hub)).bearer_auth(&self.hub_token).send().await?;
+    async fn create_browser(&self, offline: bool) -> Result<BrowserContainer> {
+        let mut req = self.http.post(format!("{}/browsers", self.hub)).bearer_auth(&self.hub_token);
+        if offline {
+            req = req.header("x-agent-offline", "1");
+        }
+        let r = req.send().await?;
         Ok(Self::check(r).await?.json().await?)
     }
 
@@ -131,6 +135,7 @@ fn origin_of(url: &str) -> Option<String> {
 
 /// Shared between the session and its request handler.
 struct Shared {
+    preset: Option<preset::Scope>,
     services: Arc<Services>,
     cdp: Cdp,
     /// Sites whose saved state is in the browser (or being loaded).
@@ -145,6 +150,7 @@ struct Shared {
     scripts: Mutex<Vec<String>>,
 }
 
+mod preset;
 mod viewer;
 
 pub struct Session {
@@ -161,8 +167,11 @@ pub struct Session {
 
 impl Session {
     pub async fn open(services: Arc<Services>) -> Result<Self> {
-        let browser = services.create_browser().await?;
-        match Self::attach(services.clone(), &browser).await {
+        Self::start(services, None).await
+    }
+    async fn start(services: Arc<Services>, preset: Option<preset::Scope>) -> Result<Self> {
+        let browser = services.create_browser(preset.is_some()).await?;
+        match Self::attach(services.clone(), &browser, preset).await {
             Ok(s) => Ok(s),
             Err(e) => {
                 services.delete_browser(browser.id).await;
@@ -171,7 +180,11 @@ impl Session {
         }
     }
 
-    async fn attach(services: Arc<Services>, browser: &BrowserContainer) -> Result<Self> {
+    async fn attach(
+        services: Arc<Services>,
+        browser: &BrowserContainer,
+        preset: Option<preset::Scope>,
+    ) -> Result<Self> {
         // Chromium needs a moment to start listening.
         let deadline = Instant::now() + Duration::from_secs(20);
         let ws = loop {
@@ -183,6 +196,7 @@ impl Session {
         };
         let cdp = Cdp::connect(&ws).await?;
         let shared = Arc::new(Shared {
+            preset,
             services,
             cdp: cdp.clone(),
             loaded: Mutex::default(),
@@ -606,6 +620,15 @@ impl Shared {
     async fn on_request(&self, p: Value) {
         let id = p["requestId"].as_str().unwrap_or_default().to_string();
         let url = p.pointer("/request/url").and_then(Value::as_str).unwrap_or_default();
+        if let Some(scope) = &self.preset {
+            if scope.fulfill(self, &p).await.is_err() {
+                let _ = self
+                    .cdp
+                    .call("Fetch.failRequest", json!({"requestId":id,"errorReason":"BlockedByClient"}))
+                    .await;
+            }
+            return;
+        }
         if let Some(site) = host_of(url).and_then(|h| site_of(&h)) {
             self.ensure_loaded(site).await;
         }
@@ -616,6 +639,9 @@ impl Shared {
     }
 
     async fn ensure_loaded(&self, site: String) {
+        if self.preset.is_some() {
+            return;
+        }
         let cell = self.loaded.lock().await.entry(site.clone()).or_default().clone();
         cell.get_or_init(|| self.load(site)).await;
     }
@@ -683,6 +709,9 @@ impl Shared {
 
     /// Saves every site whose state changed.
     async fn save(&self) -> Result<()> {
+        if self.preset.is_some() {
+            return Ok(());
+        }
         let cookies = self.cdp.call("Storage.getCookies", json!({})).await?;
         let mut by_site: HashMap<String, BrowserState> = HashMap::new();
         for c in cookies.get("cookies").and_then(Value::as_array).into_iter().flatten() {

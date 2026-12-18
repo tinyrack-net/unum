@@ -131,7 +131,10 @@ fn execute(req: Execution) -> Result<Output> {
                     let frame: agent_proto::runtime::Frame = serde_json::from_str(&s).ok()?;
                     if !matches!(
                         frame,
-                        agent_proto::runtime::Frame::Fetch(_) | agent_proto::runtime::Frame::Read { .. }
+                        agent_proto::runtime::Frame::Tab { .. }
+                            | agent_proto::runtime::Frame::Browser(_)
+                            | agent_proto::runtime::Frame::Fetch(_)
+                            | agent_proto::runtime::Frame::Read { .. }
                     ) {
                         return None;
                     }

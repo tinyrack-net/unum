@@ -123,7 +123,9 @@ async def main():
         await sem(page).get_by_role("button", name="Verify", exact=True).click()
         check(await wait(page, r"Try a fresh one", 10), "retry explains how to continue")
         code = pyotp.TOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").now()
-        await page.wait_for_timeout(200)  # Flutter attaches the new secure field after focus.
+        # The retry replaces the first field. Focus its replacement explicitly.
+        await sem(page).get_by_role('textbox').first.click(timeout=3000)
+        await page.wait_for_function("document.activeElement?.matches('input, textarea')", timeout=3000)
         await page.keyboard.type(code)
         check(code not in await sem(page).inner_text(), "code is masked")
         await sem(page).get_by_role("button", name="Verify", exact=True).click()
@@ -143,7 +145,8 @@ async def main():
         await sem(page).get_by_role("textbox", name="Message AGENT").click()
         open_help = json.dumps({"url": f"{SITE}/help"})
         reason = json.dumps({"reason": "Please finish the form.", "resume": "Check the result."})
-        await page.keyboard.type(f"@call browser_open {open_help} @call browser_request_help {reason} "
+        await page.wait_for_function("document.activeElement?.matches('textarea, input')", timeout=3000)
+        await page.keyboard.insert_text(f"@call browser_open {open_help} @call browser_request_help {reason} "
                                  "@say {{out:1}}")
         await page.keyboard.press("Enter")
         assert await wait(page, r"Open browser", 8), (await labels(page))[-12:]
@@ -154,7 +157,8 @@ async def main():
             raise AssertionError((await labels(page))[-15:])
         await shots(page, "06-viewer")
         await sem(page).get_by_role("textbox").last.click()
-        await page.keyboard.type("hand-off-test")
+        await page.wait_for_function("document.activeElement?.matches('textarea, input')", timeout=3000)
+        await page.keyboard.insert_text("hand-off-test")
         await sem(page).get_by_role("button", name="Insert", exact=True).click()
         await sem(page).get_by_role("button", name="Enter", exact=True).click()
         await sem(page).get_by_role("button", name="Return control", exact=True).click()

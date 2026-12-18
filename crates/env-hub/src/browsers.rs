@@ -56,15 +56,16 @@ impl Browsers {
         format!("{}-browser-{}", self.prefix, id.simple())
     }
 
-    pub async fn create(&self) -> Result<BrowserContainer> {
+    pub async fn create(&self, offline: bool) -> Result<BrowserContainer> {
         let id = Uuid::new_v4();
         let name = self.name(id);
         let labels = HashMap::from([(self.label(), id.to_string())]);
-        self.create_network(&name, &labels).await?;
+        self.create_network(&name, &labels, offline).await?;
         let started = async {
             let body = ContainerCreateBody {
                 image: Some(self.image.clone()),
                 hostname: Some("browser".into()),
+                env: offline.then(|| vec!["AGENT_OFFLINE=1".into()]),
                 labels: Some(labels),
                 host_config: Some(HostConfig {
                     runtime: Some(self.runtime.clone()),
@@ -79,7 +80,7 @@ impl Browsers {
                         ),
                     ]),
                     network_mode: Some(name.clone()),
-                    extra_hosts: (!self.extra_hosts.is_empty()).then(|| self.extra_hosts.clone()),
+                    extra_hosts: (!offline && !self.extra_hosts.is_empty()).then(|| self.extra_hosts.clone()),
                     init: Some(true),
                     auto_remove: Some(true),
                     readonly_rootfs: Some(true),
@@ -115,10 +116,16 @@ impl Browsers {
         Ok(BrowserContainer { id, cdp_url: format!("http://{name}:9222") })
     }
 
-    async fn create_network(&self, name: &str, labels: &HashMap<String, String>) -> Result<()> {
+    async fn create_network(
+        &self,
+        name: &str,
+        labels: &HashMap<String, String>,
+        offline: bool,
+    ) -> Result<()> {
         let Some(pool) = self.subnet_pool else {
             self.docker
                 .create_network(NetworkCreateRequest {
+                    internal: Some(offline),
                     name: name.to_string(),
                     labels: Some(labels.clone()),
                     ..Default::default()
@@ -132,6 +139,7 @@ impl Browsers {
         let mut last = None;
         for subnet in pool_subnets(pool) {
             let req = NetworkCreateRequest {
+                internal: Some(offline),
                 name: name.to_string(),
                 labels: Some(labels.clone()),
                 ipam: Some(Ipam {

@@ -440,7 +440,7 @@ async fn create_browser(
     headers: HeaderMap,
 ) -> Result<Json<agent_proto::browser::BrowserContainer>, ApiError> {
     let b = authorize_browser(&app, &headers)?;
-    Ok(Json(b.create().await?))
+    Ok(Json(b.create(headers.contains_key("x-agent-offline")).await?))
 }
 
 async fn delete_browser(
