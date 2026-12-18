@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       flutter: ${{ steps.check.outputs.flutter }}
+      version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -134,14 +135,55 @@ jobs:
           REVISION: ${{ github.sha }}
         run: bash scripts/release/images.sh publish
 
+  envd:
+    needs: version
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-amd64, runner: ubuntu-24.04 }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
+          - { platform: darwin-amd64, runner: macos-26 }
+          - { platform: darwin-arm64, runner: macos-26 }
+          - { platform: windows-amd64, runner: windows-2025 }
+          - { platform: windows-arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - run: rustup default stable
+      - name: Build and test the archived daemon
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        shell: bash
+        run: python scripts/release/envd.py build ${{ matrix.platform }} "$VERSION"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: envd-${{ matrix.platform }}
+          path: out/envd/envd-*.*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   installation-bundles:
-    needs: publish-preview
+    needs: [publish-preview, envd]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: envd-*
+          merge-multiple: true
+          path: out/envd
       - name: Resolve public image digests and verify both installation formats
         run: python3 scripts/release/package.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

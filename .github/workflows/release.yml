@@ -46,6 +46,9 @@ jobs:
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
           sha256sum --strict --check SHA256SUMS
           files=("unum-$version-compose.tar.gz" "unum-$version-kubernetes.tar.gz")
+          for arch in amd64 arm64; do
+            files+=("envd-$version-linux-$arch.tar.gz" "envd-$version-darwin-$arch.tar.gz" "envd-$version-windows-$arch.zip")
+          done
           for file in "${files[@]}"; do
             [[ $(sha256sum "$file" | cut -d' ' -f1) == "$(jq -er --arg file "$file" '.sha256[$file]' release.json)" ]]
           done
@@ -58,5 +61,5 @@ jobs:
           flags=()
           if [[ $version == *-* ]]; then flags+=(--prerelease); fi
           gh release create "v$version" --draft --target "$commit" --title "Unum v$version" \
-            --notes "Server installation bundles for Linux AMD64 and ARM64. Verified in https://github.com/$GH_REPO/actions/runs/$RUN_ID. Check SHA256SUMS before extracting." \
+            --notes "Server bundles for Linux and standalone envd for Linux, macOS and Windows (AMD64 and ARM64). Binaries are not code-signed or notarized. Verified in https://github.com/$GH_REPO/actions/runs/$RUN_ID. Check SHA256SUMS before extracting." \
             "${flags[@]}" "${files[@]}" release.json SHA256SUMS

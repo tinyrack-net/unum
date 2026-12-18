@@ -9,6 +9,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+import envd
+
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / 'deploy'
 IMAGES = ('core', 'vault', 'env-hub', 'browser-hub', 'browser', 'sandbox')
@@ -102,6 +104,11 @@ def main():
             with tarfile.open(file, 'w:gz') as archive:
                 archive.add(directory / kind, arcname=f'unum-{kind}')
             assets[file.name] = sha256(file)
+    for platform in envd.TARGETS:
+        name = envd.filename(platform, version)
+        file = out / name
+        shutil.copyfile(ROOT / 'out/envd' / name, file)
+        assets[name] = sha256(file)
     metadata = dict(version=version, commit=commit, images=images, sha256=assets)
     manifest = out / 'release.json'
     manifest.write_text(json.dumps(metadata, indent=2, sort_keys=True) + '\n')

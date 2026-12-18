@@ -16,6 +16,21 @@ It checks the source run, commit and checksums, then creates a draft for
 review. It does not publish a release or update `latest`. For the next release,
 bump the version in both `Cargo.toml` and `app/pubspec.yaml`.
 
+### Standalone envd and desktop reuse
+
+The release contains `envd-<version>-<os>-<arch>` for `linux`, `darwin`
+(macOS) and `windows`, each for `amd64` and `arm64`. Verify the checksum,
+extract the `.tar.gz` or Windows `.zip`, and run `envd --help`. The standalone
+binaries are not yet code-signed or notarized. Pair only with your own server
+and choose the access mode and roots on the machine running envd.
+
+Desktop CI jobs should depend on `envd` and `version`, download the matching
+`envd-<os>-<arch>` artifact from **the same run** into `out/envd`, then run
+`python scripts/release/envd.py extract <os>-<arch> <version>`. This checks the
+extracted executable and exports `UNUM_ENVD` for subsequent Actions steps.
+Linux and Windows CMake already consume this path; macOS packaging must copy
+the executable into the app before signing. No second Cargo build is needed.
+
 ## Layout
 
 ```text
