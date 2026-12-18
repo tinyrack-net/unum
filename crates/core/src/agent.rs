@@ -148,11 +148,22 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
             != Decision::Deny
     });
     let mut stop = conv.stop_signal();
-    for _ in 0..MAX_STEPS {
+    for step in 0..MAX_STEPS {
+        use agent_proto::client::Phase;
+        if step > 0 {
+            conv.progress(Phase::Reviewing, None);
+        }
+        let summary_id = Uuid::new_v4();
         let mut messages = vec![Message::system(system.clone())];
         messages.extend(conv.history());
         let reply = tokio::select! {
-            r = turn.llm.chat_stream(&messages, &specs, |t| conv.on_text(t)) => r?,
+            r = turn.llm.chat_stream(&messages, &specs, |t| conv.on_text(t), |name| {
+                if let Some(name) = name {
+                    conv.progress(Phase::Generating, specs.iter().find(|s| s.function.name == name).map(|s| s.function.name));
+                } else {
+                    conv.progress(Phase::Reasoning, None);
+                }
+            }, |s| conv.summary_delta(summary_id, s)) => r?,
             _ = stopped(&mut stop) => {
                 conv.commit_partial().await;
                 return Ok(true);

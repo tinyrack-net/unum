@@ -748,6 +748,34 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
         check(kinds == ["user", "assistant", "user", "assistant"], f"reopen replays the transcript ({kinds})")
         check(not opened["running"], "reopened conversation is idle")
 
+    async with Chat(token) as ch:
+        await ch.open()
+        await ch.ws.send(json.dumps({"type": "user_message", "text": '@progress app_list {} @say done'}))
+        events = []
+        while True:
+            event = await ch.recv(timeout=5)
+            events.append(event)
+            if event.get("activity", {}).get("phase") == "generating":
+                async with Chat(token) as observer:
+                    live = await observer.open(created(events))
+                    check(live["activity"] == event["activity"] and not any(i["type"] == "tool" for i in live["items"]),
+                          "generation is visible on another device before tool execution")
+            if event["type"] == "request":
+                await ch.ws.send(json.dumps({"type": "respond", "request": event["id"], "response": {"type": "approve"}}))
+            if event["type"] == "turn_done":
+                break
+    phases = [e["activity"]["phase"] for e in events if e["type"] == "activity"]
+    check(phases == ["preparing", "reasoning", "generating", "executing", "reviewing", "responding"],
+          f"tool generation is distinct from execution ({phases})")
+    generating = next(e["activity"] for e in events if e.get("activity", {}).get("phase") == "generating")
+    check(generating["tool"] == "app_list" and "arguments" not in generating, "only the tool name is previewed")
+    async with Chat(token) as ch:
+        replay = await ch.open(created(events))
+        check(replay["activity"] is None and "PRIVATE_TRACE" not in json.dumps([events, replay]),
+              "idle on reopen; private reasoning never reaches the client")
+        check([i["text"] for i in replay["items"] if i["type"] == "summary"] == ["Check the workspace first."],
+              "public summary deltas replay as one summary")
+
     # Stop keeps the streamed text; the conversation continues.
     async with Chat(token) as ch:
         await ch.open()
@@ -775,6 +803,7 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
                 live = e["conversation"]["id"]
     async with Chat(token) as ch:
         opened = await ch.open(live)
+        check(opened["activity"]["phase"] == "responding", "live phase survives reattachment")
         rest = []
         if opened["running"]:
             while (e := await ch.recv())["type"] != "turn_done":

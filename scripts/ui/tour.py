@@ -320,30 +320,32 @@ async def main():
             # with a table, a code block and bold text.
             await page.keyboard.type(
                 "sandbox-1에서 uname -a 결과를 표로 정리해줘 "
-                '@call env_list {} @call env_exec {"env": "sandbox-1", "cmd": "uname -a"} '
+                '@progress env_list {} @call env_exec {"env": "sandbox-1", "cmd": "uname -a"} '
                 "@say **결과**입니다.\\n\\n```bash\\nuname -a\\n```\\n\\n| 항목 | 값 |\\n|---|---|\\n"
                 "| 커널 | **Linux** |\\n| 상태 | 완료 |"
             )
             await page.screenshot(path=OUT / "06-chat-typing-desktop-dark.png")
             await page.keyboard.press("Enter")
-            await page.wait_for_timeout(2500)
-            # Only the desktop dark frame: resizing mid-turn is covered by
-            # the screens that follow.
+            summary = sem(page).get_by_role("button", name="Thinking summary").first
+            await summary.wait_for(timeout=3000)
             await page.screenshot(path=OUT / "07-chat-running-desktop-dark.png")
-            for _ in range(60):
-                if await sem(page).get_by_text("Thinking").count() == 0:
-                    break
-                await page.wait_for_timeout(1000)
-            await page.wait_for_timeout(1000)
+            await summary.click(timeout=3000)
+            await sem(page).get_by_role("button", name="Thinking summary, Hide").wait_for(timeout=3000)
+            await sem(page).get_by_text("Check the workspace first.").or_(
+                sem(page).get_by_label("Check the workspace first.")
+            ).first.wait_for(timeout=3000)
+            await page.screenshot(path=OUT / "07b-summary-open.png")
+            await summary.click(timeout=3000)
+            await sem(page).get_by_role("button", name="Workspace, · 2 actions, Done", exact=True).wait_for(timeout=5000)
             await shot(page, "08-chat-done")
             # Grouped details must be independently accessible, even after
             # switching themes and viewport sizes.
-            group = sem(page).get_by_role("button", name="2 steps, Done", exact=True)
+            group = sem(page).get_by_role("button", name="Workspace, · 2 actions, Done", exact=True)
             await group.wait_for(timeout=3000)
             await pointer_states(page, group)
             await group.click(timeout=3000)
             await shot(page, "08b-chat-steps")
-            tool = sem(page).get_by_role("button", name="Run a command").first
+            tool = sem(page).get_by_role("button", name="Run a workspace command").first
             await tool.click(timeout=3000)
             await shot(page, "09-chat-tool-open")
             await group.click(timeout=3000)

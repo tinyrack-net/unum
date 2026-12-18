@@ -741,6 +741,7 @@ sealed class TranscriptItem {
 
   static TranscriptItem fromJson(Map<String, dynamic> j) => switch (j['type']) {
     'user' => UserItem(j['text'] as String),
+    'summary' => SummaryItem(j['id'] as String, j['text'] as String),
     'assistant' => AssistantItem(j['text'] as String),
     'tool' => ToolItem(
       j['id'] as String,
@@ -761,6 +762,12 @@ sealed class TranscriptItem {
 
 class UserItem extends TranscriptItem {
   const UserItem(this.text);
+  final String text;
+}
+
+class SummaryItem extends TranscriptItem {
+  const SummaryItem(this.id, this.text);
+  final String id;
   final String text;
 }
 
@@ -1068,9 +1075,14 @@ sealed class CoreEvent {
   const CoreEvent();
 
   static CoreEvent fromJson(Map<String, dynamic> j) => switch (j['type']) {
-    'opened' => Opened(j['id'] as String?, [
-      for (final i in j['items'] as List) TranscriptItem.fromJson(i as Map<String, dynamic>),
-    ], running: j['running'] as bool),
+    'opened' => Opened(
+      j['id'] as String?,
+      [for (final i in j['items'] as List) TranscriptItem.fromJson(i as Map<String, dynamic>)],
+      running: j['running'] as bool,
+      activity: j['activity'] == null ? null : TurnActivity.fromJson(j['activity']),
+    ),
+    'activity' => TurnActivity.fromJson(j['activity']),
+    'summary_delta' => SummaryDelta(j['id'] as String, j['text'] as String),
     'created' => Created(ConversationSummary.fromJson(j['conversation'] as Map<String, dynamic>)),
     'assistant_start' => const AssistantStart(),
     'assistant_delta' => AssistantDelta(j['text'] as String),
@@ -1093,8 +1105,31 @@ class ImageEvent extends CoreEvent {
   final String data;
 }
 
+class SummaryDelta extends CoreEvent {
+  const SummaryDelta(this.id, this.text);
+  final String id;
+  final String text;
+}
+
+enum TurnPhase { preparing, reasoning, generating, executing, reviewing, responding }
+
+class TurnActivity extends CoreEvent {
+  const TurnActivity(this.phase, this.tool, this.startedAt, this.updatedAt);
+  final TurnPhase phase;
+  final String? tool;
+  final DateTime startedAt;
+  final DateTime updatedAt;
+  factory TurnActivity.fromJson(Map<String, dynamic> j) => TurnActivity(
+    TurnPhase.values.byName(j['phase'] as String),
+    j['tool'] as String?,
+    DateTime.fromMillisecondsSinceEpoch((j['started_at'] as int) * 1000),
+    DateTime.fromMillisecondsSinceEpoch((j['updated_at'] as int) * 1000),
+  );
+}
+
 class Opened extends CoreEvent {
-  const Opened(this.id, this.items, {required this.running});
+  const Opened(this.id, this.items, {required this.running, this.activity});
+  final TurnActivity? activity;
   final String? id;
   final List<TranscriptItem> items;
   final bool running;

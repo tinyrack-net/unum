@@ -480,19 +480,36 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                             }
                         }
                     }
-                    let _ =
-                        out_tx.send(CoreToClient::Opened { id: None, items: vec![], running: false }).await;
+                    let _ = out_tx
+                        .send(CoreToClient::Opened {
+                            id: None,
+                            items: vec![],
+                            running: false,
+                            activity: None,
+                        })
+                        .await;
                     continue;
                 };
                 let Some(conv) = app.conversations.get(id).await else {
                     send_error("This conversation no longer exists.".into()).await;
-                    let _ =
-                        out_tx.send(CoreToClient::Opened { id: None, items: vec![], running: false }).await;
+                    let _ = out_tx
+                        .send(CoreToClient::Opened {
+                            id: None,
+                            items: vec![],
+                            running: false,
+                            activity: None,
+                        })
+                        .await;
                     continue;
                 };
                 let opened = conv.open();
                 let _ = out_tx
-                    .send(CoreToClient::Opened { id: Some(id), items: opened.items, running: opened.running })
+                    .send(CoreToClient::Opened {
+                        id: Some(id),
+                        items: opened.items,
+                        running: opened.running,
+                        activity: opened.activity,
+                    })
                     .await;
                 forward = Some(follow(opened.events, out_tx.clone()));
                 current = Some(conv);
