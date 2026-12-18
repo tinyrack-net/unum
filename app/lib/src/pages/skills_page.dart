@@ -42,6 +42,7 @@ class _SkillsSettingsState extends State<SkillsSettings> {
   late final CoreApi _api = widget.session.api;
   List<SkillSummary>? _skills;
   String? _access;
+  bool _changingAccess = false;
   String? _error;
 
   @override
@@ -67,8 +68,14 @@ class _SkillsSettingsState extends State<SkillsSettings> {
   });
 
   Future<void> _setAccess(String access) => _guard(context, widget.session, _fail, () async {
-    setState(() => _access = access);
-    await _api.setSkillAccess(access);
+    if (_changingAccess) return;
+    setState(() => _changingAccess = true);
+    try {
+      await _api.setSkillAccess(access);
+      if (mounted) setState(() => _access = access);
+    } finally {
+      if (mounted) setState(() => _changingAccess = false);
+    }
   });
 
   Future<void> _toggle(SkillSummary s, bool enabled) => _guard(context, widget.session, _fail, () async {
@@ -123,24 +130,19 @@ class _SkillsSettingsState extends State<SkillsSettings> {
         ),
         if (_error != null) ErrorAlert(_error!),
         Section(
-          title: 'Assistant access',
-          description: 'Whether the assistant can save new skills or change existing ones.',
-          child: _access == null
-              ? const Center(child: TRSpinner())
-              : TRRadioGroup(
-                  value: _access,
-                  onValueChange: _setAccess,
-                  children: const [
-                    TRRadio(value: 'read', label: _Choice('Use skills only', 'You manage skills here.')),
-                    TRRadio(
-                      value: 'read_write',
-                      label: _Choice(
-                        'Use and manage skills',
-                        'The assistant may save what it learns as a skill, change and delete skills.',
-                      ),
-                    ),
-                  ],
-                ),
+          title: 'Let AGENT manage skills',
+          description: 'Create, update or delete skills. Your approval preferences still apply.',
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: _access == null
+                ? const TRSpinner()
+                : TRSwitch(
+                    semanticLabel: 'Let AGENT manage skills',
+                    checked: _access == 'read_write',
+                    disabled: _changingAccess,
+                    onCheckedChange: (v) => _setAccess(v ? 'read_write' : 'read'),
+                  ),
+          ),
         ),
         Section(
           title: 'Skills',
@@ -172,23 +174,6 @@ class _SkillsSettingsState extends State<SkillsSettings> {
       ],
     );
   }
-}
-
-class _Choice extends StatelessWidget {
-  const _Choice(this.title, this.description);
-
-  final String title;
-  final String description;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: TRSpacing.extraSmall,
-    children: [
-      TRText(title),
-      TRText(description, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-    ],
-  );
 }
 
 class _SkillRow extends StatelessWidget {

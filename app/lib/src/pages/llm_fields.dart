@@ -20,6 +20,7 @@ class LlmFieldsController extends ChangeNotifier {
   List<String> models = const [];
   String? error;
   bool loading = false;
+  bool _disposed = false;
 
   String? get apiKeyOrNull => apiKey.text.trim().isEmpty ? null : apiKey.text.trim();
 
@@ -35,12 +36,13 @@ class LlmFieldsController extends ChangeNotifier {
       rethrow;
     } finally {
       loading = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
   @override
   void dispose() {
+    _disposed = true;
     baseUrl.dispose();
     model.dispose();
     apiKey.dispose();
@@ -49,7 +51,15 @@ class LlmFieldsController extends ChangeNotifier {
 }
 
 class LlmFields extends StatefulWidget {
-  const LlmFields({required this.controller, required this.api, this.setupCode, super.key});
+  const LlmFields({
+    required this.controller,
+    required this.api,
+    this.setupCode,
+    this.enabled = true,
+    super.key,
+  });
+
+  final bool enabled;
 
   final LlmFieldsController controller;
   final CoreApi api;
@@ -68,7 +78,7 @@ class _LlmFieldsState extends State<LlmFields> {
     c.addListener(_changed);
     // The list is what makes the picker useful; load it right away when the
     // server can answer without a new key.
-    if (c.models.isEmpty && !c.loading && c.serverHasKey) {
+    if (widget.setupCode == null && c.models.isEmpty && !c.loading && c.serverHasKey) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _load());
     }
   }
@@ -82,6 +92,7 @@ class _LlmFieldsState extends State<LlmFields> {
   void _changed() => setState(() {});
 
   Future<void> _load() async {
+    if (!mounted || c.loading || !widget.enabled) return;
     try {
       await c.loadModels(widget.api, setupCode: widget.setupCode);
     } on ApiException {
@@ -100,13 +111,20 @@ class _LlmFieldsState extends State<LlmFields> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: TRSpacing.large,
       children: [
-        TRTextField(label: 'API base URL', controller: c.baseUrl, keyboardType: TextInputType.url),
+        TRTextField(
+          label: 'API base URL',
+          enabled: widget.enabled,
+          controller: c.baseUrl,
+          keyboardType: TextInputType.url,
+        ),
         TRTextField(
           label: 'API key',
           controller: c.apiKey,
           obscureText: true,
-          placeholder: c.serverHasKey ? 'Leave empty to use the key configured on the server' : 'sk-…',
-          helperText: c.serverHasKey ? 'The server already has a key.' : null,
+          enabled: widget.enabled,
+          placeholder: widget.setupCode != null && c.serverHasKey
+              ? 'Leave blank to use the server key'
+              : 'Enter API key',
         ),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
@@ -120,7 +138,7 @@ class _LlmFieldsState extends State<LlmFields> {
                 width: double.infinity,
                 value: current.isEmpty ? null : current,
                 placeholder: c.loading ? 'Loading models…' : 'Choose a model',
-                enabled: models.isNotEmpty,
+                enabled: widget.enabled && models.isNotEmpty,
                 searchable: true,
                 searchPlaceholder: 'Search models',
                 noResultsText: 'No model matches',
@@ -138,7 +156,7 @@ class _LlmFieldsState extends State<LlmFields> {
               label: c.models.isEmpty ? 'Load models' : 'Reload models',
               loading: c.loading,
               icon: const Icon(LucideIcons.refreshCw),
-              onPressed: c.loading ? null : _load,
+              onPressed: !widget.enabled || c.loading ? null : _load,
             ),
           ],
         ),

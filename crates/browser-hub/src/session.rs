@@ -145,7 +145,11 @@ struct Shared {
     scripts: Mutex<Vec<String>>,
 }
 
+mod viewer;
+
 pub struct Session {
+    viewer: Mutex<Option<viewer::Lease>>,
+    verification: StdMutex<Option<Verification>>,
     pub id: Uuid,
     shared: Arc<Shared>,
     /// Values typed from the vault; masked in everything returned.
@@ -216,8 +220,10 @@ impl Session {
             id,
             shared,
             secrets: StdMutex::default(),
+            verification: StdMutex::default(),
             used: StdMutex::new(Instant::now()),
             busy: Mutex::default(),
+            viewer: Mutex::default(),
         })
     }
 
@@ -232,7 +238,9 @@ impl Session {
     /// Saves the state and removes the browser.
     pub async fn close(&self) {
         let _busy = self.busy.lock().await;
-        if let Err(e) = self.shared.save().await {
+        if self.viewer.lock().await.is_none()
+            && let Err(e) = self.shared.save().await
+        {
             warn!(id = %self.id, "could not save browser state: {e:#}");
         }
         self.shared.services.delete_browser(self.id).await;
@@ -258,9 +266,11 @@ impl Session {
     }
 
     pub async fn act(&self, action: Action) -> Result<PageView> {
-        let _busy = self.busy.lock().await;
-        self.touch();
+        let _busy = self.agent_lock().await?;
         let cdp = &self.shared.cdp;
+        if !matches!(action, Action::Snapshot) {
+            self.verification.lock().unwrap().take();
+        }
         match action {
             Action::Navigate { url } => {
                 let url = url.trim();
@@ -282,16 +292,17 @@ impl Session {
                 self.settle().await;
             }
             Action::Type { r#ref, text, submit } => {
+                cdp.eval(LOGIN_JS).await?;
                 let kind = self
                     .on_element(
                         r#ref,
                         "el.focus(); if ('value' in el) { el.select && el.select(); } \
-                         return (el.type || '').toLowerCase() === 'password' || el.hasAttribute('data-agent-filled') \
+                         return (el.type || '').toLowerCase() === 'password' || el.hasAttribute('data-agent-filled') || el.dataset.agentLogin === 'otp' || el.autocomplete === 'one-time-code' \
                          ? 'secret' : 'ok';",
                     )
                     .await?;
                 if kind == "secret" {
-                    bail!("this is a password field; sign-ins are filled from the vault with browser_login");
+                    bail!("this is a password field or verification code; use browser_login");
                 }
                 // Replace what is there.
                 self.on_element(r#ref, "if ('value' in el) { el.value = ''; el.dispatchEvent(new Event('input', {bubbles: true})); } return 'ok';").await?;
@@ -444,8 +455,7 @@ impl Session {
     }
 
     pub async fn screenshot(&self) -> Result<Screenshot> {
-        let _busy = self.busy.lock().await;
-        self.touch();
+        let _busy = self.agent_lock().await?;
         let cdp = &self.shared.cdp;
         // Hide what is in password and vault-filled fields while capturing.
         cdp.eval(
@@ -463,23 +473,31 @@ impl Session {
     }
 
     pub async fn login_form(&self) -> Result<LoginForm> {
-        let _busy = self.busy.lock().await;
-        self.touch();
+        let _busy = self.agent_lock().await?;
         let v = self.view().await?;
-        Ok(LoginForm { origin: origin_of(&v.url).unwrap_or_default(), present: v.login_form })
+        let marked = self.shared.cdp.eval(LOGIN_JS).await?;
+        let present = ["username", "password", "otp"].iter().any(|k| marked[*k] == true);
+        Ok(LoginForm {
+            origin: origin_of(&v.url).unwrap_or_default(),
+            present,
+            needs_code: marked["otp"] == true,
+        })
     }
 
     /// Fills the sign-in form from the vault and submits it, step by step
     /// (username, then password, then a one-time code).
-    pub async fn login(&self, secret: Uuid) -> Result<PageView> {
-        let _busy = self.busy.lock().await;
-        self.touch();
+    pub async fn login(&self, secret: Uuid, mut sealed_code: Option<Vec<u8>>) -> Result<PageView> {
+        let _busy = self.agent_lock().await?;
         let cdp = &self.shared.cdp;
+        let mut pending = self.verification.lock().unwrap().take();
         let mut values: Option<(String, FillValues)> = None;
         let mut steps: Vec<String> = Vec::new();
         for _step in 0..4 {
             let marked = cdp.eval(LOGIN_JS).await?;
             let has = |k: &str| marked.get(k).and_then(Value::as_bool).unwrap_or(false);
+            if sealed_code.is_some() && !has("otp") {
+                bail!("the verification page changed; start sign-in again");
+            }
             if !has("username") && !has("password") && !has("otp") {
                 break;
             }
@@ -490,23 +508,67 @@ impl Session {
             if values.as_ref().is_none_or(|(o, _)| *o != origin) {
                 let v = self.shared.services.fill_values(secret, &origin).await?;
                 let mut s = self.secrets.lock().unwrap();
-                for x in [&v.password, &v.otp].into_iter().flatten() {
+                if let Some(x) = &v.password {
                     s.push(x.clone());
                 }
                 values = Some((origin, v));
             }
             let v = &values.as_ref().unwrap().1;
+            let mut marker = String::new();
+            let mut otp = None;
+            if has("otp") {
+                let Some(ciphertext) = sealed_code.take() else {
+                    let key = crypto_box::SecretKey::generate(&mut crypto_box::aead::OsRng);
+                    let marker = Uuid::new_v4();
+                    cdp.eval(&format!(r#"document.querySelector('[data-agent-login="otp"]').dataset.agentChallenge = '{marker}'"#)).await?;
+                    let mut view = self.view().await?;
+                    view.filled = steps;
+                    view.verification_key = Some(*key.public_key().as_bytes());
+                    *self.verification.lock().unwrap() =
+                        Some(Verification { key, secret, url, marker, issued: Instant::now() });
+                    return Ok(self.masked(view));
+                };
+                let p = pending
+                    .take()
+                    .filter(|p| {
+                        p.secret == secret && p.url == url && p.issued.elapsed() < Duration::from_secs(180)
+                    })
+                    .context("verification expired; restart sign-in")?;
+                let bytes =
+                    p.key.unseal(&ciphertext).map_err(|_| anyhow!("invalid verification response"))?;
+                if !(4..=12).contains(&bytes.len()) || !bytes.iter().all(u8::is_ascii_alphanumeric) {
+                    bail!("invalid verification code format");
+                }
+                let code = String::from_utf8(bytes).map_err(|_| anyhow!("invalid code"))?;
+                self.secrets.lock().unwrap().push(code.clone());
+                marker = format!("[data-agent-challenge='{}']", p.marker);
+                otp = Some(code);
+            }
             let mut step = Vec::new();
-            for (kind, value) in [("username", &v.username), ("password", &v.password), ("otp", &v.otp)] {
+            for (kind, value) in [
+                ("username", v.username.as_deref()),
+                ("password", v.password.as_deref()),
+                ("otp", otp.as_deref()),
+            ] {
                 if !has(kind) {
                     continue;
                 }
-                let value = value.as_deref().with_context(|| format!("the stored sign-in has no {kind}"))?;
-                cdp.eval(&format!(
-                    "(() => {{ const el = document.querySelector('[data-agent-login=\"{kind}\"]'); \
-                     el.focus(); el.value = ''; el.setAttribute('data-agent-filled', ''); }})()"
-                ))
-                .await?;
+                let value = value.with_context(|| format!("the stored sign-in has no {kind}"))?;
+                let marker = if kind == "otp" { marker.as_str() } else { "" };
+                let script = format!(
+                    r#"(() => {{
+                    if (location.origin !== {} || location.href !== {}) return false;
+                    const el = document.querySelector(`[data-agent-login="{kind}"]{marker}`);
+                    if (!el) return false;
+                    el.focus(); el.value = ''; el.setAttribute('data-agent-filled', '');
+                    return document.activeElement === el;
+                }})()"#,
+                    json!(values.as_ref().unwrap().0),
+                    json!(url)
+                );
+                if cdp.eval(&script).await? != true {
+                    bail!("sign-in form changed; start again");
+                }
                 cdp.call("Input.insertText", json!({"text": value})).await?;
                 step.push(kind);
             }
@@ -529,6 +591,15 @@ impl Session {
         }
         Ok(self.masked(view))
     }
+}
+
+// This key never leaves this browser and is consumed before any submission.
+struct Verification {
+    key: crypto_box::SecretKey,
+    secret: Uuid,
+    url: String,
+    marker: Uuid,
+    issued: Instant,
 }
 
 impl Shared {

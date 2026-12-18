@@ -3,9 +3,16 @@
 # gone when the container stops; sign-in state is kept in the vault instead.
 # Chromium only listens on loopback, so socat exposes CDP to the browser
 # network, where browser-hub is the only other member.
-set -e
+set -eu
+export DISPLAY=:99
+Xvfb "$DISPLAY" -screen 0 1280x1000x24 -nolisten tcp -noreset &
+for i in $(seq 1 50); do
+  xdpyinfo >/dev/null 2>&1 && break
+  sleep .05
+done
+xdpyinfo >/dev/null
 chromium \
-  --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
+  --disable-gpu --disable-dev-shm-usage \
   --no-first-run --no-default-browser-check --disable-background-networking \
   --disable-component-update --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter \
   --password-store=basic --use-mock-keychain --window-size=1280,900 \

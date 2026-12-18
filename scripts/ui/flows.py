@@ -110,6 +110,8 @@ async def desktop(page: Page):
     await button(page, "Settings")
     check(path(page) == "/settings", f"settings opens /settings ({path(page)})")
     check(await has(page, "Language model") and await has(page, "Signed-in devices"), "settings shows its category list")
+    categories = await sem(page).aria_snapshot()
+    check(all(label in categories for label in ("Assistant", "Workspace", "Access & security", "Permissions", "MCP services")), "settings groups are visible")
     await button(page, "Signed-in devices")
     check(path(page) == "/settings/devices", f"category has its own address ({path(page)})")
     check(await wait_text(page, "Signed-in devices", 10, exact=False), "devices page content")

@@ -16,19 +16,49 @@ import 'skills_page.dart';
 import 'this_device_page.dart';
 import 'vault_page.dart';
 
+enum _SettingsGroup {
+  assistant('Assistant'),
+  workspace('Workspace'),
+  security('Access & security');
+
+  const _SettingsGroup(this.label);
+  final String label;
+}
+
 enum SettingsCategory {
-  model(LucideIcons.sparkles, 'Language model', 'Provider, API key and model'),
-  environments(LucideIcons.server, 'Environments', 'Sandboxes and connected computers'),
-  skills(LucideIcons.bookOpenText, 'Skills', 'Procedures the assistant follows'),
-  mcp(LucideIcons.plug, 'MCP', 'Services the assistant can use'),
-  vault(LucideIcons.lockKeyhole, 'Vault', 'Sign-ins and tokens the assistant uses'),
-  policy(LucideIcons.shieldCheck, 'Policy', 'What the assistant may do on its own'),
-  thisDevice(LucideIcons.smartphone, 'This device', 'What the assistant may use here'),
-  devices(LucideIcons.monitorSmartphone, 'Signed-in devices', 'Apps and browsers signed in'),
-  account(LucideIcons.userRound, 'Account', 'Password and sign out');
+  model(_SettingsGroup.assistant, LucideIcons.sparkles, 'Language model', 'Choose a provider and model'),
+  skills(_SettingsGroup.assistant, LucideIcons.bookOpenText, 'Skills', 'Manage reusable instructions'),
+  mcp(_SettingsGroup.assistant, LucideIcons.plug, 'MCP services', 'Connect tools and services'),
+  environments(
+    _SettingsGroup.workspace,
+    LucideIcons.server,
+    'Environments',
+    'Sandboxes and connected computers',
+  ),
+  thisDevice(
+    _SettingsGroup.workspace,
+    LucideIcons.smartphone,
+    'This device',
+    'Choose what AGENT can use here',
+  ),
+  policy(
+    _SettingsGroup.security,
+    LucideIcons.shieldCheck,
+    'Permissions',
+    'Choose which actions need approval',
+  ),
+  vault(_SettingsGroup.security, LucideIcons.lockKeyhole, 'Vault', 'Manage saved sign-ins and tokens'),
+  devices(
+    _SettingsGroup.security,
+    LucideIcons.monitorSmartphone,
+    'Signed-in devices',
+    'Review and end active sessions',
+  ),
+  account(_SettingsGroup.security, LucideIcons.userRound, 'Account', 'Change password or sign out');
 
-  const SettingsCategory(this.icon, this.label, this.description);
+  const SettingsCategory(this._group, this.icon, this.label, this.description);
 
+  final _SettingsGroup _group;
   final IconData icon;
   final String label;
   final String description;
@@ -84,19 +114,28 @@ class SettingsCategoryList extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TRNavigationPane(
     children: [
-      for (final c in SettingsCategory.values)
-        TRNavigationRow(
-          leading: Icon(c.icon),
-          label: Text(c.label),
-          description: compact ? Text(c.description) : null,
-          // A chevron promises a deeper page: true on phones, where the
-          // category is pushed; beside the content it switches in place.
-          disclosure: compact,
-          selected: c == selected,
-          // `go`, not `push`: /settings/<category> is a child route, so the
-          // router stacks it over the list (with the push transition) and the
-          // address bar and browser history follow.
-          onPressed: () => context.go(Routes.settingsCategory(c)),
+      for (final group in _SettingsGroup.values)
+        TRNavigationSection(
+          label: Semantics(header: true, child: Text(group.label)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final c in SettingsCategory.values.where((c) => c._group == group))
+                TRNavigationRow(
+                  leading: Icon(c.icon),
+                  label: Text(c.label),
+                  description: compact ? Text(c.description) : null,
+                  // A chevron promises a deeper page: true on phones, where the
+                  // category is pushed; beside the content it switches in place.
+                  disclosure: compact,
+                  selected: c == selected,
+                  // `go`, not `push`: /settings/<category> is a child route, so the
+                  // router stacks it over the list (with the push transition) and the
+                  // address bar and browser history follow.
+                  onPressed: () => context.go(Routes.settingsCategory(c)),
+                ),
+            ],
+          ),
         ),
     ],
   );
@@ -224,7 +263,17 @@ class _ModelSettingsState extends State<ModelSettings> {
     });
   });
 
+  bool get _hasChanges {
+    final llm = _llm;
+    final saved = _saved;
+    if (llm == null || saved == null) return false;
+    return llm.baseUrl.text.trim() != saved.baseUrl ||
+        llm.model.text.trim() != saved.model ||
+        llm.apiKeyOrNull != null;
+  }
+
   Future<void> _save() async {
+    if (_saving || !_hasChanges) return;
     final llm = _llm!;
     setState(() {
       _saving = true;
@@ -236,9 +285,10 @@ class _ModelSettingsState extends State<ModelSettings> {
         apiKey: llm.apiKeyOrNull,
         model: llm.model.text.trim(),
       );
+      if (!mounted) return;
       llm.apiKey.clear();
       setState(() => _saved = saved);
-      if (mounted) snack(context, 'Saved. New messages use ${saved.model}.');
+      snack(context, 'Saved. New messages use ${saved.model}.');
     });
     if (mounted) setState(() => _saving = false);
   }
@@ -255,22 +305,27 @@ class _ModelSettingsState extends State<ModelSettings> {
       children: [
         if (_error != null) ErrorAlert(_error!),
         Section(
-          title: 'Provider',
+          title: 'OpenAI-compatible provider',
           description: switch (_saved?.keySource) {
-            'custom' => 'Any OpenAI-compatible API. Using the key saved here.',
-            'server' => 'Any OpenAI-compatible API. Using the key from the server environment.',
+            'custom' => 'Uses your saved API key. Leave the key blank to keep it.',
+            'server' => 'Uses the server’s API key. Enter a key to override it.',
             null => null,
-            _ => 'Any OpenAI-compatible API. No API key is configured.',
+            _ => 'Enter the provider URL and an API key if required.',
           },
           footer: [
-            TRButton(
-              intent: TRIntent.primary,
-              loading: _saving,
-              onPressed: llm == null || _saving ? null : _save,
-              child: const Text('Save'),
+            ListenableBuilder(
+              listenable: Listenable.merge([llm?.baseUrl, llm?.apiKey, llm?.model]),
+              builder: (context, _) => TRButton(
+                intent: TRIntent.primary,
+                loading: _saving,
+                onPressed: _saving || !_hasChanges ? null : _save,
+                child: const Text('Save changes'),
+              ),
             ),
           ],
-          child: llm == null ? const Center(child: TRSpinner()) : LlmFields(controller: llm, api: _api),
+          child: llm == null
+              ? const Center(child: TRSpinner())
+              : LlmFields(controller: llm, api: _api, enabled: !_saving),
         ),
       ],
     );
@@ -320,14 +375,14 @@ class _DeviceSettingsState extends State<DeviceSettings> {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: const Text('Devices'),
+        title: const Text('Signed-in devices'),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
         if (_error != null) ErrorAlert(_error!),
         Section(
-          title: 'Signed-in devices',
-          description: 'Apps and browsers signed in to this server.',
+          title: 'Active sessions',
+          description: 'Sign out any app or browser you no longer use.',
           child: sessions == null
               ? const Center(child: TRSpinner())
               : Column(
@@ -378,8 +433,8 @@ class AccountSettings extends StatelessWidget {
           ),
         ),
         Section(
-          title: 'Sign out',
-          description: 'Signs out this device. Other devices stay signed in.',
+          title: 'Current session',
+          description: 'Signing out here keeps your other devices signed in.',
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: TRButton(

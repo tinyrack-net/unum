@@ -13,15 +13,14 @@
   const hint = (el) => `${el.name} ${el.id} ${el.autocomplete} ${el.placeholder} ${el.getAttribute('aria-label') || ''}`;
   document.querySelectorAll('[data-agent-login]').forEach((e) => e.removeAttribute('data-agent-login'));
 
-  const password = inputs.find((el) => el.type === 'password' && !el.value);
   const otp = inputs.find(
     (el) =>
       !el.value &&
-      el.type !== 'password' &&
       (el.autocomplete === 'one-time-code' ||
         /\b(otp|totp|2fa|mfa|one.?time|verification.?code|auth.?code)\b/i.test(hint(el)) ||
         (/code/i.test(hint(el)) && (el.inputMode === 'numeric' || el.maxLength === 6))),
   );
+  const password = inputs.find((el) => el !== otp && el.type === 'password' && !el.value);
   const userLike = (el) =>
     ['text', 'email', 'tel', ''].includes(el.type) &&
     el !== otp &&
@@ -41,6 +40,7 @@
   if (password) {
     mark(password, 'password');
     if (username && !username.value) mark(username, 'username');
+    if (otp && otp.form === password.form) mark(otp, 'otp');
   } else if (otp) {
     mark(otp, 'otp');
   } else if (username && !username.value) {

@@ -69,8 +69,8 @@ fn yes() -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum SkillAccess {
     /// Read and use skills.
-    #[default]
     Read,
     /// Also create, change and delete skills.
+    #[default]
     ReadWrite,
 }

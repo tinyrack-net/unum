@@ -54,14 +54,8 @@ pub async fn fill(
         ));
     }
     let get = |k: &[&str]| k.iter().find_map(|k| secret.fields.get(*k)).filter(|v| !v.is_empty()).cloned();
-    let otp = match get(&["totp", "totp_seed"]) {
-        Some(seed) => Some(totp_now(&seed).ok_or_else(|| {
-            ApiError(StatusCode::BAD_REQUEST, "the stored one-time code secret is not valid base32".into())
-        })?),
-        None => None,
-    };
     app.store.record_use(req.secret, "browser_fill", &page).await?;
-    Ok(Json(FillValues { username: get(&["username", "email", "user"]), password: get(&["password"]), otp }))
+    Ok(Json(FillValues { username: get(&["username", "email", "user"]), password: get(&["password"]) }))
 }
 
 #[derive(Deserialize)]
@@ -127,67 +121,9 @@ pub async fn put_state(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// RFC 6238 code (SHA-1, 30 s, 6 digits) for a base32 seed, as the common
-/// authenticator apps use. Accepts `otpauth://` URIs too.
-pub fn totp_now(seed: &str) -> Option<String> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    totp_at(seed, now)
-}
-
-fn totp_at(seed: &str, unix: u64) -> Option<String> {
-    use hmac::{Hmac, KeyInit, Mac};
-    let seed = match seed.trim().strip_prefix("otpauth://") {
-        Some(uri) => uri.split(['?', '&']).find_map(|p| p.strip_prefix("secret="))?.to_string(),
-        None => seed.to_string(),
-    };
-    let key = base32_decode(&seed)?;
-    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&key).ok()?;
-    mac.update(&(unix / 30).to_be_bytes());
-    let h = mac.finalize().into_bytes();
-    let o = (h[19] & 0x0f) as usize;
-    let bin = u32::from_be_bytes([h[o] & 0x7f, h[o + 1], h[o + 2], h[o + 3]]);
-    Some(format!("{:06}", bin % 1_000_000))
-}
-
-fn base32_decode(s: &str) -> Option<Vec<u8>> {
-    let mut bits: u64 = 0;
-    let mut n = 0;
-    let mut out = Vec::new();
-    for c in s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '=') {
-        let v = match c.to_ascii_uppercase() {
-            c @ 'A'..='Z' => c as u64 - 'A' as u64,
-            c @ '2'..='7' => c as u64 - '2' as u64 + 26,
-            _ => return None,
-        };
-        bits = (bits << 5) | v;
-        n += 5;
-        if n >= 8 {
-            n -= 8;
-            out.push((bits >> n) as u8);
-            bits &= (1 << n) - 1;
-        }
-    }
-    (!out.is_empty()).then_some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn totp_matches_rfc_6238() {
-        // RFC 6238 test key "12345678901234567890" (SHA-1), 8 digits there;
-        // the last 6 digits match.
-        let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-        assert_eq!(totp_at(seed, 59).as_deref(), Some("287082"));
-        assert_eq!(totp_at(seed, 1111111109).as_deref(), Some("081804"));
-        assert_eq!(totp_at(seed, 2000000000).as_deref(), Some("279037"));
-        assert_eq!(
-            totp_at(&format!("otpauth://totp/x?secret={seed}&issuer=y"), 59).as_deref(),
-            Some("287082")
-        );
-        assert_eq!(totp_at("not base32!", 59), None);
-    }
 
     #[test]
     fn sites_are_checked() {

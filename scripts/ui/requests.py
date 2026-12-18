@@ -102,7 +102,16 @@ async def main():
         await send(page, 'Repair it @call env_repair {"env": "sandbox-1", "level": "kill_processes"} @say {{last}}')
         allow = sem(page).get_by_role("button", name="Allow", exact=True)
         check(await wait(page, lambda: allow.count()), "approval card shows Allow")
+        approval_text = await sem(page).aria_snapshot()
+        check("Stop agent processes on sandbox-1?" in approval_text and "Unfinished work may be lost" in approval_text,
+              "approval names the operation, environment and impact")
         await shots(page, "01-approval")
+        details = sem(page).get_by_role("button", name="Request details")
+        await details.click(timeout=3000)
+        await page.wait_for_timeout(300)
+        check(await sem(page).get_by_role("button", name="Copy", exact=True).count() > 0,
+              "expanding the approval exposes its arguments and copy action")
+        await page.screenshot(path=OUT / "01b-details.png")
         await sem(page).get_by_role("button", name="Deny", exact=True).click()
         check(await wait(page, lambda: resolved(page, "Denied"), 30),
               "denied card collapses to one line")
@@ -126,7 +135,7 @@ async def main():
         await shots(page, "03-credential")
         boxes = sem(page).get_by_role("textbox")
         n = await boxes.count()
-        # Field order: username, password, (optional totp), then the composer.
+        # Field order: username, password, then the composer.
         await boxes.nth(0).click()
         await page.wait_for_timeout(200)
         await page.keyboard.type("me@example.com")

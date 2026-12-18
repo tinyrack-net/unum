@@ -236,7 +236,8 @@ class _ReplaceDialog extends StatefulWidget {
 
 class _ReplaceDialogState extends State<_ReplaceDialog> {
   late final Map<String, TextEditingController> _fields = {
-    for (final f in widget.secret.fields) f: TextEditingController(),
+    for (final f in widget.secret.fields)
+      if (f != 'totp' && f != 'totp_seed') f: TextEditingController(),
   };
   String? _error;
   bool _busy = false;
@@ -253,7 +254,6 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
   static String _label(String field) => switch (field) {
     'username' => 'Username or email',
     'password' => 'Password',
-    'totp' => 'One-time code secret (TOTP)',
     'token' => 'API token',
     _ => field,
   };
@@ -300,7 +300,7 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
             variant: TRTextVariant.bodySm,
             color: TRTextColor.muted,
           ),
-          for (final (i, f) in widget.secret.fields.indexed)
+          for (final (i, f) in _fields.keys.indexed)
             TRTextField(
               label: _label(f),
               controller: _fields[f],

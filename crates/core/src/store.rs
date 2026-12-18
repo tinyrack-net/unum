@@ -43,13 +43,15 @@ pub struct Session {
     pub last_seen: u64,
 }
 
+#[derive(Clone)]
 pub struct Store {
     db: Db,
+    policy_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Store {
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self { db, policy_lock: Default::default() }
     }
 
     /// Imports `core.json` from the file-based store once, then renames it.
@@ -121,12 +123,15 @@ impl Store {
         self.put(LLM, &llm).await
     }
 
-    pub async fn policy(&self) -> crate::policy::Policy {
-        self.get(POLICY).await.ok().flatten().unwrap_or_default()
+    pub async fn policy(&self) -> Result<crate::policy::Policy> {
+        Ok(self.get(POLICY).await?.unwrap_or_default())
     }
 
     pub async fn skill_access(&self) -> agent_proto::skills::SkillAccess {
-        self.get(SKILL_ACCESS).await.ok().flatten().unwrap_or_default()
+        self.get(SKILL_ACCESS)
+            .await
+            .unwrap_or(Some(agent_proto::skills::SkillAccess::Read))
+            .unwrap_or_default()
     }
 
     pub async fn set_skill_access(&self, access: agent_proto::skills::SkillAccess) -> Result<()> {
@@ -134,15 +139,22 @@ impl Store {
     }
 
     pub async fn mcp_access(&self) -> agent_proto::mcp::McpAccess {
-        self.get(MCP_ACCESS).await.ok().flatten().unwrap_or_default()
+        self.get(MCP_ACCESS).await.unwrap_or(Some(agent_proto::mcp::McpAccess::Use)).unwrap_or_default()
     }
 
     pub async fn set_mcp_access(&self, access: agent_proto::mcp::McpAccess) -> Result<()> {
         self.put(MCP_ACCESS, &access).await
     }
 
-    pub async fn set_policy(&self, policy: &crate::policy::Policy) -> Result<()> {
-        self.put(POLICY, policy).await
+    pub async fn set_policy(&self, mut policy: crate::policy::Policy) -> Result<crate::policy::Policy> {
+        let _guard = self.policy_lock.lock().await;
+        anyhow::ensure!(
+            self.policy().await?.revision == policy.revision,
+            "Permissions changed. Reopen settings and try again."
+        );
+        policy.revision += 1;
+        self.put(POLICY, &policy).await?;
+        Ok(policy)
     }
 
     /// Completes first-run setup. Fails if setup already happened.

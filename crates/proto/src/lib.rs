@@ -14,6 +14,7 @@ pub mod device;
 pub mod envd;
 pub mod hub;
 pub mod mcp;
+pub mod policy;
 pub mod skills;
 pub mod vault;
 

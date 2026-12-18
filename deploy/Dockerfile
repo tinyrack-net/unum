@@ -63,6 +63,8 @@ VOLUME /data
 ENTRYPOINT ["agent-vault"]
 
 FROM runtime-base AS env-hub
+RUN apt-get update && apt-get install -y --no-install-recommends golang-github-containers-common \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/env-hub /usr/local/bin/env-hub
 # Needs the Docker socket; runs as root inside its own container.
 ENTRYPOINT ["env-hub"]
@@ -76,7 +78,7 @@ ENTRYPOINT ["browser-hub"]
 # profile on tmpfs.
 FROM debian:bookworm-slim AS browser
 RUN apt-get update \
- && apt-get install -y --no-install-recommends chromium socat ca-certificates \
+ && apt-get install -y --no-install-recommends chromium socat xvfb xauth x11-utils ca-certificates \
       fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -u 1000 browser

@@ -6,8 +6,8 @@
 Pages (reach it from browsers as http://host.docker.internal:8810):
 
   /            public page with a link to /account
-  /login       two-step sign-in: username, then password, then a TOTP code
-               (seed JBSWY3DPEHPK3PXP) for user "ada" / password "s3cret-Pa55"
+  /login       three-step sign-in: username, then password, then a TOTP code
+               (seed GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ) for user "ada" / password "s3cret-Pa55"
   /account     needs the session cookie; shows "Signed in as ada" and saves a
                token in localStorage
   /app         client-side app: signed in only when localStorage has the token
@@ -29,7 +29,7 @@ import struct
 import time
 import urllib.parse
 
-USER, PASSWORD, SEED = "ada", "s3cret-Pa55", "JBSWY3DPEHPK3PXP"
+USER, PASSWORD, SEED = "ada", "s3cret-Pa55", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 sessions: dict[str, str] = {}
 pending: dict[str, str] = {}  # step cookie -> stage
 stats = {"logins": 0}
@@ -86,6 +86,8 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("content-type", "application/json")
             self.end_headers()
             return self.wfile.write(json.dumps(stats).encode())
+        if path == "/choose":
+            return self.redirect("/login", [("set-cookie", "choose=1; Path=/; HttpOnly")])
         if path == "/login":
             stage = pending.get(self.cookies().get("step", ""), "user")
             if stage == "user":
@@ -96,6 +98,13 @@ class H(http.server.BaseHTTPRequestHandler):
                 form = ('<form method=post><label for=p>Password</label>'
                         '<input id=p name=password type=password autocomplete=current-password>'
                         '<button type=submit>Sign in</button></form>')
+            elif stage == "choose":
+                form = ('<h1>Choose a way to verify</h1><form method=post>'
+                        '<button name=method value=app>Google Authenticator</button>'
+                        '<button name=method value=phone>Tap Yes on your phone</button>'
+                        '<button disabled>Text message</button></form>')
+            elif stage == "phone":
+                form = '<h1>Check your phone</h1><p>Waiting for approval</p>'
             else:
                 form = ('<form method=post><label for=c>Verification code</label>'
                         '<input id=c name=otp autocomplete=one-time-code inputmode=numeric maxlength=6>'
@@ -108,6 +117,11 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(page("Account", f"<p>Signed in as {html.escape(u)}</p>"
                                   "<script>localStorage.setItem('app_token','tok-'+Date.now())</script>"
                                   '<a href="/app">Open app</a>'))
+        if path == "/help":
+            return self.send(page("Human help", '''<main style="display:grid;place-items:center;height:90vh">
+              <form onsubmit="event.preventDefault();if(this.elements[0].value==='hand-off-test')document.body.innerText='Step completed'">
+              <label>Test input <input autofocus type=password autocomplete=off></label>
+              <button>Confirm</button></form></main>'''))
         if path == "/app":
             return self.send(page("App", "<p id=s>checking</p><script>document.getElementById('s').textContent="
                                   "localStorage.getItem('app_token')?'App signed in':'App signed out'</script>"))
@@ -138,12 +152,15 @@ class H(http.server.BaseHTTPRequestHandler):
             if form.get("password") != PASSWORD:
                 pending.pop(step, None)
                 return self.send(page("Sign in", "<p>Wrong password</p><a href=/login>Back</a>"), 401)
-            pending[step] = "otp"
+            pending[step] = "choose" if self.cookies().get("choose") else "otp"
+            return self.redirect("/login")
+        if stage == "choose":
+            pending[step] = "phone" if form.get("method") == "phone" else "otp"
             return self.redirect("/login")
         ok = form.get("otp") in {totp(SEED, time.time() + d) for d in (-30, 0, 30)}
-        pending.pop(step, None)
         if not ok:
-            return self.send(page("Sign in", "<p>Wrong code</p><a href=/login>Back</a>"), 401)
+            return self.redirect("/login")
+        pending.pop(step, None)
         sid = secrets.token_hex(16)
         sessions[sid] = USER
         stats["logins"] += 1

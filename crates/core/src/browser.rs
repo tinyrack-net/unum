@@ -9,7 +9,10 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use agent_proto::{
-    browser::{Action, LoginForm, LoginRequest, PageView, Screenshot, SessionInfo},
+    browser::{
+        Action, Handoff, LoginForm, LoginRequest, PageView, Screenshot, SessionInfo, ViewerPacket,
+        ViewerReply,
+    },
     client::{CredentialField, RequestKind},
     vault::SecretKind,
 };
@@ -106,12 +109,62 @@ impl Browsers {
         Ok(self.call(conv, |id| self.http.get(format!("{}/sessions/{id}/login_form", self.base))).await?.0)
     }
 
-    async fn login(&self, conv: Uuid, secret: Uuid) -> Result<PageView> {
-        let body = LoginRequest { secret };
+    async fn login(&self, conv: Uuid, secret: Uuid, sealed_code: Option<Vec<u8>>) -> Result<PageView> {
+        let body = LoginRequest { secret, sealed_code };
         Ok(self
             .call(conv, |id| self.http.post(format!("{}/sessions/{id}/login", self.base)).json(&body))
             .await?
             .0)
+    }
+
+    pub async fn viewer(&self, conv: Uuid, device: Uuid, packet: ViewerPacket) -> Result<ViewerReply> {
+        let id = *self.sessions.lock().await.get(&conv).context("browser closed")?;
+        let (_, reply) = self
+            .send(self.http.post(format!("{}/sessions/{id}/viewer/{device}", self.base)).json(&packet))
+            .await?;
+        reply.context("browser closed")
+    }
+
+    async fn help(&self, conv: &Conversation, args: &Value) -> Result<String> {
+        let field = |k: &str| {
+            args.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 1000)
+                .map(str::to_owned)
+                .context("give a short reason and resume plan")
+        };
+        let (reason, resume) = (field("reason")?, field("resume")?);
+        let id = *self.sessions.lock().await.get(&conv.id).context("open a website first")?;
+        let handoff =
+            self.send::<Handoff>(self.http.post(format!("{}/sessions/{id}/handoff", self.base))).await;
+        let Ok((_, Some(h))) = handoff else {
+            self.close(conv.id).await;
+            bail!("could not hand over this page; open the website first")
+        };
+        let request = RequestKind::BrowserHelp {
+            conversation: conv.id,
+            origin: h.origin,
+            reason,
+            resume,
+            public_key: h.public_key,
+        };
+        let answer = tokio::time::timeout(Duration::from_secs(600), conv.ask(request)).await;
+        if !matches!(answer, Ok(Some(Answer::Done))) {
+            conv.cancel_requests();
+            self.close(conv.id).await;
+            bail!("the user cancelled or the handoff expired; stop and do not retry")
+        }
+        // Never reinterpret losing the original session as success.
+        let (_, v) = self
+            .send::<PageView>(
+                self.http.post(format!("{}/sessions/{id}/act", self.base)).json(&Action::Snapshot),
+            )
+            .await?;
+        Ok(format!(
+            "Control returned. Verify the outcome before continuing.\n{}",
+            render(&v.context("browser closed")?, false)
+        ))
     }
 
     pub async fn close(&self, conv: Uuid) {
@@ -173,8 +226,14 @@ pub fn specs() -> Vec<ToolSpec> {
             "Sign in on the current page's sign-in form with a credential from the vault. Without `secret`, a stored sign-in for this site is used, or the user is asked to enter one in a secure form. You never see the values.",
             json!({"type": "object", "properties": {
                 "secret": {"type": "string", "description": "Vault secret id, if you have one"},
-                "name": {"type": "string", "description": "Service name shown to the user, e.g. GitHub"}
-            }}),
+                "name": {"type": "string", "description": "Service name shown to the user, e.g. GitHub"},
+                "purpose": {"type":"string", "description":"In the user's language, explain what they asked for that requires signing in, and what you will do next. No secrets."}
+            }, "required":["purpose"]}),
+        ),
+        spec(
+            "browser_request_help",
+            "Pause and let the user operate the current website. Explain the specific action needed and what you will do after they return control, in their language. No secrets.",
+            json!({"type":"object","properties":{"reason":{"type":"string"},"resume":{"type":"string"}},"required":["reason","resume"]}),
         ),
         spec(
             "browser_close",
@@ -189,8 +248,8 @@ pub fn is_browser_tool(name: &str) -> bool {
 }
 
 pub const PROMPT: &str = "\n\nBrowser: browser_open shows a page as text and numbered elements; act with \
-browser_click/browser_type by number and read the returned view. When a page asks you to sign in, call \
-browser_login (never type passwords or ask for them in chat). Values shown as •••• are hidden from you on purpose.";
+browser_click/browser_type by number and read the returned view. When the user wants direct control or a site requires a human step (including interactive sign-in), call browser_request_help on the current page. Wait for return, verify the page, and stop on cancellation. For a supported saved sign-in, use \
+browser_login with a short task-specific purpose in the user's language. Explain why access is needed before calling it. The secure form handles one-time codes only when the site asks. Never request codes, passwords or setup keys in chat. If declined, stop. Verify the page before claiming success. Values shown as •••• are hidden from you on purpose.";
 
 /// Text for the model.
 fn render(v: &PageView, reopened: bool) -> String {
@@ -253,11 +312,86 @@ pub async fn call(
             browsers.close(conv.id).await;
             return Ok("Closed the browser.".into());
         }
+        "browser_request_help" => return browsers.help(conv, args).await,
         "browser_login" => return login(browsers, vault, conv, args).await,
         other => bail!("unknown tool {other}"),
     };
     let (view, reopened) = browsers.act(conv.id, &action).await?;
     Ok(render(&view, reopened))
+}
+
+/// Only offer methods actually shown on a verification page. Never turn
+/// arbitrary page text into instructions or ask the model to choose a factor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method {
+    Authenticator,
+    Text,
+    Email,
+    Device,
+}
+
+fn contains_any(text: &str, terms: &[&str]) -> bool {
+    terms.iter().any(|s| text.contains(s))
+}
+
+impl Method {
+    fn detect(label: &str) -> Option<Self> {
+        let s = label.to_lowercase();
+        if contains_any(&s, &["authenticator", "authentication app", "인증 앱", "인증기", "totp"]) {
+            Some(Self::Authenticator)
+        } else if contains_any(&s, &["text message", "sms", "문자 메시지", "문자로"]) {
+            Some(Self::Text)
+        } else if contains_any(&s, &["email", "e-mail", "이메일"]) {
+            Some(Self::Email)
+        } else if contains_any(
+            &s,
+            &["google prompt", "tap yes", "approve on", "notification", "휴대전화에서", "휴대폰에서", "알림"],
+        ) {
+            Some(Self::Device)
+        } else {
+            None
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Authenticator => "Authenticator app",
+            Self::Text => "Text message",
+            Self::Email => "Email",
+            Self::Device => "Phone prompt",
+        }
+    }
+}
+
+fn methods(view: &PageView) -> Vec<(Method, u32)> {
+    let heading = format!("{} {}", view.title, view.text).to_lowercase();
+    if !contains_any(
+        &heading,
+        &[
+            "verify",
+            "verification",
+            "two-factor",
+            "2-step",
+            "choose a way",
+            "본인 확인",
+            "인증 방법",
+            "2단계",
+        ],
+    ) {
+        return vec![];
+    }
+    let options: Vec<_> = view
+        .elements
+        .iter()
+        .filter(|e| matches!(e.role.as_str(), "button" | "link" | "option"))
+        .filter_map(|e| Some((Method::detect(&e.name)?, e.r#ref)))
+        .collect();
+    if options.len() < 2
+        || options.iter().enumerate().any(|(i, (m, _))| options[..i].iter().any(|(other, _)| other == m))
+    {
+        return vec![];
+    }
+    options
 }
 
 async fn login(
@@ -272,12 +406,18 @@ async fn login(
         secret: Option<String>,
         #[serde(default)]
         name: Option<String>,
+        #[serde(default)]
+        purpose: String,
     }
     let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
     let form = browsers.login_form(conv.id).await?;
-    if form.origin.is_empty() {
+    if form.origin.is_empty() || !form.present {
         bail!("open the sign-in page first");
     }
+    let purpose = match a.purpose.trim() {
+        "" => "This page requires sign-in before I can continue your task.".to_owned(),
+        p => p.to_string(),
+    };
     let secret = match a.secret.as_deref().map(str::parse::<Uuid>) {
         Some(Ok(id)) => id,
         Some(Err(_)) => bail!("secret must be a vault secret id"),
@@ -295,7 +435,7 @@ async fn login(
                     let request = RequestKind::Credential {
                         name: a.name.clone().unwrap_or_else(|| host.clone()),
                         origin: form.origin.clone(),
-                        purpose: format!("Sign in to {host} in the agent's browser."),
+                        purpose: purpose.clone(),
                         fields: vec![
                             CredentialField {
                                 name: "username".into(),
@@ -309,13 +449,8 @@ async fn login(
                                 secret: true,
                                 optional: false,
                             },
-                            CredentialField {
-                                name: "totp".into(),
-                                label: "One-time code secret (TOTP)".into(),
-                                secret: true,
-                                optional: true,
-                            },
                         ],
+                        sign_in: true,
                         secret_kind: SecretKind::Login,
                     };
                     match conv.ask(request).await {
@@ -327,7 +462,7 @@ async fn login(
                 many => {
                     let options: Vec<String> = many.iter().map(|s| s.name.clone()).collect();
                     let q = RequestKind::Choice {
-                        question: format!("Which sign-in should I use on {}?", form.origin),
+                        question: format!("{purpose}\nWhich account should I use on {}?", form.origin),
                         options: options.clone(),
                     };
                     match conv.ask(q).await {
@@ -339,9 +474,93 @@ async fn login(
             }
         }
     };
-    let view = browsers.login(conv.id, secret).await?;
+    let mut view = browsers.login(conv.id, secret, None).await?;
+    let mut selected = None;
+    let options = methods(&view);
+    if view.verification_key.is_none()
+        && !options.is_empty()
+        && reqwest::Url::parse(&view.url)?.origin().ascii_serialization() == form.origin
+    {
+        let request = RequestKind::Choice {
+            question: format!("{} needs to confirm it’s you. How would you like to verify?", form.origin),
+            options: options.iter().map(|(method, _)| method.label().to_owned()).collect(),
+        };
+        let (method, target) = match conv.ask(request).await {
+            Some(Answer::Chosen(i)) if i < options.len() => options[i],
+            Some(_) => return Ok("The user declined verification. Stop signing in.".into()),
+            None => bail!("cancelled"),
+        };
+        let (fresh, reopened) = browsers.act(conv.id, &Action::Snapshot).await?;
+        if reopened
+            || fresh.url != view.url
+            || fresh.elements.iter().map(|e| &e.name).ne(view.elements.iter().map(|e| &e.name))
+            || methods(&fresh) != options
+            || reqwest::Url::parse(&fresh.url)?.origin().ascii_serialization() != form.origin
+        {
+            bail!("the verification page changed; check the current page before continuing");
+        }
+        selected = Some(method);
+        let (mut next, reopened) = browsers.act(conv.id, &Action::Click { r#ref: target }).await?;
+        if reopened {
+            bail!("the browser closed; restart sign-in");
+        }
+        next.filled = view.filled;
+        view = next;
+    }
+    if let Some(method) = selected {
+        let mut current = browsers.login_form(conv.id).await?;
+        if method == Method::Device && !current.needs_code {
+            let prompt = RequestKind::Choice {
+                question: format!(
+                    "Check your phone for a sign-in from {}. Approve only if it matches your request, then check the result here.",
+                    form.origin
+                ),
+                options: vec!["Check sign-in".into()],
+            };
+            match conv.ask(prompt).await {
+                Some(Answer::Chosen(0)) => {}
+                Some(_) => return Ok("User skipped the phone prompt. Stop signing in.".into()),
+                None => bail!("cancelled"),
+            }
+            let (mut next, reopened) = browsers.act(conv.id, &Action::Snapshot).await?;
+            if reopened {
+                bail!("the browser closed; restart sign-in");
+            }
+            next.filled = view.filled;
+            view = next;
+            current = browsers.login_form(conv.id).await?;
+        }
+        if current.needs_code && current.origin == form.origin {
+            let mut next = browsers.login(conv.id, secret, None).await?;
+            next.filled.splice(0..0, view.filled);
+            view = next;
+        }
+    }
+    let mut attempts = 0;
+    while let Some(public_key) = view.verification_key {
+        if attempts >= 3 {
+            bail!("verification is still required; stop and ask the user how to proceed");
+        }
+        let request = RequestKind::Verification {
+            origin: form.origin.clone(),
+            purpose: purpose.clone(),
+            public_key,
+            method: selected.map(|m| m.label().to_owned()),
+            retry: attempts > 0,
+        };
+        let code = match conv.ask(request).await {
+            Some(Answer::Verification(code)) => code,
+            Some(_) => return Ok("The user declined verification. Stop signing in.".into()),
+            None => bail!("cancelled"),
+        };
+        attempts += 1;
+        let mut next = browsers.login(conv.id, secret, Some(code)).await?;
+        view.filled.append(&mut next.filled);
+        next.filled = view.filled;
+        view = next;
+    }
     let mut out = format!(
-        "Signed in from the vault (secret {secret}) in {} step(s): {}.\n",
+        "Submitted sign-in (secret {secret}) in {} step(s): {}.\n",
         view.filled.len(),
         view.filled.join(", then ")
     );
@@ -351,6 +570,7 @@ async fn login(
         );
     }
     out.push('\n');
+    out.push_str("Check the page below for positive evidence of sign-in. If still pending, explain what the user needs to do; never assume success from submission alone.\n");
     out.push_str(&render(&view, false));
     Ok(out)
 }
@@ -372,6 +592,7 @@ mod tests {
             ],
             login_form: true,
             filled: vec![],
+            verification_key: None,
         };
         let s = render(&v, false);
         assert!(s.contains("[1] textbox \"Email\" = \"a@b\""));

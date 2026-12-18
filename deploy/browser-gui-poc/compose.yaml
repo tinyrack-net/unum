@@ -1,0 +1,21 @@
+name: agent-browser-gui-poc
+services:
+  viewer:
+    build: .
+    ports:
+      - "127.0.0.1:7090:5800"
+    shm_size: 1gb
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=${BROWSER_SECCOMP_PROFILE:-/usr/share/containers/seccomp.json}
+    tmpfs:
+      - /config:mode=0755,size=512m
+      - /tmp:mode=1777,size=512m
+    environment:
+      SECURE_CONNECTION: "1"
+      WEB_AUTHENTICATION: "1"
+      VNC_LISTENING_PORT: "-1"
+      DISPLAY_WIDTH: "1280"
+      DISPLAY_HEIGHT: "800"
+      KEEP_APP_RUNNING: "0"
+      TZ: Asia/Seoul

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["playwright", "httpx"]
+# dependencies = ["playwright", "httpx", "pyotp"]
 # ///
 """The agent's browser in the UI: sign-in card, screenshot, Vault page.
 
@@ -21,6 +21,7 @@ import sys
 import time
 
 import httpx
+import pyotp
 from playwright.async_api import Page, async_playwright
 
 BASE = sys.argv[1].rstrip("/")
@@ -92,33 +93,73 @@ async def main():
 
         await sem(page).get_by_role("textbox", name="Message AGENT").click()
         await page.wait_for_timeout(200)
-        open_ = json.dumps({"url": f"{SITE}/account"})
-        await page.keyboard.type(f"Sign in @call browser_open {open_} @call browser_login {{}} "
+        open_ = json.dumps({"url": f"{SITE}/choose"})
+        purpose = "I need to sign in to check your account details."
+        login = json.dumps({"purpose": purpose})
+        await page.keyboard.type(f"Sign in @call browser_open {open_} @call browser_login {login} "
                                  "@call browser_screenshot {} @say {{out:1}}")
         await page.keyboard.press("Enter")
         check(await wait(page, r"^Sign in to ", 180), "sign-in card shown")
         await page.wait_for_timeout(800)
+        await page.keyboard.type("ada")
         await shots(page, "01-signin-card")
         boxes = sem(page).get_by_role("textbox")
-        await boxes.nth(0).click()
-        await page.keyboard.type("ada")
         await boxes.nth(1).click()
         await page.keyboard.type("s3cret-Pa55")
-        await boxes.nth(2).click()
-        await page.keyboard.type("JBSWY3DPEHPK3PXP")
+        check(await boxes.count() in (2,3) and not await wait(page, r"TOTP", 1), "no seed field before verification")
+        check(sum(purpose in l for l in await labels(page)) >= 2, "purpose appears in the card as well as the script")
         await sem(page).get_by_role("button", name=re.compile("^Save")).first.click()
-        check(await wait(page, r"Browser screenshot", 300), "the screenshot shows in the chat")
-        check(await wait(page, r"Signed in as ada", 60), "the agent reports who is signed in")
+        assert await wait(page, r"How would you like to verify", 10), "method choice missing"
+        await shots(page, "01a-method")
+        check(await sem(page).get_by_role("button", name="Phone prompt", exact=True).count() == 1 and
+              await sem(page).get_by_role("button", name="Text message", exact=True).count() == 0,
+              "only available verification methods are offered")
+        await sem(page).get_by_role("button", name="Authenticator app", exact=True).click()
+        check(await wait(page, r"Open your authenticator app", 5), "authenticator instructions match the selection")
+        assert await wait(page, r"Verify your sign-in", 10), "separate verification card missing"
+        await page.wait_for_timeout(300)
+        await page.keyboard.type("invalid")
+        await shots(page, "01b-verification")
+        await sem(page).get_by_role("button", name="Verify", exact=True).click()
+        check(await wait(page, r"Try a fresh one", 10), "retry explains how to continue")
+        code = pyotp.TOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").now()
+        await page.wait_for_timeout(200)  # Flutter attaches the new secure field after focus.
+        await page.keyboard.type(code)
+        check(code not in await sem(page).inner_text(), "code is masked")
+        await sem(page).get_by_role("button", name="Verify", exact=True).click()
+        check(await wait(page, r"Browser screenshot", 15), "the screenshot shows in the chat")
+        check(await wait(page, r"Signed in as ada", 5), "the agent reports who is signed in")
         await page.wait_for_timeout(1500)
         await shots(page, "02-after-signin")
         html = await page.content()
-        check("s3cret-Pa55" not in html and "JBSWY3DPEHPK3PXP" not in html, "no secret on the page")
+        check("s3cret-Pa55" not in html and code not in html, "no secret on the page")
 
         await sem(page).get_by_role("button", name="Browser screenshot").first.click()
         await page.wait_for_timeout(800)
         await shots(page, "03-screenshot-dialog")
         await page.keyboard.press("Escape")
         await page.wait_for_timeout(500)
+
+        await sem(page).get_by_role("textbox", name="Message AGENT").click()
+        open_help = json.dumps({"url": f"{SITE}/help"})
+        reason = json.dumps({"reason": "Please finish the form.", "resume": "Check the result."})
+        await page.keyboard.type(f"@call browser_open {open_help} @call browser_request_help {reason} "
+                                 "@say {{out:1}}")
+        await page.keyboard.press("Enter")
+        assert await wait(page, r"Open browser", 8), (await labels(page))[-12:]
+        await shots(page, "05-help")
+        await sem(page).get_by_role("button", name="Open browser", exact=True).click()
+        if not await wait(page, r"Live browser page", 8):
+            await page.screenshot(path=OUT / "viewer-failed.png")
+            raise AssertionError((await labels(page))[-15:])
+        await shots(page, "06-viewer")
+        await sem(page).get_by_role("textbox").last.click()
+        await page.keyboard.type("hand-off-test")
+        await sem(page).get_by_role("button", name="Insert", exact=True).click()
+        await sem(page).get_by_role("button", name="Enter", exact=True).click()
+        await sem(page).get_by_role("button", name="Return control", exact=True).click()
+        check(await wait(page, r"Step completed", 8), "user submits in the protected viewer then agent checks the page")
+        check('hand-off-test' not in await page.content(), 'private input not in transcript')
 
         await page.goto(BASE + "/settings/vault")
         await page.wait_for_timeout(2500)

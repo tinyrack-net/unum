@@ -170,6 +170,11 @@ fn validate(req: &PutSecret) -> Result<String, ApiError> {
     if req.name.trim().is_empty() {
         return Err(bad("name is required"));
     }
+    if req.kind == SecretKind::Login
+        && req.fields.keys().any(|k| !matches!(k.as_str(), "username" | "email" | "user" | "password"))
+    {
+        return Err(bad("only a username and password can be saved for a sign-in"));
+    }
     if req.fields.is_empty() || req.fields.values().all(|v| v.is_empty()) {
         return Err(bad("at least one field is required"));
     }

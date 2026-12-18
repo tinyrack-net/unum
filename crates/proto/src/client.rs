@@ -58,11 +58,20 @@ pub enum RequestKind {
     Approval {
         tool: String,
         arguments: serde_json::Value,
+        #[serde(default)]
+        remember_chat: bool,
+        #[serde(default)]
+        remember_service: bool,
+        #[serde(default)]
+        action: Option<String>,
         /// Why the agent wants to run it, in the user's language.
         summary: String,
     },
     /// Pick one of a few options.
-    Choice { question: String, options: Vec<String> },
+    Choice {
+        question: String,
+        options: Vec<String>,
+    },
     /// Connect an MCP server the agent added: sign in (OAuth) or enter a
     /// token. The client calls the MCP REST API to do it and then answers.
     McpConnect {
@@ -85,7 +94,26 @@ pub enum RequestKind {
     /// A connected service asks the user to finish something on its own
     /// page (MCP elicitation, URL mode), e.g. to enter a key or approve a
     /// payment there.
-    McpLink { server: String, message: String, url: String },
+    McpLink {
+        server: String,
+        message: String,
+        url: String,
+    },
+    BrowserHelp {
+        conversation: Uuid,
+        origin: String,
+        reason: String,
+        resume: String,
+        public_key: [u8; 32],
+    },
+    /// An active page needs a code. Only browser-hub holds the private key.
+    Verification {
+        origin: String,
+        purpose: String,
+        public_key: [u8; 32],
+        method: Option<String>,
+        retry: bool,
+    },
     /// Enter credentials for a site or service. Stored in the vault.
     Credential {
         /// Human name, e.g. "GitHub".
@@ -95,6 +123,9 @@ pub enum RequestKind {
         /// What the credential is for, shown to the user.
         purpose: String,
         fields: Vec<CredentialField>,
+        /// A successful save immediately continues the browser sign-in.
+        #[serde(default)]
+        sign_in: bool,
         /// `login` (site sign-in) or `api_token`.
         secret_kind: crate::vault::SecretKind,
     },
@@ -134,9 +165,14 @@ pub struct CredentialField {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RequestResponse {
     Approve,
+    ApproveChat,
+    ApproveService,
     Deny,
     Choose {
         option: usize,
+    },
+    Verification {
+        sealed_code: Vec<u8>,
     },
     /// Field name -> value. Consumed by core and sent to the vault.
     Credential {

@@ -68,6 +68,16 @@ impl Browsers {
                 labels: Some(labels),
                 host_config: Some(HostConfig {
                     runtime: Some(self.runtime.clone()),
+                    // Allow Chromium to create its own user namespaces, without
+                    // disabling seccomp or granting CAP_SYS_ADMIN to the container.
+                    security_opt: Some(vec![
+                        "no-new-privileges:true".into(),
+                        format!(
+                            "seccomp={}",
+                            std::fs::read_to_string("/usr/share/containers/seccomp.json")
+                                .context("browser sandbox profile not installed")?
+                        ),
+                    ]),
                     network_mode: Some(name.clone()),
                     extra_hosts: (!self.extra_hosts.is_empty()).then(|| self.extra_hosts.clone()),
                     init: Some(true),

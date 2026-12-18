@@ -41,13 +41,27 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
     let mut routes = HashMap::new();
     let mut specs = Vec::new();
     let mut read_only = Vec::new();
-    for s in mcp.list().await.unwrap_or_default() {
-        if s.status != McpStatus::Connected {
-            continue;
+    let servers: Vec<_> = mcp
+        .list()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.status == McpStatus::Connected)
+        .collect();
+    let mut counts = HashMap::new();
+    for s in &servers {
+        for t in &s.tools {
+            *counts.entry(tool_name(&s.name, &t.name)).or_insert(0usize) += 1;
         }
+    }
+    for s in servers {
         let schemas = mcp.schemas(&s).await;
         for t in &s.tools {
             let name = tool_name(&s.name, &t.name);
+            // Ambiguous normalized names must never inherit another tool's grants.
+            if counts[&name] != 1 {
+                continue;
+            }
             let mut schema = schemas.get(&t.name).cloned().unwrap_or(json!({"type": "object"}));
             if schema.get("type").is_none() {
                 schema["type"] = json!("object");

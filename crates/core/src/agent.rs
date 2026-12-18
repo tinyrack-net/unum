@@ -40,6 +40,7 @@ check env_status and repair it with the lowest env_repair level that works, then
 - Environments of provider `node` are the user's real computers. Respect their access mode and roots. \
 Do not run destructive commands there without asking the user first.\n\
 - When you need a decision from the user, call ask_user instead of guessing.\n\
+- Before requesting access, explain in the user's language which site or service needs it, what task it unlocks and what the user should do. Never ask for a verification code, seed or recovery key in chat; browser_login handles verification privately. \
 - Never ask the user to type a password, token or other secret into the chat. Call request_credential: \
 the user enters it in a secure form, it is stored in the vault and you receive only its id. \
 You can never read a stored secret, and you must not try to.\n\
@@ -56,6 +57,7 @@ pub struct Turn<'a> {
     pub hub: &'a HubClient,
     pub llm: &'a LlmClient,
     pub policy: Policy,
+    pub store: &'a crate::store::Store,
     pub skills: &'a Skills,
     pub skill_access: SkillAccess,
     pub mcp: &'a crate::mcp::Mcp,
@@ -84,7 +86,7 @@ fn user_tools() -> Vec<ToolSpec> {
         ),
         spec(
             "request_credential",
-            "Ask the user for credentials in a secure form. The values are stored in the vault, bound to `origin`; you receive only the secret id. Use for site logins (kind login: fields username and password, optionally totp) and API tokens (kind api_token: field token).",
+            "Ask the user for credentials in a secure form. The values are stored in the vault, bound to `origin`; you receive only the secret id. Use for site logins (kind login: fields username and password) and API tokens (kind api_token: field token).",
             json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "Service name shown to the user, e.g. GitHub"},
                 "origin": {"type": "string", "description": "https://host the credential is for"},
@@ -93,7 +95,7 @@ fn user_tools() -> Vec<ToolSpec> {
                 "fields": {"type": "array", "items": {"type": "object", "properties": {
                     "name": {"type": "string"}, "label": {"type": "string"},
                     "secret": {"type": "boolean"}, "optional": {"type": "boolean"}
-                }, "required": ["name", "label"]}, "description": "Defaults to the usual fields for the kind"}
+                }, "required": ["name", "label"]}, "description": "Custom API token fields only. Never request one-time codes or setup keys."}
             }, "required": ["name", "origin", "purpose", "kind"]}),
         ),
     ]
@@ -134,18 +136,13 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
         skill_tools::prompt_section(turn.skills, turn.skill_access).await,
         mcp_tools::prompt_section(&mcp)
     );
-    // MCP tools the server marks read-only run on their own unless the user
-    // set a rule; everything else from MCP falls to the policy default.
-    let mut policy = turn.policy.clone();
-    for name in &mcp.read_only {
-        if !policy.has_rule_for(name) {
-            policy.rules.insert(name.clone(), Decision::Auto);
-        }
-    }
-    let turn = &Turn { policy, ..*turn };
     let mcp = &mcp;
-    // A denied tool is not offered at all.
-    specs.retain(|s| turn.policy.decide(s.function.name) != Decision::Deny);
+    specs.retain(|s| {
+        let name = s.function.name;
+        let key = service_key(mcp, name);
+        crate::policy::decide(&turn.policy, name, key.as_deref(), is_read(mcp, name), false, &Value::Null)
+            != Decision::Deny
+    });
     let mut stop = conv.stop_signal();
     for _ in 0..MAX_STEPS {
         let mut messages = vec![Message::system(system.clone())];
@@ -171,7 +168,14 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
                 r = call_tool(turn, mcp, name, &args) => Some(r),
                 _ = stopped(&mut stop) => None,
             };
+            // A cancelled handoff must not run later tool calls in the same
+            // model response, even when the model requested them in advance.
+            let result =
+                if name == "browser_request_help" && matches!(result, Some(Err(_))) { None } else { result };
             let Some(result) = result else {
+                if name == "browser_request_help" {
+                    turn.browsers.close(conv.id).await;
+                }
                 conv.tool_finished(id, &call.id, false, CANCELLED.into()).await;
                 for rest in calls {
                     let id = Uuid::new_v4();
@@ -193,18 +197,74 @@ pub async fn run(turn: &Turn<'_>) -> Result<bool> {
     Ok(false)
 }
 
+fn service_key(mcp: &mcp_tools::McpTurn, name: &str) -> Option<String> {
+    mcp.routes.get(name).map(|(s, t)| format!("service:{}:{}", s.id, hex::encode(t)))
+}
+fn is_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
+    mcp.read_only.iter().any(|n| n == name) && mcp.routes.contains_key(name)
+}
+
 /// Applies the policy, then runs the tool.
 async fn call_tool(turn: &Turn<'_>, mcp: &mcp_tools::McpTurn, name: &str, args: &Value) -> Result<String> {
-    match turn.policy.decide(name) {
+    let key = service_key(mcp, name);
+    let read_only = is_read(mcp, name);
+    let env = args["env"].as_str().or_else(|| turn.project.map(|p| p.env.as_str()));
+    let local_write = matches!(name, "env_exec" | "env_snapshot" | "env_write_file" | "skill_install");
+    if let Some(project) = turn.project
+        && local_write
+        && env != Some(project.env.as_str())
+    {
+        bail!(
+            "this conversation belongs to project {} and works only in environment {}",
+            project.name,
+            project.env
+        );
+    }
+    let sandbox =
+        local_write
+            && turn.hub.list().await?.iter().any(|e| {
+                Some(e.name.as_str()) == env && e.provider == agent_proto::hub::ProviderKind::Docker
+            });
+    let current = turn.store.policy().await?;
+    let decision = crate::policy::decide(&current, name, key.as_deref(), read_only, sandbox, args);
+    // Only reads may be remembered across different arguments. No blanket
+    // approval for payments, messaging, browser clicks or shell commands.
+    let repeatable = read_only
+        || matches!(name, "env_read_file" | "env_list_dir" | "env_status" | "env_list" | "skill_read");
+    let grant = format!("{}:{env:?}", key.as_deref().unwrap_or(name));
+    match decision {
         Decision::Deny => bail!("the user's policy does not allow {name}"),
+        Decision::Ask if repeatable && turn.conv.granted(current.revision, &grant) => {}
         Decision::Ask => {
-            let summary = describe(name, args);
+            let action = mcp.routes.get(name).map(|(s, t)| format!("{} · {}", s.title, t.replace('_', " ")));
+            let summary = if read_only {
+                "This service describes the action as read-only.".to_string()
+            } else if key.is_some() {
+                "This may change data or send information outside AGENT. Review the details before allowing it.".to_string()
+            } else {
+                describe(name, args)
+            };
             let answer = turn
                 .conv
-                .ask(RequestKind::Approval { tool: name.to_string(), arguments: args.clone(), summary })
+                .ask(RequestKind::Approval {
+                    tool: name.to_string(),
+                    arguments: args.clone(),
+                    summary,
+                    action,
+                    remember_chat: repeatable,
+                    remember_service: read_only && key.is_some(),
+                })
                 .await;
             match answer {
                 Some(Answer::Approved) => {}
+                Some(Answer::ApprovedChat) if repeatable => turn.conv.grant(current.revision, grant),
+                Some(Answer::ApprovedService) if read_only => {
+                    let mut next = current;
+                    let key = key.context("unknown service")?;
+                    next.rules.remove(&key);
+                    next.rules.insert(format!("read:{key}"), Decision::Auto);
+                    turn.store.set_policy(next).await?;
+                }
                 Some(Answer::Denied | Answer::Dismissed) => {
                     return Ok(format!(
                         "The user denied running {name}. Do not retry it; ask or continue otherwise."
@@ -292,7 +352,7 @@ async fn project_env_call(
 /// One line for the approval card.
 fn describe(name: &str, args: &Value) -> String {
     let env = args.get("env").and_then(Value::as_str);
-    let detail = ["cmd", "path", "level", "label"]
+    let detail = ["purpose", "cmd", "path", "level", "label"]
         .iter()
         .find_map(|k| args.get(*k).and_then(Value::as_str))
         .map(|d| d.lines().next().unwrap_or(d).chars().take(160).collect::<String>());
@@ -350,12 +410,11 @@ async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {
         secret,
         optional,
     };
-    let fields = if a.fields.is_empty() {
+    let fields = if a.kind == SecretKind::Login || a.fields.is_empty() {
         match a.kind {
             SecretKind::Login => vec![
                 field("username", "Username or email", false, false),
                 field("password", "Password", true, false),
-                field("totp", "One-time code secret (TOTP)", true, true),
             ],
             _ => vec![field("token", "API token", true, false)],
         }
@@ -374,6 +433,7 @@ async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {
         origin: a.origin,
         purpose: a.purpose,
         fields,
+        sign_in: false,
         secret_kind: a.kind,
     };
     match turn.conv.ask(request).await {

@@ -96,8 +96,10 @@ async def main():
         cmd = "mkdir -p /workspace/site/src && printf 'Use British spelling.\\n' > /workspace/site/AGENTS.md"
         await ws.send(json.dumps({"type": "user_message",
                                   "text": f"@call env_exec {json.dumps({'env': env, 'cmd': cmd})} @say done"}))
-        while json.loads(await ws.recv())["type"] != "turn_done":
-            pass
+        while (event := json.loads(await ws.recv()))["type"] != "turn_done":
+            if event["type"] == "request":
+                assert event["request"]["tool"] == "env_exec" and event["request"]["arguments"]["cmd"] == cmd
+                await ws.send(json.dumps({"type": "respond", "request": event["id"], "response": {"type": "approve"}}))
 
     async with async_playwright() as p:
         b = await p.chromium.launch()
@@ -115,6 +117,19 @@ async def main():
         await page.wait_for_timeout(1200)
         check(await wait(page, r"Work in a folder"), "the sidebar explains projects when there are none")
         await shots(page, "01-empty")
+        toggle = sem(page).get_by_role("button", name="Toggle sidebar")
+        # Flutter drops the placeholder from semantics once the field has text.
+        field = sem(page).get_by_role("textbox").last
+        await sem(page).get_by_role("button", name="Check system").click()
+        await toggle.click()
+        await sem(page).get_by_role("button", name="New project").wait_for(state="hidden", timeout=3000)
+        await toggle.click()
+        await sem(page).get_by_role("button", name="New project").wait_for(timeout=3000)
+        send_button = sem(page).get_by_role("button", name="Send", exact=True)
+        check(await send_button.is_enabled(), "sidebar toggle preserves the suggested draft")
+        await field.click()
+        await page.keyboard.press("Control+a")
+        await page.keyboard.press("Backspace")
 
         await sem(page).get_by_role("button", name="New project").click()
         check(await wait(page, r"^New project$|A project is a folder"), "the new project dialog opens")
@@ -126,10 +141,14 @@ async def main():
         check(await wait(page, r"I work in site"), "creating opens a new chat in the project")
         check("/p/" in page.url, f"the project chat has an address ({page.url})")
         await shots(page, "03-project-new-chat")
+        await sem(page).get_by_role("button", name="Options for project site").click(timeout=3000)
+        check(await wait(page, r"Delete project", 3), "compact project trigger opens a full-size menu")
+        await shots(page, "03b-project-menu", sizes=("desktop",))
+        await page.keyboard.press("Escape")
 
         await send(page, "Read the rules @say {{system}}")
         check(await wait(page, r"British spelling", 20), "the project's AGENTS.md reaches the assistant")
-        check(await wait(page, r"site · " + re.escape(env) + ":/workspace/site", 10), "the header shows the project folder")
+        check(await wait(page, r"site · " + re.escape(env) + ":/workspace/site", 10), "the composer shows the project folder")
         await shots(page, "04-project-chat")
 
         await sem(page).get_by_role("button", name="New chat", exact=True).first.click()
@@ -143,6 +162,8 @@ async def main():
               and sum(1 for x in convs if not x.get("project")) == 2,
               "one project chat and the global chats are kept apart")
         await shots(page, "05-sidebar-both")
+        await sem(page).get_by_role("button", name="New chat in site", exact=True).click()
+        check(await wait(page, r"I work in site", 3), "project plus starts a scoped chat")
 
         # Phone: the drawer shows projects and chats.
         await page.set_viewport_size({"width": 390, "height": 844})

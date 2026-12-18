@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["websockets>=13", "httpx>=0.27"]
+# dependencies = ["websockets>=13", "httpx>=0.27", "pynacl", "pyotp"]
 # ///
 """End-to-end test against a fresh (not yet set up) stack, driven by the
 scripted mock LLM (scripts/mock_llm.py). Run it through scripts/test.sh,
@@ -128,7 +128,7 @@ async def environment_checks(c: httpx.AsyncClient, token: str, h: dict):
         "run uname",
         call("env_exec", {"env": ENV, "cmd": "uname -s > /workspace/uname.txt"}),
         call("env_read_file", {"env": ENV, "path": "/workspace/uname.txt"}),
-        "@say content: {{last}}"))
+        "@say content: {{last}}"), on_request=lambda e: {"type": "approve"})
     check(calls(ev) == ["env_exec", "env_read_file"], f"tools ran in the sandbox ({calls(ev)})")
     check("Linux" in answer(ev), f"the file holds the command output ({answer(ev)[:80]!r})")
     r = await c.post(f"{BASE}/api/envs/{ENV}/repair", headers=h, json={"level": "kill_processes"})
@@ -145,7 +145,7 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
              f"printf 'deep\\n' > {root}/sub/deep/file.txt && "
              f"printf -- '---\\nname: greet\\ndescription: Greets in the project way\\n---\\nSay ahoy.\\n' > {root}/.agents/skills/greet/SKILL.md && "
              f"printf -- '---\\nname: other\\ndescription: Claude style skill\\n---\\nx\\n' > {root}/.claude/skills/other/SKILL.md")
-    _, ev = await chat(token, script(call("env_exec", {"env": ENV, "cmd": setup}), "@say {{last}}"))
+    _, ev = await chat(token, script(call("env_exec", {"env": ENV, "cmd": setup}), "@say {{last}}"), on_request=lambda e: {"type": "approve"})
     check("exit code 0" in answer(ev), f"project folder prepared ({answer(ev)[:80]!r})")
 
     bad = await c.post(f"{BASE}/api/projects", headers=h, json={"name": "Nope", "env": ENV, "path": "/workspace/missing"})
@@ -187,7 +187,7 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
                   if x["id"] == created(ev)), "a global conversation has no project")
 
     # AGENTS.md is read every turn: a change applies to the next message.
-    await chat(token, script(call("env_exec", {"env": ENV, "cmd": f"echo NEW-RULE-33 >> {root}/AGENTS.md"}), "@say ok"))
+    await chat(token, script(call("env_exec", {"env": ENV, "cmd": f"echo NEW-RULE-33 >> {root}/AGENTS.md"}), "@say ok"), on_request=lambda e: {"type": "approve"})
     _, ev = await chat(token, "@say {{system}}", cid)
     check("NEW-RULE-33" in answer(ev), "edited instructions apply to the next message")
 
@@ -197,7 +197,7 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(all(x["id"] != cid for x in (await c.get(f"{BASE}/api/conversations", headers=h)).json()),
           "its conversations are deleted with it")
     _, ev = await chat(token, script(call("env_exec", {"env": ENV, "cmd": f"test -f {root}/AGENTS.md && echo kept"}),
-                                     "@say {{last}}"))
+                                     "@say {{last}}"), on_request=lambda e: {"type": "approve"})
     check("kept" in answer(ev), "the folder's files are kept")
 
 
@@ -268,13 +268,64 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
 
     # Policy: deny removes a tool, ask asks for it.
     pol = (await c.get(f"{BASE}/api/settings/policy", headers=h)).json()
-    await c.put(f"{BASE}/api/settings/policy", headers=h,
+    saved = await c.put(f"{BASE}/api/settings/policy", headers=h,
                 json={**pol, "rules": {**pol["rules"], "env_list": "deny"}})
     _, ev = await chat(token, "@say {{tools}}")
     check("env_list" not in answer(ev).split(","), "a denied tool is not offered")
     _, ev = await chat(token, script(call("env_list"), "@say {{last}}"))
     check("does not allow" in outputs(ev), "a denied tool called anyway is refused")
-    await c.put(f"{BASE}/api/settings/policy", headers=h, json=pol)
+    check((await c.put(f"{BASE}/api/settings/policy", headers=h, json=pol)).status_code == 400,
+          "stale permission writes cannot overwrite newer choices")
+    restored = await c.put(f"{BASE}/api/settings/policy", headers=h, json={**pol, "revision": saved.json()["revision"]})
+    check(restored.status_code == 200, "restore policy with current revision")
+
+
+async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
+    url = f"{BASE}/api/settings/policy"
+    p = (await c.get(url, headers=h)).json()
+    check(p['mode'] == 'smart' and p['rules'] == {}, 'new accounts start in Smart with no exceptions')
+
+    async def save(mode, rules):
+        current = (await c.get(url, headers=h)).json()
+        r = await c.put(url, headers=h, json={**current, 'mode': mode, 'rules': rules})
+        r.raise_for_status()
+
+    def requests(ev):
+        return [x['request'] for x in ev if x['type'] == 'request']
+
+    write = script(call('env_write_file', {'env': ENV, 'path': '/workspace/permission-check', 'content': 'ok'}), '@say {{last}}')
+    await save('ask', {})
+    _, ev = await chat(token, write)
+    check(len(requests(ev)) == 1 and not requests(ev)[0]['remember_chat'], 'Ask checks writes with no blanket approval')
+    await save('auto', {})
+    _, ev = await chat(token, write)
+    check(not requests(ev) and 'denied' not in answer(ev), 'Auto runs workspace changes')
+    await save('auto', {'env_write_file': 'deny'})
+    _, ev = await chat(token, write)
+    check('does not allow' in outputs(ev), 'deny overrides Auto')
+    await save('smart', {'env_list': 'ask'})
+    listing = script(call('env_list'), '@say {{last}}')
+    cid, ev = await chat(token, listing, on_request=lambda e: {'type':'approve_chat'})
+    check(requests(ev)[0]['remember_chat'] and ENV in answer(ev), 'read approved for one chat')
+    _, ev = await chat(token, listing, cid)
+    check(not requests(ev), 'chat approval lasts across messages')
+    _, ev = await chat(token, listing)
+    check(len(requests(ev)) == 1, 'another chat has no approval')
+    await save('smart', {'env_list': 'ask'})
+    _, ev = await chat(token, listing, cid)
+    check(len(requests(ev)) == 1, 'editing permissions revokes chat approvals')
+    servers = (await c.get(f'{BASE}/api/mcp', headers=h)).json()
+    server = next(s for s in servers if s['name'] == 'open')
+    prefix = f"service:{server['id']}:"
+    await save('smart', {prefix+'*':'ask'})
+    echo = script(call('mcp__open__echo', {'text':'granted'}), '@say {{last}}')
+    _, ev = await chat(token, echo, on_request=lambda e: {'type':'approve_service'})
+    check(requests(ev)[0]['remember_service'] and 'echo: granted' in answer(ev), 'read approval can be scoped to a service')
+    _, ev = await chat(token, echo)
+    check(not requests(ev) and 'echo: granted' in answer(ev), 'service approval persists across chats')
+    _, ev = await chat(token, script(call('mcp__open__delete_everything'), '@say {{last}}'))
+    check(len(requests(ev)) == 1 and not requests(ev)[0]['remember_service'], 'approval does not cover other or destructive actions')
+    await save('smart', {})
 
 
 async def skill_checks(c: httpx.AsyncClient, token: str, h: dict):
@@ -304,12 +355,13 @@ async def skill_checks(c: httpx.AsyncClient, token: str, h: dict):
         call("skill_read", {"name": "e2e-greeting"}),
         call("skill_install", {"name": "e2e-greeting", "env": ENV}),
         call("env_exec", {"env": ENV, "cmd": "sh /workspace/.skills/e2e-greeting/scripts/greet.sh"}),
-        "@say {{out:0}}\n{{last}}"))
+        "@say {{out:0}}\n{{last}}"), on_request=lambda e: {"type": "approve"})
     check("scripts/greet.sh" in answer(ev), "skill_read returns the instructions and files")
     check(marker in answer(ev), "the installed script runs in the sandbox")
 
-    check((await c.get(f"{BASE}/api/settings/skills", headers=h)).json()["access"] == "read",
-          "skills are read-only by default")
+    check((await c.get(f"{BASE}/api/settings/skills", headers=h)).json()["access"] == "read_write",
+          "skill writing is available by default")
+    await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read"})
     _, ev = await chat(token, "@say {{tools}}")
     check("skill_write" not in answer(ev), "read-only: no skill_write tool")
     await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read_write"})
@@ -403,7 +455,10 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
 
     # mcp_add needs permission, then shows a connect card.
     _, ev = await chat(token, "@say {{tools}}")
-    check("mcp_add" not in answer(ev), "mcp_add is not offered by default")
+    check("mcp_add" in answer(ev), "service management is available by default")
+    await c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "use"})
+    _, ev = await chat(token, "@say {{tools}}")
+    check("mcp_add" not in answer(ev), "explicit use-only access hides service management")
     await c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "manage"})
 
     def connect(e):
@@ -425,15 +480,24 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
 
 async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     """The agent browses, the sign-in card stores a login, browser-hub fills
-    it from the vault. The password and TOTP seed appear nowhere."""
-    password, seed = "s3cret-Pa55", "JBSWY3DPEHPK3PXP"
+    it from the vault. The code is supplied only to the waiting browser."""
+    import pyotp
+    from nacl.public import PublicKey, SealedBox
+    codes = []
+    password, seed = "s3cret-Pa55", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     origin = SITE
 
     def sign_in(e):
         r = e["request"]
         if r["kind"] == "credential":
             check(r["origin"] == origin, f"the card asks for the page's origin ({r['origin']})")
-            return {"type": "credential", "fields": {"username": "ada", "password": password, "totp": seed}}
+            check([f["name"] for f in r["fields"]] == ["username", "password"], "no seed requested")
+            return {"type": "credential", "fields": {"username": "ada", "password": password}}
+        if r["kind"] == "verification":
+            check(r["origin"] == origin and r["purpose"], "verification is explained and origin-bound")
+            codes.append(pyotp.TOTP(seed).now())
+            box = SealedBox(PublicKey(bytes(r["public_key"])))
+            return {"type": "verification", "sealed_code": list(box.encrypt(codes[-1].encode()))}
         return {"type": "dismiss"}
 
     cid, ev = await chat(token, script(
@@ -446,10 +510,10 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("Signed in as ada" in answer(ev), "signed in through the 3-step form")
     check("3 step(s): username, then password, then otp" in answer(ev), f"steps reported ({answer(ev)[:120]!r})")
     check(any(e["type"] == "image" for e in ev), "the screenshot is shown in the chat")
-    check(password not in json.dumps(ev) and seed not in json.dumps(ev), "no password or TOTP seed in any chat event")
+    check(len(codes) == 1 and password not in json.dumps(ev) and codes[0] not in json.dumps(ev), "no password or code in any chat event")
 
     _, ev = await chat(token, script(call("browser_open", {"url": f"{SITE}/echo"}),
-                                     call("browser_type", {"ref": 2, "text": "x"}), "@say {{last}}"))
+                                     call("browser_type", {"ref": 2, "text": "x"}), "@say {{last}}"), on_request=lambda e: {"type": "approve"})
     check("password field" in answer(ev), "typing into a password field is refused")
 
     before = httpx.get(f"{SITE_LOCAL}/stats").json()["logins"]
@@ -459,9 +523,38 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(httpx.get(f"{SITE_LOCAL}/stats").json()["logins"] == before, "no new sign-in was needed")
     async with Chat(token) as ch:
         opened = json.dumps(await ch.open(cid))
-        check(password not in opened and seed not in opened, "no secret in the stored transcript")
+        check(password not in opened and all(code not in opened for code in codes), "no secret in the stored transcript")
+    prompts = []
+
+    def choose_phone(e):
+        r = e["request"]
+        prompts.append(r["kind"])
+        if r["kind"] == "choice" and "Phone prompt" in r["options"]:
+            return {"type": "choose", "option": r["options"].index("Phone prompt")}
+        if r["kind"] == "choice" and r["options"] == ["Check sign-in"]:
+            return {"type": "choose", "option": 0}
+        return {"type": "dismiss"}
+
+    _, phone = await chat(token, script(call("browser_open", {"url": f"{SITE}/choose"}),
+                                      call("browser_login", {"purpose": "Read account details"}),
+                                      "@say {{last}}"), on_request=choose_phone)
+    check(prompts == ["choice", "choice"] and "Waiting for approval" in answer(phone),
+          "saved login offers phone approval, rechecks the page, and never asks for a code")
     kinds = sorted(s["kind"] for s in (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json())
     check("login" in kinds and "browser_state" in kinds, f"the vault holds the sign-in and the saved state ({kinds})")
+
+    help_script = script(call("browser_open", {"url": f"{SITE}/help"}),
+                         call("browser_request_help", {"reason": "Finish this step.", "resume": "Check status."}),
+                         "@say {{last}}")
+    cid, events = await chat(token, help_script)
+    pending = next(e for e in events if e["type"] == "request" and e["request"]["kind"] == "browser_help")
+    check(pending["request"]["origin"] == SITE and events[-1].get("stopped") is True,
+          "dismissing direct control cancels the browser without returning page data")
+    url = f"{BASE}/api/conversations/{cid}/viewer/{pending['id']}"
+    packet = {"public_key": [1]*32, "ciphertext": ""}
+    check((await c.post(url, json=packet)).status_code == 401 and
+          (await c.post(url, headers=h, json=packet)).status_code == 404,
+          "viewer requires a signed-in device and a live request")
 
 
 async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
@@ -558,7 +651,7 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
         check(state == "connected", f"envd connects through the server address ({state})")
         _, ev = await chat(token, script(call("env_read_file", {"env": "e2e-pc", "path": f"{root}/note.txt"}),
                                          call("env_exec", {"env": "e2e-pc", "cmd": "echo hi"}),
-                                         "@say {{out:0}} | {{out:1}}"))
+                                         "@say {{out:0}} | {{out:1}}"), on_request=lambda e: {"type": "approve"})
         check("node-marker-77" in answer(ev), "the agent reads a file on the computer")
         check("read" in answer(ev).split("|")[1].lower() or "not allowed" in answer(ev).lower()
               or "error" in answer(ev).lower(), f"read-only refuses exec ({answer(ev)[-80:]!r})")
@@ -699,6 +792,7 @@ async def main():
         for res in [*await independent, *await dependent]:
             if isinstance(res, BaseException):
                 check(False, f"section crashed: {type(res).__name__}: {res}")
+        await permission_checks(c, token, h)
         await c.delete(f"{BASE}/api/envs/{ENV}", headers=h)
 
         sid = next(s["id"] for s in (await c.get(f"{BASE}/api/sessions", headers=h)).json()

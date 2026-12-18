@@ -242,20 +242,33 @@ class McpToolInfo {
   final bool readOnly;
 }
 
-/// Tool policy (mirrors `core::policy::Policy`).
+/// A null mode preserves a legacy policy until the user chooses a mode.
 class ToolPolicy {
-  ToolPolicy({required this.rules, required this.defaultDecision});
-
+  ToolPolicy({required this.rules, required this.defaultDecision, this.mode, this.revision = 0});
   ToolPolicy.fromJson(Map<String, dynamic> j)
-    : rules = (j['rules'] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as String)),
-      defaultDecision = j['default'] as String;
-
-  /// Tool name or `prefix*` -> `auto` | `ask` | `deny`.
+    : rules = Map<String, String>.from(j['rules'] as Map),
+      defaultDecision = j['default'] as String,
+      mode = j['mode'] as String?,
+      revision = j['revision'] as int? ?? 0;
   final Map<String, String> rules;
   final String defaultDecision;
-
-  Map<String, Object?> toJson() => {'rules': rules, 'default': defaultDecision};
+  final String? mode;
+  final int revision;
+  ToolPolicy change({String? mode, Map<String, String>? rules}) => ToolPolicy(
+    mode: mode ?? this.mode,
+    defaultDecision: defaultDecision,
+    rules: rules ?? this.rules,
+    revision: revision,
+  );
+  Map<String, Object?> toJson() => {
+    'rules': rules,
+    'default': defaultDecision,
+    if (mode != null) 'mode': mode,
+    'revision': revision,
+  };
 }
+
+enum ApprovalScope { once, chat, service }
 
 // ---------------------------------------------------------------------------
 // REST client
@@ -324,6 +337,21 @@ class CoreApi {
     ) as Map<String, dynamic>;
     return body['token'] as String;
   }
+
+  Future<Map<String, dynamic>> viewer(
+    String conversation,
+    String request,
+    List<int> key,
+    String ciphertext,
+  ) async => await _json(
+    _http
+        .post(
+          config.http('/api/conversations/$conversation/viewer/$request'),
+          headers: _headers,
+          body: jsonEncode({'public_key': key, 'ciphertext': ciphertext}),
+        )
+        .timeout(const Duration(seconds: 15)),
+  ) as Map<String, dynamic>;
 
   Future<void> logout() => _json(_http.post(config.http('/api/auth/logout'), headers: _headers));
 
@@ -757,6 +785,9 @@ sealed class AgentRequest {
       tool: j['tool'] as String,
       arguments: j['arguments'],
       summary: j['summary'] as String,
+      rememberChat: j['remember_chat'] == true,
+      rememberService: j['remember_service'] == true,
+      action: j['action'] as String?,
     ),
     'choice' => ChoiceRequest(
       question: j['question'] as String,
@@ -792,11 +823,26 @@ sealed class AgentRequest {
       auth: j['auth'] as String,
       purpose: j['purpose'] as String,
     ),
+    'browser_help' => BrowserHelpRequest(
+      j['conversation'] as String,
+      j['origin'] as String,
+      j['reason'] as String,
+      j['resume'] as String,
+      (j['public_key'] as List).cast<int>(),
+    ),
+    'verification' => VerificationRequest(
+      j['origin'] as String,
+      j['purpose'] as String,
+      (j['public_key'] as List).cast<int>(),
+      j['retry'] == true,
+      j['method'] as String?,
+    ),
     'credential' => CredentialRequest(
       name: j['name'] as String,
       origin: j['origin'] as String,
       purpose: j['purpose'] as String,
       secretKind: j['secret_kind'] as String,
+      signIn: j['sign_in'] == true,
       fields: [
         for (final f in j['fields'] as List)
           CredentialField(
@@ -812,7 +858,16 @@ sealed class AgentRequest {
 }
 
 class ApprovalRequest extends AgentRequest {
-  const ApprovalRequest({required this.tool, required this.arguments, required this.summary});
+  const ApprovalRequest({
+    required this.tool,
+    required this.arguments,
+    required this.summary,
+    this.rememberChat = false,
+    this.rememberService = false,
+    this.action,
+  });
+  final bool rememberChat, rememberService;
+  final String? action;
   final String tool;
   final Object? arguments;
   final String summary;
@@ -892,12 +947,28 @@ class CredentialField {
   final bool optional;
 }
 
+class BrowserHelpRequest extends AgentRequest {
+  const BrowserHelpRequest(this.conversation, this.origin, this.reason, this.resume, this.publicKey);
+  final String conversation, origin, reason, resume;
+  final List<int> publicKey;
+}
+
+class VerificationRequest extends AgentRequest {
+  const VerificationRequest(this.origin, this.purpose, this.publicKey, this.retry, this.method);
+  final String? method;
+  final String origin;
+  final String purpose;
+  final List<int> publicKey;
+  final bool retry;
+}
+
 class CredentialRequest extends AgentRequest {
   const CredentialRequest({
     required this.name,
     required this.origin,
     required this.purpose,
     required this.secretKind,
+    this.signIn = false,
     required this.fields,
   });
   final String name;
@@ -906,6 +977,7 @@ class CredentialRequest extends AgentRequest {
 
   /// `login` or `api_token`.
   final String secretKind;
+  final bool signIn;
   final List<CredentialField> fields;
 }
 
@@ -1092,7 +1164,13 @@ class ChatConnection {
 
   void stop() => _channel?.sink.add(jsonEncode({'type': 'stop'}));
 
-  void approve(String request) => _respond(request, {'type': 'approve'});
+  void approve(String request, {ApprovalScope scope = ApprovalScope.once}) => _respond(request, {
+    'type': switch (scope) {
+      ApprovalScope.once => 'approve',
+      ApprovalScope.chat => 'approve_chat',
+      ApprovalScope.service => 'approve_service',
+    },
+  });
   void deny(String request) => _respond(request, {'type': 'deny'});
   void choose(String request, int option) => _respond(request, {'type': 'choose', 'option': option});
   void dismiss(String request) => _respond(request, {'type': 'dismiss'});
@@ -1100,6 +1178,9 @@ class ChatConnection {
   void submitForm(String request, Map<String, Object?> values) =>
       _respond(request, {'type': 'form', 'values': values});
   void linkDone(String request) => _respond(request, {'type': 'done'});
+
+  void verify(String request, List<int> sealedCode) =>
+      _respond(request, {'type': 'verification', 'sealed_code': sealedCode});
 
   /// Sends credential values. They go to the vault on the server and are
   /// never sent back; the caller should clear its fields after this.

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["httpx"]
+# dependencies = ["httpx", "pynacl", "pyotp"]
 # ///
 """Checks browser-hub and the vault's browser endpoints directly.
 
@@ -11,7 +11,7 @@ scripts/browser_test_site.py on the host at :8810.
 * a page opens and is read as text and elements
 * typing into a password field is refused; text typed into the echo page is
   shown, a vault-filled password never is
-* sign-in fills username, password and a TOTP code from the vault across a
+* sign-in fills username and password, then waits for a code across a
   three-step form; the values never appear in any response
 * a vault secret of another origin is refused
 * the browser is stateless: after closing it, a new browser is signed in
@@ -23,6 +23,11 @@ import os
 import sys
 
 import httpx
+import pyotp
+import base64
+import json
+import uuid
+from nacl.public import Box, PrivateKey, PublicKey, SealedBox
 
 HUB = "http://browser-hub:7300"
 VAULT = "http://vault:7200"
@@ -51,9 +56,11 @@ def ref(view, name):
 
 stats = lambda: httpx.get(f"{SITE}/stats").json()["logins"]  # noqa: E731
 
+check(vault.post("/secrets", json={"kind": "login", "name": "Legacy", "origin": SITE,
+                                  "fields": {"totp": "not-a-code"}}).status_code == 400,
+      "the vault rejects new login seeds")
 secret = vault.post("/secrets", json={"kind": "login", "name": "Test site", "origin": SITE,
-                                      "fields": {"username": "ada", "password": "s3cret-Pa55",
-                                                 "totp": "JBSWY3DPEHPK3PXP"}}).json()["id"]
+                                      "fields": {"username": "ada", "password": "s3cret-Pa55"}}).json()["id"]
 other = vault.post("/secrets", json={"kind": "login", "name": "Other", "origin": "https://example.com",
                                      "fields": {"username": "x", "password": "other-pass"}}).json()["id"]
 check(vault.post("/browser/fill", json={"secret": secret, "origin": SITE}).status_code == 401,
@@ -76,10 +83,22 @@ check(r.status_code != 200 and "cannot be used" in r.text, "a secret of another 
 before = stats()
 r = hub.post(f"/sessions/{sid}/login", json={"secret": secret})
 v = r.json()
+check(v.get("filled") == ["username", "password"] and stats() == before, "sign-in waits for a code")
+first_key = v["verification_key"]
+wrong = list(SealedBox(PublicKey(bytes(first_key))).encrypt(b"invalid"))
+v = hub.post(f"/sessions/{sid}/login", json={"secret": secret, "sealed_code": wrong}).json()
+check(v.get("verification_key") and v["verification_key"] != first_key and stats() == before,
+      "a rejected code needs a new challenge")
+code = pyotp.TOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").now()
+sealed = list(SealedBox(PublicKey(bytes(v["verification_key"]))).encrypt(code.encode()))
+reply = {"secret": secret, "sealed_code": sealed}
+r = hub.post(f"/sessions/{sid}/login", json=reply)
+v = r.json()
+check(hub.post(f"/sessions/{sid}/login", json=reply).status_code != 200, "cannot reuse the reply")
 check(r.status_code == 200 and "Signed in as ada" in v.get("text", ""), f"signed in through 3 steps ({v.get('title')})")
 check(stats() == before + 1, "the site saw one sign-in")
 blob = r.text
-check("s3cret-Pa55" not in blob and "JBSWY3DPEHPK3PXP" not in blob, "no secret in the response")
+check("s3cret-Pa55" not in blob and code not in blob, "no secret in the response")
 
 # A vault-filled value is masked even when the page shows it back.
 act(sid, action="navigate", url=SITE + "/echo")
@@ -107,6 +126,33 @@ check("Signed in as ada" in v.get("text", ""), "a new browser is signed in from 
 v = act(sid, action="navigate", url=SITE + "/app")
 check("App signed in" in v.get("text", ""), "localStorage restored")
 check(stats() == before, "no new sign-in was needed")
+
+base = f'/sessions/{sid}'
+lease = hub.post(base + '/handoff').raise_for_status().json()
+check(lease['origin'] == SITE, 'handoff names the current site, not a model-supplied URL')
+check(all(r.status_code == 400 for r in [hub.post(base + '/act', json={'action': 'snapshot'}),
+      hub.post(base + '/screenshot'), hub.get(base + '/login_form'), hub.post(base + '/handoff'),
+      hub.post(base + '/login', json={'secret': secret})]), 'agent actions and captures blocked during handoff')
+private = PrivateKey.generate()
+box = Box(private, PublicKey(bytes(lease['public_key'])))
+viewer = base + '/viewer/' + str(uuid.uuid4())
+
+
+def packet(seq, kind, **fields):
+    data = json.dumps(dict(seq=seq, origin=SITE, type=kind, **fields)).encode()
+    return dict(public_key=list(bytes(private.public_key)), ciphertext=base64.b64encode(box.encrypt(data)).decode())
+
+
+first = packet(1, 'frame')
+reply = hub.post(viewer, json=first).raise_for_status().json()
+frame = json.loads(box.decrypt(base64.b64decode(reply['ciphertext'])))
+check(frame['seq'] == 1 and len(frame['jpeg']) > 1000 and 'jpeg' not in reply, 'only viewer can read the frame')
+check(hub.post(viewer, json=first).status_code == 400, 'replayed input refused')
+check(hub.post(base + '/viewer/' + str(uuid.uuid4()), json=packet(2, 'frame')).status_code == 400,
+      'second device cannot take over')
+check(hub.post(viewer, json=packet(3, 'return')).json()['returned'], 'explicit handback')
+check(hub.post(viewer, json=packet(4, 'frame')).status_code == 400 and
+      'App signed in' in act(sid, action='snapshot')['text'], 'closed viewer rejected and agent can inspect the result')
 hub.delete(f"/sessions/{sid}")
 
 # Deleting the saved state signs the browser out.

@@ -724,7 +724,9 @@ impl Mcp {
                         read_only: t
                             .pointer("/annotations/readOnlyHint")
                             .and_then(Value::as_bool)
-                            .unwrap_or(false),
+                            .unwrap_or(false)
+                            && t.pointer("/annotations/destructiveHint").and_then(Value::as_bool)
+                                != Some(true),
                     },
                     t.get("inputSchema").cloned().unwrap_or(json!({"type": "object"})),
                 ));

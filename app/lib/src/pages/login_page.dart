@@ -30,7 +30,15 @@ class _LoginPageState extends State<LoginPage> {
   String? _error;
   bool _busy = false;
 
+  @override
+  void dispose() {
+    _password.dispose();
+    _device.dispose();
+    super.dispose();
+  }
+
   Future<void> _submit() async {
+    if (_busy || _password.text.isEmpty) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -40,9 +48,9 @@ class _LoginPageState extends State<LoginPage> {
         password: _password.text,
         deviceName: _device.text.trim().isEmpty ? defaultDeviceName() : _device.text.trim(),
       );
-      widget.onSignedIn(token);
+      if (mounted) widget.onSignedIn(token);
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.unauthorized ? 'Incorrect password.' : e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -57,28 +65,33 @@ class _LoginPageState extends State<LoginPage> {
         TRTextField(
           label: 'Password',
           controller: _password,
+          readOnly: _busy,
+          helperText: 'Use your setup password.',
+          errorText: _error,
+          onChanged: (_) => setState(() => _error = null),
           obscureText: true,
           autofocus: true,
           onSubmitted: (_) => _submit(),
         ),
         TRTextField(
           label: 'Device name',
-          helperText: 'Shown in Settings → Devices so you can sign this device out later.',
+          helperText: 'Shown in Settings → Signed-in devices.',
+          readOnly: _busy,
+          onSubmitted: (_) => _submit(),
           controller: _device,
         ),
-        if (_error != null) ErrorAlert(_error!, title: 'Could not sign in'),
       ],
       actions: [
         if (widget.onChangeServer != null)
           TRButton(
             appearance: TRAppearance.ghost,
-            onPressed: widget.onChangeServer,
+            onPressed: _busy ? null : widget.onChangeServer,
             child: const Text('Change server'),
           ),
         TRButton(
           intent: TRIntent.primary,
           loading: _busy,
-          onPressed: _busy ? null : _submit,
+          onPressed: _busy || _password.text.isEmpty ? null : _submit,
           child: const Text('Sign in'),
         ),
       ],

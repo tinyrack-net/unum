@@ -6,6 +6,7 @@ import '../core_client.dart';
 import '../mcp_connect.dart';
 import '../session.dart';
 import '../widgets.dart';
+import 'policy_page.dart';
 
 /// Settings → MCP: whether the assistant may add services (top) and the
 /// connected services (below).
@@ -23,6 +24,7 @@ class _McpSettingsState extends State<McpSettings> {
   late final CoreApi _api = widget.session.api;
   List<McpServerInfo>? _servers;
   String? _access;
+  bool _changingAccess = false;
   String? _error;
   String? _busy;
   int _seenVersion = 0;
@@ -73,8 +75,14 @@ class _McpSettingsState extends State<McpSettings> {
   });
 
   Future<void> _setAccess(String access) => _guard(() async {
-    setState(() => _access = access);
-    await _api.setMcpAccess(access);
+    if (_changingAccess) return;
+    setState(() => _changingAccess = true);
+    try {
+      await _api.setMcpAccess(access);
+      if (mounted) setState(() => _access = access);
+    } finally {
+      if (mounted) setState(() => _changingAccess = false);
+    }
   });
 
   Future<void> _run(String id, Future<void> Function() f) async {
@@ -133,7 +141,7 @@ class _McpSettingsState extends State<McpSettings> {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: const Text('MCP'),
+        title: const Text('MCP services'),
         contentMaxWidth: pageMaxWidth,
         actions: [
           TRButton(
@@ -146,30 +154,24 @@ class _McpSettingsState extends State<McpSettings> {
       ),
       children: [
         const TRText(
-          'Services the assistant can use through the Model Context Protocol. Sign-ins and tokens stay in the vault.',
+          'Connect external tools using MCP. Sign-ins and tokens stay in the vault.',
           color: TRTextColor.muted,
         ),
         if (_error != null) ErrorAlert(_error!),
         Section(
-          title: 'Assistant access',
-          description:
-              'Whether the assistant can add services on its own. You still sign in or enter tokens.',
-          child: _access == null
-              ? const Center(child: TRSpinner())
-              : TRRadioGroup(
-                  value: _access,
-                  onValueChange: _setAccess,
-                  children: const [
-                    TRRadio(value: 'use', label: _Choice('Use connected services', 'You add services here.')),
-                    TRRadio(
-                      value: 'manage',
-                      label: _Choice(
-                        'Use and add services',
-                        'The assistant may add a service when a task needs it and asks you to connect it.',
-                      ),
-                    ),
-                  ],
-                ),
+          title: 'Let AGENT add services',
+          description: 'You still choose whether to sign in or provide a token.',
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: _access == null
+                ? const TRSpinner()
+                : TRSwitch(
+                    semanticLabel: 'Let AGENT add services',
+                    checked: _access == 'manage',
+                    disabled: _changingAccess,
+                    onCheckedChange: (v) => _setAccess(v ? 'manage' : 'use'),
+                  ),
+          ),
         ),
         Section(
           title: 'Servers',
@@ -186,6 +188,8 @@ class _McpSettingsState extends State<McpSettings> {
                     for (final (i, s) in servers.indexed) ...[
                       if (i > 0) const TRSeparator(),
                       _ServerRow(
+                        key: ValueKey(s.id),
+                        session: widget.session,
                         server: s,
                         busy: _busy == s.id,
                         onSignIn: () => _run(s.id, () async => signInMcp(_api, s.id)),
@@ -203,25 +207,11 @@ class _McpSettingsState extends State<McpSettings> {
   }
 }
 
-class _Choice extends StatelessWidget {
-  const _Choice(this.title, this.description);
-
-  final String title;
-  final String description;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: TRSpacing.extraSmall,
-    children: [
-      TRText(title),
-      TRText(description, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-    ],
-  );
-}
-
 class _ServerRow extends StatefulWidget {
+  final AppSession session;
   const _ServerRow({
+    super.key,
+    required this.session,
     required this.server,
     required this.busy,
     required this.onSignIn,
@@ -245,6 +235,7 @@ class _ServerRow extends StatefulWidget {
 
 class _ServerRowState extends State<_ServerRow> {
   bool _showTools = false;
+  bool _showPermissions = false;
 
   @override
   Widget build(BuildContext context) {
@@ -333,6 +324,14 @@ class _ServerRowState extends State<_ServerRow> {
             ),
           if (s.status == 'error' && s.lastError != null)
             TRText(s.lastError!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
+          TRCollapsible(
+            open: _showPermissions,
+            onOpenChange: (v) => setState(() => _showPermissions = v),
+            trigger: const Text('Permissions'),
+            content: _showPermissions
+                ? ServicePermissions(key: ValueKey(s.id), session: widget.session, server: s)
+                : const SizedBox.shrink(),
+          ),
           if (s.tools.isNotEmpty)
             TRCollapsible(
               open: _showTools,

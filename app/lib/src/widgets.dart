@@ -2,8 +2,8 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-/// Max width of form-like pages (settings, environments).
-const double pageMaxWidth = 720;
+/// Shared desktop limit for the workspace, excluding its horizontal insets.
+const double pageMaxWidth = 1024;
 
 /// Centered card used by the connect, setup and login screens.
 class AuthScaffold extends StatelessWidget {
@@ -13,7 +13,7 @@ class AuthScaffold extends StatelessWidget {
     required this.fields,
     required this.actions,
     this.step,
-    this.maxWidth = 440,
+    this.maxWidth = 600,
     super.key,
   });
 
@@ -49,7 +49,21 @@ class AuthScaffold extends StatelessWidget {
                       const Center(child: Brand()),
                       const SizedBox(height: TRSpacing.twoExtraLarge),
                       if (step != null) ...[
-                        StepDots(current: step.$1, total: step.$2),
+                        Row(
+                          spacing: TRSpacing.medium,
+                          children: [
+                            ExcludeSemantics(
+                              child: TRText(
+                                'Step ${step.$1 + 1} of ${step.$2}',
+                                variant: TRTextVariant.bodySm,
+                                color: TRTextColor.muted,
+                              ),
+                            ),
+                            Expanded(
+                              child: StepDots(current: step.$1, total: step.$2),
+                            ),
+                          ],
+                        ),
                         const SizedBox(height: TRSpacing.large),
                       ],
                       TRText(title, variant: TRTextVariant.headingLg),
@@ -63,8 +77,9 @@ class AuthScaffold extends StatelessWidget {
                         ],
                       ],
                       const SizedBox(height: TRSpacing.extraLarge),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        runSpacing: TRSpacing.small,
                         spacing: TRSpacing.small,
                         children: actions,
                       ),

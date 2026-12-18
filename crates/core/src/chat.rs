@@ -31,9 +31,12 @@ use crate::{db::Db, hub::HubClient, llm::LlmClient, llm::Message, vault::VaultCl
 #[derive(Debug, Clone)]
 pub enum Answer {
     Approved,
+    ApprovedChat,
+    ApprovedService,
     Denied,
     Chosen(usize),
     Stored(Uuid),
+    Verification(Vec<u8>),
     Connected,
     /// Form values (MCP elicitation). Sent to the service, not kept.
     Form(serde_json::Map<String, serde_json::Value>),
@@ -58,6 +61,8 @@ struct State {
     running: bool,
     /// Requests the running turn is waiting on.
     waiting: HashMap<Uuid, oneshot::Sender<Answer>>,
+    // Session-only, tied to the exact action and invalidated on policy changes.
+    grants: std::collections::HashSet<(u64, String)>,
     /// Assistant text streamed in the current step, not yet committed.
     partial: Option<String>,
     deleted: bool,
@@ -229,6 +234,7 @@ impl Conversation {
                 stored,
                 running: false,
                 waiting: HashMap::new(),
+                grants: Default::default(),
                 partial: None,
                 deleted: false,
             }),
@@ -238,6 +244,12 @@ impl Conversation {
         }
     }
 
+    pub(crate) fn granted(&self, revision: u64, key: &str) -> bool {
+        self.with(|st| st.grants.contains(&(revision, key.to_owned())))
+    }
+    pub(crate) fn grant(&self, revision: u64, key: String) {
+        self.with(|st| st.grants.insert((revision, key)));
+    }
     pub fn summary(&self) -> ConversationSummary {
         self.state.lock().unwrap().stored.summary.clone()
     }
@@ -411,7 +423,7 @@ impl Conversation {
 
     /// Marks every pending request cancelled (the turn ended without an
     /// answer). The waiting agent loop is gone by then.
-    fn cancel_requests(&self) {
+    pub(crate) fn cancel_requests(&self) {
         self.with(|st| {
             let ids: Vec<Uuid> = st.waiting.drain().map(|(id, _)| id).collect();
             for id in ids {
@@ -444,6 +456,24 @@ impl Conversation {
         }
     }
 
+    pub(crate) fn browser_pending(&self, id: Uuid) -> bool {
+        self.with(|st| st.waiting.contains_key(&id) && st.stored.items.iter().rev().any(|item| matches!(item,
+            TranscriptItem::Request{id:rid,request:RequestKind::BrowserHelp{..},state:RequestState::Pending} if *rid==id)))
+    }
+
+    pub(crate) fn browser_returned(&self, id: Uuid) -> Result<()> {
+        self.with(|st| {
+            if !Self::set_request_state(st, id, RequestState::Answered) {
+                bail!("handoff ended")
+            }
+            self.emit_locked(st, CoreToClient::RequestUpdated { id, state: RequestState::Answered });
+            if let Some(tx) = st.waiting.remove(&id) {
+                let _ = tx.send(Answer::Done);
+            }
+            Ok(())
+        })
+    }
+
     /// Answers a pending request. Credential values go to the vault here and
     /// are dropped; only the new secret id is kept.
     pub async fn respond(&self, vault: &VaultClient, id: Uuid, response: RequestResponse) -> Result<()> {
@@ -460,6 +490,12 @@ impl Conversation {
             (_, RequestResponse::Dismiss) => (RequestState::Dismissed, Answer::Dismissed),
             (RequestKind::Approval { .. }, RequestResponse::Approve) => {
                 (RequestState::Approved, Answer::Approved)
+            }
+            (RequestKind::Approval { remember_chat: true, .. }, RequestResponse::ApproveChat) => {
+                (RequestState::Approved, Answer::ApprovedChat)
+            }
+            (RequestKind::Approval { remember_service: true, .. }, RequestResponse::ApproveService) => {
+                (RequestState::Approved, Answer::ApprovedService)
             }
             (RequestKind::Approval { .. }, RequestResponse::Deny) => (RequestState::Denied, Answer::Denied),
             (RequestKind::Choice { options, .. }, RequestResponse::Choose { option })
@@ -488,6 +524,11 @@ impl Conversation {
                     .await
                     .context("could not store the credential")?;
                 (RequestState::Stored { secret: info.id }, Answer::Stored(info.id))
+            }
+            (RequestKind::Verification { .. }, RequestResponse::Verification { sealed_code })
+                if (52..=60).contains(&sealed_code.len()) =>
+            {
+                (RequestState::Answered, Answer::Verification(sealed_code))
             }
             (RequestKind::McpConnect { .. }, RequestResponse::Connected) => {
                 (RequestState::Connected, Answer::Connected)
@@ -546,6 +587,7 @@ pub struct TurnDeps {
     pub hub: HubClient,
     pub llm: LlmClient,
     pub policy: crate::policy::Policy,
+    pub store: crate::store::Store,
     pub skills: Arc<crate::skills::Skills>,
     pub skill_access: agent_proto::skills::SkillAccess,
     pub mcp: crate::mcp::Mcp,
@@ -576,6 +618,7 @@ pub async fn start_turn(conv: Arc<Conversation>, deps: TurnDeps, text: String) -
             hub: &deps.hub,
             llm: &deps.llm,
             policy: deps.policy,
+            store: &deps.store,
             skills: &deps.skills,
             skill_access: deps.skill_access,
             mcp: &deps.mcp,

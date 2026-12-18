@@ -88,12 +88,65 @@ def check_dark_text(path: pathlib.Path):
         problems.append(f"{path.name}: {dark} near-black pixels on dark background")
 
 
+async def pointer_states(page: Page, group):
+    """Check the actual painted row, not just Flutter's semantics flags."""
+    await page.mouse.move(1, 1)
+    await page.wait_for_timeout(250)  # let the viewport/theme transition finish
+    original = await group.bounding_box(timeout=3000)
+    if original is None:
+        raise AssertionError("No visible activity summary")
+    clip = {k: round(v) for k, v in original.items()}
+    frames = []
+
+    async def capture(state):
+        if await group.bounding_box() != original:
+            raise AssertionError(f"Activity moved during {state}")
+        path = OUT / f"08-{state}.png"
+        await page.screenshot(path=path, clip=clip)
+        frames.append(Image.open(path).convert("RGB"))
+
+    # Include the preceding user bubble: a transcript-wide SelectionArea
+    # can select it even when the dragged header itself is not selectable.
+    above = dict(clip, y=0, height=clip["y"])
+    before = await page.screenshot(clip=above)
+    await capture("rest")
+    await group.hover(timeout=3000)
+    await page.wait_for_timeout(200)  # hover fill animation
+    await capture("hover")
+    await page.mouse.down()
+    try:
+        # Flutter web's ClickDebouncer holds pointerdown for 200 ms on
+        # tappable semantics nodes. Then the 50 ms press transition starts.
+        await page.wait_for_timeout(320)
+        await capture("pressed")
+        await page.mouse.move(1, 1)
+    finally:
+        await page.mouse.up()
+    await page.wait_for_timeout(200)
+    await capture("exit")
+    if await page.screenshot(clip=above) != before:
+        problems.append("Dragging a summary changed the preceding message")
+    fills = [frame.getpixel((frame.width // 2, frame.height // 2)) for frame in frames]
+    if frames[0].tobytes() != frames[3].tobytes():
+        problems.append("Dragging out left the summary selected or pressed")
+    if len(set(fills[:3])) != 3 or fills[0] != fills[3]:
+        problems.append(f"Expected distinct hover/press and restored resting surface: {fills}")
+
+
 async def shot(page: Page, name: str):
-    for size, (w, h) in SIZES.items():
+    sizes = SIZES.copy()
+    if name in {"03-setup-llm", "08-chat-done", "10-settings-model", "14-login"}:
+        sizes["wide"] = (1920, 1080)
+    for size, (w, h) in sizes.items():
         await page.set_viewport_size({"width": w, "height": h})
         for scheme in ("dark", "light"):
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(450)
+            if size == "wide":
+                field = sem(page).get_by_role("textbox").first
+                bounds = await field.bounding_box(timeout=3000)
+                minimum = {"03-setup-llm": 650, "14-login": 540}.get(name, 900)
+                assert bounds and bounds["width"] >= minimum, (name, bounds)
             path = OUT / f"{name}-{size}-{scheme}.png"
             await page.screenshot(path=path)
             if scheme == "dark":
@@ -111,7 +164,13 @@ async def settings_part(page: Page):
     # The model picker is the select showing the current model.
     await sem(page).get_by_role("button", name=re.compile(r"mock-model")).first.click()
     await page.wait_for_timeout(800)
-    await shot(page, "10b-settings-model-picker")
+    # Resizing a desktop popup to phone width dismisses it. Open the
+    # mobile sheet from its actual settings route instead.
+    for scheme in ("dark", "light"):
+        await page.emulate_media(color_scheme=scheme)
+        await page.wait_for_timeout(300)
+        await page.screenshot(path=OUT / f"10b-settings-model-picker-desktop-{scheme}.png")
+    await page.emulate_media(color_scheme="dark")
     await page.keyboard.press("Escape")
     await page.wait_for_timeout(500)
     await click(page, "Environments")
@@ -126,9 +185,22 @@ async def settings_part(page: Page):
     await click(page, "Vault")
     await page.wait_for_timeout(1200)
     await shot(page, "12d-settings-vault")
-    await click(page, "Policy")
+    await click(page, "Permissions")
     await page.wait_for_timeout(1200)
     await shot(page, "12e-settings-policy")
+    # A breakpoint change remounts the settings detail. Open it at each width.
+    for size, (w, h) in SIZES.items():
+        await page.set_viewport_size({"width": w, "height": h})
+        await sem(page).get_by_role('button', name='Advanced permissions').first.wait_for(timeout=3500)
+        await click(page, "Advanced permissions")
+        assert 'Run commands' in await sem(page).aria_snapshot(), await sem(page).aria_snapshot()
+        for scheme in ('dark','light'):
+            await page.emulate_media(color_scheme=scheme)
+            await page.wait_for_timeout(350)
+            await page.screenshot(path=OUT / f"12f-settings-exceptions-{size}-{scheme}.png")
+        await click(page, "Advanced permissions")
+    await page.set_viewport_size({"width":1280,"height":800})
+    await page.emulate_media(color_scheme='dark')
     await click(page, "Signed-in devices")
     await page.wait_for_timeout(1200)
     await shot(page, "12-settings-devices")
@@ -145,6 +217,13 @@ async def settings_part(page: Page):
         await page.emulate_media(color_scheme=scheme)
         await page.wait_for_timeout(300)
         await page.screenshot(path=OUT / f"12c-settings-list-mobile-{scheme}.png")
+    await click(page, "Language model")
+    await sem(page).get_by_role("button", name=re.compile(r"mock-model")).first.click(timeout=3000)
+    await page.wait_for_timeout(400)
+    for scheme in ("dark", "light"):
+        await page.emulate_media(color_scheme=scheme)
+        await page.wait_for_timeout(300)
+        await page.screenshot(path=OUT / f"10b-settings-model-picker-mobile-{scheme}.png")
     await page.emulate_media(color_scheme="dark")
     await page.set_viewport_size({"width": 1280, "height": 800})
     await page.goto(f"{BASE}/")
@@ -171,6 +250,13 @@ async def settings_part(page: Page):
     await click(page, "Sign out", exact=True)
     await page.wait_for_timeout(1500)
     await shot(page, "14-login")
+    await type_into(page, 0, "invalid-password")
+    submit = sem(page).get_by_role("button", name="Sign in", exact=True)
+    before = await submit.bounding_box()
+    await submit.click()
+    await sem(page).get_by_text("Incorrect password.", exact=True).wait_for(timeout=3500)
+    assert await submit.bounding_box() == before, "login error moved the button"
+    await page.screenshot(path=OUT / "14b-login-error.png")
 
 
 async def main():
@@ -230,11 +316,11 @@ async def main():
             box = sem(page).get_by_role("textbox").last
             await box.click()
             await page.wait_for_timeout(200)
-            # Scripted (scripts/mock_llm.py): a tool call, then markdown
+            # Scripted (scripts/mock_llm.py): adjacent calls, then markdown
             # with a table, a code block and bold text.
             await page.keyboard.type(
                 "sandbox-1에서 uname -a 결과를 표로 정리해줘 "
-                '@call env_exec {"env": "sandbox-1", "cmd": "uname -a"} '
+                '@call env_list {} @call env_exec {"env": "sandbox-1", "cmd": "uname -a"} '
                 "@say **결과**입니다.\\n\\n```bash\\nuname -a\\n```\\n\\n| 항목 | 값 |\\n|---|---|\\n"
                 "| 커널 | **Linux** |\\n| 상태 | 완료 |"
             )
@@ -250,13 +336,22 @@ async def main():
                 await page.wait_for_timeout(1000)
             await page.wait_for_timeout(1000)
             await shot(page, "08-chat-done")
-            # Expand the first tool call.
+            # Grouped details must be independently accessible, even after
+            # switching themes and viewport sizes.
+            group = sem(page).get_by_role("button", name="2 steps, Done", exact=True)
+            await group.wait_for(timeout=3000)
+            await pointer_states(page, group)
+            await group.click(timeout=3000)
+            await shot(page, "08b-chat-steps")
             tool = sem(page).get_by_role("button", name="Run a command").first
-            if await tool.count():
-                await tool.click()
-                await page.wait_for_timeout(600)
-                await shot(page, "09-chat-tool-open")
-
+            await tool.click(timeout=3000)
+            await shot(page, "09-chat-tool-open")
+            await group.click(timeout=3000)
+            await tool.wait_for(state="hidden", timeout=3000)
+            await group.click(timeout=3000)
+            await tool.wait_for(timeout=3000)
+            if await tool.get_attribute("aria-expanded") != "true":
+                problems.append("Reopening a group lost the expanded command")
         if PART == "all":
             await settings_part(page)
         await browser.close()

@@ -92,8 +92,8 @@ pub struct McpConnect {
 #[serde(rename_all = "snake_case")]
 pub enum McpAccess {
     /// Use connected servers only.
-    #[default]
     Use,
     /// Also add servers (the user still signs in or enters tokens).
+    #[default]
     Manage,
 }

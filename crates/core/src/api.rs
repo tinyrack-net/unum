@@ -52,6 +52,7 @@ pub fn router(app: AppState) -> Router {
         .route("/auth/password", post(change_password))
         .route("/sessions", get(list_sessions))
         .route("/sessions/{id}", delete(delete_session))
+        .route("/conversations/{id}/viewer/{request}", post(viewer))
         .route("/conversations", get(list_conversations))
         .route("/conversations/{id}", delete(delete_conversation))
         .route("/projects", get(list_projects).post(create_project))
@@ -514,7 +515,14 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                 let deps = chat::TurnDeps {
                     hub: app.hub.clone(),
                     llm: llm_client(&app, &settings),
-                    policy: app.store.policy().await,
+                    store: app.store.clone(),
+                    policy: match app.store.policy().await {
+                        Ok(p) => p,
+                        Err(_) => {
+                            send_error("Could not load permissions.".into()).await;
+                            continue;
+                        }
+                    },
                     skills: app.skills.clone(),
                     skill_access: app.store.skill_access().await,
                     mcp: app.mcp.clone(),
@@ -1026,7 +1034,7 @@ fn html_escape(s: &str) -> String {
 // Policy
 
 async fn get_policy(State(app): State<AppState>, _: Authed) -> ApiResult<crate::policy::Policy> {
-    Ok(Json(app.store.policy().await))
+    Ok(Json(app.store.policy().await?))
 }
 
 async fn put_policy(
@@ -1034,8 +1042,7 @@ async fn put_policy(
     _: Authed,
     Json(policy): Json<crate::policy::Policy>,
 ) -> ApiResult<crate::policy::Policy> {
-    app.store.set_policy(&policy).await?;
-    Ok(Json(policy))
+    Ok(Json(app.store.set_policy(policy).await.map_err(bad_request)?))
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,6 +1087,29 @@ async fn delete_secret(
 
 // ---------------------------------------------------------------------------
 // Conversations
+
+async fn viewer(
+    State(app): State<AppState>,
+    Authed(device): Authed,
+    Path((id, request)): Path<(Uuid, Uuid)>,
+    Json(packet): Json<agent_proto::browser::ViewerPacket>,
+) -> ApiResult<agent_proto::browser::ViewerReply> {
+    let conv = app
+        .conversations
+        .get(id)
+        .await
+        .filter(|c| c.browser_pending(request))
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "browser request ended"))?;
+    let reply = app
+        .browsers
+        .viewer(id, device.id, packet)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?;
+    if reply.returned {
+        conv.browser_returned(request)?;
+    }
+    Ok(Json(reply))
+}
 
 async fn list_conversations(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<ConversationSummary>> {
     Ok(Json(app.conversations.list().await))

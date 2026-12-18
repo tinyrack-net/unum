@@ -76,20 +76,28 @@ class _SetupPageState extends State<SetupPage> {
 
   late final CoreApi _api = CoreApi(widget.config);
 
-  static const _titles = ['Welcome to AGENT', 'Create a password', 'Connect a language model', 'Ready to go'];
+  static const _titles = ['Welcome to AGENT', 'Create a password', 'Choose a model', 'Review setup'];
+
+  void _clearError(String _) {
+    if (_error != null) setState(() => _error = null);
+  }
 
   @override
   void dispose() {
+    _code.dispose();
+    _password.dispose();
+    _confirm.dispose();
     _llm.dispose();
     super.dispose();
   }
 
   Future<void> _next() async {
+    if (_busy || _llm.loading) return;
     setState(() => _error = null);
     switch (_step) {
       case 0:
         if (_code.text.trim().isEmpty) {
-          setState(() => _error = 'Enter the setup code from the server logs.');
+          setState(() => _error = 'Enter your setup code.');
           return;
         }
         // Validate the code by asking the server for models.
@@ -97,30 +105,36 @@ class _SetupPageState extends State<SetupPage> {
         try {
           await _llm.loadModels(_api, setupCode: _code.text);
         } on ApiException catch (e) {
-          if (e.status == 403) {
+          if (!mounted) return;
+          if (e.status != 502 && e.status != 504) {
             setState(() {
               _busy = false;
-              _error = e.message;
+              _error = e.status == 403 ? 'Incorrect setup code.' : e.message;
             });
             return;
           }
           // Wrong LLM settings are fixed on the model step.
         }
+        if (!mounted) return;
         setState(() {
           _busy = false;
           _step = 1;
         });
       case 1:
         if (_password.text.length < 8) {
-          setState(() => _error = 'Use at least 8 characters.');
+          setState(() => _error = 'Use 8 or more characters.');
           return;
         }
         if (_password.text != _confirm.text) {
-          setState(() => _error = 'The passwords do not match.');
+          setState(() => _error = 'Passwords don’t match.');
           return;
         }
         setState(() => _step = 2);
       case 2:
+        if (_llm.baseUrl.text.trim().isEmpty) {
+          setState(() => _error = 'Enter the API base URL.');
+          return;
+        }
         if (_llm.model.text.trim().isEmpty) {
           setState(() => _error = 'Choose a model.');
           return;
@@ -143,9 +157,9 @@ class _SetupPageState extends State<SetupPage> {
         deviceName: defaultDeviceName(),
         createSandbox: _createSandbox,
       );
-      widget.onDone(token);
+      if (mounted) widget.onDone(token);
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -154,16 +168,16 @@ class _SetupPageState extends State<SetupPage> {
   @override
   Widget build(BuildContext context) {
     return AuthScaffold(
-      maxWidth: 520,
+      maxWidth: 720,
       step: (_step, _titles.length),
       title: _titles[_step],
       description: _descriptions[_step],
-      fields: [..._body(), if (_error != null) ErrorAlert(_error!)],
+      fields: [..._body(), if (_step >= 2 && _error != null) ErrorAlert(_error!)],
       actions: [
         if (_step == 0 && widget.onChangeServer != null)
           TRButton(
             appearance: TRAppearance.ghost,
-            onPressed: widget.onChangeServer,
+            onPressed: _busy ? null : widget.onChangeServer,
             child: const Text('Change server'),
           ),
         if (_step > 0)
@@ -177,38 +191,62 @@ class _SetupPageState extends State<SetupPage> {
                   }),
             child: const Text('Back'),
           ),
-        TRButton(
-          intent: TRIntent.primary,
-          loading: _busy,
-          onPressed: _busy ? null : _next,
-          child: Text(_step == _titles.length - 1 ? 'Finish setup' : 'Continue'),
+        ListenableBuilder(
+          listenable: _llm,
+          builder: (context, _) => TRButton(
+            intent: TRIntent.primary,
+            loading: _busy,
+            onPressed: _busy || _llm.loading ? null : _next,
+            child: Text(_step == _titles.length - 1 ? 'Finish setup' : 'Continue'),
+          ),
         ),
       ],
     );
   }
 
   static const _descriptions = [
-    'This server is not set up yet. To prove you own it, enter the setup code printed in the server logs.',
-    'This password protects the server. Every app and browser signs in with it.',
-    'AGENT works with any OpenAI-compatible API: OpenAI, OpenRouter, Bifrost, vLLM, Ollama and more.',
-    'Review and finish. You can change all of this later in Settings.',
+    'Enter the setup code to claim this server.',
+    'Use this password to sign in on all your devices.',
+    'Use an OpenAI-compatible provider. Refresh the model list after changing the URL or key.',
+    'Check your model and decide whether to create a sandbox.',
   ];
 
   List<Widget> _body() => switch (_step) {
     0 => [
-      const CodeBlock(text: 'docker compose logs core | grep "setup code"', language: 'bash'),
       TRTextField(
+        key: const ValueKey('setup-code'),
         label: 'Setup code',
+        helperText: 'See the server logs.',
+        errorText: _error,
+        readOnly: _busy,
+        onChanged: _clearError,
         placeholder: 'ABCD-EFGH',
         controller: _code,
         autofocus: true,
         onSubmitted: (_) => _next(),
+      ),
+      const TRCollapsible(
+        trigger: Text('How do I find the code?'),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: TRSpacing.small,
+          children: [
+            TRText(
+              'Run this in your Docker Compose folder and look for “setup code”.',
+              variant: TRTextVariant.bodySm,
+            ),
+            CodeBlock(text: 'docker compose logs core', language: 'bash'),
+          ],
+        ),
       ),
     ],
     1 => [
       TRTextField(
         label: 'Password',
         helperText: 'At least 8 characters.',
+        errorText: _password.text.length < 8 ? _error : null,
+        onChanged: _clearError,
+        textInputAction: TextInputAction.next,
         controller: _password,
         obscureText: true,
         autofocus: true,
@@ -216,6 +254,9 @@ class _SetupPageState extends State<SetupPage> {
       TRTextField(
         label: 'Confirm password',
         controller: _confirm,
+        helperText: 'Repeat your password.',
+        errorText: _password.text.length >= 8 ? _error : null,
+        onChanged: _clearError,
         obscureText: true,
         onSubmitted: (_) => _next(),
       ),
@@ -233,9 +274,9 @@ class _SetupPageState extends State<SetupPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 spacing: TRSpacing.extraSmall,
                 children: [
-                  TRText('Create sandbox-1', weight: TRTextWeight.medium),
+                  TRText('Create a sandbox', weight: TRTextWeight.medium),
                   TRText(
-                    'An isolated container where the agent can run code right away.',
+                    'Run code in an isolated environment named sandbox-1. You can add one later in Settings.',
                     variant: TRTextVariant.bodySm,
                     color: TRTextColor.muted,
                   ),
@@ -244,8 +285,9 @@ class _SetupPageState extends State<SetupPage> {
             ),
             TRSwitch(
               checked: _createSandbox,
+              disabled: _busy,
               onCheckedChange: (v) => setState(() => _createSandbox = v),
-              semanticLabel: 'Create sandbox-1',
+              semanticLabel: 'Create a sandbox',
             ),
           ],
         ),

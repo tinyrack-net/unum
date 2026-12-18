@@ -58,7 +58,7 @@
   let ref = 0;
   for (const el of document.querySelectorAll(sel)) {
     if (elements.length >= MAX_ELEMENTS) break;
-    if (!visible(el) || el.disabled) continue;
+    if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
     ref += 1;
     el.setAttribute('data-agent-ref', String(ref));
     const role = roleOf(el);
@@ -79,7 +79,7 @@
     // A password field, or the first step of a two-step sign-in (a
     // username/email field on a page about signing in).
     login_form:
-      !!document.querySelector('input[type=password]') ||
+      !!document.querySelector('input[type=password], input[autocomplete~=one-time-code]') ||
       (!!document.querySelector(
         'input[autocomplete~=username], input[autocomplete~=email], input[type=email], input[name*=user i], input[name*=login i]',
       ) &&

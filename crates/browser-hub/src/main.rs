@@ -85,6 +85,8 @@ async fn main() -> Result<()> {
         .route("/healthz", get(|| async { "ok" }))
         .route("/sessions", post(open))
         .route("/sessions/{id}", axum::routing::delete(close))
+        .route("/sessions/{id}/handoff", post(handoff))
+        .route("/sessions/{id}/viewer/{device}", post(viewer))
         .route("/sessions/{id}/act", post(act))
         .route("/sessions/{id}/screenshot", post(screenshot))
         .route("/sessions/{id}/login_form", get(login_form))
@@ -174,6 +176,27 @@ async fn close(
     Ok(StatusCode::NO_CONTENT)
 }
 
+use agent_proto::browser::{Handoff, ViewerPacket, ViewerReply};
+
+async fn handoff(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Handoff>, ApiError> {
+    authorize(&app, &headers)?;
+    Ok(Json(session(&app, id).await?.handoff().await?))
+}
+
+async fn viewer(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path((id, device)): Path<(Uuid, Uuid)>,
+    Json(packet): Json<ViewerPacket>,
+) -> Result<Json<ViewerReply>, ApiError> {
+    authorize(&app, &headers)?;
+    Ok(Json(session(&app, id).await?.viewer(device, packet).await?))
+}
+
 async fn act(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -209,5 +232,5 @@ async fn login(
     Json(req): Json<LoginRequest>,
 ) -> Result<Json<PageView>, ApiError> {
     authorize(&app, &headers)?;
-    Ok(Json(session(&app, id).await?.login(req.secret).await?))
+    Ok(Json(session(&app, id).await?.login(req.secret, req.sealed_code).await?))
 }

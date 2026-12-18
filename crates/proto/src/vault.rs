@@ -14,7 +14,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SecretKind {
-    /// Website login: fields such as `username`, `password`, `totp_seed`.
+    /// Website login: fields such as `username` and `password`.
     Login,
     /// API token or header values for an HTTP service (MCP).
     ApiToken,

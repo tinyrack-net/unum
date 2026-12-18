@@ -16,6 +16,53 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Only browser-hub and the controlling app decrypt the viewer channel.
+#[derive(Serialize, Deserialize)]
+pub struct ViewerPacket {
+    pub public_key: [u8; 32],
+    pub ciphertext: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Handoff {
+    pub origin: String,
+    pub public_key: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ViewerReply {
+    pub ciphertext: String,
+    pub returned: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ViewerCommand {
+    pub seq: u64,
+    pub origin: String,
+    #[serde(flatten)]
+    pub action: ViewerAction,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ViewerAction {
+    Frame,
+    Click { x: f64, y: f64 },
+    Scroll { dy: f64 },
+    Text { text: String },
+    Key { key: String },
+    Return,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ViewerFrame {
+    pub seq: u64,
+    pub origin: String,
+    pub jpeg: String,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// `POST /browsers` (env-hub) response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserContainer {
@@ -64,6 +111,8 @@ pub struct PageView {
     /// (`username`, `password`, `otp`), one entry per form step.
     #[serde(default)]
     pub filled: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_key: Option<[u8; 32]>,
 }
 
 /// `POST /sessions` (browser-hub) response: a fresh browser.
@@ -112,6 +161,9 @@ pub struct Screenshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoginRequest {
     pub secret: Uuid,
+    /// Sealed to the pending browser-only key. Never a cleartext code.
+    #[serde(default)]
+    pub sealed_code: Option<Vec<u8>>,
 }
 
 /// `GET /sessions/{id}/login_form` (browser-hub): what core needs to pick or
@@ -120,13 +172,13 @@ pub struct LoginRequest {
 pub struct LoginForm {
     pub origin: String,
     pub present: bool,
+    pub needs_code: bool,
 }
 
 /// `POST /browser/fill` (vault, browser token only): the values to type
 /// into a sign-in form on `origin`. The vault checks that the secret is a
-/// login bound to that origin and computes the one-time code itself (the
-/// TOTP seed never leaves the vault). browser-hub types them into the page
-/// and never returns or logs them; core and the agent never see them.
+/// login bound to that origin. Verification codes never come from the vault.
+/// Browser-hub never returns or logs these values.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FillRequest {
     pub secret: Uuid,
@@ -137,8 +189,6 @@ pub struct FillRequest {
 pub struct FillValues {
     pub username: Option<String>,
     pub password: Option<String>,
-    /// Current TOTP code.
-    pub otp: Option<String>,
 }
 
 /// `GET /browser/state?site=` / `PUT /browser/state` (vault, browser token

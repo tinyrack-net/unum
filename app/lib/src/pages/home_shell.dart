@@ -19,8 +19,14 @@ class HomeShell extends StatefulWidget {
   final String location;
   final Widget child;
 
-  /// Opens the drawer on phones; hidden where the sidebar is visible.
-  static const menuButton = TRAppShellTrigger(icon: Icon(LucideIcons.menu), label: 'Open navigation');
+  /// Opens the phone drawer or toggles the desktop sidebar.
+  static const menuButton = Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      TRAppShellTrigger(icon: Icon(LucideIcons.menu), label: 'Open navigation'),
+      TRAppShellSidebarToggle(icon: Icon(LucideIcons.panelLeft), label: 'Toggle sidebar'),
+    ],
+  );
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -52,7 +58,12 @@ class _HomeShellState extends State<HomeShell> {
       // Tablets (768-1023 px) keep the sidebar; phones get the drawer.
       breakpoint: TRAppShellBreakpoint.sm,
       layout: TRAppShellLayout.sidebarFirst,
+      onSidebarModeChanged: (_) => setState(() {}),
       sidebar: TRAppShellSidebar(
+        // Keep the contents at full width even during the collapse animation.
+        width: 272,
+        muted: true,
+        collapsed: _shell.sidebarMode == TRAppShellSidebarMode.rail,
         scroll: false,
         child: ListenableBuilder(
           listenable: widget.session,
@@ -238,7 +249,6 @@ class _Sidebar extends StatelessWidget {
             ),
           ),
         ),
-        const TRSeparator(variant: TRSeparatorVariant.muted),
         Padding(
           padding: const EdgeInsets.fromLTRB(inset, inset, inset, 0),
           child: TRNavigationRow(
@@ -269,7 +279,7 @@ class _Sidebar extends StatelessWidget {
                       const Padding(
                         padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
                         child: TRText(
-                          'Work in a folder of an environment, with its AGENTS.md and skills.',
+                          'Work in a folder with its own instructions and skills.',
                           variant: TRTextVariant.bodySm,
                           color: TRTextColor.muted,
                         ),
@@ -307,7 +317,6 @@ class _Sidebar extends StatelessWidget {
                   ],
                 ),
         ),
-        const TRSeparator(variant: TRSeparatorVariant.muted),
         Padding(
           padding: const EdgeInsets.all(inset),
           child: Column(
@@ -413,43 +422,44 @@ class _ProjectGroupState extends State<_ProjectGroup> {
           label: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
           disclosure: false,
           onPressed: () => setState(() => _expanded = !_expanded),
-          trailing: TRMenu.icon(
-            icon: const Icon(LucideIcons.ellipsis),
-            label: 'Options for project ${p.name}',
-            uiSize: TRUiSize.sm,
-            menuChildren: [
-              TRMenuItem(
-                leadingIcon: const Icon(LucideIcons.squarePen),
+          selected: widget.newChatOpen,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TRIconButton(
+                label: 'New chat in ${p.name}',
+                appearance: TRAppearance.ghost,
+                uiSize: TRUiSize.sm,
+                icon: const Icon(LucideIcons.plus),
                 onPressed: () => widget.onGo(Routes.project(p.id)),
-                child: const Text('New chat in project'),
               ),
-              TRMenuItem(
-                leadingIcon: const Icon(LucideIcons.pencil),
-                onPressed: widget.onRename,
-                child: const Text('Rename'),
-              ),
-              TRMenuItem(
-                leadingIcon: const Icon(LucideIcons.trash2),
-                onPressed: widget.onDeleteProject,
-                child: const Text('Delete project'),
+              TRMenu.icon(
+                icon: const Icon(LucideIcons.ellipsis),
+                label: 'Options for project ${p.name}',
+                uiSize: TRUiSize.sm,
+                menuChildren: [
+                  TRMenuItem(
+                    leadingIcon: const Icon(LucideIcons.pencil),
+                    onPressed: widget.onRename,
+                    child: const Text('Rename'),
+                  ),
+                  TRMenuItem(
+                    leadingIcon: const Icon(LucideIcons.trash2),
+                    onPressed: widget.onDeleteProject,
+                    child: const Text('Delete project'),
+                  ),
+                ],
               ),
             ],
           ),
         ),
-        if (_expanded)
+        if (_expanded && widget.conversations.isNotEmpty)
           Padding(
             padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: TRSpacing.extraSmall,
               children: [
-                TRNavigationRow(
-                  leading: const Icon(LucideIcons.squarePen),
-                  label: const Text('New chat'),
-                  disclosure: false,
-                  selected: widget.newChatOpen,
-                  onPressed: () => widget.onGo(Routes.project(p.id)),
-                ),
                 for (final c in widget.conversations)
                   _ConversationRow(
                     conversation: c,

@@ -136,6 +136,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
       header: TRPaneHeader(
         leading: widget.leading,
         title: const Text('Environments'),
+        contentMaxWidth: pageMaxWidth,
         actions: [
           TRIconButton(
             appearance: TRAppearance.ghost,

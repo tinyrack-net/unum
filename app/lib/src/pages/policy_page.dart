@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -5,167 +7,343 @@ import '../core_client.dart';
 import '../session.dart';
 import '../widgets.dart';
 
-/// Settings → Policy: per tool, whether the assistant runs it on its own,
-/// asks first, or may not use it.
+const _modes = [
+  ('ask', 'Ask', 'Check with me before making changes. Reading and browsing don’t need approval.'),
+  (
+    'smart',
+    'Smart · Recommended',
+    'Handle routine work automatically. Ask before deleting skills, running unfamiliar commands or taking actions with unclear effects.',
+  ),
+  (
+    'auto',
+    'Auto',
+    'Run allowed actions without asking, even if they change files or send information to others.',
+  ),
+];
+const _groups = {
+  'Files & workspaces': [
+    ('env_exec', 'Run commands'),
+    ('env_write_file', 'Create or replace files'),
+    ('env_read_file', 'Read files'),
+    ('env_list_dir', 'Browse folders'),
+    ('env_snapshot', 'Save snapshots'),
+    ('env_repair', 'Stop, restart or restore a workspace'),
+  ],
+  'Web & devices': [
+    ('browser_*', 'Use the browser'),
+    ('device_*', 'Use features shared by my devices'),
+    ('mcp__*', 'Use connected services'),
+  ],
+  'Skills & connections': [
+    ('skill_write', 'Create or update skills'),
+    ('skill_install', 'Install skills'),
+    ('skill_delete', 'Delete skills'),
+    ('mcp_add', 'Add a service'),
+  ],
+};
+const _labels = {'auto': 'Always allow', 'ask': 'Ask first', 'deny': 'Never allow'};
+
 class PolicySettings extends StatefulWidget {
   const PolicySettings({required this.session, this.leading, super.key});
-
   final AppSession session;
   final Widget? leading;
-
   @override
   State<PolicySettings> createState() => _PolicySettingsState();
 }
 
-/// Tools shown with a readable name. Rules for other tools (MCP, prefixes)
-/// are listed under "Other rules".
-const _known = <(String, String, String)>[
-  ('env_list', 'List environments', 'See which environments exist'),
-  ('env_status', 'Check status', 'Health and resource use of an environment'),
-  ('env_read_file', 'Read files', 'Read a file in an environment'),
-  ('env_list_dir', 'List folders', 'List a directory in an environment'),
-  ('env_exec', 'Run commands', 'Run shell commands in an environment'),
-  ('env_write_file', 'Write files', 'Create or overwrite files in an environment'),
-  ('env_snapshot', 'Save snapshots', 'Snapshot a sandbox before risky changes'),
-  ('env_repair', 'Repair environments', 'Restart, roll back or rebuild an environment'),
-  ('ask_user', 'Ask you questions', 'Show a choice in the chat'),
-  ('request_credential', 'Request credentials', 'Ask you to sign in or enter a token'),
-];
-
-const _decisions = [
-  TRSelectItem(value: 'auto', label: 'Run on its own'),
-  TRSelectItem(value: 'ask', label: 'Ask first'),
-  TRSelectItem(value: 'deny', label: 'Not allowed'),
-];
-
-class _PolicySettingsState extends State<PolicySettings> {
-  late final CoreApi _api = widget.session.api;
-  ToolPolicy? _policy;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _guard(Future<void> Function() f) async {
+// Both settings screens save the same versioned document. Never optimistically
+// display a grant: a concurrent edit or failed write must leave the old value.
+mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
+  AppSession get session;
+  ToolPolicy? policy;
+  bool saving = false;
+  String? error;
+  Future<void> loadPolicy() async {
     try {
-      await f();
+      final p = await session.api.policy();
+      if (mounted) {
+        setState(() {
+          policy = p;
+          error = null;
+        });
+      }
     } on ApiException catch (e) {
       if (e.unauthorized) {
-        await widget.session.unauthorized();
+        await session.unauthorized();
         return;
       }
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) setState(() => error = e.message);
     }
   }
 
-  Future<void> _load() => _guard(() async {
-    final p = await _api.policy();
-    if (mounted) setState(() => _policy = p);
-  });
+  Future<void> save(ToolPolicy next) async {
+    if (saving) return;
+    setState(() => saving = true);
+    try {
+      final saved = await session.api.savePolicy(next);
+      if (mounted) setState(() => policy = saved);
+    } on ApiException catch (e) {
+      if (e.unauthorized) {
+        await session.unauthorized();
+      } else if (mounted) {
+        snack(context, 'Could not save permission. ${e.message}');
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
 
-  /// Saves on every change; the next message uses it.
-  Future<void> _set(String? tool, String decision) => _guard(() async {
-    final p = _policy!;
-    final next = ToolPolicy(
-      rules: {...p.rules, ?tool: decision},
-      defaultDecision: tool == null ? decision : p.defaultDecision,
-    );
-    setState(() => _policy = next);
-    final saved = await _api.savePolicy(next);
-    if (mounted) setState(() => _policy = saved);
-  });
-
-  String _decisionFor(ToolPolicy p, String tool) => p.rules[tool] ?? p.defaultDecision;
-
-  /// [tool] null edits the default for tools without a rule.
-  Widget _row(String? tool, String label, String description, ToolPolicy p) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
-    child: LayoutBuilder(
-      builder: (context, c) {
-        final text = Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: TRSpacing.extraSmall,
+  Widget get loading => error == null
+      ? const Center(child: TRSpinner())
+      : Column(
           children: [
-            TRText(label),
-            TRText(description, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+            ErrorAlert(error!, title: 'Could not load permissions'),
+            TRButton(appearance: TRAppearance.outline, onPressed: loadPolicy, child: const Text('Try again')),
           ],
         );
-        final select = TRSelect<String>.controlled(
-          items: _decisions,
-          value: tool == null ? p.defaultDecision : _decisionFor(p, tool),
-          width: TRMeasurements.measureMd,
-          onValueChange: (v) => v == null ? null : _set(tool, v),
-        );
-        // Narrow panes stack the control under its label.
-        return c.maxWidth < 480
-            ? Column(
-                // Stretch so a short label does not centre the stack.
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: TRSpacing.small,
-                children: [
-                  text,
-                  Align(alignment: AlignmentDirectional.centerStart, child: select),
-                ],
-              )
-            : Row(
-                spacing: TRSpacing.large,
-                children: [
-                  Expanded(child: text),
-                  select,
-                ],
-              );
+
+  Widget rule(String key, String label, {String? description, String? legacy, bool readOnly = false}) {
+    final p = policy!;
+    final remembered = 'read:$key';
+    final value = p.rules[key] ?? (readOnly ? p.rules[remembered] : null) ?? p.rules[legacy] ?? 'inherit';
+    final select = TRSelect<String>.controlled(
+      enabled: !saving,
+      items: [
+        const TRSelectItem(value: 'inherit', label: 'Use default'),
+        for (final item in _labels.entries) TRSelectItem(value: item.key, label: item.value),
+      ],
+      value: value,
+      onValueChange: (v) {
+        if (v == null || saving) return;
+        final rules = {...p.rules}
+          ..remove(key)
+          ..remove(remembered);
+        if (legacy != null) rules.remove(legacy);
+        if (v != 'inherit') rules[key] = v;
+        save(p.change(rules: rules));
       },
-    ),
-  );
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: TRSpacing.small),
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final text = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TRText(label),
+              if (description != null)
+                TRText(description, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+            ],
+          );
+          final control = Semantics(label: label, child: select);
+          if (c.maxWidth < 480) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: TRSpacing.small,
+              children: [text, control],
+            );
+          }
+          return Row(
+            spacing: TRSpacing.medium,
+            children: [
+              Expanded(child: text),
+              SizedBox(width: TRMeasurements.measureMd, child: control),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
+  @override
+  AppSession get session => widget.session;
+  @override
+  void initState() {
+    super.initState();
+    loadPolicy();
+  }
+
+  Future<void> _reset() async {
+    final p = policy!;
+    final ok = await showTRAlertDialog<bool>(
+      context: context,
+      builder: (context) => TRAlertDialog(
+        title: const Text('Reset permissions?'),
+        description: const Text(
+          'Switch to Smart and remove all exceptions, including blocked actions and service rules. Device and service switches won’t change.',
+        ),
+        actions: [
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TRButton(
+            intent: TRIntent.danger,
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Reset permissions'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) await save(p.change(mode: 'smart', rules: {}));
+  }
 
   @override
   Widget build(BuildContext context) {
-    final p = _policy;
-    final known = _known.map((k) => k.$1).toSet();
-    final others = p?.rules.entries.where((e) => !known.contains(e.key)).toList() ?? const [];
+    final p = policy;
+    final known = _groups.values.expand((g) => g).map((r) => r.$1).toSet();
+    final others =
+        p?.rules.keys
+            .where((k) => !known.contains(k) && !k.startsWith('service:') && !k.startsWith('read:service:'))
+            .toList() ??
+        [];
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: const Text('Policy'),
+        title: const Text('Permissions'),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        const TRText(
-          'Decide what the assistant may do on its own. "Ask first" shows an approval in the chat; '
-          '"Not allowed" removes the tool. Only you can change this; the assistant cannot.',
-          color: TRTextColor.muted,
-        ),
-        if (_error != null) ErrorAlert(_error!),
         if (p == null)
-          const Center(child: TRSpinner())
+          loading
         else ...[
           Section(
-            title: 'Tools',
+            title: 'When should AGENT ask?',
+            description: 'Applies to all chats. Changes save automatically.',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: TRSpacing.medium,
               children: [
-                for (final (i, (tool, label, description)) in _known.indexed) ...[
-                  if (i > 0) const TRSeparator(),
-                  _row(tool, label, description, p),
-                ],
+                if (p.mode == null)
+                  TRText(
+                    'Your previous settings are active. Unmatched actions: ${_labels[p.defaultDecision]}. Choosing a mode keeps your exceptions.',
+                    color: TRTextColor.muted,
+                  ),
+                TRRadioGroup(
+                  value: p.mode,
+                  disabled: saving,
+                  onValueChange: (v) {
+                    if (v != p.mode) save(p.change(mode: v));
+                  },
+                  children: [
+                    for (final (id, name, help) in _modes)
+                      TRRadio(
+                        value: id,
+                        label: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: TRSpacing.extraSmall,
+                          children: [
+                            TRText(name, weight: TRTextWeight.medium),
+                            TRText(help, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
-          Section(
-            title: 'Everything else',
-            description: 'Tools added later, such as connected services.',
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _row(null, 'Default', 'Any tool without its own rule', p),
-                for (final e in others) ...[const TRSeparator(), _row(e.key, e.key, 'Custom rule', p)],
-              ],
+          Semantics(
+            container: true,
+            explicitChildNodes: true,
+            child: TRCollapsible(
+              trigger: Text(
+                p.rules.isEmpty
+                    ? 'Advanced permissions'
+                    : 'Advanced permissions · ${p.rules.length} ${p.rules.length == 1 ? 'exception' : 'exceptions'}',
+              ),
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: TRSpacing.large,
+                children: [
+                  const TRText(
+                    'Exceptions override the mode. Manage individual services in MCP services. Disabled features stay off.',
+                    variant: TRTextVariant.bodySm,
+                    color: TRTextColor.muted,
+                  ),
+                  for (final group in _groups.entries)
+                    Section(
+                      title: group.key,
+                      child: Column(
+                        children: [
+                          for (final (i, (key, label)) in group.value.indexed) ...[
+                            if (i > 0) const TRSeparator(),
+                            rule(key, label),
+                          ],
+                        ],
+                      ),
+                    ),
+                  if (others.isNotEmpty)
+                    Section(
+                      title: 'Previous exceptions',
+                      child: Column(
+                        children: [
+                          for (final key in others)
+                            rule(key, key.replaceAll('_', ' ').replaceAll('*', ' (all)').trim()),
+                        ],
+                      ),
+                    ),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TRButton(
+                      appearance: TRAppearance.outline,
+                      onPressed: saving ? null : _reset,
+                      child: const Text('Reset permissions'),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
+      ],
+    );
+  }
+}
+
+class ServicePermissions extends StatefulWidget {
+  const ServicePermissions({super.key, required this.session, required this.server});
+  final AppSession session;
+  final McpServerInfo server;
+  @override
+  State<ServicePermissions> createState() => _ServicePermissionsState();
+}
+
+class _ServicePermissionsState extends State<ServicePermissions> with _PolicyEditor {
+  @override
+  AppSession get session => widget.session;
+  @override
+  void initState() {
+    super.initState();
+    loadPolicy();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.server;
+    if (policy == null) return loading;
+    final prefix = 'service:${s.id}:';
+    final old = 'mcp__${s.name}__';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        rule(
+          '$prefix*',
+          'Service permission',
+          legacy: '$old*',
+          description: 'Individual actions override this setting.',
+        ),
+        for (final t in s.tools)
+          rule(
+            '$prefix${utf8.encode(t.name).map((v) => v.toRadixString(16).padLeft(2, '0')).join()}',
+            t.name.replaceAll('_', ' '),
+            legacy: '$old${t.name.replaceAll(RegExp('[^a-zA-Z0-9_-]'), '_')}',
+            readOnly: t.readOnly,
+            description: t.readOnly ? 'Reported as read-only' : t.description,
+          ),
       ],
     );
   }

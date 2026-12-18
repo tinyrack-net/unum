@@ -114,6 +114,12 @@ async def main():
         await sem(page).get_by_role("button", name="Add", exact=True).click()
         check(await wait(page, r"\d+ tools"), "token server connected with its tools")
 
+        permissions = sem(page).get_by_role('button', name='Permissions', exact=True).last
+        await permissions.click(timeout=3500)
+        check(await wait(page, 'Service permission', 4), 'permissions are attached to the connected service')
+        await shot(page, '01b-service-permissions')
+        await permissions.click(timeout=3500)
+
         # OAuth server: sign-in opens in a popup.
         await sem(page).get_by_role("button", name="Add server").click()
         await page.wait_for_timeout(800)
