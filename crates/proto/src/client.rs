@@ -17,6 +17,11 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToCore {
+    ExecuteCommand {
+        command: ChatCommand,
+        #[serde(default)]
+        selection: Option<ModelSelection>,
+    },
     /// Switches this connection to a conversation. `id: None` starts a new
     /// one; it is created on the first message. The server answers with
     /// `Opened` and, for an existing conversation, its transcript.
@@ -40,6 +45,38 @@ pub enum ClientToCore {
 }
 
 // ---------------------------------------------------------------------------
+// Context management and slash commands
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "name", rename_all = "snake_case")]
+pub enum ChatCommand {
+    Compact {
+        #[serde(default)]
+        instructions: String,
+    },
+    Context,
+    Help,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub covered_until: usize,
+    pub summary: String,
+    pub model: String,
+    pub before: usize,
+    pub after: usize,
+    pub created_at: u64,
+    pub trigger: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub model: String,
+    pub window: usize,
+    pub fixed: usize,
+    pub history: usize,
+    pub budget: usize,
+    pub summary: usize,
+}
+
 // Requests from the agent to the user
 //
 // The agent pauses a turn to ask the user something: approve a tool call,
@@ -218,6 +255,7 @@ pub enum RequestState {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
+    Compacting,
     Preparing,
     Reasoning,
     Generating,
@@ -237,6 +275,15 @@ pub struct Activity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToClient {
+    ContextUsage {
+        usage: ContextUsage,
+    },
+    Compacted {
+        checkpoint: Checkpoint,
+    },
+    CommandResult {
+        text: String,
+    },
     /// Answer to `Open`. `items` is the transcript so far; `running` is true
     /// when a turn of this conversation is still in progress.
     Opened {
@@ -303,7 +350,12 @@ pub enum CoreToClient {
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum ModelSelection {
     Default,
-    Pinned { provider: Uuid, model: String },
+    Pinned {
+        provider: Uuid,
+        model: String,
+        #[serde(default)]
+        context_window: Option<usize>,
+    },
 }
 
 /// The actual route used for this turn, even when following the server default.
@@ -312,12 +364,17 @@ pub struct TurnModel {
     pub provider: Uuid,
     pub model: String,
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<usize>,
 }
 
 /// One entry of a stored transcript, as the client renders it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TranscriptItem {
+    Compacted {
+        checkpoint: Checkpoint,
+    },
     Summary {
         id: Uuid,
         text: String,
@@ -460,6 +517,8 @@ pub struct LlmProviders {
 /// (or the server environment key).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmSettingsInput {
+    #[serde(default)]
+    pub context_window: Option<usize>,
     pub base_url: String,
     #[serde(default)]
     pub api_key: Option<String>,
@@ -469,6 +528,7 @@ pub struct LlmSettingsInput {
 /// LLM settings as returned to the client. The key is never returned.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmSettingsView {
+    pub context_window: Option<usize>,
     pub base_url: String,
     pub model: String,
     /// `custom`: a key was saved in settings. `server`: the server

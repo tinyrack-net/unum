@@ -142,11 +142,14 @@ class LlmSettings {
   LlmSettings.fromProvider(LlmProviderView provider)
     : baseUrl = provider.baseUrl,
       model = provider.model,
+      contextWindow = null,
       keySource = provider.keySource;
   LlmSettings.fromJson(Map<String, dynamic> j)
     : baseUrl = j['base_url'] as String,
       model = j['model'] as String,
+      contextWindow = j['context_window'] as int?,
       keySource = j['key_source'] as String;
+  final int? contextWindow;
 
   final String baseUrl;
   final String model;
@@ -573,6 +576,7 @@ class CoreApi {
   );
 
   Future<LlmSettings> saveLlmSettings({
+    int? contextWindow,
     required String baseUrl,
     String? apiKey,
     required String model,
@@ -581,7 +585,12 @@ class CoreApi {
       _http.put(
         config.http('/api/settings/llm'),
         headers: _headers,
-        body: jsonEncode({'base_url': baseUrl, 'api_key': ?apiKey, 'model': model}),
+        body: jsonEncode({
+          'base_url': baseUrl,
+          'api_key': ?apiKey,
+          'model': model,
+          'context_window': ?contextWindow,
+        }),
       ),
     ) as Map<String, dynamic>,
   );
@@ -904,6 +913,7 @@ sealed class TranscriptItem {
       j['text'] as String,
       route: j['route'] == null ? null : TurnModel.fromJson(j['route'] as Map<String, dynamic>),
     ),
+    'compacted' => CompactItem(Checkpoint.fromJson(j['checkpoint'])),
     'summary' => SummaryItem(j['id'] as String, j['text'] as String),
     'assistant' => AssistantItem(j['text'] as String),
     'tool' => ToolItem(
@@ -924,25 +934,29 @@ sealed class TranscriptItem {
 }
 
 class TurnModel {
-  const TurnModel(this.provider, this.model, {required this.pinned});
+  const TurnModel(this.provider, this.model, {required this.pinned, this.contextWindow});
+  final int? contextWindow;
   TurnModel.fromJson(Map<String, dynamic> j)
     : provider = j['provider'] as String,
       model = j['model'] as String,
+      contextWindow = j['context_window'] as int?,
       pinned = j['pinned'] as bool;
   final String provider, model;
   final bool pinned;
 }
 
 class ModelSelection {
-  const ModelSelection.server() : provider = null, model = null;
-  const ModelSelection.pinned(String id, String value) : provider = id, model = value;
+  const ModelSelection.server() : provider = null, model = null, contextWindow = null;
+  final int? contextWindow;
+  const ModelSelection.pinned(String id, String value, {this.contextWindow}) : provider = id, model = value;
   final String? provider, model;
-  Map<String, dynamic> toJson() =>
-      provider == null ? {'mode': 'default'} : {'mode': 'pinned', 'provider': provider, 'model': model};
+  Map<String, dynamic> toJson() => provider == null
+      ? {'mode': 'default'}
+      : {'mode': 'pinned', 'provider': provider, 'model': model, 'context_window': ?contextWindow};
   static ModelSelection restore(List<TranscriptItem> items) {
     final route = items.reversed.whereType<UserItem>().firstOrNull?.route;
     return route != null && route.pinned
-        ? ModelSelection.pinned(route.provider, route.model)
+        ? ModelSelection.pinned(route.provider, route.model, contextWindow: route.contextWindow)
         : const ModelSelection.server();
   }
 }
@@ -1259,6 +1273,49 @@ class RequestCancelled extends RequestState {
 }
 
 /// Events sent by core on the chat socket.
+class Checkpoint {
+  Checkpoint.fromJson(Map<String, dynamic> j)
+    : summary = j['summary'],
+      model = j['model'],
+      before = j['before'],
+      after = j['after'],
+      coveredUntil = j['covered_until'],
+      createdAt = j['created_at'],
+      trigger = j['trigger'];
+  final String summary, model, trigger;
+  final int before, after, coveredUntil, createdAt;
+}
+
+class CompactItem extends TranscriptItem {
+  CompactItem(this.checkpoint);
+  final Checkpoint checkpoint;
+}
+
+class Compacted extends CoreEvent {
+  Compacted(this.checkpoint);
+  final Checkpoint checkpoint;
+}
+
+class CommandResult extends CoreEvent {
+  CommandResult(this.text);
+  final String text;
+}
+
+class ContextUsage extends CoreEvent {
+  ContextUsage.fromJson(Map<String, dynamic> j)
+    : model = j['model'],
+      window = j['window'],
+      fixed = j['fixed'],
+      history = j['history'],
+      budget = j['budget'],
+      summary = j['summary'];
+  final String model;
+  final int window, fixed, history, budget, summary;
+  int get percent => window > 0 ? ((fixed + history) * 100 / window).round() : 0;
+}
+
+enum ChatCommand { compact, context, help }
+
 sealed class CoreEvent {
   const CoreEvent();
 
@@ -1269,6 +1326,9 @@ sealed class CoreEvent {
       running: j['running'] as bool,
       activity: j['activity'] == null ? null : TurnActivity.fromJson(j['activity']),
     ),
+    'compacted' => Compacted(Checkpoint.fromJson(j['checkpoint'])),
+    'command_result' => CommandResult(j['text']),
+    'context_usage' => ContextUsage.fromJson(j['usage']),
     'activity' => TurnActivity.fromJson(j['activity']),
     'summary_delta' => SummaryDelta(j['id'] as String, j['text'] as String),
     'created' => Created(ConversationSummary.fromJson(j['conversation'] as Map<String, dynamic>)),
@@ -1299,7 +1359,7 @@ class SummaryDelta extends CoreEvent {
   final String text;
 }
 
-enum TurnPhase { preparing, reasoning, generating, executing, reviewing, responding }
+enum TurnPhase { compacting, preparing, reasoning, generating, executing, reviewing, responding }
 
 class TurnActivity extends CoreEvent {
   const TurnActivity(this.phase, this.tool, this.startedAt, this.updatedAt);
@@ -1405,6 +1465,13 @@ class ChatConnection {
   void open(String? id, {String? project}) =>
       _channel?.sink.add(jsonEncode({'type': 'open', 'id': id, 'project': project}));
 
+  void execute(ChatCommand command, String instructions, ModelSelection selection) => _channel?.sink.add(
+    jsonEncode({
+      'type': 'execute_command',
+      'selection': selection.toJson(),
+      'command': {'name': command.name, if (command == ChatCommand.compact) 'instructions': instructions},
+    }),
+  );
   void send(String text, {ModelSelection? selection}) => _channel?.sink.add(
     jsonEncode({'type': 'user_message', 'text': text, 'selection': ?selection?.toJson()}),
   );

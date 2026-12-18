@@ -37,6 +37,7 @@ declare -A SUITES=(
   [vault]='scripts/vault-check.sh'
   [browser]='scripts/browser-check.sh'
   [mcp-refresh]='uv run -q scripts/mcp_refresh_check.py'
+  [ui-context]='uv run -q scripts/ui/context.py "$BASE" DEV-SETUP "$OUT"'
   [ui-flows]='uv run -q scripts/ui/flows.py "$BASE" DEV-SETUP 00000000 desktop'
   [ui-flows-phone]='uv run -q scripts/ui/flows.py "$BASE" DEV-SETUP 00000000 phone'
   [ui-requests]='uv run -q scripts/ui/requests.py "$BASE" "$OUT"'
@@ -51,7 +52,7 @@ declare -A SUITES=(
 )
 # android and desktop-windows run on the Windows host (WSL2 with Windows
 # interop only); on other hosts they are skipped.
-ORDER=(android desktop-windows desktop-linux ui-flows ui-tour ui-tour-settings e2e ui-flows-phone ui-requests ui-mcp ui-browser ui-projects browser vault mcp-refresh)
+ORDER=(android desktop-windows desktop-linux ui-context ui-flows ui-tour ui-tour-settings e2e ui-flows-phone ui-requests ui-mcp ui-browser ui-projects browser vault mcp-refresh)
 if (($#)); then
   # `suite*N` runs a suite N times side by side (to find flaky checks).
   ORDER=()

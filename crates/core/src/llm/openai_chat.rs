@@ -11,17 +11,27 @@ struct ChatRequest<'a> {
     tools: &'a [ToolSpec],
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_completion_tokens: Option<usize>,
 }
 
 /// One server-sent chunk of a streamed completion.
 #[derive(Deserialize)]
+struct Usage {
+    prompt_tokens: Option<usize>,
+}
+#[derive(Deserialize)]
 struct StreamChunk {
+    usage: Option<Usage>,
     #[serde(default)]
     choices: Vec<StreamChoice>,
 }
 
 #[derive(Deserialize)]
 struct StreamChoice {
+    finish_reason: Option<String>,
     #[serde(default)]
     delta: StreamDelta,
 }
@@ -59,11 +69,13 @@ struct FunctionDelta {
 
 #[derive(Deserialize)]
 struct ChatResponse {
+    usage: Option<Usage>,
     choices: Vec<Choice>,
 }
 
 #[derive(Deserialize)]
 struct Choice {
+    finish_reason: Option<String>,
     message: Message,
 }
 
@@ -74,6 +86,8 @@ struct ModelsResponse {
 
 #[derive(Deserialize)]
 struct ModelEntry {
+    #[serde(flatten)]
+    metadata: serde_json::Value,
     id: String,
 }
 
@@ -86,10 +100,11 @@ impl LlmClient {
         &self,
         messages: &[Message],
         tools: &[ToolSpec],
+        max_tokens: Option<usize>,
         mut on_text: impl FnMut(&str),
         mut on_progress: impl FnMut(Option<&str>),
         mut on_summary: impl FnMut(&str),
-    ) -> Result<Message> {
+    ) -> Result<(Message, Option<usize>)> {
         // Never serialize native continuation data into compatibility requests.
         let mut clean;
         let messages = if messages.iter().any(|m| m.continuation.is_some() || m.reasoning_content.is_some()) {
@@ -104,18 +119,21 @@ impl LlmClient {
         } else {
             messages
         };
+        let modern = self
+            .model
+            .rsplit('/')
+            .next()
+            .is_some_and(|m| ["gpt-5", "gpt-6", "o1", "o3", "o4"].iter().any(|s| m.starts_with(s)));
         let req = self.transport.post("chat/completions").json(&ChatRequest {
             model: &self.model,
             messages,
             tools,
             stream: true,
+            max_tokens: if modern { None } else { max_tokens },
+            max_completion_tokens: if modern { max_tokens } else { None },
         });
         let resp = self.transport.send(req).await.context("LLM request failed")?;
-        let status = resp.status();
-        if !status.is_success() {
-            // Gateway error bodies can echo authentication headers.
-            bail!("LLM returned {status}. Check the provider configuration.");
-        }
+        let resp = super::check_response(resp).await?;
         let is_sse = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -123,15 +141,21 @@ impl LlmClient {
             .is_some_and(|v| v.starts_with("text/event-stream"));
         if !is_sse {
             let body: ChatResponse = resp.json().await.context("invalid LLM response")?;
+            if max_tokens.is_some()
+                && body.choices.iter().any(|c| c.finish_reason.as_deref() == Some("length"))
+            {
+                bail!("Compaction response was truncated");
+            }
             let mut msg =
                 body.choices.into_iter().next().map(|c| c.message).context("LLM returned no choices")?;
             msg.continuation = msg.reasoning_content.as_ref().map(|_| self.continuation(vec![]));
             if let Some(text) = msg.content.as_deref() {
                 on_text(text);
             }
-            return Ok(msg);
+            return Ok((msg, body.usage.and_then(|u| u.prompt_tokens)));
         }
 
+        let mut tokens = None;
         let mut content = String::new();
         let mut reasoning = String::new();
         let mut calls: Vec<ToolCall> = Vec::new();
@@ -149,7 +173,13 @@ impl LlmClient {
                     break 'outer;
                 }
                 let Ok(chunk) = serde_json::from_str::<StreamChunk>(data) else { continue };
+                if let Some(u) = chunk.usage {
+                    tokens = u.prompt_tokens;
+                }
                 for choice in chunk.choices {
+                    if max_tokens.is_some() && choice.finish_reason.as_deref() == Some("length") {
+                        bail!("Compaction response was truncated");
+                    }
                     let d = choice.delta;
                     if let Some(t) = d.content.filter(|t| !t.is_empty()) {
                         on_text(&t);
@@ -195,17 +225,20 @@ impl LlmClient {
                 call.id = format!("call_{i}");
             }
         }
-        Ok(Message {
-            role: "assistant".into(),
-            content: (!content.is_empty()).then_some(content),
-            tool_calls: calls,
-            tool_call_id: None,
-            continuation: (!reasoning.is_empty()).then(|| self.continuation(vec![])),
-            reasoning_content: (!reasoning.is_empty()).then_some(reasoning),
-        })
+        Ok((
+            Message {
+                role: "assistant".into(),
+                content: (!content.is_empty()).then_some(content),
+                tool_calls: calls,
+                tool_call_id: None,
+                continuation: (!reasoning.is_empty()).then(|| self.continuation(vec![])),
+                reasoning_content: (!reasoning.is_empty()).then_some(reasoning),
+            },
+            tokens,
+        ))
     }
 
-    pub(super) async fn chat_models(&self) -> Result<Vec<String>> {
+    pub(super) async fn chat_models(&self) -> Result<Vec<(String, Option<usize>)>> {
         let req = self.transport.get("models");
         let resp = self.transport.send(req).await.context("request failed")?;
         let status = resp.status();
@@ -213,7 +246,7 @@ impl LlmClient {
             bail!("Model discovery returned {status}");
         }
         let body: ModelsResponse = resp.json().await.context("invalid response")?;
-        let mut ids: Vec<String> = body.data.into_iter().map(|m| m.id).collect();
+        let mut ids: Vec<_> = body.data.into_iter().map(|m| (m.id, super::detected(&m.metadata))).collect();
         ids.sort();
         Ok(ids)
     }

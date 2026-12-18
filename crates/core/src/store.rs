@@ -28,6 +28,8 @@ const MCP_ACCESS: &str = "mcp_access";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmSettings {
+    #[serde(default)]
+    pub windows: std::collections::BTreeMap<String, usize>,
     pub base_url: String,
     /// `None` means "use the key from the server environment".
     pub api_key: Option<String>,

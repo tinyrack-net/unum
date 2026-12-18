@@ -264,6 +264,7 @@ impl Conversation {
                         return ModelSelection::Pinned {
                             provider: route.provider,
                             model: route.model.clone(),
+                            context_window: route.context_window,
                         };
                     }
                     break;
@@ -307,6 +308,12 @@ impl Conversation {
     }
 
     async fn persist(&self) -> Result<()> {
+        self.save_with(None).await
+    }
+
+    // Stage the timeline marker and checkpoint in the same existing row. Publish only
+    // after a successful write, while still holding the per-conversation save lock.
+    async fn save_with(&self, checkpoint: Option<agent_proto::client::Checkpoint>) -> Result<()> {
         let _guard = self.save.lock().await;
         let (summary, history, items) = {
             let st = self.state.lock().unwrap();
@@ -316,7 +323,14 @@ impl Conversation {
             (
                 st.stored.summary.clone(),
                 serde_json::to_string(&st.stored.history)?,
-                serde_json::to_string(&st.stored.items)?,
+                if let Some(cp) = &checkpoint {
+                    let mut items = st.stored.items.iter().collect::<Vec<_>>();
+                    let item = TranscriptItem::Compacted { checkpoint: cp.clone() };
+                    items.push(&item);
+                    serde_json::to_string(&items)?
+                } else {
+                    serde_json::to_string(&st.stored.items)?
+                },
             )
         };
         sqlx::query(
@@ -335,6 +349,12 @@ impl Conversation {
         .execute(&self.db.pool)
         .await
         .context("save conversation")?;
+        if let Some(checkpoint) = checkpoint {
+            self.with(|st| {
+                st.stored.items.push(TranscriptItem::Compacted { checkpoint: checkpoint.clone() });
+                self.emit_locked(st, CoreToClient::Compacted { checkpoint });
+            });
+        }
         Ok(())
     }
 
@@ -346,8 +366,30 @@ impl Conversation {
 
     // ---- turn steps, used by the agent loop
 
-    pub(crate) fn history(&self) -> Vec<Message> {
-        self.state.lock().unwrap().stored.history.clone()
+    pub(crate) fn active_history(&self) -> (usize, String, Vec<Message>) {
+        self.with(|st| {
+            let (offset, summary) = st
+                .stored
+                .items
+                .iter()
+                .rev()
+                .find_map(|i| match i {
+                    TranscriptItem::Compacted { checkpoint: c }
+                        if c.covered_until <= st.stored.history.len() =>
+                    {
+                        Some((c.covered_until, c.summary.clone()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            (offset, summary, st.stored.history[offset..].to_vec())
+        })
+    }
+    pub(crate) async fn checkpoint(&self, cp: agent_proto::client::Checkpoint) -> Result<()> {
+        self.save_with(Some(cp)).await
+    }
+    pub(crate) fn notify(&self, event: CoreToClient) {
+        self.with(|st| self.emit_locked(st, event));
     }
 
     pub(crate) fn stop_signal(&self) -> watch::Receiver<bool> {
@@ -667,6 +709,7 @@ pub async fn start_turn(
     conv: Arc<Conversation>,
     deps: TurnDeps,
     text: String,
+    command: Option<agent_proto::client::ChatCommand>,
     route: TurnModel,
 ) -> Result<()> {
     conv.with(|st| {
@@ -679,8 +722,10 @@ pub async fn start_turn(
         conv.emit_locked(st, CoreToClient::Activity { activity });
         st.partial = None;
         st.stored.summary.updated_at = now();
-        st.stored.history.push(Message::user(text.clone()));
-        st.stored.items.push(TranscriptItem::User { text, route: Some(route) });
+        if command.is_none() {
+            st.stored.history.push(Message::user(text.clone()));
+            st.stored.items.push(TranscriptItem::User { text, route: Some(route) });
+        }
         Ok(())
     })?;
     conv.stop.send_replace(false);
@@ -702,7 +747,7 @@ pub async fn start_turn(
             devices: &deps.devices,
             project: deps.project.as_ref(),
         };
-        let stopped = match crate::agent::run(&turn).await {
+        let stopped = match crate::agent::run(&turn, command.as_ref()).await {
             Ok(stopped) => stopped,
             Err(e) => {
                 warn!(id = %conv.id, "turn failed: {e:#}");

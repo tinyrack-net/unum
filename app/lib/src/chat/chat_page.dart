@@ -15,6 +15,10 @@ import '../router.dart';
 import '../session.dart';
 import '../widgets.dart' show pageMaxWidth;
 import 'activity.dart';
+import 'commands.dart';
+
+import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, KeyEvent;
+
 import 'chat_markdown.dart';
 import 'request_card.dart';
 import 'model_picker.dart';
@@ -32,7 +36,13 @@ class _AssistantItem extends _Item {
 }
 
 class _SummaryItem extends _Item {
-  _SummaryItem(this.id, this.text);
+  _SummaryItem(this.id, this.text, {this.label = 'Thinking summary'});
+  final String label;
+  factory _SummaryItem.compacted(Checkpoint cp) => _SummaryItem(
+    'compact-${cp.coveredUntil}',
+    cp.summary,
+    label: 'Context compacted · ${cp.before} → ${cp.after}',
+  );
   final String id;
   String text;
   bool open = false;
@@ -96,6 +106,11 @@ class _ImageItem extends _Item {
   final Uint8List bytes;
 }
 
+class _CommandItem extends _Item {
+  _CommandItem(this.text);
+  final String text;
+}
+
 class _NoticeItem extends _Item {
   _NoticeItem(this.message);
   final String message;
@@ -140,10 +155,45 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   String? _open;
   ModelSelection _selection = const ModelSelection.server();
   ModelSelection? _pendingModel;
+  ContextUsage? _usage;
+  int _selected = 0;
+  bool _dismissed = false;
+  bool _lastSlash = false;
+  List<ChatCommand> get _choices => _dismissed || _running ? const [] : suggestions(_input.text);
+  KeyEventResult _commandKey(FocusNode node, KeyEvent event) {
+    final choices = _choices;
+    if (event is! KeyDownEvent || choices.isEmpty || !_input.value.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      setState(() => _dismissed = true);
+    } else if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
+      setState(
+        () => _selected = (_selected + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)) % choices.length,
+      );
+    } else if (key == LogicalKeyboardKey.tab) {
+      _pickSuggestion('${choices[_selected].label} ');
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
 
   @override
   void initState() {
     super.initState();
+    _input.addListener(() {
+      if (_input.text.startsWith('/') || _lastSlash) {
+        setState(() {
+          _lastSlash = _input.text.startsWith('/');
+          if (_lastSlash) {
+            _selected = 0;
+            _dismissed = false;
+          }
+        });
+      }
+    });
     _scroll.addListener(_onScroll);
     _open = widget.conversationId;
     _connect();
@@ -265,6 +315,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   static _Item _fromTranscript(TranscriptItem i) => switch (i) {
     UserItem(:final text) => _UserItem(text),
+    CompactItem(:final checkpoint) => _SummaryItem.compacted(checkpoint),
     SummaryItem(:final id, :final text) => _SummaryItem(id, text),
     AssistantItem(:final text) => _AssistantItem(text),
     ToolItem(:final id, :final name, :final arguments, :final ok, :final output) => _ToolItem(
@@ -294,10 +345,18 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _items
             ..clear()
             ..addAll(items.map(_fromTranscript));
+          _usage = null;
           _running = running;
           _activity = e.activity;
           _loading = false;
           jump = true;
+        case ContextUsage():
+          _usage = e;
+        case Compacted(:final checkpoint):
+          _items.add(_SummaryItem.compacted(checkpoint));
+        case CommandResult(:final text):
+          if (_activity == null) _running = false;
+          _items.add(_CommandItem(text));
         case Created(:final conversation):
           _open = conversation.id;
           widget.session.addConversation(conversation);
@@ -370,6 +429,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (mounted && result != null && id == _open) {
       setState(() {
         _selection = result;
+        _usage = null;
         _pendingModel = result;
       });
     }
@@ -377,6 +437,24 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   void _send(String text) {
     if (_loading || _running || _link != _Link.online) return;
+    final parsed = parseCommand(text);
+    if (parsed != null || text == '/') {
+      final command = parsed?.command ?? (text == '/' ? ChatCommand.help : null);
+      final args = parsed?.args ?? '';
+      if (command == null || (command != ChatCommand.compact && args.isNotEmpty)) {
+        setState(() => _items.add(_CommandItem('Unknown command or arguments. Try /help.')));
+        _scrollToBottom();
+        return;
+      }
+      setState(() {
+        _running = true;
+        _followBottom = true;
+      });
+      _conn?.execute(command, args, _selection);
+      _scrollToBottom();
+      return;
+    }
+    if (text.startsWith('//')) text = text.substring(1);
     setState(() {
       _items.add(_UserItem(text));
       _activity = null;
@@ -441,6 +519,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           title: Row(
             children: [
               Expanded(child: Text(title ?? 'New chat', maxLines: 1, overflow: TextOverflow.ellipsis)),
+              if (_usage case final usage?)
+                TRButton(
+                  appearance: TRAppearance.ghost,
+                  uiSize: TRUiSize.sm,
+                  onPressed: _running ? null : () => _send('/context'),
+                  child: Text('~${usage.percent}% context'),
+                ),
               if (_link == _Link.offline) Flexible(child: _LinkBadge(link: _link)),
               Visibility(
                 visible: !_followBottom && !empty && !_loading,
@@ -476,47 +561,63 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               TRSpacing.large,
               TRSpacing.large,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRSpacing.small,
-              children: [
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TRButton(
-                    appearance: TRAppearance.ghost,
-                    uiSize: TRUiSize.sm,
-                    leading: const Icon(LucideIcons.cpu),
-                    onPressed: _running || _loading || secureEntry ? null : _chooseModel,
-                    child: Text(
-                      _selection.model ?? 'Server default',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+            child: Focus(
+              canRequestFocus: false,
+              onKeyEvent: _commandKey,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TRButton(
+                      appearance: TRAppearance.ghost,
+                      uiSize: TRUiSize.sm,
+                      leading: const Icon(LucideIcons.cpu),
+                      onPressed: _running || _loading || secureEntry ? null : _chooseModel,
+                      child: Text(
+                        _selection.model ?? 'Server default',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
-                ),
-                TRChatComposer(
-                  controller: _input,
-                  focusNode: _inputFocus,
-                  enabled: !secureEntry,
-                  running: _running,
-                  onStop: _stop,
-                  // The draft stays editable while the socket reconnects.
-                  sendEnabled: _link == _Link.online && !_loading,
-                  placeholder: secureEntry
-                      ? (_items.whereType<_RequestItem>().any(
-                              (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
-                            )
-                            ? 'Open the browser above'
-                            : 'Use the secure form above')
-                      : 'Message AGENT',
-                  scope: project == null
-                      ? 'All environments'
-                      : '${project.name} · ${project.env}:${project.path}',
-                  scopeIcon: project == null ? LucideIcons.server : LucideIcons.folder,
-                  onSend: _send,
-                ),
-              ],
+                  for (final (i, c) in _choices.indexed)
+                    TRButton(
+                      appearance: i == _selected ? TRAppearance.outline : TRAppearance.ghost,
+                      onPressed: () {
+                        _input.clear();
+                        _send(c.label);
+                        _inputFocus.requestFocus();
+                      },
+                      child: Text('${c.label} · ${c.description}'),
+                    ),
+                  TRChatComposer(
+                    controller: _input,
+                    focusNode: _inputFocus,
+                    enabled: !secureEntry,
+                    running: _running,
+                    onStop: _stop,
+                    // The draft stays editable while the socket reconnects.
+                    sendEnabled: _link == _Link.online && !_loading,
+                    placeholder: secureEntry
+                        ? (_items.whereType<_RequestItem>().any(
+                                (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
+                              )
+                              ? 'Open the browser above'
+                              : 'Use the secure form above')
+                        : 'Message AGENT',
+                    scope: project == null
+                        ? 'All environments'
+                        : '${project.name} · ${project.env}:${project.path}',
+                    scopeIcon: project == null ? LucideIcons.server : LucideIcons.folder,
+                    onSend: (text) {
+                      final matches = suggestions(text);
+                      _send(matches.isEmpty || _dismissed ? text : matches[_selected % matches.length].label);
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -625,7 +726,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     ),
     final _SummaryItem summary => TRChatToolDisclosure(
       icon: LucideIcons.bookOpenText,
-      label: 'Thinking summary',
+      label: summary.label,
       status: TRChatToolStatus.succeeded,
       statusLabel: summary.open ? 'Hide' : 'View',
       compactSuccess: true,
@@ -652,6 +753,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       responder: this,
     ),
     _ImageItem(:final bytes) => _Screenshot(bytes: bytes),
+    _CommandItem(:final text) => TRText(text),
     _NoticeItem(:final message) => TRChatStatusRow(
       label: message,
       status: TRChatToolStatus.denied,

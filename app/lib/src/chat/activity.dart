@@ -115,6 +115,7 @@ String progressLabel(TurnActivity? activity, DateTime now) {
     return 'Waiting for a response…';
   }
   return switch (activity.phase) {
+    TurnPhase.compacting => 'Compacting conversation… ${activity.tool ?? ''}',
     TurnPhase.preparing => 'Reviewing your request…',
     TurnPhase.reasoning => 'Considering the next step…',
     TurnPhase.generating => switch (activity.tool) {

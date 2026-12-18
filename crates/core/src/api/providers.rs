@@ -256,5 +256,5 @@ pub(super) async fn models(
             Uuid::new_v4(),
         )
     };
-    list_models(client).await
+    list_models(&app, client).await
 }

@@ -31,9 +31,60 @@ pub struct LlmClient {
     provider_id: uuid::Uuid,
     binding: String,
     pub model: String,
+    pub window: usize,
 }
 
+fn default_window(model: &str) -> usize {
+    tiktoken_rs::model::get_context_size(model.rsplit('/').next().unwrap_or_default()).unwrap_or(32768)
+}
+#[derive(Debug)]
+pub struct Overflow;
+impl std::fmt::Display for Overflow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Model context exceeded; check the configured context window")
+    }
+}
+impl std::error::Error for Overflow {}
+
+// Never forward gateway response bodies to clients or logs.
+async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Response> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let body = resp.text().await.unwrap_or_default().to_ascii_lowercase();
+    if status.as_u16() == 413
+        || [
+            "context_length_exceeded",
+            "maximum context length",
+            "context window",
+            "too many tokens",
+            "prompt is too long",
+            "input is too long",
+            "exceeds the maximum number of tokens",
+        ]
+        .iter()
+        .any(|s| body.contains(s))
+    {
+        return Err(Overflow.into());
+    }
+    anyhow::bail!("LLM returned {status}. Check the provider configuration.")
+}
+fn detected(item: &Value) -> Option<usize> {
+    ["context_window", "context_length", "max_model_len", "inputTokenLimit"]
+        .iter()
+        .find_map(|key| item[*key].as_u64())
+        .filter(|n| (1024..=100_000_000).contains(n))
+        .map(|n| n as usize)
+}
 impl LlmClient {
+    pub fn with_window(mut self, n: Option<usize>) -> Self {
+        self.window = n.unwrap_or_else(|| default_window(&self.model));
+        self
+    }
+    pub fn window_key(&self, id: &str) -> String {
+        format!("{}:{}:{}", self.provider_id, self.binding, id)
+    }
     pub fn provider(
         p: &crate::store::Provider,
         vault: &crate::vault::VaultClient,
@@ -42,6 +93,7 @@ impl LlmClient {
         Self {
             transport: Transport::provider(p, vault, session),
             model: p.model.clone(),
+            window: default_window(&p.model),
             protocol: Protocol::from_preset(&p.preset),
             provider_id: p.id,
             binding: binding(&p.base_url, &p.preset, p.credential),
@@ -55,6 +107,7 @@ impl LlmClient {
         Self {
             binding: binding(&base_url, "legacy", None),
             transport: Transport::legacy(base_url, api_key),
+            window: default_window(&model),
             model,
             protocol: Protocol::Chat,
             provider_id: uuid::Uuid::nil(),
@@ -110,6 +163,10 @@ impl LlmClient {
 }
 
 impl Message {
+    pub fn strip_private(&mut self) {
+        self.reasoning_content = None;
+        self.continuation = None;
+    }
     fn new(role: &str, content: String) -> Self {
         Self {
             role: role.into(),

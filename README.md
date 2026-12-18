@@ -105,6 +105,24 @@ Use provider API keys, not consumer session tokens. Direct Claude.ai and ChatGPT
 subscription login is not available. See [Anthropic's authentication policy](https://code.claude.com/docs/en/legal-and-compliance)
 and [Codex authentication](https://developers.openai.com/codex/auth/).
 
+## Conversation context
+
+Type `/` in the composer for commands. `/context` reports the estimated input
+budget, `/compact [focus]` requests a handoff without starting a normal reply,
+and `/help` lists commands. Escape a leading slash with `//`.
+
+Core checks the active model before each generation, including after tools.
+At 80% of the available history budget it summarizes older exchanges in bounded
+batches with that same model. Switching models affects the next turn, not
+other idle chats. The original transcript stays available; expand the compact
+marker to inspect the handoff. Summaries can lose details and incur model fees.
+Chat model → select a connection → Context window overrides provider metadata and
+built-in model limits. Unknown models default to 32,768 tokens. Counts are
+estimates, particularly for models without a matching tokenizer.
+
+Run `scripts/test.sh ui-context` for the mock switch and command flow, or
+`cargo test -p agent-core million_to_256k -- --ignored` for the large fixture.
+
 ## Tests
 
 ```bash

@@ -22,6 +22,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
   String? warning;
   String provider = follow;
   final model = TextEditingController();
+  final window = TextEditingController();
   List<String> models = [];
   bool loading = false;
   int generation = 0;
@@ -29,11 +30,17 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
   @override
   void initState() {
     super.initState();
+    model.addListener(() {
+      window.text = provider == widget.selection.provider && model.text == widget.selection.model
+          ? widget.selection.contextWindow?.toString() ?? ''
+          : '';
+    });
     _load();
   }
 
   @override
   void dispose() {
+    window.dispose();
     model.dispose();
     super.dispose();
   }
@@ -90,9 +97,17 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
       setState(() => warning = 'Enter a model ID.');
       return;
     }
+    final value = window.text.trim();
+    final n = int.tryParse(value);
+    if (provider != follow && value.isNotEmpty && (n == null || n < 1024 || n > 100000000)) {
+      setState(() => warning = 'Enter a context window between 1024 and 100000000 tokens.');
+      return;
+    }
     Navigator.pop(
       context,
-      provider == follow ? const ModelSelection.server() : ModelSelection.pinned(provider, model.text.trim()),
+      provider == follow
+          ? const ModelSelection.server()
+          : ModelSelection.pinned(provider, model.text.trim(), contextWindow: n),
     );
   }
 
@@ -147,9 +162,12 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                     },
                   ),
                 ),
+              TRTextField(label: 'Model ID', controller: model),
               TRTextField(
-                label: 'Model ID',
-                controller: model,
+                label: 'Context window (tokens)',
+                placeholder: 'Automatic',
+                controller: window,
+                keyboardType: TextInputType.number,
                 helperText: 'Saved for this chat when you send your next message.',
               ),
             ],

@@ -242,23 +242,45 @@ fn llm_settings(input: LlmSettingsInput, current: Option<&LlmSettings>) -> LlmSe
             current.filter(|c| same_endpoint(&input.base_url, &c.base_url)).and_then(|c| c.api_key.clone())
         }
     };
+    let mut windows = current.map(|s| s.windows.clone()).unwrap_or_default();
+    let key = window_key(&input.base_url, &input.model);
+    if let Some(n) = input.context_window {
+        if n == 0 {
+            windows.remove(&key);
+        } else {
+            windows.insert(key, n);
+        }
+    }
     LlmSettings {
+        windows,
         base_url: input.base_url.trim().to_string(),
         api_key,
         model: input.model.trim().to_string(),
     }
 }
 
+fn window_key(url: &str, model: &str) -> String {
+    format!("{}\n{}", url.trim().trim_end_matches('/'), model.trim())
+}
+fn window(s: &LlmSettings) -> Option<usize> {
+    s.windows.get(&window_key(&s.base_url, &s.model)).copied()
+}
 #[test]
 fn saved_key_is_bound_to_the_provider_endpoint() {
     let old = LlmSettings {
+        windows: Default::default(),
         base_url: "https://example.test/a".into(),
         model: "one".into(),
         api_key: Some("test".into()),
     };
     let update = |url: &str| {
         llm_settings(
-            LlmSettingsInput { base_url: url.into(), model: "two".into(), api_key: None },
+            LlmSettingsInput {
+                context_window: None,
+                base_url: url.into(),
+                model: "two".into(),
+                api_key: None,
+            },
             Some(&old),
         )
     };
@@ -333,7 +355,7 @@ async fn llm_models(
         input.model = "discovery".into();
         let (p, secret) = providers::prepare(Uuid::new_v4(), input)?;
         let client = LlmClient::provider(&p, &app.vault, Uuid::new_v4()).preview(secret)?;
-        return list_models(client).await.map_err(|e| {
+        return list_models(&app, client).await.map_err(|e| {
             ApiError::new(e.0, "Could not list models. Check the URL and credentials or enter a model ID.")
         });
     }
@@ -344,15 +366,21 @@ async fn llm_models(
         .or_else(|| stored.filter(|s| same_endpoint(&req.base_url, &s.base_url)).and_then(|s| s.api_key))
         .or_else(|| server_llm_key(&app, &req.base_url).map(str::to_owned));
     let client = LlmClient::new(req.base_url, key, String::new());
-    list_models(client).await
+    list_models(&app, client).await
 }
 
-async fn list_models(client: LlmClient) -> ApiResult<Vec<String>> {
+async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
     let models = tokio::time::timeout(Duration::from_secs(20), client.models())
         .await
         .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("could not list models: {e:#}")))?;
-    Ok(Json(models))
+    let mut detected = app.detected_windows.lock().unwrap();
+    for (id, n) in &models {
+        if let Some(n) = n {
+            detected.insert(client.window_key(id), *n);
+        }
+    }
+    Ok(Json(models.into_iter().map(|(id, _)| id).collect()))
 }
 
 async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<AuthResponse> {
@@ -418,7 +446,12 @@ fn llm_view(app: &App, s: &LlmSettings) -> LlmSettingsView {
     } else {
         "none"
     };
-    LlmSettingsView { base_url: s.base_url.clone(), model: s.model.clone(), key_source: key_source.into() }
+    LlmSettingsView {
+        context_window: window(s),
+        base_url: s.base_url.clone(),
+        model: s.model.clone(),
+        key_source: key_source.into(),
+    }
 }
 
 async fn get_llm(State(app): State<AppState>, _: Authed) -> ApiResult<LlmSettingsView> {
@@ -590,22 +623,41 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                 forward = Some(follow(opened.events, out_tx.clone()));
                 current = Some(conv);
             }
-            Ok(ClientToCore::UserMessage { text, selection }) => {
+            Ok(input @ (ClientToCore::UserMessage { .. } | ClientToCore::ExecuteCommand { .. })) => {
+                use agent_proto::client::ChatCommand;
+                let (text, command, selection) = match input {
+                    ClientToCore::UserMessage { text, selection } => (text, None, selection),
+                    ClientToCore::ExecuteCommand { command, selection } => {
+                        let notice = match command {
+                            ChatCommand::Help => Some(
+                                "/compact [focus] — summarize older messages\n/context — show token budget\n/help — list commands\n// — send a literal slash",
+                            ),
+                            _ if current.is_none() => Some("No conversation to inspect or compact yet."),
+                            _ => None,
+                        };
+                        if let Some(text) = notice {
+                            let _ = out_tx.send(CoreToClient::CommandResult { text: text.into() }).await;
+                            continue;
+                        }
+                        (String::new(), Some(command), selection)
+                    }
+                    _ => unreachable!(),
+                };
                 let Ok(settings) = app.store.llm().await else {
                     send_error("the server is not set up".into()).await;
                     continue;
                 };
                 let selection = selection
                     .unwrap_or_else(|| current.as_ref().map_or(ModelSelection::Default, |c| c.selection()));
-                let (provider, requested) = match selection {
-                    ModelSelection::Default => (settings.default_id, None),
-                    ModelSelection::Pinned { provider, model } => {
+                let (provider, requested, override_window) = match selection {
+                    ModelSelection::Default => (settings.default_id, None, None),
+                    ModelSelection::Pinned { provider, model, context_window } => {
                         let model = model.trim();
                         if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
                             send_error("Choose a valid model ID.".into()).await;
                             continue;
                         }
-                        (provider, Some(model.to_owned()))
+                        (provider, Some(model.to_owned()), context_window)
                     }
                 };
                 let connection = settings.providers.iter().find(|p| p.id == provider);
@@ -637,7 +689,19 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                 if let Some(model) = requested {
                     llm.model = model;
                 }
-                let route = TurnModel { provider, model: llm.model.clone(), pinned };
+                let explicit = override_window.or_else(|| {
+                    initial.and_then(|s| s.windows.get(&window_key(&s.base_url, &llm.model)).copied())
+                });
+                if explicit.is_some_and(|n| !(1024..=100_000_000).contains(&n)) {
+                    send_error("Invalid context window".into()).await;
+                    continue;
+                }
+                let selected_window = explicit.or_else(|| {
+                    app.detected_windows.lock().unwrap().get(&llm.window_key(&llm.model)).copied()
+                });
+                llm = llm.with_window(selected_window);
+                let route =
+                    TurnModel { provider, model: llm.model.clone(), pinned, context_window: override_window };
                 let deps = chat::TurnDeps {
                     hub: app.hub.clone(),
                     llm,
@@ -668,7 +732,7 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                         None => None,
                     },
                 };
-                if let Err(e) = chat::start_turn(conv, deps, text, route).await {
+                if let Err(e) = chat::start_turn(conv, deps, text, command, route).await {
                     send_error(format!("{e:#}")).await;
                 }
             }
