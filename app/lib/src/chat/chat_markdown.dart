@@ -77,7 +77,7 @@ class ChatMarkdown extends StatelessWidget {
       // Columns share the message width and cell text wraps, so a table never
       // overflows the column or hides a column behind a scrollbar.
       tableColumnWidth: const FlexColumnWidth(),
-      tablePadding: const EdgeInsets.only(bottom: TRSpacing.small),
+      tablePadding: EdgeInsets.zero,
       horizontalRuleDecoration: BoxDecoration(
         border: Border(top: BorderSide(color: colors.border)),
       ),

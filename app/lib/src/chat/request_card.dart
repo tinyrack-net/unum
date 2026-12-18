@@ -52,6 +52,7 @@ class RequestCard extends StatelessWidget {
     return switch (request) {
       final ApprovalRequest r => _ApprovalCard(id: id, request: r, state: state, responder: responder),
       final ChoiceRequest r => TRChatRequestCard(
+        maxWidth: TRMeasurements.overlayWidthMd,
         icon: LucideIcons.messageCircleQuestionMark,
         title: r.question,
         resolvedLabel: pending
@@ -262,6 +263,7 @@ class _ApprovalCard extends StatelessWidget {
       body = simpleRepair ? TRCollapsible(trigger: const Text('Request details'), content: preview) : preview;
     }
     return TRChatRequestCard(
+      maxWidth: TRMeasurements.overlayWidthMd,
       icon: LucideIcons.shieldQuestionMark,
       intent: destructive ? TRIntent.danger : TRIntent.warning,
       title: pending ? '$target?' : target,
@@ -817,6 +819,7 @@ class _McpFormCardState extends State<_McpFormCard> {
     final r = widget.request;
     final pending = widget.state is RequestPending;
     return TRChatRequestCard(
+      maxWidth: TRMeasurements.overlayWidthMd,
       icon: LucideIcons.messageSquareText,
       title: '${r.server} asks',
       description: r.message,

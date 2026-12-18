@@ -153,6 +153,20 @@ async def main():
         check(SECRET not in await sem(page).inner_text(), "the password is nowhere on the page after saving")
         check(n >= 3, f"form fields found ({n})")
 
+        # The last word fits the existing line. Finishing a reply must not
+        # move the text when a bottom-following transcript swaps its footer.
+        await send(page, '@slow 0.6 Steady baseline')
+        def answer(text):
+            return sem(page).get_by_text(text, exact=True).or_(sem(page).get_by_label(text, exact=True)).last
+
+        streaming = answer('Steady')
+        await streaming.wait_for(state='visible', timeout=5000)
+        before = await streaming.bounding_box()
+        await sem(page).get_by_role('button', name='Send', exact=True).wait_for(timeout=5000)
+        after = await answer('Steady baseline').bounding_box(timeout=3000)
+        check(before and after and before['y'] == after['y'],
+              f'reply stays in place at completion ({before} -> {after})')
+
         # Reload: the transcript comes back from the server without the value.
         await page.reload()
         await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
