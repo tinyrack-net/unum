@@ -345,7 +345,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
 async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     skills = (await c.get(f"{BASE}/api/skills", headers=h)).json()
     system = {s["name"]: s["id"] for s in skills if s["source"] == "system"}
-    check(len(system) == 5, "five built-in skills")
+    check(len(system) == 6 and "browser-development" in system, "six built-in skills")
     url = f"{BASE}/api/skills/{system['runtime']}"
     check((await c.delete(url, headers=h)).is_error, "system skill cannot be deleted")
     check((await c.put(url + "/enabled", headers=h, json={"enabled": False})).is_error,
@@ -358,6 +358,64 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     async def invoke(tool, args):
         _, events = await chat(token, script(call(tool, args), "@say done"), on_request=lambda e: {"type": "approve"})
         return outputs(events)
+    scope = "https://fixture.invalid/catalog/"
+    crawl = {"name":"catalog", "browser":{"url":scope, "interact":True},
+        "code":"const p=await browser.open('https://fixture.invalid/catalog/'); await p.waitForSelector('#blocked'); await p.click('button'); return await p.extractAll('article',{name:{selector:'a',text:true},price:{selector:'span',text:true},url:{selector:'a',attribute:'href'}});",
+        "tests":"test('catalog',()=>assert(result[0].price==='15'))"}
+    check('installed' in await invoke('app_save',crawl),'install browser preset')
+    check('cannot change installed grants' in await invoke('runtime_run',{'app':'catalog','browser':{}}),'cannot widen installed browser scope')
+    check('missing browser grant' in await invoke('runtime_run',{'code':crawl['code']}),'forbid undeclared browser')
+    check('outside approved browser scope' in await invoke('runtime_run',{'code':crawl['code'],'browser':{'url':scope+'other'}}),'reject path escape before opening browser')
+    check('Missing or mismatched' in await invoke('dry_run',{'app':'catalog'}),'dry run cannot open live page')
+    approvals=[]
+    def allow_browser(e):
+        approvals.append(e['request']['tool'])
+        return {'type':'approve'}
+    _,events=await chat(token,script(call('runtime_run',{'app':'catalog','record_browser':True}), '@say done'),on_request=allow_browser)
+    live=outputs(events)
+    check('Apple' in live and '/catalog/a' in live and '"price":"15"' in live and 'not-a-real-password' not in live, 'isolated Chromium extraction, blocked POST and path: '+live[:160])
+    check(approvals==['runtime_run','browser_click'], 'separate approval for interaction: '+str(approvals))
+    if '"replay"' in live:
+        tape=json.loads(live)['replay']
+        check('"ok":true' in await invoke('dry_run',{'app':'catalog','replay':tape}), 'replay saved crawler without browser')
+        check('mismatched' in await invoke('dry_run',{'app':'catalog','replay':tape[::-1]}),'reject out-of-order replay')
+    catalog_url=f'{BASE}/api/apps/catalog'
+    history=(await c.get(catalog_url,headers=h)).json()['runs']
+    check(len(history)==1 and history[0]['ok'] and history[0]['steps'][-1]['op']=='extract' and 'Apple' not in json.dumps(history), 'browser history is metadata only, dry runs not persisted')
+    _,denied=await chat(token,script(call('runtime_run',{'app':'catalog'}),'@say done'),on_request=lambda e:{'type':'approve' if e['request']['tool']=='runtime_run' else 'deny'})
+    history=(await c.get(catalog_url,headers=h)).json()['runs']
+    check('not approved' in outputs(denied) and not history[0]['ok'] and not history[0]['steps'][-1]['ok'], 'denied step shown in failed run')
+    check((await c.post(catalog_url+'/reset',headers=h)).is_success and not (await c.get(catalog_url,headers=h)).json()['runs'], 'reset clears browser history')
+    help_req={'browser':crawl['browser'],'code':"const p=await browser.open('https://fixture.invalid/catalog/');await p.requestHelp({reason:'Pick a product',resume:'Check selection'});return 'must not resume'"}
+    _,handoff=await chat(token,script(call('runtime_run',help_req),'@say done'),on_request=lambda e: {'type':'approve' if e['request']['kind']=='approval' else 'dismiss'})
+    check(any(e['type']=='request' and e['request']['kind']=='browser_help' and e['request']['origin']=='https://fixture.invalid' for e in handoff) and 'handoff cancelled' in outputs(handoff),'cancel isolated handoff without continuing script')
+    check((await c.delete(f"{BASE}/api/apps/catalog",headers=h)).is_success,'remove browser preset')
+    tabs={'browser':{'url':scope,'origins':['https://other.invalid'],'cdn':['https://assets.invalid']},
+          'code':"const p=await browser.open('https://fixture.invalid/catalog/');const q=await browser.newPage('https://other.invalid/');await p.waitForSelector('#assets');const r=[browser.pages().length,await q.getByText('Another page').text(),await p.getByRole('button',{name:'Refresh'}).text()];await q.close();return [...r,browser.pages().length];"}
+    tab_result=await invoke('runtime_run',tabs)
+    check('[2,"Another page","Refresh",1]' in tab_result,'independent tabs, approved CDN, role and text locators: '+tab_result[:120])
+    check('outside approved browser scope' in await invoke('runtime_run',dict(tabs,code="await browser.open('https://assets.invalid/')")), 'asset permission does not grant navigation')
+    # Browser-hub owns the disposable cookie jar and OTP key; neither crosses the RPC boundary.
+    from nacl.public import PublicKey, SealedBox
+    login=(await c.post(f'{BASE}/api/vault/secrets',headers=h,json={'kind':'login','name':'Catalog test','origin':'https://fixture.invalid','fields':{'username':'fixture-user','password':'fixture-password'}})).raise_for_status().json()
+    grants={'url':scope,'interact':True,'login':{'account':login['id'],'url':scope+'login','username':'user','password':'password','verification':scope+'verify','code':'code'},'post':[scope+'submit',scope+'upload']}
+    auth={'browser':grants,'read':['sample.txt'],'write':['report.txt'],'code':
+        "const url='https://fixture.invalid/catalog/'; const p=await browser.open(url); await p.login(); await p.goto(url+'account'); "
+        "const title=await p.getByRole('heading',{name:'Orders'}).text(); await p.submit(url+'submit',{color:'blue'}); "
+        "await p.upload(url+'upload','sample.txt','document'); await p.download(url+'file','report.txt'); return title;"}
+    prompts=[]
+    def delegate(event):
+        r=event['request']; prompts.append(r.get('tool',r['kind']))
+        if r['kind']=='verification':
+            return {'type':'verification','sealed_code':list(SealedBox(PublicKey(bytes(r['public_key']))).encrypt(b'654321'))}
+        return {'type':'approve'}
+    _,events=await chat(token,script(call('runtime_run',auth),'@say done'),on_request=delegate)
+    check('Orders' in outputs(events) and not any(v in json.dumps(events) for v in ['fixture-password','fixture-session','fixture-challenge','654321']), 'delegated login, OTP and masked result: '+outputs(events)[:90])
+    check(prompts==['runtime_run','browser_open','browser_login','verification','browser_open','browser_submit','browser_upload','browser_download'],'individual transmission approvals: '+str(prompts))
+    check((await c.get(f'{BASE}/api/files/report.txt',headers=h)).content==b'downloaded','browser file round trip')
+    check('cannot record' in await invoke('runtime_run',dict(auth,record_browser=True)), 'no recordings with delegated account')
+    await c.delete(f"{BASE}/api/vault/secrets/{login['id']}",headers=h)
+    check('not available' in await invoke('runtime_run',auth),'revoked account cannot be reused')
     app = {"name": "count", "read": ["sample.txt"], "write": ["sample.txt"],
            "code": "const n:number=(await storage.get('n')??0)+1; await storage.set('n',n); "
                    "await files.writeText('sample.txt', (await files.readText('sample.txt'))+n); return n;",

@@ -51,6 +51,12 @@ fn builtins() -> impl Iterator<Item = Skill> {
             "Create reusable instructions with tested runtime scripts.",
             include_str!("../skills/skill-development.md"),
         ),
+        (
+            6,
+            "browser-development",
+            "Build public web crawlers with scoped browser grants, recording and offline replay.",
+            include_str!("../skills/browser-development.md"),
+        ),
     ]
     .into_iter()
     .map(|(id, name, description, body)| Skill {

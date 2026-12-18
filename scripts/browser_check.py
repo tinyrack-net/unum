@@ -138,8 +138,8 @@ box = Box(private, PublicKey(bytes(lease['public_key'])))
 viewer = base + '/viewer/' + str(uuid.uuid4())
 
 
-def packet(seq, kind, **fields):
-    data = json.dumps(dict(seq=seq, origin=SITE, type=kind, **fields)).encode()
+def packet(seq, kind, origin=SITE, **fields):
+    data = json.dumps(dict(seq=seq, origin=origin, type=kind, **fields)).encode()
     return dict(public_key=list(bytes(private.public_key)), ciphertext=base64.b64encode(box.encrypt(data)).decode())
 
 
@@ -161,6 +161,27 @@ sid = hub.post("/sessions").json()["id"]
 v = act(sid, action="navigate", url=SITE + "/account")
 check("Signed in as" not in v.get("text", ""), "deleting the saved state signs out")
 hub.delete(f"/sessions/{sid}")
+
+# Presets are offline, isolated from chat credentials and the user's typing.
+url = 'https://fixture.invalid/catalog/'
+sid = hub.post('/presets', json={'url': url, 'interact': True}).raise_for_status().json()['id']
+base = '/sessions/' + sid
+step = '/presets/' + sid
+hub.post(step, json={'op':'open','url':url}).raise_for_status()
+check(hub.post(base+'/login',json={'secret':secret}).status_code==403 and
+      hub.post(base+'/act',json={'action':'snapshot'}).status_code==403, 'preset cannot reach chat login or actions')
+check(hub.post(step,json={'op':'read','selector':'input','attribute':'value'}).is_error, 'preset cannot read input value')
+check(hub.post(step,json={'op':'goto','url':'https://fixture.invalid/private'}).is_error, 'browser hub also enforces scope')
+lease=hub.post(base+'/handoff').raise_for_status().json()
+box=Box(private,PublicKey(bytes(lease['public_key'])))
+viewer=base+'/viewer/'+str(uuid.uuid4())
+origin=lease['origin']
+check(hub.post(viewer,json=packet(1,'frame',origin)).is_success and hub.post(step,json={'op':'snapshot'}).is_error,'preset pauses for encrypted viewer')
+check(hub.post(viewer,json=packet(2,'text',origin,text='test')).is_error,'public preset does not accept typed secrets')
+check(hub.post(viewer,json=packet(3,'return',origin)).json().get('returned') and
+      hub.post(step,json={'op':'read','selector':'span'}).json()=='12','preset resumes on explicit return')
+hub.delete(base)
+check(not any(s['kind']=='browser_state' for s in vault.get('/secrets').json() if 'fixture' in s['origin']), 'no saved preset state')
 
 for s in (secret, other):
     vault.delete(f"/secrets/{s}")

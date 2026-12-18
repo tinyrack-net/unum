@@ -34,14 +34,15 @@ pub(super) async fn live(
         }
     }))
 }
-async fn receive(ws: &mut WebSocket) -> Result<String> {
-    let Some(Ok(Message::Text(s))) = tokio::time::timeout(Duration::from_secs(120), ws.recv()).await? else {
+async fn receive(ws: &mut WebSocket, seconds: u64) -> Result<String> {
+    let Some(Ok(Message::Text(s))) = tokio::time::timeout(Duration::from_secs(seconds), ws.recv()).await?
+    else {
         anyhow::bail!("core disconnected")
     };
     Ok(s.to_string())
 }
 async fn relay(ws: &mut WebSocket) -> Result<()> {
-    let mut req: Execution = serde_json::from_str(&receive(ws).await?)?;
+    let mut req: Execution = serde_json::from_str(&receive(ws, 120).await?)?;
     req.live = true;
     let slot = SLOTS.try_acquire().context("runtime busy")?;
     let (input, rx) = mpsc::channel::<String>(1);
@@ -65,7 +66,21 @@ async fn relay(ws: &mut WebSocket) -> Result<()> {
             return Ok(());
         }
         ws.send(Message::Text(line.into())).await?;
-        let reply: serde_json::Value = serde_json::from_str(&receive(ws).await?)?;
+        let seconds = if matches!(
+            frame,
+            Frame::Browser(
+                agent_proto::runtime::BrowserStep::Help { .. } | agent_proto::runtime::BrowserStep::Login
+            ) | Frame::Tab {
+                step: agent_proto::runtime::BrowserStep::Help { .. }
+                    | agent_proto::runtime::BrowserStep::Login,
+                ..
+            }
+        ) {
+            600
+        } else {
+            120
+        };
+        let reply: serde_json::Value = serde_json::from_str(&receive(ws, seconds).await?)?;
         input.send(reply.to_string()).await?;
     }
     anyhow::bail!("runtime operation limit")
@@ -82,7 +97,7 @@ fn live_child(mut rx: mpsc::Receiver<String>, tx: mpsc::Sender<String>) -> Resul
             .preferred_backend(BackendPreference::AppContainer)
             .max_memory(256 * 1024 * 1024)
             .max_processes(1)
-            .timeout(Duration::from_secs(150))
+            .timeout(Duration::from_secs(750))
             .build()?;
         let child = sandbox
             .command(bin)

@@ -3,6 +3,8 @@
 # stack takes its networks from its own /24 (NET, e.g. 10.240.3) and env-hub
 # carves browser networks from BROWSER_POOL.
 services:
+  browser-hub:
+    volumes: ["../scripts/fixtures/catalog.html:/test/catalog.html:ro"]
   env-hub:
     environment:
       HUB_BROWSER_SUBNET_POOL: ${BROWSER_POOL:?}

@@ -23,7 +23,7 @@ use subtle::ConstantTimeEq;
 
 use crate::{ApiError, AppState, origin_of};
 
-fn authorize(app: &crate::App, headers: &HeaderMap) -> Result<(), ApiError> {
+pub(super) fn authorize(app: &crate::App, headers: &HeaderMap) -> Result<(), ApiError> {
     let given = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())

@@ -34,6 +34,100 @@ pub(super) async fn get(
     authorize(&app, &headers)?;
     tokio::time::timeout(Duration::from_secs(20), send(&app, req)).await.map_err(|_| denied())?
 }
+async fn pinned(raw: &str) -> Result<(reqwest::Url, reqwest::Client), ApiError> {
+    let url = reqwest::Url::parse(raw).map_err(|_| denied())?;
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || url.domain().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(denied());
+    }
+    let host = url.domain().unwrap();
+    let addr = tokio::net::lookup_host((host, 443))
+        .await
+        .map_err(|_| denied())?
+        .find(|a| matches!(a.ip(),std::net::IpAddr::V4(ip) if public(ip)))
+        .ok_or_else(denied)?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(host, addr)
+        .build()
+        .map_err(|_| denied())?;
+
+    Ok((url, client))
+}
+/// Only the browser service supplies the ephemeral cookie and approved form.
+pub(super) async fn public_page(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<agent_proto::runtime::PageRequest>,
+) -> Result<Json<agent_proto::runtime::PublicPage>, ApiError> {
+    super::browser::authorize(&app, &headers)?;
+    tokio::time::timeout(Duration::from_secs(12), async {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let (url, client) = pinned(&input.url).await?;
+        let mut request = match (input.form, input.upload) {
+            (None, None) => client.get(url),
+            (Some(fields), None) => {
+                client.post(url.clone()).header("Origin", url.origin().ascii_serialization()).form(&fields)
+            }
+            (None, Some(file)) => {
+                let bytes = STANDARD.decode(file.base64).map_err(|_| denied())?;
+                if bytes.len() > 512 * 1024
+                    || file.name.contains(['\r', '\n', '"'])
+                    || file.field.contains(['\r', '\n', '"'])
+                {
+                    return Err(denied());
+                }
+                let part = reqwest::multipart::Part::bytes(bytes).file_name(file.name);
+                client
+                    .post(url.clone())
+                    .header("Origin", url.origin().ascii_serialization())
+                    .multipart(reqwest::multipart::Form::new().part(file.field, part))
+            }
+            _ => return Err(denied()),
+        };
+        if let Some(cookie) = input.cookie {
+            request = request.header("Cookie", cookie);
+        }
+        let mut response = request.send().await.map_err(|_| denied())?;
+        if response.status().is_redirection() {
+            return Err(denied());
+        }
+        let cookies = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_owned))
+            .collect();
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let mut data = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| denied())? {
+            if data.len() + chunk.len() > 2 * 1024 * 1024 {
+                return Err(denied());
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok(Json(agent_proto::runtime::PublicPage {
+            cookies,
+            content_type,
+            status,
+            body: base64::engine::general_purpose::STANDARD.encode(data),
+        }))
+    })
+    .await
+    .map_err(|_| denied())?
+}
 pub(super) async fn download(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -126,29 +220,8 @@ async fn request(
     app: &super::App,
     req: &Fetch,
 ) -> Result<(reqwest::Response, Option<super::store::Opened>), ApiError> {
-    let url = reqwest::Url::parse(&req.url).map_err(|_| denied())?;
-    if url.scheme() != "https"
-        || url.port().is_some()
-        || url.domain().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(denied());
-    }
+    let (url, client) = pinned(&req.url).await?;
     let headers = request_headers(req, &url)?;
-    let host = url.domain().unwrap();
-    let addr = tokio::net::lookup_host((host, 443))
-        .await
-        .map_err(|_| denied())?
-        .find(|a| matches!(a.ip(),std::net::IpAddr::V4(ip) if public(ip)))
-        .ok_or_else(denied)?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve(host, addr)
-        .build()
-        .map_err(|_| denied())?;
     if !matches!(req.method.as_str(), "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")
         || (matches!(req.method.as_str(), "GET" | "HEAD") && req.body.is_some())
     {

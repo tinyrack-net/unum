@@ -108,6 +108,7 @@ async fn main() -> Result<()> {
         .route("/oauth/start", post(oauth_start))
         .route("/oauth/finish", post(oauth_finish))
         .route("/browser/fill", post(browser::fill))
+        .route("/browser/public", post(fetch::public_page))
         .route("/browser/state", get(browser::get_state).put(browser::put_state))
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(args.listen).await?;

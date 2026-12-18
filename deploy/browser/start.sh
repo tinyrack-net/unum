@@ -11,7 +11,13 @@ for i in $(seq 1 50); do
   sleep .05
 done
 xdpyinfo >/dev/null
-chromium \
+set --
+if [ "${AGENT_OFFLINE:-}" = 1 ]; then
+  # Only CDP-fulfilled requests can load; never fall back to direct sockets.
+  set -- --proxy-server=http://127.0.0.1:1 '--proxy-bypass-list=<-loopback>' \
+    '--host-resolver-rules=MAP * ~NOTFOUND' --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+fi
+chromium "$@" \
   --disable-gpu --disable-dev-shm-usage \
   --no-first-run --no-default-browser-check --disable-background-networking \
   --disable-component-update --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter \

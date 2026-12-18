@@ -42,7 +42,7 @@ class _AppsState extends State<AppsSettings> {
             title: Text('$action: $name?'),
             description: Text(
               action == 'Reset data'
-                  ? 'This permanently clears the app’s private data. Shared files are kept.'
+                  ? 'This permanently clears the app’s private data and run history. Shared files are kept.'
                   : 'The code, tests and private data will be deleted. Shared files are kept.',
             ),
             actions: [
@@ -87,6 +87,7 @@ class _AppsState extends State<AppsSettings> {
   @override
   Widget build(BuildContext context) {
     final name = selected?['name'] as String?;
+    final runs = (selected?['runs'] as List? ?? const []).cast<Map<String, dynamic>>();
     final script = selected?['script'] as Map<String, dynamic>?;
     return PageBody(
       header: TRPaneHeader(
@@ -106,8 +107,7 @@ class _AppsState extends State<AppsSettings> {
         if (busy) const Center(child: TRSpinner()),
         Section(
           title: 'Installed apps',
-          description:
-              'Ask the assistant to create and test a TypeScript mini-app. Live runs require your approval.',
+          description: 'Ask the assistant to create and test a TypeScript mini-app. Live runs follow your permission settings.',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -138,11 +138,24 @@ class _AppsState extends State<AppsSettings> {
               ],
             ),
           ),
+          if (script['browser'] != null)
+            Section(
+              title: 'Browser runs',
+              description:
+                  'Last 10 live executions. Inputs, page content and credentials are not saved here.',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (runs.isEmpty) const Text('No runs yet.'),
+                  for (final run in runs) _BrowserRun(run),
+                ],
+              ),
+            ),
           Section(
             title: 'Requested access',
             child: SelectableText(
               const JsonEncoder.withIndent('  ').convert({
-                for (final k in ['read', 'write', 'fetch']) k: script[k],
+                for (final k in ['read', 'write', 'fetch', 'browser']) k: script[k],
               }),
             ),
           ),
@@ -153,6 +166,35 @@ class _AppsState extends State<AppsSettings> {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _BrowserRun extends StatelessWidget {
+  const _BrowserRun(this.run);
+  final Map<String, dynamic> run;
+  @override
+  Widget build(BuildContext context) {
+    final time = DateTime.fromMillisecondsSinceEpoch((run['time'] as int) * 1000)
+        .toLocal()
+        .toString()
+        .split('.')
+        .first;
+    final steps = (run['steps'] as List).cast<Map<String, dynamic>>();
+    final state = run['ok'] == true ? 'Completed' : 'Failed';
+    return TRCollapsible(
+      key: ValueKey(run),
+      trigger: Text('$state · $time · ${run['ms']} ms'),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('${steps.length} steps · ${run['recorded'] == true ? 'Recording requested' : 'Live only'}'),
+          for (final (index, step) in steps.indexed)
+            SelectableText(
+              '${index + 1}. Tab ${(step['tab'] as int) + 1} · ${step['op']} · ${step['ms']} ms · ${step['ok'] == true ? 'OK' : 'Failed'}',
+            ),
+        ],
+      ),
     );
   }
 }
