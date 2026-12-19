@@ -51,6 +51,31 @@ async fn files_are_live_even_when_broken() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn settings_sources_are_atomic_and_cannot_edit_grants() -> Result<()> {
+    let pool = crate::db::Db::connect("sqlite::memory:").await?.pool;
+    let r = Resources { pool, store: Arc::new(object_store::memory::InMemory::new()) };
+    r.manage("capsule_create", &json!({"capsule":"math"})).await?;
+    let info = r.capsule_info("math").await?;
+    let request = |p: &str| unum_proto::runtime::PutCapsuleSources {
+        revision: 1,
+        source_id: info["source_id"].as_str().unwrap().into(),
+        files: BTreeMap::from([(p.into(), "export default 1".into())]),
+    };
+    for p in ["capsule.json", "../a.js", "./lib.js", "capsule.json/main.js"] {
+        assert!(r.save_sources("math", request(p)).await.is_err());
+    }
+    assert_eq!(info, r.capsule_info("math").await?);
+    r.save_sources("math", request("src/main.js")).await?;
+    assert!(r.save_sources("math", request("old.js")).await.is_err());
+    let saved = r.capsule_info("math").await?;
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["manifest"], info["manifest"]);
+    assert_eq!(saved["files"]["src/main.js"], "export default 1");
+    Ok(())
+}
+
 type State = BTreeMap<String, Value>;
 pub(super) struct Snapshot {
     pub files: BTreeMap<String, String>,
@@ -129,7 +154,7 @@ impl Resources {
     pub async fn capsule_info(&self, name: &str) -> Result<Value> {
         let s = self.snapshot(name).await?;
         Ok(
-            json!({"name":name,"revision":s.revision,"script":if s.files.contains_key("capsule.json"){None}else{s.legacy().ok()},"paths":s.files.keys().collect::<Vec<_>>(),"manifest":s.files.get("capsule.json").and_then(|src|serde_json::from_str::<Value>(src).ok()),"files":s.files,"stored_keys":s.storage.len()}),
+            json!({"name":name,"revision":s.revision,"source_id":script_digest(&json!(s.files)),"script":if s.files.contains_key("capsule.json"){None}else{s.legacy().ok()},"paths":s.files.keys().collect::<Vec<_>>(),"manifest":s.files.get("capsule.json").and_then(|src|serde_json::from_str::<Value>(src).ok()),"files":s.files,"stored_keys":s.storage.len()}),
         )
     }
     pub(super) async fn commit_storage(&self, name: &str, expected: &str, state: &State) -> Result<()> {

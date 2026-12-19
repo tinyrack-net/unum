@@ -1,6 +1,16 @@
 //! Per-run snapshots, host calls and proposed outputs for QuickJS.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Replace the editable source set, never grants or the tool manifest.
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PutCapsuleSources {
+    pub revision: i64,
+    pub source_id: String,
+    pub files: BTreeMap<String, String>,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub enum WorkerMessage {
     Call(Frame),

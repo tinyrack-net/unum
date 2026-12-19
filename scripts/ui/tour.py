@@ -237,10 +237,10 @@ async def settings_extra(page: Page):
             await click(page, "Add file", exact=True)
             await page.mouse.wheel(0, 1000)
             await page.wait_for_timeout(300)
-            field = sem(page).get_by_role("textbox").nth(-2)
+            field = sem(page).get_by_role("textbox").last
             await field.click(timeout=3500)
             await page.keyboard.insert_text("references/examples/guide.md")
-            await page.keyboard.press("Tab")
+            await page.keyboard.press("Enter")
             await page.mouse.wheel(0, 1000)
             await page.wait_for_timeout(400)
             tree = await sem(page).aria_snapshot()

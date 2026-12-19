@@ -761,6 +761,14 @@ class CoreApi {
     return tools is Map ? tools.keys.cast<String>().toList() : [];
   }
 
+  Future<void> saveCapsuleSources(String name, int revision, String sourceId, Map<String, String> files) =>
+      _json(
+        _http.put(
+          _capsule(name, '/sources'),
+          headers: _headers,
+          body: jsonEncode({'revision': revision, 'source_id': sourceId, 'files': files}),
+        ),
+      );
   Future<void> resetCapsule(String name) => _json(_http.post(_capsule(name, '/reset'), headers: _headers));
   Future<void> uninstallCapsule(String name) => _json(_http.delete(_capsule(name), headers: _headers));
 
