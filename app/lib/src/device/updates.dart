@@ -8,7 +8,9 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../l10n/localization.dart';
 import '../widgets.dart';
 import 'features.dart';
+import 'update_dialog.dart';
 import 'update_io.dart';
+import 'update_release.dart';
 
 const updatesEnabled = !kIsWeb && kReleaseMode && String.fromEnvironment('UNUM_DISTRIBUTION') == 'github';
 
@@ -66,17 +68,13 @@ Future<void> checkUpdates(BuildContext context, DeviceFeatures device, {bool man
     if (!manual && _dismissed == release.version) return;
     final approved = await showTRAlertDialog<bool>(
       context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.updateTitle(release.version)),
-        description: Text(context.l10n.updatePrompt),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(onPressed: () => Navigator.pop(context, true), child: Text(context.l10n.updateInstall)),
-        ],
+      builder: (context) => UpdatePrompt(
+        version: release.version,
+        role: target == UpdateTarget.android
+            ? UpdateRole.mobile
+            : device.server?.running == true
+            ? UpdateRole.host
+            : UpdateRole.desktop,
       ),
     );
     if (approved != true) {
@@ -89,19 +87,15 @@ Future<void> checkUpdates(BuildContext context, DeviceFeatures device, {bool man
       return;
     }
     if (!context.mounted) return;
-    final percent = ValueNotifier(0);
+    final percent = ValueNotifier<int?>(0);
     final overlay = Navigator.of(context, rootNavigator: true).overlay!;
     final progress = OverlayEntry(
       builder: (context) => Stack(
         children: [
           const ModalBarrier(dismissible: false, color: Colors.black54),
-          Center(
-            child: Card(
-              child: ValueListenableBuilder<int>(
-                valueListenable: percent,
-                builder: (context, value, _) => ListTile(title: Text(context.l10n.updateProgress('$value'))),
-              ),
-            ),
+          ValueListenableBuilder<int?>(
+            valueListenable: percent,
+            builder: (context, value, _) => UpdateProgress(version: release.version, percent: value),
           ),
         ],
       ),
@@ -109,6 +103,7 @@ Future<void> checkUpdates(BuildContext context, DeviceFeatures device, {bool man
     overlay.insert(progress);
     try {
       final File file = await download(release, target, (value) => percent.value = value);
+      percent.value = null;
       await install(file, target, () => DeviceFeatures.quitApp(device));
     } finally {
       progress.remove();
