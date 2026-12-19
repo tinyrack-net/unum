@@ -46,6 +46,7 @@ impl State {
             return wsl.files(op).await;
         }
         match op {
+            Op::McpCall { .. } => anyhow::bail!("MCP requires a negotiated session"),
             Op::Home => anyhow::bail!("Home is advertised at connection"),
             Op::Exec(req) => Ok(OpValue::Exec(self.exec(req).await?)),
             Op::ReadFile { path, max_bytes } => {

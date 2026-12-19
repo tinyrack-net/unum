@@ -167,7 +167,8 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     };
     // Skills and MCP servers are read once per turn, so one added mid-turn
     // shows from the next message on.
-    let mcp = mcp_tools::prepare(turn.mcp, turn.mcp_access).await;
+    let mut mcp = mcp_tools::prepare(turn.mcp, turn.mcp_access).await;
+    mcp.add_local(turn.hub).await?;
     specs.extend(mcp.specs.iter().cloned());
     let settings = turn.store.features().await?;
     let features = crate::features::Prepared::prepare(&settings, &turn.policy);
@@ -486,7 +487,10 @@ impl Runner<'_> {
 }
 
 pub(crate) fn service_key(mcp: &mcp_tools::McpTurn, name: &str) -> Option<String> {
-    mcp.routes.get(name).map(|(s, t)| format!("service:{}:{}", s.id, hex::encode(t)))
+    mcp.local
+        .get(name)
+        .map(|r| r.key())
+        .or_else(|| mcp.routes.get(name).map(|(s, t)| format!("service:{}:{}", s.id, hex::encode(t))))
 }
 pub(crate) fn is_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
     mcp.read_only.iter().any(|n| n == name) && mcp.routes.contains_key(name)
@@ -537,7 +541,9 @@ async fn authorize(
         Decision::Deny => bail!("the user's policy does not allow {name}"),
         Decision::Ask if repeatable && turn.conv.granted(current.revision, &grant) => {}
         Decision::Ask => {
-            let action = mcp.routes.get(name).map(|(s, t)| format!("{} · {}", s.title, t.replace('_', " ")));
+            let action = mcp.local.get(name).map(|r| r.label()).or_else(|| {
+                mcp.routes.get(name).map(|(s, t)| format!("{} · {}", s.title, t.replace('_', " ")))
+            });
             let summary = if read_only {
                 "This service describes the action as read-only.".to_string()
             } else if key.is_some() {
@@ -677,6 +683,17 @@ async fn dispatch(
         }
         "ask_user" => ask_user(turn, args).await,
         "request_credential" => request_credential(turn, args).await,
+        n if mcp.local.contains_key(n) => {
+            let current = turn.store.policy().await?;
+            let route = &mcp.local[n];
+            anyhow::ensure!(
+                current.revision == turn.policy.revision
+                    && crate::policy::decide(&current, n, Some(&route.key()), false, false, args)
+                        != Decision::Deny,
+                "MCP policy changed; start a new turn"
+            );
+            route.call(turn.hub, args).await
+        }
         n if n == "mcp_add" || mcp.routes.contains_key(n) => {
             mcp_tools::call(turn.mcp, turn.conv, mcp, n, args).await
         }

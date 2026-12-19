@@ -11,6 +11,18 @@ use uuid::Uuid;
 /// Query parameters of the envd WebSocket endpoint.
 pub const ENVD_PATH: &str = "/envd/connect";
 /// Older hubs reject unknown Hello fields. Opt in during the WebSocket upgrade.
+pub const MCP_CAPABILITY: &str = "x-unum-mcp";
+
+/// Only public descriptors cross the pairing connection, never launch settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalTool {
+    pub server: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub schema: serde_json::Value,
+}
+
 pub const SEARCH_CAPABILITY: &str = "x-unum-folder-search";
 pub const READ_BYTES_CAPABILITY: &str = "x-unum-read-bytes";
 pub const FOLDER_CAPABILITY: &str = "x-unum-project-folders";
@@ -19,6 +31,8 @@ pub const FOLDER_CAPABILITY: &str = "x-unum-project-folders";
 #[serde(deny_unknown_fields)]
 pub struct Hello {
     pub env_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<LocalTool>,
     pub envd_version: String,
     #[serde(default)]
     pub write_bytes: bool,
@@ -44,12 +58,14 @@ pub enum EnvdToHub {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToEnvd {
+    CancelMcp { id: Uuid },
     Request { id: Uuid, op: Op },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
+    McpCall { server: String, tool: String, arguments: serde_json::Value },
     Exec(ExecRequest),
     ReadBytes { path: String },
     WriteBytes { path: String, data: String },
@@ -95,6 +111,7 @@ pub enum OpResult {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OpValue {
     Bytes { data: String },
+    McpResult { result: serde_json::Value },
     Exec(ExecResult),
     File { content: String, truncated: bool },
     Dir { entries: Vec<DirEntry> },

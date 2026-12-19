@@ -52,6 +52,8 @@ pub struct EnvDetails {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvInfo {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mcp_tools: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wsl: Option<WslOrigin>,
     pub display_name: String,

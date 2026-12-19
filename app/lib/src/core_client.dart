@@ -183,6 +183,7 @@ class WslOrigin {
 }
 
 class EnvInfo {
+  final Map<String, List<String>> mcpTools;
   final WslOrigin? wsl;
   final String? home;
   final bool createDir;
@@ -190,7 +191,10 @@ class EnvInfo {
   final String displayName;
   final String description;
   EnvInfo.fromJson(Map<String, dynamic> j)
-    : wsl = j['wsl'] == null ? null : WslOrigin.fromJson(j['wsl'] as Map<String, dynamic>),
+    : mcpTools = (j['mcp_tools'] as Map<String, dynamic>? ?? {}).map(
+        (k, v) => MapEntry(k, (v as List).cast<String>()),
+      ),
+      wsl = j['wsl'] == null ? null : WslOrigin.fromJson(j['wsl'] as Map<String, dynamic>),
       displayName = (j['display_name'] ?? j['name']) as String,
       description = j['description'] as String? ?? '',
       home = j['home'] as String?,

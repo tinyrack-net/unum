@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["playwright", "httpx"]
+# dependencies = ["playwright", "httpx", "websockets"]
 # ///
 """Settings → MCP and the chat connect card in the browser.
 
@@ -21,6 +21,7 @@ import sys
 import time
 
 import httpx
+import websockets
 from playwright.async_api import Page, async_playwright
 
 BASE = sys.argv[1].rstrip("/")
@@ -82,7 +83,12 @@ async def main():
     }).json()["token"]
     h = {"authorization": f"Bearer {token}"}
 
-    async with async_playwright() as p:
+    # Only advertise public metadata. No shell or local process for this UI fixture.
+    pair = c.post(f"{BASE}/api/envs", headers=h, json={"name":"ui-desktop", "provider":"node"}).raise_for_status().json()
+    async with websockets.connect(BASE.replace('http','ws',1)+'/envd/connect?name=ui-desktop',
+                                  additional_headers={'Authorization':'Bearer '+pair['pairing_token']}) as ws, async_playwright() as p:
+        await ws.send(json.dumps({'type':'hello','env_name':'ui-desktop','envd_version':'test','os':'linux','hostname':'test',
+                                  'mcp':[{'server':'fixture','name':'local_echo','schema':{'type':'object'}}]}))
         b = await p.chromium.launch()
         ctx = await b.new_context(viewport={"width": 1280, "height": 900}, color_scheme="dark")
         # The test authorization server lives at host.docker.internal for the
@@ -101,6 +107,15 @@ async def main():
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
         await page.wait_for_timeout(2000)
         check(await has(page, "No servers yet"), "empty MCP page")
+
+        check(await has(page, 'local_echo'), 'environment tools visible without a remote MCP')
+        for width in (1280,390):
+            await page.set_viewport_size({'width':width,'height':900})
+            for scheme in ('light','dark'):
+                await page.emulate_media(color_scheme=scheme)
+                await page.wait_for_timeout(350)
+                await shot(page, f'local-mcp-{width}-{scheme}')
+        await page.set_viewport_size({'width':1280,'height':900})
 
         # Token server.
         await sem(page).get_by_role("button", name="Add server").click()
