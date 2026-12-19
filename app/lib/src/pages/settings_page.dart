@@ -199,7 +199,6 @@ class _SettingsBack extends StatelessWidget {
   const _SettingsBack();
   @override
   Widget build(BuildContext context) => TRIconButton(
-    uiSize: secondaryActionSize(context),
     appearance: TRAppearance.ghost,
     label: context.l10n.commonBack,
     icon: const Icon(LucideIcons.arrowLeft),
