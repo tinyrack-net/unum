@@ -17,6 +17,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToCore {
+    Ping,
     ExecuteCommand {
         command: ChatCommand,
         #[serde(default)]
@@ -54,7 +55,10 @@ pub enum ClientToCore {
     /// Cancels the running turn. Text streamed so far is kept.
     Stop,
     /// Answers a pending [`UserRequest`] of the open conversation.
-    Respond { request: Uuid, response: RequestResponse },
+    Respond {
+        request: Uuid,
+        response: RequestResponse,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -318,6 +322,7 @@ pub struct Activity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToClient {
+    Pong,
     Subagent {
         run: crate::subagents::Run,
     },

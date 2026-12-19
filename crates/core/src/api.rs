@@ -605,6 +605,9 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
             }
         };
         match serde_json::from_str::<ClientToCore>(&text) {
+            Ok(ClientToCore::Ping) => {
+                let _ = out_tx.send(CoreToClient::Pong).await;
+            }
             Ok(ClientToCore::Open { id, project }) => {
                 if let Some(f) = forward.take() {
                     f.abort();
@@ -844,7 +847,7 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
         return;
     };
     let (tx, mut rx) = mpsc::channel::<CoreToDevice>(32);
-    let id = app.devices.connect(session.id, &session.name, &platform, tools, tx);
+    let id = app.devices.connect(session.id, &session.name, &platform, tools, tx.clone());
     info!(device = %session.name, %platform, "device online");
     // The writer ends when the registry drops this connection (session
     // revoked, signed out); that ends the socket too.
@@ -865,6 +868,9 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
         let Some(Ok(msg)) = msg else { break };
         let Message::Text(text) = msg else { continue };
         match serde_json::from_str::<DeviceToCore>(&text) {
+            Ok(DeviceToCore::Ping) => {
+                let _ = tx.send(CoreToDevice::Pong).await;
+            }
             Ok(DeviceToCore::Tools { tools }) => app.devices.set_tools(id, tools),
             Ok(DeviceToCore::Result { id: call, ok, output }) => app.devices.result(id, call, ok, output),
             Ok(DeviceToCore::Hello { .. }) => {}

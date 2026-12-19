@@ -12,6 +12,7 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:go_router/go_router.dart';
 
 import '../core_client.dart';
+import '../connection_monitor.dart';
 import '../pages/home_shell.dart';
 import '../router.dart';
 import '../pages/settings_page.dart' show SettingsCategory;
@@ -192,7 +193,20 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   bool _loading = false;
   bool _followBottom = true;
   _Link _link = _Link.connecting;
-  Timer? _retry;
+  late final ConnectionMonitor _monitor = ConnectionMonitor(
+    reconnect: _connect,
+    ping: () => _conn?.ping(),
+    changed: () {
+      if (!mounted) return;
+      setState(
+        () => _link = _monitor.online
+            ? _Link.online
+            : _monitor.offline
+            ? _Link.offline
+            : _Link.connecting,
+      );
+    },
+  );
 
   /// The conversation the socket follows. Differs from the route right after
   /// the first message of a new chat, until the router catches up.
@@ -261,7 +275,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _scroll.addListener(_onScroll);
     _open = widget.conversationId;
     _loading = _open != null;
-    _connect();
+    _monitor.start();
   }
 
   @override
@@ -277,7 +291,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   @override
   void dispose() {
-    _retry?.cancel();
+    _monitor.dispose();
     _sub?.cancel();
     _conn?.close();
     _input.dispose();
@@ -287,33 +301,19 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   Future<void> _connect() async {
-    _retry?.cancel();
-    await _sub?.cancel();
-    await _conn?.close();
-    if (!mounted) return;
-    final conn = ChatConnection(widget.session.config!);
+    unawaited(_sub?.cancel());
+    unawaited(_conn?.close());
+    final conn = ChatConnection(widget.session.config!, onReceive: _monitor.received);
     _conn = conn;
-    setState(() => _link = _Link.connecting);
     _sub = conn.events.listen(_onEvent);
     try {
       await conn.connect();
       if (!mounted || !identical(conn, _conn)) return;
-      setState(() => _link = _Link.online);
-      // Reconnecting refreshes the same conversation. Keep its transcript
-      // and scroll position until the new snapshot arrives.
+      _monitor.connected();
       conn.open(_open, project: _open == null ? widget.projectId : null);
     } catch (_) {
-      _lost();
+      if (identical(conn, _conn)) _monitor.lost();
     }
-  }
-
-  /// A reconnect reopens the conversation, which also picks up a turn that
-  /// kept running on the server.
-  void _lost() {
-    if (!mounted) return;
-    setState(() => _link = _Link.offline);
-    _retry?.cancel();
-    _retry = Timer(const Duration(seconds: 3), _connect);
   }
 
   /// Follows [id] on the socket. Focus is left alone: re-requesting it while
@@ -384,7 +384,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   void _onEvent(CoreEvent e) {
     if (e is CoreError && e.message == ChatConnection.disconnected) {
-      _lost();
+      _monitor.lost();
       return;
     }
     setState(() {
@@ -609,7 +609,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         Expanded(
           child: _loading && _link == _Link.offline
               ? Center(
-                  child: TRButton(onPressed: _connect, child: Text(context.l10n.routerRetry)),
+                  child: TRButton(onPressed: _monitor.start, child: Text(context.l10n.routerRetry)),
                 )
               : _loading
               ? const TranscriptLoading()

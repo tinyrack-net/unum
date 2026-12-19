@@ -1665,7 +1665,9 @@ class CoreError extends CoreEvent {
 }
 
 class ChatConnection {
-  ChatConnection(this.config);
+  ChatConnection(this.config, {this.onReceive});
+  final void Function()? onReceive;
+  void ping() => _channel?.sink.add(jsonEncode({'type': 'ping'}));
 
   /// Message of the [CoreError] emitted when the socket closes.
   static const disconnected = 'disconnected from the server';
@@ -1678,10 +1680,16 @@ class ChatConnection {
 
   Future<void> connect() async {
     final channel = WebSocketChannel.connect(config.ws('/ws'));
-    await channel.ready;
     _channel = channel;
+    await channel.ready;
+    if (_events.isClosed) return;
     channel.stream.listen(
-      (data) => _events.add(CoreEvent.fromJson(jsonDecode(data as String) as Map<String, dynamic>)),
+      (data) {
+        if (_events.isClosed) return;
+        onReceive?.call();
+        final json = jsonDecode(data as String) as Map<String, dynamic>;
+        if (json['type'] != 'pong') _events.add(CoreEvent.fromJson(json));
+      },
       onError: (Object e) {
         if (!_events.isClosed) _events.add(const CoreError(disconnected));
       },

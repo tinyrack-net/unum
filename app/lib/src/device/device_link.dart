@@ -1,6 +1,7 @@
 import 'package:unum_app/src/l10n/localization.dart';
 
-import 'dart:async';
+import '../connection_monitor.dart';
+
 import 'dart:convert';
 import 'dart:io' show Platform;
 
@@ -26,8 +27,7 @@ class DeviceLink extends ChangeNotifier {
   CoreConfig? _config;
   WebSocketChannel? _channel;
   bool online = false;
-  Timer? _retry;
-  int _attempt = 0;
+  ConnectionMonitor? _monitor;
   bool _closed = false;
 
   /// Calls being answered, so a cancel can be ignored when it comes late.
@@ -91,11 +91,25 @@ class DeviceLink extends ChangeNotifier {
     if (config?.baseUrl == _config?.baseUrl && config?.token == _config?.token) return;
     _config = config;
     _disconnect();
-    if (config?.token != null) _connect();
+    if (config?.token != null) {
+      _monitor = ConnectionMonitor(
+        reconnect: _connect,
+        ping: () => _channel?.sink.add(jsonEncode({'type': 'ping'})),
+        changed: () {
+          final next = _monitor?.online ?? false;
+          if (online != next) {
+            online = next;
+            notifyListeners();
+          }
+        },
+      );
+      _monitor!.start();
+    }
   }
 
   void _disconnect() {
-    _retry?.cancel();
+    _monitor?.dispose();
+    _monitor = null;
     _channel?.sink.close();
     _channel = null;
     if (online) {
@@ -107,6 +121,7 @@ class DeviceLink extends ChangeNotifier {
   Future<void> _connect() async {
     final config = _config;
     if (config == null || _closed) return;
+    _channel?.sink.close();
     final channel = WebSocketChannel.connect(config.ws('/devices/ws'));
     _channel = channel;
     try {
@@ -116,14 +131,16 @@ class DeviceLink extends ChangeNotifier {
       return;
     }
     if (_channel != channel) return;
-    _attempt = 0;
+    _monitor?.connected();
     channel.sink.add(
       jsonEncode({'type': 'hello', 'platform': platform, 'app_version': '1', 'tools': _tools()}),
     );
-    online = true;
-    notifyListeners();
     channel.stream.listen(
-      (data) => _onMessage(channel, jsonDecode(data as String) as Map<String, dynamic>),
+      (data) {
+        if (_channel != channel) return;
+        _monitor?.received();
+        _onMessage(channel, jsonDecode(data as String) as Map<String, dynamic>);
+      },
       onDone: () => _scheduleRetry(channel),
       onError: (_) => _scheduleRetry(channel),
     );
@@ -132,11 +149,7 @@ class DeviceLink extends ChangeNotifier {
   void _scheduleRetry(WebSocketChannel channel) {
     if (_channel != channel || _closed) return;
     _channel = null;
-    online = false;
-    notifyListeners();
-    final delay = Duration(milliseconds: 500 * (1 << _attempt.clamp(0, 5)));
-    _attempt++;
-    _retry = Timer(delay, _connect);
+    _monitor?.lost();
   }
 
   void _announce() => _channel?.sink.add(jsonEncode({'type': 'tools', 'tools': _tools()}));
