@@ -595,21 +595,26 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                     send_error("the server is not set up".into()).await;
                     continue;
                 };
-                let selection = selection
-                    .unwrap_or_else(|| current.as_ref().map_or(ModelSelection::Default, |c| c.selection()));
-                let (provider, requested, override_window) = match selection {
-                    ModelSelection::Default => (settings.default_id, None, None),
-                    ModelSelection::Pinned { provider, model, context_window } => {
+                // A conversation keeps the model it used last. Only a removed
+                // provider moves it to the default model.
+                let saved = match selection {
+                    Some(ModelSelection::Pinned { provider, model, context_window }) => {
                         let model = model.trim();
                         if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
                             send_error("Choose a valid model ID.".into()).await;
                             continue;
                         }
-                        (provider, Some(model.to_owned()), context_window)
+                        if !settings.providers.iter().any(|p| p.id == provider) {
+                            send_error("This provider was removed. Choose another model and resend.".into())
+                                .await;
+                            continue;
+                        }
+                        Some(TurnModel { provider, model: model.to_owned(), context_window })
                     }
+                    _ => current.as_ref().and_then(|c| c.route()),
                 };
-                let Some(connection) = settings.providers.iter().find(|p| p.id == provider) else {
-                    send_error("This provider was removed. Choose another model and resend.".into()).await;
+                let Some((connection, model, override_window)) = settings.route(saved.as_ref()) else {
+                    send_error("the server is not set up".into()).await;
                     continue;
                 };
                 let conv = match current.clone() {
@@ -628,21 +633,20 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                     },
                 };
                 let mut llm = LlmClient::provider(connection, &app.vault, conv.id);
-                let pinned = requested.is_some();
-                if let Some(model) = requested {
-                    llm.model = model;
-                }
-                let explicit = override_window;
-                if explicit.is_some_and(|n| !(1024..=100_000_000).contains(&n)) {
+                llm.model = model;
+                if override_window.is_some_and(|n| !(1024..=100_000_000).contains(&n)) {
                     send_error("Invalid context window".into()).await;
                     continue;
                 }
-                let selected_window = explicit.or_else(|| {
+                let selected_window = override_window.or_else(|| {
                     app.detected_windows.lock().unwrap().get(&llm.window_key(&llm.model)).copied()
                 });
                 llm = llm.with_window(selected_window);
-                let route =
-                    TurnModel { provider, model: llm.model.clone(), pinned, context_window: override_window };
+                let route = TurnModel {
+                    provider: connection.id,
+                    model: llm.model.clone(),
+                    context_window: override_window,
+                };
                 let deps = match turn_deps(&app, &conv, llm, session).await {
                     Ok(d) => d,
                     Err(e) => {

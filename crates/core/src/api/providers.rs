@@ -4,7 +4,7 @@ use crate::store::{Connections, Provider};
 use reqwest::header::{HeaderName, HeaderValue};
 use std::collections::BTreeMap;
 use unum_proto::{
-    client::{LlmPreset, LlmProviderView, LlmProviders, PutLlmProvider},
+    client::{DefaultModel, LlmPreset, LlmProviderView, LlmProviders, PutLlmProvider},
     vault::SecretKind,
 };
 
@@ -205,7 +205,10 @@ pub(super) async fn remove(
     let _guard = app.store.llm_lock.lock().await;
     let mut c = app.store.llm().await?;
     if id == c.default_id {
-        return Err(ApiError::new(StatusCode::CONFLICT, "cannot delete default provider"));
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "choose a default model from another provider first",
+        ));
     }
     let index = c.providers.iter().position(|p| p.id == id).ok_or_else(missing)?;
     let old = c.providers.remove(index);
@@ -218,12 +221,16 @@ pub(super) async fn select(
     State(app): State<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
+    Json(input): Json<DefaultModel>,
 ) -> ApiResult<LlmProviders> {
+    let model = input.model.trim();
+    if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
+        return Err(bad("Choose a valid model ID."));
+    }
     let _guard = app.store.llm_lock.lock().await;
     let mut c = app.store.llm().await?;
-    if !c.providers.iter().any(|p| p.id == id) {
-        return Err(missing());
-    }
+    let p = c.providers.iter_mut().find(|p| p.id == id).ok_or_else(missing)?;
+    p.model = model.to_owned();
     c.default_id = id;
     app.store.set_llm(&c).await?;
     Ok(Json(view(&c)))

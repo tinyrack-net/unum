@@ -359,9 +359,17 @@ async def main():
         await click(page, "Finish setup")
         await page.wait_for_timeout(2500)
         await shot(page, "05-chat-empty")
-        await click(page, "mock-other" if PART == "setup" and CHAT else "mock-model", exact=True)
-        await shot(page, "05a-chat-model")
-        await click(page, "Cancel", exact=True)
+        for size, (w, h) in SIZES.items():
+            await page.set_viewport_size({"width": w, "height": h})
+            await click(page, "mock-other" if PART == "setup" and CHAT else "mock-model", exact=True)
+            for scheme in ("dark", "light"):
+                await page.emulate_media(color_scheme=scheme)
+                await page.wait_for_timeout(450)
+                await page.screenshot(path=OUT / f"05a-chat-model-{size}-{scheme}.png")
+            await page.mouse.click(w // 2, 16)
+            await page.wait_for_timeout(350)
+        await page.set_viewport_size({"width": 1280, "height": 800})
+        await page.emulate_media(color_scheme="dark")
 
         if CHAT:
             box = sem(page).get_by_role("textbox").last

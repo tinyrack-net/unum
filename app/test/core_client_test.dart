@@ -2,22 +2,28 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('restores only the last explicit conversation model', () {
+  test('a conversation keeps the model of its last message', () {
     final items = <TranscriptItem>[
       TranscriptItem.fromJson({'type': 'user', 'text': 'legacy'}),
     ];
-    expect(ModelSelection.restore(items).toJson(), {'mode': 'default'});
+    expect(ModelSelection.restore(items), isNull);
     items.add(
       TranscriptItem.fromJson({
         'type': 'user',
-        'text': 'pin',
-        'route': {'provider': 'p', 'model': 'm', 'pinned': true},
+        'text': 'first',
+        // Older servers also sent whether the route followed the default.
+        'route': {'provider': 'p', 'model': 'm', 'pinned': false},
       }),
     );
     items.add(const AssistantItem('response'));
-    expect(ModelSelection.restore(items).toJson(), {'mode': 'pinned', 'provider': 'p', 'model': 'm'});
-    items.add(const UserItem('reset', route: TurnModel('p', 'm', pinned: false)));
-    expect(ModelSelection.restore(items).toJson(), {'mode': 'default'});
+    expect(ModelSelection.restore(items)?.toJson(), {'mode': 'pinned', 'provider': 'p', 'model': 'm'});
+    items.add(const UserItem('switch', route: TurnModel('q', 'n', contextWindow: 4096)));
+    expect(ModelSelection.restore(items)?.toJson(), {
+      'mode': 'pinned',
+      'provider': 'q',
+      'model': 'n',
+      'context_window': 4096,
+    });
   });
   test('parses core events', () {
     expect(

@@ -144,7 +144,9 @@ async def provider_checks(c, token, h, llm):
           "retaining credentials requires the original endpoint")
     check((await c.put(f"{root}/{pid}", headers=h, json=update)).status_code == 200,
           "editing provider metadata preserves sealed credentials")
-    await c.post(f"{root}/{pid}/default", headers=h)
+    check((await c.post(f"{root}/{pid}/default", headers=h, json={"model": " "})).status_code == 400,
+          "default model requires a model ID")
+    await c.post(f"{root}/{pid}/default", headers=h, json={"model": "mock-other"})
     try:
         check((await c.delete(f"{root}/{pid}", headers=h)).status_code == 409, "cannot delete default")
         check((await c.get(f"{BASE}/api/settings/llm", headers=h)).status_code == 404, "old settings API is absent")
@@ -154,7 +156,7 @@ async def provider_checks(c, token, h, llm):
         _, ev = await chat(token, "@say 한글 streamed")
         check("한글 streamed" in answer(ev), "Go streams through Vault with required headers and selected model")
     finally:
-        await c.post(f"{root}/{initial}/default", headers=h)
+        await c.post(f"{root}/{initial}/default", headers=h, json={"model": llm["model"]})
     for vendor in ("openai-responses", "anthropic", "gemini"):
         draft = {"name": vendor, "preset": vendor, "base_url": f"{base}/{vendor}",
                  "api_key": "fixture", "model": "native"}
@@ -171,7 +173,7 @@ async def provider_checks(c, token, h, llm):
                   f"{vendor} streamed function call and tool result")
             replay = await ch.open(created(events))
             check("PRIVATE_" not in json.dumps([events, replay]), f"{vendor} hides private continuation data")
-            switched = await ch.turn("@say switched", selection={"mode":"default"})
+            switched = await ch.turn("@say switched", selection={"mode":"pinned", "provider":initial, "model":llm["model"]})
             check(answer(switched) == "switched", f"{vendor} can switch back to chat completions")
         await c.delete(f"{root}/{native_id}", headers=h)
     pin = {"mode": "pinned", "provider": pid, "model": "mock-other"}
@@ -184,23 +186,30 @@ async def provider_checks(c, token, h, llm):
         await ch.open(cid)
         await ch.turn("@say continued")
         await ch.turn("@say override", selection={**pin, "provider": initial})
-        await ch.turn("@say reset", selection={"mode": "default"})
+        await ch.turn("@say kept")
         routes = [i["route"] for i in (await ch.open(cid))["items"] if i["type"] == "user"]
-        check([(r["provider"], r["model"], r["pinned"]) for r in routes] == [
-            (pid, "mock-other", True), (pid, "mock-other", True),
-            (initial, "mock-other", True), (initial, llm["model"], False)],
-            "reopen retains the pinned route, model override and reset apply only to later messages")
+        check([(r["provider"], r["model"]) for r in routes] == [
+            (pid, "mock-other"), (pid, "mock-other"), (initial, "mock-other"), (initial, "mock-other")],
+            "a chat keeps its model across turns and reopen until the user changes it")
         await ch.turn("@say last", selection=pin)
+    async with Chat(token) as ch:
+        await ch.open()
+        fresh = await ch.turn("@say fresh")
+        check((await ch.open(created(fresh)))["items"][0]["route"]["model"] == llm["model"],
+              "a new chat starts with the default model")
     local = {"name": "Local", "preset": "custom", "model": "mock-model", "base_url": base + "/local"}
     check((await c.put(f"{root}/{pid}", headers=h, json=local)).status_code == 200, "replace connection")
     check((await c.get(f"{root}/{pid}/models", headers=h)).status_code == 200, "local connection receives no previous credentials")
     check(len((await c.delete(f"{root}/{pid}", headers=h)).json()["providers"]) == 1, "remove connection")
     async with Chat(token) as ch:
         await ch.open(cid)
-        await ch.ws.send(json.dumps({"type":"user_message", "text":"@say should not send"}))
-        check((await ch.recv(3))["type"] == "error", "deleted provider never silently falls back")
-        check("recovered" in answer(await ch.turn("@say recovered", selection={"mode":"default"})),
-              "explicit reset recovers a chat with a deleted provider")
+        check("recovered" in answer(await ch.turn("@say recovered")),
+              "a chat whose provider was removed moves to the default model")
+        routes = [i["route"] for i in (await ch.open(cid))["items"] if i["type"] == "user"]
+        check((routes[-1]["provider"], routes[-1]["model"]) == (initial, llm["model"]),
+              "the moved chat keeps the default model as its own")
+        await ch.ws.send(json.dumps({"type":"user_message", "text":"@say no", "selection": pin}))
+        check((await ch.recv(3))["type"] == "error", "choosing a removed provider is rejected")
 
 
 def created(events: list[dict]) -> str:

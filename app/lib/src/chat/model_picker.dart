@@ -1,224 +1,175 @@
-import 'package:unum_app/src/l10n/localization.dart';
+import 'dart:async';
+
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
-import '../session.dart';
+import '../l10n/localization.dart';
 import '../loading.dart';
-import '../widgets.dart';
+import '../session.dart';
 
-/// A choice is local until the next message is accepted by core.
-class ChatModelPicker extends StatefulWidget {
-  const ChatModelPicker({super.key, required this.session, required this.selection});
+/// A model of one provider, shown and sent by its raw ID.
+typedef ModelChoice = ({String provider, String model});
+
+/// Every provider's models in one searchable list: a popup on wide screens,
+/// a bottom sheet on phones.
+///
+/// [value] is a conversation's model or the default model. When it is null or
+/// its provider was removed, the select shows the default model, which is
+/// what the server uses in that case.
+class ModelSelect extends StatefulWidget {
+  const ModelSelect({
+    super.key,
+    required this.session,
+    required this.value,
+    required this.onChanged,
+    this.enabled = true,
+    this.compact = false,
+    this.label,
+  });
   final AppSession session;
-  final ModelSelection selection;
+  final ModelChoice? value;
+  final ValueChanged<ModelChoice> onChanged;
+  final bool enabled;
+
+  /// The composer's toolbar button instead of a form field.
+  final bool compact;
+  final String? label;
 
   @override
-  State<ChatModelPicker> createState() => _ChatModelPickerState();
+  State<ModelSelect> createState() => _ModelSelectState();
 }
 
-class _ChatModelPickerState extends State<ChatModelPicker> {
-  static const follow = 'default';
+class _ModelSelectState extends State<ModelSelect> {
   LlmProviders? catalog;
-  String? failure;
-  String? warning;
-  String provider = follow;
-  final model = TextEditingController();
-  final window = TextEditingController();
-  List<String> models = [];
-  bool loading = false;
-  int generation = 0;
+  final models = <String, List<String>>{};
+  bool partial = false;
+  bool loading = true;
 
   @override
   void initState() {
     super.initState();
-    model.addListener(() {
-      window.text = provider == widget.selection.provider && model.text == widget.selection.model
-          ? widget.selection.contextWindow?.toString() ?? ''
-          : '';
-    });
+    _load();
+  }
+
+  Future<void> _load() async {
+    partial = false;
+    final api = widget.session.api;
+    try {
+      final data = await api.providers();
+      if (!mounted) return;
+      catalog = data;
+      // The sheet takes a snapshot of its rows. Bound discovery so an offline
+      // provider cannot hold up all the others; its configured model stays.
+      await Future.wait(
+        data.providers.map((p) async {
+          try {
+            models[p.id] = await api.providerModels(p.id).timeout(const Duration(seconds: 4));
+          } on ApiException catch (e) {
+            if (e.unauthorized) rethrow;
+            partial = true;
+          } on TimeoutException {
+            partial = true;
+          }
+        }),
+      );
+    } on ApiException catch (e) {
+      if (mounted && e.unauthorized) await widget.session.unauthorized();
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  void _reload() {
+    setState(() => loading = true);
     _load();
   }
 
   @override
-  void dispose() {
-    window.dispose();
-    model.dispose();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    try {
-      final data = await widget.session.api.providers();
-      if (!mounted) return;
-      final selected = widget.selection;
-      final match = data.providers.where((p) => p.id == selected.provider).firstOrNull;
-      setState(() {
-        catalog = data;
-      });
-      if (match != null) {
-        _select(match.id, selected.model);
-      } else {
-        await _select(follow);
-        if (mounted && selected.provider != null && provider == follow) {
-          setState(() => warning = context.l10n.modelProviderRemoved);
-        }
-      }
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else if (mounted) {
-        setState(() => failure = e.message);
-      }
-    }
-  }
-
-  Future<void> _select(String id, [String? current]) async {
-    final request = ++generation;
-    final effective = id == follow ? catalog!.defaultId : id;
-    final p = catalog!.providers.where((p) => p.id == effective).firstOrNull;
-    setState(() {
-      provider = id;
-      warning = null;
-      model.text = current ?? p?.model ?? '';
-      models = [];
-      loading = p != null;
-    });
-    if (p == null) return;
-    try {
-      final options = await widget.session.api.providerModels(effective);
-      if (mounted && request == generation) setState(() => models = options.toSet().toList());
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else if (mounted && request == generation) {
-        setState(() => warning = context.l10n.modelListFailed);
-      }
-    } finally {
-      if (mounted && request == generation) setState(() => loading = false);
-    }
-  }
-
-  void _apply() {
-    if (provider != follow && model.text.trim().isEmpty) {
-      setState(() => warning = context.l10n.modelIdRequired);
-      return;
-    }
-    final value = window.text.trim();
-    final n = int.tryParse(value);
-    if (provider != follow && value.isNotEmpty && (n == null || n < 1024 || n > 100000000)) {
-      setState(() => warning = context.l10n.modelWindowInvalid);
-      return;
-    }
-    Navigator.pop(
-      context,
-      provider == follow
-          ? const ModelSelection.server()
-          : ModelSelection.pinned(provider, model.text.trim(), contextWindow: n),
-    );
-  }
-
-  @override
   Widget build(BuildContext context) {
+    final l = context.l10n;
+    final label = widget.label ?? l.modelChat;
     final data = catalog;
-    final active = data?.providers.where((p) => p.id == data.defaultId).firstOrNull;
-    return TRDialog(
-      title: Text(context.l10n.modelChat),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.large,
-        children: [
-          if (failure != null)
-            Column(
-              children: [
-                ErrorAlert(failure!),
-                TRButton(
-                  onPressed: () {
-                    setState(() => failure = null);
-                    _load();
-                  },
-                  child: Text(context.l10n.routerRetry),
-                ),
-              ],
+    if (loading) {
+      return LoadingRegion(
+        child: widget.compact
+            ? LoadingSlot(TRButton(uiSize: TRUiSize.sm, onPressed: null, child: Text(label)))
+            : LoadingField(label: label),
+      );
+    }
+    if (data == null) {
+      return TRButton(
+        appearance: widget.compact ? TRAppearance.ghost : TRAppearance.outline,
+        uiSize: widget.compact ? TRUiSize.sm : null,
+        onPressed: _reload,
+        child: Text('${l.modelFailed} · ${l.routerRetry}'),
+      );
+    }
+    final providers = {for (final p in data.providers) p.id: p};
+    final fallback = providers[data.defaultId];
+    final value = widget.value;
+    final selected = value != null && providers.containsKey(value.provider)
+        ? value
+        : fallback == null
+        ? null
+        : (provider: fallback.id, model: fallback.model);
+    final choices = <ModelChoice>{
+      for (final p in data.providers)
+        for (final id in [p.model, ...?models[p.id]])
+          if (id.isNotEmpty) (provider: p.id, model: id),
+      ?selected,
+    };
+    final phone = MediaQuery.sizeOf(context).width < 600;
+    final select = TRSelect<ModelChoice>.controlled(
+      enabled: widget.enabled,
+      label: widget.compact ? null : label,
+      width: widget.compact ? null : double.infinity,
+      appearance: widget.compact ? TRFieldAppearance.ghost : TRFieldAppearance.solid,
+      uiSize: widget.compact ? TRUiSize.sm : null,
+      leading: widget.compact ? const Icon(LucideIcons.cpu) : null,
+      presentation: phone
+          ? const TRSelectPresentation.sheet(maxExtent: .85)
+          : widget.compact
+          ? const TRSelectPresentation.layer(
+              placement: TRLayerPlacement.topStart,
+              width: TRLayerWidth.fixed(400),
             )
-          else if (data == null)
-            LoadingRegion(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                spacing: TRSpacing.large,
-                children: [
-                  LoadingField(label: context.l10n.modelProvider),
-                  const LoadingLine(.7),
-                ],
-              ),
-            )
-          else ...[
-            TRSelect<String>.controlled(
-              label: context.l10n.modelProvider,
-              width: double.infinity,
-              value: provider,
-              items: [
-                TRSelectItem(value: follow, label: context.l10n.environmentsServerDefault),
-                for (final p in data.providers)
-                  TRSelectItem(value: p.id, label: p.name, description: p.model),
-              ],
-              onValueChange: (id) {
-                if (id != null && id != provider) _select(id);
-              },
-            ),
-            if (provider == follow && active != null)
-              TRText(context.l10n.modelFollowingDefault(active.name, active.model), color: TRTextColor.muted),
-            if (loading) LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable)),
-            if (models.isNotEmpty)
-              ValueListenableBuilder(
-                valueListenable: model,
-                builder: (context, value, _) => TRSelect<String>.controlled(
-                  label: context.l10n.modelAvailable,
-                  width: double.infinity,
-                  value: models.contains(value.text) ? value.text : null,
-                  placeholder: context.l10n.modelChoose,
-                  searchable: true,
-                  items: [for (final m in models) TRSelectItem(value: m, label: m)],
-                  onValueChange: (v) {
-                    if (v == null) return;
-                    setState(() {
-                      if (provider == follow) provider = data.defaultId;
-                      model.text = v;
-                    });
-                  },
-                ),
-              ),
-            if (provider != follow) ...[
-              TRTextField(label: context.l10n.modelIdentifier, controller: model),
-              TRTextField(
-                label: context.l10n.modelWindow,
-                placeholder: context.l10n.modelAutomatic,
-                controller: window,
-                keyboardType: TextInputType.number,
-                helperText: context.l10n.modelNextMessage,
-              ),
-            ],
-            if (warning != null) TRAlert(variant: TRStatusVariant.warning, title: Text(warning!)),
-          ],
-        ],
-      ),
-      actions: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        spacing: TRSpacing.small,
-        children: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context),
-            child: Text(context.l10n.commonCancel),
+          : const TRSelectPresentation.layer(),
+      searchable: true,
+      searchPlaceholder: l.modelSearch,
+      noResultsText: l.modelNoResults,
+      placeholder: l.modelChoose,
+      value: selected,
+      items: [
+        for (final c in choices)
+          TRSelectItem(
+            value: c,
+            label: c.model,
+            description: providers[c.provider]!.name,
+            leading: const Icon(LucideIcons.cpu),
           ),
-          TRButton(
-            intent: TRIntent.primary,
-            onPressed: data == null ? null : _apply,
-            child: Text(context.l10n.commonApply),
-          ),
-        ],
-      ),
+      ],
+      onValueChange: (choice) {
+        if (choice != null && choice != selected && widget.enabled) widget.onChanged(choice);
+      },
+    );
+    if (!partial) return select;
+    final retry = TRIconButton(
+      label: '${l.modelFailed} · ${l.routerRetry}',
+      icon: const Icon(LucideIcons.refreshCw),
+      appearance: TRAppearance.ghost,
+      uiSize: widget.compact ? TRUiSize.sm : null,
+      onPressed: widget.enabled ? _reload : null,
+    );
+    return Row(
+      mainAxisSize: widget.compact ? MainAxisSize.min : MainAxisSize.max,
+      crossAxisAlignment: widget.compact ? CrossAxisAlignment.center : CrossAxisAlignment.end,
+      spacing: TRSpacing.extraSmall,
+      children: [
+        widget.compact ? Flexible(child: select) : Expanded(child: select),
+        retry,
+      ],
     );
   }
 }

@@ -18,8 +18,8 @@ from playwright.async_api import async_playwright
 BASE = sys.argv[1].rstrip('/')
 OUT = Path(sys.argv[2])
 OUT.mkdir(exist_ok=True, parents=True)
-STATUS = dict(name='Unum', version='test', configured=True,
-              llm_defaults=dict(base_url='', model='', has_key=False))
+STATUS = dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
+              llm_defaults=dict(base_url='', model='', has_key=False, presets=[]))
 PAGES = ['boot', 'boot-settings', 'chat', 'project', 'picker', 'skills', 'files', 'mcp', 'environments', 'model', 'notes',
          'scheduled-tasks', 'policy', 'vault', 'subagents', 'apps', 'devices', 'skills/example']
 
@@ -73,8 +73,6 @@ async def capture(browser, name, size, theme):
                 if name == 'mobile':
                     await host.get_by_role('button', name='Open navigation').click(timeout=5000)
                 await host.get_by_role('button', name='New project').click(timeout=5000)
-            if screen == 'picker':
-                await host.get_by_role('button', name='Chat model').click(timeout=5000)
             await asyncio.wait_for(pending.wait(), 5)
             await host.get_by_text('Loading page', exact=True).first.wait_for(state='attached', timeout=5000)
             if screen == 'chat':

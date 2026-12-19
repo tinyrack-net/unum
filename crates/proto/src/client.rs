@@ -34,7 +34,8 @@ pub enum ClientToCore {
     },
     UserMessage {
         text: String,
-        /// Omitted: continue the conversation's last selection.
+        /// Omitted: keep the conversation's model. A new conversation starts
+        /// with the default model.
         #[serde(default)]
         selection: Option<ModelSelection>,
     },
@@ -355,6 +356,7 @@ pub enum CoreToClient {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum ModelSelection {
+    /// Sent by older clients. Same as omitting the selection.
     Default,
     Pinned {
         provider: Uuid,
@@ -364,12 +366,11 @@ pub enum ModelSelection {
     },
 }
 
-/// The actual route used for this turn, even when following the server default.
+/// The model a turn used. The conversation keeps it for later turns.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnModel {
     pub provider: Uuid,
     pub model: String,
-    pub pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<usize>,
 }
@@ -563,6 +564,14 @@ pub struct LlmProviderView {
     pub model: String,
     pub key_source: String,
     pub header_names: Vec<String>,
+}
+
+/// `POST /api/settings/providers/{id}/default`: the model new chats start
+/// with, and the one a chat moves to when its provider is removed.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultModel {
+    pub model: String,
 }
 
 #[derive(Serialize, Deserialize)]

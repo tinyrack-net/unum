@@ -196,23 +196,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   /// The conversation the socket follows. Differs from the route right after
   /// the first message of a new chat, until the router catches up.
   String? _open;
-  ModelSelection _selection = const ModelSelection.server();
+
+  /// The conversation's model; null for a new chat, which starts with the
+  /// default model.
+  ModelSelection? _selection;
+
+  /// A model the user chose that the server has not saved yet.
   ModelSelection? _pendingModel;
-  String? _defaultModel;
-
-  Future<void> _loadDefaultModel() async {
-    try {
-      final data = await widget.session.api.providers();
-      if (mounted) {
-        setState(
-          () => _defaultModel = data.providers.where((p) => p.id == data.defaultId).firstOrNull?.model,
-        );
-      }
-    } on ApiException catch (e) {
-      if (mounted && e.unauthorized) await widget.session.unauthorized();
-    }
-  }
-
   ContextUsage? _usage;
   int _selected = 0;
   bool _dismissed = false;
@@ -241,7 +231,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   void initState() {
     super.initState();
-    _loadDefaultModel();
     _input.addListener(() {
       if (_input.text.startsWith('/') || _lastSlash) {
         setState(() {
@@ -265,7 +254,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final id = widget.conversationId;
     if (id != _open || (id == null && widget.projectId != old.projectId)) {
       _pendingModel = null;
-      _selection = const ModelSelection.server();
+      _selection = null;
       _switchTo(id);
     }
   }
@@ -467,20 +456,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
   }
 
-  Future<void> _chooseModel() async {
-    final id = _open;
-    final result = await showTRDialog<ModelSelection>(
-      context: context,
-      builder: (_) => ChatModelPicker(session: widget.session, selection: _selection),
-    );
-    if (mounted && result != null && id == _open) {
-      setState(() {
-        _selection = result;
-        _usage = null;
-        _pendingModel = result;
-      });
-      if (result.provider == null) await _loadDefaultModel();
-    }
+  void _chooseModel(ModelChoice choice) {
+    final result = ModelSelection(choice.provider, choice.model);
+    setState(() {
+      _selection = result;
+      _usage = null;
+      _pendingModel = result;
+    });
   }
 
   void _send(String text) {
@@ -498,7 +480,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         _running = true;
         _followBottom = true;
       });
-      _conn?.execute(command, args, _selection);
+      _conn?.execute(command, args, _pendingModel);
       _scrollToBottom();
       return;
     }
@@ -509,7 +491,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _running = true;
       _followBottom = true;
     });
-    _conn?.send(text, selection: _selection);
+    _conn?.send(text, selection: _pendingModel);
     _scrollToBottom();
   }
 
@@ -661,25 +643,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                               ? context.l10n.chatOpenTheBrowserAbove
                               : context.l10n.chatUseTheSecureFormAbove)
                         : context.l10n.chatMessageUnum,
-                    toolbar: TRButton(
-                      appearance: TRAppearance.ghost,
-                      uiSize: TRUiSize.sm,
-                      leading: const Icon(LucideIcons.cpu),
-                      onPressed: _running || _loading || secureEntry ? null : _chooseModel,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: TRSpacing.extraSmall,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              _selection.model ?? _defaultModel ?? context.l10n.modelChat,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const Icon(LucideIcons.chevronDown),
-                        ],
-                      ),
+                    toolbar: ModelSelect(
+                      session: widget.session,
+                      compact: true,
+                      value: switch (_selection) {
+                        final s? => (provider: s.provider, model: s.model),
+                        null => null,
+                      },
+                      enabled: !_running && !_loading && !secureEntry,
+                      onChanged: _chooseModel,
                     ),
                     scope: project == null ? null : '${project.name} · ${project.env}:${project.path}',
                     scopeIcon: project == null ? null : LucideIcons.folder,
@@ -1011,7 +983,7 @@ class ChatBootLoading extends StatelessWidget {
                     uiSize: TRUiSize.sm,
                     leading: const Icon(LucideIcons.cpu),
                     onPressed: null,
-                    child: Text(context.l10n.environmentsServerDefault),
+                    child: Text(context.l10n.modelChat),
                   ),
                 ),
                 const LoadingField(lines: 3),

@@ -12,6 +12,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
+use unum_proto::client::TurnModel;
 use uuid::Uuid;
 
 use crate::db::Db;
@@ -44,6 +45,17 @@ pub struct Connections {
 impl Connections {
     pub fn selected(&self) -> Option<&Provider> {
         self.providers.iter().find(|p| p.id == self.default_id)
+    }
+
+    /// Where a conversation's next turn goes: its saved model while that
+    /// provider exists, otherwise the default model.
+    pub fn route(&self, saved: Option<&TurnModel>) -> Option<(&Provider, String, Option<usize>)> {
+        if let Some(saved) = saved
+            && let Some(p) = self.providers.iter().find(|p| p.id == saved.provider)
+        {
+            return Some((p, saved.model.clone(), saved.context_window));
+        }
+        self.selected().map(|p| (p, p.model.clone(), None))
     }
 }
 

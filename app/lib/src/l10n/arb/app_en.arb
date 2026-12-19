@@ -92,7 +92,7 @@
   "settingsWorkspace": "Workspace",
   "settingsSecurity": "Access & security",
   "settingsModel": "Language model",
-  "settingsModelHint": "Choose a provider and model",
+  "settingsModelHint": "Providers and default model",
   "settingsApps": "Apps",
   "settingsAppsHint": "Manage apps created by your assistant",
   "settingsFiles": "Files",
@@ -787,7 +787,6 @@
   "environmentsYourOwnMachine": "Your own machine",
   "commonName": "Name",
   "environmentsRuntime": "Runtime",
-  "environmentsServerDefault": "Server default",
   "environmentsRunscGVisorGivesStrongerIsolationWhenInstalled": "runsc (gVisor) gives stronger isolation when installed.",
   "environmentsCreate": "Create",
   "environmentsConnectYourComputer": "Connect your computer",
@@ -1009,14 +1008,6 @@
   "projectCreateProject": "Create project",
   "settingsBackToSkills": "Back to skills",
   "settingsBackToSettings": "Back to settings",
-  "settingsModelSaved": "Saved. New messages use {model}.",
-  "@settingsModelSaved": {
-    "placeholders": {
-      "model": {
-        "type": "String"
-      }
-    }
-  },
   "settingsOpenAICompatibleProvider": "OpenAI-compatible provider",
   "settingsSaveChanges": "Save changes",
   "settingsSignedOutDevice": "Signed out {name}.",
@@ -1438,28 +1429,10 @@
   "commandCompact": "Summarize older messages",
   "commandContext": "Show token budget",
   "commandHelp": "Show commands",
-  "modelProviderRemoved": "The saved provider was removed. Choose a new connection or confirm the server default.",
-  "modelListFailed": "Could not list models. You can still enter a model ID.",
-  "modelIdRequired": "Enter a model ID.",
-  "modelWindowInvalid": "Enter a context window between 1024 and 100000000 tokens.",
   "modelChat": "Chat model",
   "modelProvider": "Provider",
-  "modelFollowingDefault": "Currently {provider} · {model}. This chat follows changes to the server default.",
-  "@modelFollowingDefault": {
-    "placeholders": {
-      "provider": {
-        "type": "String"
-      },
-      "model": {
-        "type": "String"
-      }
-    }
-  },
   "modelAvailable": "Available models",
   "modelIdentifier": "Model ID",
-  "modelWindow": "Context window (tokens)",
-  "modelAutomatic": "Automatic",
-  "modelNextMessage": "Saved for this chat when you send your next message.",
   "commonApply": "Apply",
   "scheduleApproval": "Schedule this task",
   "scheduleUpdate": "Update scheduled task",
@@ -1702,10 +1675,10 @@
   "settingsSubagentsHint": "Delegate tasks and set limits",
   "settingsSchedulesHint": "Manage recurring and one-time tasks",
   "providerRemoveHint": "This deletes the connection and its saved key and headers from the vault.",
-  "providerDefault": "Default provider",
-  "providerDefaultHint": "New messages use the selected connection.",
+  "providerDefault": "Default model",
+  "providerDefaultHint": "New chats start with this model. A chat keeps its model; if its provider is removed, it switches to this one.",
+  "providerList": "Providers",
   "commonDefault": "Default",
-  "providerUse": "Use",
   "setupDefaults": "Server defaults",
   "agentsDelegation": "Delegation",
   "agentsDelegationHint": "Subagents inherit the parent’s model, tools and permissions. Each task uses a separate context and additional model calls. Turning this off stops active tasks.",

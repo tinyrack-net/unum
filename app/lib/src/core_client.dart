@@ -647,8 +647,12 @@ class CoreApi {
   Future<LlmProviders> deleteProvider(String id) async => LlmProviders.fromJson(
     await _json(_http.delete(_providers('/$id'), headers: _headers)) as Map<String, dynamic>,
   );
-  Future<LlmProviders> selectProvider(String id) async => LlmProviders.fromJson(
-    await _json(_http.post(_providers('/$id/default'), headers: _headers)) as Map<String, dynamic>,
+
+  /// The model new chats start with, and the one a chat moves to when its
+  /// provider is removed.
+  Future<LlmProviders> setDefaultModel(String id, String model) async => LlmProviders.fromJson(
+    await _json(_http.post(_providers('/$id/default'), headers: _headers, body: jsonEncode({'model': model})))
+        as Map<String, dynamic>,
   );
   Future<List<String>> providerModels(String id) async =>
       (await _json(_http.get(_providers('/$id/models'), headers: _headers)) as List).cast<String>();
@@ -1078,31 +1082,36 @@ sealed class TranscriptItem {
   };
 }
 
+/// The model a turn used. A conversation keeps it for later turns.
 class TurnModel {
-  const TurnModel(this.provider, this.model, {required this.pinned, this.contextWindow});
+  const TurnModel(this.provider, this.model, {this.contextWindow});
   final int? contextWindow;
   TurnModel.fromJson(Map<String, dynamic> j)
     : provider = j['provider'] as String,
       model = j['model'] as String,
-      contextWindow = j['context_window'] as int?,
-      pinned = j['pinned'] as bool;
+      contextWindow = j['context_window'] as int?;
   final String provider, model;
-  final bool pinned;
 }
 
+/// A model chosen for a conversation. Sent only when the user changes it;
+/// otherwise the server keeps the conversation's model.
 class ModelSelection {
-  const ModelSelection.server() : provider = null, model = null, contextWindow = null;
+  const ModelSelection(this.provider, this.model, {this.contextWindow});
+  final String provider, model;
   final int? contextWindow;
-  const ModelSelection.pinned(String id, String value, {this.contextWindow}) : provider = id, model = value;
-  final String? provider, model;
-  Map<String, dynamic> toJson() => provider == null
-      ? {'mode': 'default'}
-      : {'mode': 'pinned', 'provider': provider, 'model': model, 'context_window': ?contextWindow};
-  static ModelSelection restore(List<TranscriptItem> items) {
+  Map<String, dynamic> toJson() => {
+    'mode': 'pinned',
+    'provider': provider,
+    'model': model,
+    'context_window': ?contextWindow,
+  };
+
+  /// The conversation's model: the route of its last message.
+  static ModelSelection? restore(List<TranscriptItem> items) {
     final route = items.reversed.whereType<UserItem>().firstOrNull?.route;
-    return route != null && route.pinned
-        ? ModelSelection.pinned(route.provider, route.model, contextWindow: route.contextWindow)
-        : const ModelSelection.server();
+    return route == null
+        ? null
+        : ModelSelection(route.provider, route.model, contextWindow: route.contextWindow);
   }
 }
 
@@ -1626,10 +1635,10 @@ class ChatConnection {
   void open(String? id, {String? project}) =>
       _channel?.sink.add(jsonEncode({'type': 'open', 'id': id, 'project': project}));
 
-  void execute(ChatCommand command, String instructions, ModelSelection selection) => _channel?.sink.add(
+  void execute(ChatCommand command, String instructions, ModelSelection? selection) => _channel?.sink.add(
     jsonEncode({
       'type': 'execute_command',
-      'selection': selection.toJson(),
+      'selection': ?selection?.toJson(),
       'command': {'name': command.name, if (command == ChatCommand.compact) 'instructions': instructions},
     }),
   );

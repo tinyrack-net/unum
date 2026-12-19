@@ -42,6 +42,15 @@ class _Api implements CoreApi {
       },
     ],
   });
+  String? defaultModel;
+  @override
+  Future<List<String>> providerModels(String id) async => ['test', 'vendor/other-1'];
+  @override
+  Future<LlmProviders> setDefaultModel(String id, String model) async {
+    defaultModel = '$id:$model';
+    return providers();
+  }
+
   PutLlmProvider? submitted;
   @override
   Future<LlmProviders> saveProvider(PutLlmProvider provider, {String? id}) async {
@@ -159,9 +168,30 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Initial connection'), findsOneWidget);
+    expect(find.text('Initial connection'), findsWidgets);
     expect(find.text('Add provider'), findsOneWidget);
+    expect(find.text('Default model'), findsWidgets);
+    expect(find.text('Use'), findsNothing);
     expect(find.byType(EditableText), findsNothing);
+  });
+  testWidgets('the default model is one select over the providers\' raw model IDs', (tester) async {
+    final session = _Session();
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: ModelSettings(session: session)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final select = tester.widget<TRSelect<({String provider, String model})>>(
+      find.byType(TRSelect<({String provider, String model})>),
+    );
+    expect(select.items.map((i) => i.label), ['test', 'vendor/other-1']);
+    expect(select.items.map((i) => i.description).toSet(), {'Initial connection'});
+    select.onValueChange!((provider: 'initial', model: 'vendor/other-1'));
+    await tester.pumpAndSettle();
+    expect(session.api.defaultModel, 'initial:vendor/other-1');
   });
   testWidgets('changing presets clears credentials and fills the new URL', (tester) async {
     final session = _Session();

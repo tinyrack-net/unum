@@ -19,8 +19,8 @@ use tokio::sync::{RwLock, broadcast, oneshot, watch};
 use tracing::warn;
 use unum_proto::{
     client::{
-        Activity, ConversationSummary, CoreToClient, ModelSelection, Phase, RequestKind, RequestResponse,
-        RequestState, TranscriptItem, TurnModel,
+        Activity, ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse, RequestState,
+        TranscriptItem, TurnModel,
     },
     vault::PutSecret,
 };
@@ -334,23 +334,13 @@ impl Conversation {
     pub(crate) fn grant(&self, revision: u64, key: String) {
         self.with(|st| st.grants.insert((revision, key)));
     }
-    pub fn selection(&self) -> ModelSelection {
+    /// The model of the last message, which later turns keep.
+    pub fn route(&self) -> Option<TurnModel> {
         self.with(|st| {
-            for item in st.stored.items.iter().rev() {
-                if let TranscriptItem::User { route, .. } = item {
-                    if let Some(route) = route
-                        && route.pinned
-                    {
-                        return ModelSelection::Pinned {
-                            provider: route.provider,
-                            model: route.model.clone(),
-                            context_window: route.context_window,
-                        };
-                    }
-                    break;
-                }
-            }
-            ModelSelection::Default
+            st.stored.items.iter().rev().find_map(|item| match item {
+                TranscriptItem::User { route, .. } => Some(route.clone()),
+                _ => None,
+            })?
         })
     }
 

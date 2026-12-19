@@ -49,18 +49,11 @@ async fn last(
 async fn preview(State(app): State<AppState>, Authed(s): Authed, Path(id): Path<Uuid>) -> ApiResult<Prompt> {
     let conv = conversation(&app, s.id, id).await?;
     let settings = app.store.llm().await?;
-    let (provider, model) = match conv.selection() {
-        ModelSelection::Default => (settings.default_id, None),
-        ModelSelection::Pinned { provider, model, .. } => (provider, Some(model)),
-    };
     // Only model identity is needed for token estimation. Do not load credentials into the client.
-    let default = settings
-        .providers
-        .into_iter()
-        .find(|p| p.id == provider)
-        .map(|p| p.model)
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Provider removed"))?;
-    let llm = LlmClient::new(String::new(), None, model.unwrap_or(default));
+    let (_, model, _) = settings
+        .route(conv.route().as_ref())
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "No default model"))?;
+    let llm = LlmClient::new(String::new(), None, model);
     let deps = turn_deps(&app, &conv, llm, s.id).await?;
     let prompt = crate::agent::preview(&deps.turn(&conv)).await?;
     if !app.diagnostics.enabled(s.id) {

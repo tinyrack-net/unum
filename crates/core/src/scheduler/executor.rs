@@ -40,12 +40,7 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
         llm.model = m.clone()
     }
     let window = app.detected_windows.lock().unwrap().get(&llm.window_key(&llm.model)).copied();
-    let route = TurnModel {
-        provider: settings.default_id,
-        model: llm.model.clone(),
-        pinned: model.is_some(),
-        context_window: None,
-    };
+    let route = TurnModel { provider: settings.default_id, model: llm.model.clone(), context_window: None };
     let deps = chat::TurnDeps {
         session: None,
         instructions: app.store.instructions().await?,

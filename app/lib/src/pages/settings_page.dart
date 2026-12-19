@@ -4,6 +4,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../chat/model_picker.dart';
 import '../core_client.dart';
 import '../router.dart';
 import '../session.dart';
@@ -388,9 +389,27 @@ class _ModelSettingsState extends State<ModelSettings> {
     if (mounted && ok == true) await _change(() => _api.deleteProvider(p.id));
   }
 
+  /// One select for the default model. New chats start with it, and a chat
+  /// moves to it only when its provider is removed.
+  Widget _defaultModel(LlmProviders c) {
+    final p = c.providers.where((p) => p.id == c.defaultId).firstOrNull;
+    return Section(
+      title: context.l10n.providerDefault,
+      description: context.l10n.providerDefaultHint,
+      child: ModelSelect(
+        // Rebuild when providers change so new models are listed.
+        key: ValueKey(c.providers.map((p) => '${p.id}:${p.name}:${p.model}').join('|')),
+        session: widget.session,
+        label: context.l10n.providerDefault,
+        enabled: !_saving,
+        value: p == null ? null : (provider: p.id, model: p.model),
+        onChanged: (choice) => _change(() => _api.setDefaultModel(choice.provider, choice.model)),
+      ),
+    );
+  }
+
   Widget _providers(LlmProviders c) => Section(
-    title: context.l10n.providerDefault,
-    description: context.l10n.providerDefaultHint,
+    title: context.l10n.providerList,
     child: Column(
       spacing: TRSpacing.medium,
       children: [
@@ -403,18 +422,15 @@ class _ModelSettingsState extends State<ModelSettings> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     TRText(p.name, weight: TRTextWeight.medium, truncate: true),
-                    TRText(p.model, color: TRTextColor.muted, variant: TRTextVariant.bodySm, truncate: true),
+                    TRText(
+                      p.baseUrl,
+                      color: TRTextColor.muted,
+                      variant: TRTextVariant.bodySm,
+                      truncate: true,
+                    ),
                   ],
                 ),
               ),
-              if (p.id == c.defaultId)
-                TRText(context.l10n.commonDefault, color: TRTextColor.muted)
-              else
-                TRButton(
-                  appearance: TRAppearance.outline,
-                  onPressed: _saving ? null : () => _change(() => _api.selectProvider(p.id)),
-                  child: Text(context.l10n.providerUse),
-                ),
               if (!_saving)
                 TRMenu.icon(
                   label: context.l10n.commonOptions((p.name).toString()),
@@ -458,13 +474,17 @@ class _ModelSettingsState extends State<ModelSettings> {
       ),
       children: [
         if (_error != null) ErrorAlert(_error!),
-        if (connections != null) _providers(connections),
+        if (connections != null) ...[_defaultModel(connections), _providers(connections)],
         if (connections == null && _error != null)
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
-        if (connections == null && _error == null)
+        if (connections == null && _error == null) ...[
           Section(
             title: context.l10n.providerDefault,
             description: context.l10n.providerDefaultHint,
+            child: LoadingRegion(child: LoadingField(label: context.l10n.providerDefault)),
+          ),
+          Section(
+            title: context.l10n.providerList,
             child: LoadingRegion(
               child: Column(
                 spacing: TRSpacing.medium,
@@ -474,13 +494,13 @@ class _ModelSettingsState extends State<ModelSettings> {
                       spacing: TRSpacing.small,
                       children: [
                         Expanded(child: Column(children: [LoadingLine(width), LoadingLine(width + .2)])),
-                        LoadingSlot(TRButton(onPressed: null, child: Text(context.l10n.providerUse))),
                       ],
                     ),
                 ],
               ),
             ),
           ),
+        ],
       ],
     );
   }

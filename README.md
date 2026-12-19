@@ -263,11 +263,16 @@ replacing credentials replaces the entire set. The server preset can use the
 environment key at setup only for the configured endpoint. Bifrost requests an
 empty gateway MCP selection so Unum owns its tools.
 
-Use the model button above the composer to pin a provider and model to a chat or
-follow the server default. The next message saves the choice. Changing providers
-sends the existing conversation history, including tool results, to the new
-provider. A removed provider requires explicit reselection. Model listing is
-optional: enter the model ID directly if the endpoint does not support discovery.
+Settings → Language model lists the providers and one default model. New chats
+start with the default model. Each chat keeps the model it last used, so
+changing the default model does not change existing chats. A chat moves to the
+default model only when its provider is removed.
+
+The composer's model select lists every provider's models by raw model ID with
+the provider name and searches both. The next message saves the choice.
+Changing providers sends the existing conversation history, including tool
+results, to the new provider. A provider whose endpoint cannot list models
+offers the model ID configured for it.
 
 Use provider API keys, not consumer session tokens. Direct Claude.ai and ChatGPT
 subscription login is not available. See [Anthropic's authentication policy](https://code.claude.com/docs/en/legal-and-compliance)
@@ -284,9 +289,10 @@ At 80% of the available history budget it summarizes older exchanges in bounded
 batches with that same model. Switching models affects the next turn, not
 other idle chats. The original transcript stays available; expand the compact
 marker to inspect the handoff. Summaries can lose details and incur model fees.
-Chat model → select a connection → Context window overrides provider metadata and
-built-in model limits. Unknown models default to 32,768 tokens. Counts are
-estimates, particularly for models without a matching tokenizer.
+The context window is automatic, using provider metadata and built-in model
+limits. A chat saved with an override keeps it. Unknown models default to
+32,768 tokens. Counts are estimates, particularly for models without a
+matching tokenizer.
 
 Run `scripts/test.sh ui-context` for the mock switch and command flow, or
 `cargo test -p unum-core million_to_256k -- --ignored` for the large fixture.
