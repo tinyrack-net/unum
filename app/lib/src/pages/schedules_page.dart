@@ -213,10 +213,11 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
         leading: widget.leading,
         title: Text(context.l10n.schedulesTitle),
         contentMaxWidth: pageMaxWidth,
-        actions: [
-          TRIconButton(
+        paneActions: [
+          TRPaneAction(
+            iconOnly: true,
             label: context.l10n.schedulesRefresh,
-            icon: const Icon(LucideIcons.refreshCw),
+            icon: LucideIcons.refreshCw,
             onPressed: busy ? null : () => run(load),
           ),
         ],

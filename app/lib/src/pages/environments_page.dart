@@ -172,18 +172,18 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
         leading: widget.leading,
         title: Text(context.l10n.settingsEnvironments),
         contentMaxWidth: pageMaxWidth,
-        actions: [
-          TRIconButton(
-            appearance: TRAppearance.ghost,
+        paneActions: [
+          TRPaneAction(
+            iconOnly: true,
             label: context.l10n.environmentsRefresh,
-            icon: const Icon(LucideIcons.refreshCw),
+            icon: LucideIcons.refreshCw,
             onPressed: _refresh,
           ),
-          TRButton(
+          TRPaneAction(
             intent: TRIntent.primary,
             onPressed: _create,
-            leading: const Icon(LucideIcons.plus),
-            child: Text(context.l10n.environmentsAdd),
+            icon: LucideIcons.plus,
+            label: context.l10n.environmentsAdd,
           ),
         ],
       ),

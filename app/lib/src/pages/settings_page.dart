@@ -455,12 +455,12 @@ class _ModelSettingsState extends State<ModelSettings> {
       header: TRPaneHeader(
         leading: widget.leading,
         title: Text(context.l10n.settingsModel),
-        actions: [
-          TRButton(
+        paneActions: [
+          TRPaneAction(
             intent: TRIntent.primary,
-            leading: const Icon(LucideIcons.plus),
+            icon: LucideIcons.plus,
             onPressed: connections == null || _saving ? null : () => _edit(),
-            child: Text(context.l10n.providerAdd),
+            label: context.l10n.providerAdd,
           ),
         ],
         contentMaxWidth: pageMaxWidth,

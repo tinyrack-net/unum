@@ -198,10 +198,11 @@ class _EditorState extends State<_Editor> {
         leading: widget.leading,
         title: Text(updating ? context.l10n.scheduleEdit : context.l10n.scheduleNew),
         contentMaxWidth: pageMaxWidth,
-        actions: [
-          TRIconButton(
+        paneActions: [
+          TRPaneAction(
+            iconOnly: true,
             label: context.l10n.scheduleCancelEdit,
-            icon: const Icon(LucideIcons.x),
+            icon: LucideIcons.x,
             onPressed: busy ? null : () => widget.onClose(null),
           ),
         ],

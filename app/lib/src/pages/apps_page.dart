@@ -117,10 +117,11 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
         leading: widget.leading,
         title: Text(context.l10n.settingsApps),
         contentMaxWidth: pageMaxWidth,
-        actions: [
-          TRIconButton(
+        paneActions: [
+          TRPaneAction(
+            iconOnly: true,
             label: context.l10n.appsRefreshApps,
-            icon: const Icon(LucideIcons.refreshCw),
+            icon: LucideIcons.refreshCw,
             onPressed: busy ? null : reload,
           ),
         ],
