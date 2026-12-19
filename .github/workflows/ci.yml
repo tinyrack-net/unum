@@ -4,7 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       bump_sha:
@@ -39,7 +40,21 @@ jobs:
         run: python3 scripts/release/check_version.py | tee -a "$GITHUB_OUTPUT"
         shell: bash
 
+  verify-release:
+    if: github.event_name == 'release'
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify published asset checksums without rebuilding the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/verify_published.py
+
   rust:
+    if: github.event_name != 'release'
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -50,11 +65,15 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup default stable && rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
 
   flutter:
+    if: github.event_name != 'release'
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -69,6 +88,7 @@ jobs:
         with:
           flutter-version: ${{ needs.version.outputs.flutter }}
           channel: stable
+          cache: true
       - name: Install Linux native dependencies for Flutter tests
         run: |
           sudo apt-get update
@@ -81,6 +101,24 @@ jobs:
       # Demo widget tests initialize GTK even on headless Linux runners.
       - run: xvfb-run -a flutter test --no-pub
 
+  web:
+    if: github.event_name != 'release'
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: ${{ needs.version.outputs.flutter }}
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
       - run: flutter build web --release --no-pub --no-web-resources-cdn
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -91,7 +129,7 @@ jobs:
           retention-days: 2
 
   images:
-    needs: [version, flutter]
+    needs: [version, web]
     strategy:
       fail-fast: false
       matrix:
@@ -123,7 +161,7 @@ jobs:
 
   publish-preview:
     if: needs.version.outputs.package == 'true'
-    needs: [version, rust, images]
+    needs: [version, rust, flutter, images]
     permissions:
       contents: read
       packages: write
@@ -147,9 +185,9 @@ jobs:
           REVISION: ${{ github.sha }}
         run: bash scripts/release/images.sh publish
 
-  envd:
+  server:
     needs: version
-    if: github.event_name != 'pull_request'
+    if: needs.version.outputs.package == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -169,6 +207,45 @@ jobs:
         with:
           python-version: '3.13'
       - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: ${{ matrix.platform }}
+      - name: Build native unum-server (including the JavaScript worker)
+        run: python scripts/release/desktop.py build ${{ matrix.platform }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: server-${{ matrix.platform }}
+          path: ${{ env.UNUM_SERVER }}
+          if-no-files-found: error
+          retention-days: 2
+
+  envd:
+    needs: version
+    if: github.event_name != 'pull_request' && github.event_name != 'release'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-amd64, runner: ubuntu-24.04 }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
+          - { platform: darwin-arm64, runner: macos-26 }
+          - { platform: windows-amd64, runner: windows-2025 }
+          - { platform: windows-arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: ${{ matrix.platform }}
       - name: Build and test the archived daemon
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -184,7 +261,7 @@ jobs:
 
   desktop:
     if: needs.version.outputs.package == 'true'
-    needs: [version, envd, flutter]
+    needs: [version, envd, server, web, flutter, rust]
     uses: ./.github/workflows/desktop.yml
     with:
       version: ${{ needs.version.outputs.version }}
@@ -199,11 +276,17 @@ jobs:
 
   mobile:
     if: needs.version.outputs.package == 'true'
-    needs: [version, flutter]
+    needs: version
     uses: ./.github/workflows/mobile.yml
     with:
       version: ${{ needs.version.outputs.version }}
       flutter: ${{ needs.version.outputs.flutter }}
+
+  sign-android:
+    needs: [version, mobile, rust, flutter]
+    uses: ./.github/workflows/sign-android.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
     secrets:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -211,7 +294,7 @@ jobs:
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
   installation-bundles:
-    needs: [publish-preview, envd, desktop, mobile]
+    needs: [publish-preview, envd, desktop, mobile, sign-android]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

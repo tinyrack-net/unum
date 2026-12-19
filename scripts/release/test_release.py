@@ -1,9 +1,12 @@
+import hashlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from next_version import advance
+from verify_published import verify
 from select_run import choose, confirm, eligible
 
 
@@ -13,6 +16,26 @@ class ReleaseTests(unittest.TestCase):
         self.run = dict(id=1, status='completed', conclusion='success', event='push',
                         head_branch='main', head_repository={'full_name': self.repo},
                         head_sha='a' * 40, path='.github/workflows/ci.yml')
+
+    def test_published_asset_digests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            digest = hashlib.sha256(b'package').hexdigest()
+            manifest = json.dumps(dict(version='1.0.0', commit='abc', sha256={'app.zip': digest})).encode()
+            (root / 'release.json').write_bytes(manifest)
+            manifest_digest = hashlib.sha256(manifest).hexdigest()
+            sums = f'{digest}  app.zip\n{manifest_digest}  release.json\n'.encode()
+            (root / 'SHA256SUMS').write_bytes(sums)
+            assets = [dict(name=name, digest='sha256:' + value) for name, value in (
+                ('app.zip', digest), ('release.json', manifest_digest), ('SHA256SUMS', hashlib.sha256(sums).hexdigest()))]
+            verify(root, 'v1.0.0', 'abc', assets)
+            with self.assertRaises(ValueError):
+                verify(root, 'v1.0.0', 'abc', assets[1:])
+            with self.assertRaises(ValueError):
+                verify(root, 'v1.0.0', 'wrong', assets)
+            (root / 'SHA256SUMS').write_bytes(sums + sums)
+            with self.assertRaises(ValueError):
+                verify(root, 'v1.0.0', 'abc', assets)
 
     def test_trusted_main_only(self):
         self.assertTrue(eligible(self.run, self.repo))

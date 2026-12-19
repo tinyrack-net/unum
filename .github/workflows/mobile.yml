@@ -4,11 +4,6 @@ on:
     inputs:
       version: { type: string, required: true }
       flutter: { type: string, required: true }
-    secrets:
-      ANDROID_KEYSTORE_BASE64: { required: true }
-      ANDROID_KEYSTORE_PASSWORD: { required: true }
-      ANDROID_KEY_ALIAS: { required: true }
-      ANDROID_KEY_PASSWORD: { required: true }
 permissions:
   contents: read
 
@@ -33,25 +28,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: ${{ inputs.flutter }}
           architecture: ${{ matrix.arch }}
           channel: stable
+          cache: true
       - working-directory: app
         run: flutter pub get --enforce-lockfile
       # Let release builds regenerate plugin registrants without dev-only plugins.
       - if: matrix.platform == 'android'
         working-directory: app
         run: flutter build apk --release --flavor github --dart-define=UNUM_DISTRIBUTION=github
-      - name: Sign and verify universal APK
-        if: matrix.platform == 'android'
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: bash scripts/release/android.sh
       - if: matrix.platform == 'ios'
         working-directory: app
         run: flutter build ios --release --no-codesign
@@ -60,6 +49,15 @@ jobs:
         if: matrix.platform == 'ios'
         run: bash scripts/release/ios.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: matrix.platform == 'android'
+        with:
+          name: unsigned-android
+          path: app/build/app/outputs/flutter-apk/app-github-release.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: matrix.platform == 'ios'
         with:
           name: mobile-${{ matrix.platform }}
           path: out/mobile/*
