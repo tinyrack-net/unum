@@ -585,8 +585,9 @@ class CoreApi {
     );
   }
 
-  Future<Note> readNote(Note n) async => Note.fromJson(
-    await _json(_http.get(_notes('/${n.id}', n.project), headers: _headers)) as Map<String, dynamic>,
+  Future<Note> readNote(String id, String? project) async => Note.fromJson(
+    await _json(_http.get(_notes('/${Uri.encodeComponent(id)}', project), headers: _headers))
+        as Map<String, dynamic>,
   );
   Future<void> saveNote(String? project, Note? n, String title, String content) => _json(
     _http.post(

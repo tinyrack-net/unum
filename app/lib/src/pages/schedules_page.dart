@@ -67,30 +67,43 @@ Widget _select(String label, String value, Map<String, String> choices, ValueCha
       ),
     ]);
 
+enum ScheduleEditor { create, edit, duplicate }
+
 class SchedulesPage extends StatefulWidget {
-  const SchedulesPage({required this.session, this.leading, super.key});
+  const SchedulesPage({required this.session, this.leading, this.id, this.editor, super.key});
+  final String? id;
+  final ScheduleEditor? editor;
   final AppSession session;
   final Widget? leading;
   @override
   State<SchedulesPage> createState() => _SchedulesState();
 }
 
-class _SchedulesState extends State<SchedulesPage> {
+class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
+  @override
+  void reload() {
+    if (!editing) run(load);
+  }
+
+  String? get selected => widget.id;
+  bool get editing => widget.editor != null;
   late final api = widget.session.api;
   ScheduleIndex? index;
-  String? selected, error;
+  String? error;
   String filter = 'all';
   List<ScheduleRun> runs = [];
-  bool busy = false, more = false, editing = false, duplicate = false;
+  bool busy = false, more = false;
   ScheduledTask? get task => index?.tasks.where((t) => t.id == selected).firstOrNull;
   Timer? timer;
   bool historyReady = false, appending = false;
   @override
   void initState() {
     super.initState();
+    if (widget.editor == ScheduleEditor.create) return;
     run(load);
+    if (editing) return;
     timer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (!editing && !busy && error == null) run(load, silent: true);
+      if (ModalRoute.of(context)?.isCurrent == true && !busy && error == null) run(load, silent: true);
     });
   }
 
@@ -122,15 +135,16 @@ class _SchedulesState extends State<SchedulesPage> {
   Future<void> load() async {
     final id = selected;
     final next = await api.schedules();
-    if (!mounted || editing || id != selected) return;
+    if (!mounted) return;
     index = next;
+    if (id == null) return;
     if (task == null) {
-      selected = null;
-      runs = [];
+      if (ModalRoute.of(context)!.isCurrent) context.pop();
       return;
     }
+    if (editing) return;
     if (runs.length > 30) return;
-    final page = await api.scheduleHistory(id!, 0);
+    final page = await api.scheduleHistory(id, 0);
     if (selected == id) {
       historyReady = true;
       runs = page;
@@ -138,23 +152,9 @@ class _SchedulesState extends State<SchedulesPage> {
     }
   }
 
-  void open(String? id) {
-    setState(() {
-      selected = id;
-      historyReady = false;
-      runs = [];
-      error = null;
-      more = false;
-    });
-    if (!busy) run(load);
-  }
-
   void edit({bool copy = false}) {
-    setState(() {
-      error = null;
-      duplicate = copy;
-      editing = true;
-    });
+    final id = selected;
+    context.go(id == null ? Routes.schedule('new') : '${Routes.schedule(id)}/${copy ? "duplicate" : "edit"}');
   }
 
   Future<void> change(String op) async {
@@ -186,17 +186,19 @@ class _SchedulesState extends State<SchedulesPage> {
   Widget build(BuildContext context) {
     final t = task;
     final data = index;
-    if (editing) {
+    if (editing && (selected == null || t != null)) {
       return _Editor(
         session: widget.session,
         task: t,
-        duplicate: duplicate,
+        duplicate: widget.editor == ScheduleEditor.duplicate,
         leading: widget.leading,
         onClose: (id) {
-          setState(() {
-            editing = false;
-          });
-          open(id ?? selected);
+          if (!ModalRoute.of(context)!.isCurrent) return;
+          if (id == null || id == selected) {
+            context.pop();
+          } else {
+            context.go(Routes.schedule(id));
+          }
         },
       );
     }
@@ -258,7 +260,7 @@ class _SchedulesState extends State<SchedulesPage> {
             ),
           ),
         ],
-        if (data != null && t == null) ...[
+        if (data != null && selected == null) ...[
           Section(
             title: context.l10n.schedulesTasks,
             description: context.l10n.schedulesHint,
@@ -292,7 +294,7 @@ class _SchedulesState extends State<SchedulesPage> {
                   description: Text(
                     '${scheduleDescription(row.trigger)}\n${row.state == 'active' ? context.l10n.schedulesNext((_local(row.next)).toString()) : _state(row.state)}${row.last == null ? '' : ' · ${_state(row.last!)}'}',
                   ),
-                  onPressed: () => open(row.id),
+                  onPressed: () => context.go(Routes.schedule(row.id)),
                 ),
             ]),
           ),
@@ -332,7 +334,7 @@ class _SchedulesState extends State<SchedulesPage> {
           _buttons([
             TRButton(
               appearance: TRAppearance.ghost,
-              onPressed: () => open(null),
+              onPressed: () => context.pop(),
               child: Text(context.l10n.schedulesAll),
             ),
           ]),

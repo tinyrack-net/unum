@@ -82,11 +82,17 @@ class _LoginPageState extends State<LoginPage> {
   @override
   Widget build(BuildContext context) {
     if (widget.confirmation case final code?) {
-      return AuthScaffold(
-        title: context.l10n.authCheckBrowser,
-        description: context.l10n.authMatchCode,
-        fields: [Text(code)],
-        actions: [TRButton(onPressed: widget.onCancel, child: Text(context.l10n.commonCancel))],
+      return PopScope<void>(
+        canPop: widget.onCancel == null,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) widget.onCancel?.call();
+        },
+        child: AuthScaffold(
+          title: context.l10n.authCheckBrowser,
+          description: context.l10n.authMatchCode,
+          fields: [Text(code)],
+          actions: [TRButton(onPressed: widget.onCancel, child: Text(context.l10n.commonCancel))],
+        ),
       );
     }
     return AuthScaffold(

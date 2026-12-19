@@ -587,8 +587,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                   child: Text(context.l10n.chatContextUsage((usage.percent).toString())),
                 ),
               if (_link == _Link.offline) Flexible(child: _LinkBadge(link: _link)),
+            ],
+          ),
+          actions: [
+            if (!empty && !_loading)
               Visibility(
-                visible: !_followBottom && !empty && !_loading,
+                visible: !_followBottom,
                 maintainSize: true,
                 maintainAnimation: true,
                 maintainState: true,
@@ -603,8 +607,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                   },
                 ),
               ),
-            ],
-          ),
+          ],
         ),
         Expanded(
           child: _loading && _link == _Link.offline

@@ -2,6 +2,11 @@ import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:convert';
 
+import 'package:go_router/go_router.dart';
+
+import '../router.dart';
+import 'settings_page.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -12,14 +17,17 @@ import '../loading.dart';
 import '../widgets.dart';
 
 class AppsSettings extends StatefulWidget {
-  const AppsSettings({required this.session, this.leading, super.key});
+  const AppsSettings({required this.session, this.leading, this.name, super.key});
+  final String? name;
   final AppSession session;
   final Widget? leading;
   @override
   State<AppsSettings> createState() => _AppsState();
 }
 
-class _AppsState extends State<AppsSettings> {
+class _AppsState extends State<AppsSettings> with ReloadOnReturn {
+  @override
+  void reload() => load(name: widget.name);
   CoreApi get api => widget.session.api;
   List<String>? names;
   String? opening;
@@ -29,7 +37,7 @@ class _AppsState extends State<AppsSettings> {
   @override
   void initState() {
     super.initState();
-    load();
+    reload();
   }
 
   Future<void> load({String? name, bool? reset}) async {
@@ -66,11 +74,12 @@ class _AppsState extends State<AppsSettings> {
           await api.resetApp(name);
         } else {
           await api.uninstallApp(name);
-          name = null;
+          if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
+          return;
         }
       }
-      final apps = await api.apps();
-      final details = name != null && apps.contains(name) ? await api.appInfo(name) : null;
+      final apps = name == null ? await api.apps() : null;
+      final details = name == null ? null : await api.appInfo(name);
       if (mounted) {
         setState(() {
           names = apps;
@@ -108,36 +117,37 @@ class _AppsState extends State<AppsSettings> {
           TRIconButton(
             label: context.l10n.appsRefreshApps,
             icon: const Icon(LucideIcons.refreshCw),
-            onPressed: busy ? null : () => load(name: name),
+            onPressed: busy ? null : reload,
           ),
         ],
       ),
       children: [
         if (error != null) ErrorAlert(error!),
 
-        Section(
-          title: context.l10n.appsInstalledApps,
-          description: context.l10n.appsAskTheAssistantToCreateAndTest,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (names == null && busy)
-                const LoadingRegion(
-                  child: LoadingRows(
-                    leading: Icon(LucideIcons.blocks),
-                    trailing: Icon(LucideIcons.chevronRight),
+        if (widget.name == null)
+          Section(
+            title: context.l10n.appsInstalledApps,
+            description: context.l10n.appsAskTheAssistantToCreateAndTest,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (names == null && busy)
+                  const LoadingRegion(
+                    child: LoadingRows(
+                      leading: Icon(LucideIcons.blocks),
+                      trailing: Icon(LucideIcons.chevronRight),
+                    ),
                   ),
-                ),
-              if (names?.isEmpty ?? false) Text(context.l10n.appsNoMiniAppsInstalled),
-              for (final app in names ?? const <String>[])
-                TRNavigationRow(
-                  label: Text(app),
-                  leading: const Icon(LucideIcons.blocks),
-                  onPressed: () => load(name: app),
-                ),
-            ],
+                if (names?.isEmpty ?? false) Text(context.l10n.appsNoMiniAppsInstalled),
+                for (final app in names ?? const <String>[])
+                  TRNavigationRow(
+                    label: Text(app),
+                    leading: const Icon(LucideIcons.blocks),
+                    onPressed: () => context.go(Routes.detail(SettingsCategory.apps, app)),
+                  ),
+              ],
+            ),
           ),
-        ),
         if (opening case final pending?) ...[
           Section(
             title: pending,

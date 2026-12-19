@@ -40,7 +40,9 @@ class SkillsSettings extends StatefulWidget {
   State<SkillsSettings> createState() => _SkillsSettingsState();
 }
 
-class _SkillsSettingsState extends State<SkillsSettings> {
+class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
+  @override
+  void reload() => _load();
   late final CoreApi _api = widget.session.api;
   List<SkillSummary>? _skills;
   String? _access;
@@ -331,7 +333,7 @@ class _SkillEditorState extends State<SkillEditor> {
         enabled: _enabled,
         files: [for (final (p, c) in _files) SkillFileData(path: p.text, content: c.text)],
       );
-      if (!mounted) return;
+      if (!mounted || !ModalRoute.of(context)!.isCurrent) return;
       snack(context, context.l10n.skillsSaved(saved.summary.name.toString()));
       if (_isNew) context.go(Routes.skill(saved.summary.id));
     });
@@ -361,7 +363,7 @@ class _SkillEditorState extends State<SkillEditor> {
     if (ok != true || !mounted) return;
     await _guard(context, widget.session, _fail, () async {
       await _api.deleteSkill(widget.id);
-      if (mounted) context.go(Routes.skills);
+      if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
     });
   }
 

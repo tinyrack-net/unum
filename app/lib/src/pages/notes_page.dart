@@ -3,26 +3,41 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+
+import 'package:go_router/go_router.dart';
+
+import '../router.dart';
 import '../session.dart';
 import '../loading.dart';
 import '../widgets.dart';
 
 class NotesPage extends StatefulWidget {
-  const NotesPage({required this.session, this.leading, super.key});
+  const NotesPage({required this.session, this.leading, this.id, this.project, super.key});
+  final String? id, project;
   final AppSession session;
   final Widget? leading;
   @override
   State<NotesPage> createState() => _NotesPageState();
 }
 
-class _NotesPageState extends State<NotesPage> {
+class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
+  @override
+  void reload() {
+    if (!editing) run(load);
+  }
+
+  bool get editing => widget.id != null;
+  void close() {
+    if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
+  }
+
   late final api = widget.session.api;
   final search = TextEditingController(), title = TextEditingController(), body = TextEditingController();
   List<Project> projects = [];
   List<Note> notes = [];
   String? access, project, error;
-  bool busy = false, editing = false, more = false;
-  Note? current, opening;
+  bool busy = false, more = false;
+  Note? current;
   bool initialized = false, appending = false, fetching = false;
   @override
   void initState() {
@@ -32,8 +47,17 @@ class _NotesPageState extends State<NotesPage> {
 
   void initialize() {
     run(() async {
-      access = await api.noteAccess();
+      project = widget.project;
       projects = await api.projects();
+      if (editing) {
+        if (widget.id != 'new') current = await api.readNote(widget.id!, project);
+        if (!mounted) return;
+        title.text = current?.title ?? '';
+        body.text = current?.content ?? '';
+        initialized = true;
+        return;
+      }
+      access = await api.noteAccess();
       initialized = true;
       await load();
     });
@@ -65,7 +89,6 @@ class _NotesPageState extends State<NotesPage> {
       if (mounted) {
         setState(() {
           busy = false;
-          opening = null;
           appending = false;
           fetching = false;
         });
@@ -84,14 +107,7 @@ class _NotesPageState extends State<NotesPage> {
     more = hasMore;
   }
 
-  void open(Note? note) => run(() async {
-    opening = note;
-    current = note == null ? null : await api.readNote(note);
-    if (!mounted) return;
-    title.text = current?.title ?? '';
-    body.text = current?.content ?? '';
-    editing = true;
-  });
+  void open(Note? note) => context.go(Routes.note(note?.id ?? 'new', note == null ? project : note.project));
   Future<void> remove(Note note) async {
     final ok = await showTRAlertDialog<bool>(
       context: context,
@@ -115,8 +131,7 @@ class _NotesPageState extends State<NotesPage> {
     if (ok == true && mounted) {
       await run(() async {
         await api.deleteNote(note);
-        editing = false;
-        await load();
+        close();
       });
     }
   }
@@ -125,20 +140,20 @@ class _NotesPageState extends State<NotesPage> {
   Widget build(BuildContext context) {
     final scope = current == null ? project : current!.project;
     String label(String? id) =>
-        id == null ? context.l10n.notesGlobal : projects.firstWhere((p) => p.id == id).name;
+        id == null ? context.l10n.notesGlobal : projects.where((p) => p.id == id).firstOrNull?.name ?? id;
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: Text(editing || opening != null ? context.l10n.notesSingle : context.l10n.notesTitle),
+        title: Text(editing ? context.l10n.notesSingle : context.l10n.notesTitle),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
         if (error != null) ErrorAlert(error!),
         if (!initialized && error != null)
           TRButton(onPressed: initialize, child: Text(context.l10n.routerRetry)),
-        if (opening case final note?)
+        if (editing && !initialized && busy)
           Section(
-            title: label(note.project),
+            title: label(project),
             description: context.l10n.notesMarkdown,
             child: LoadingRegion(
               child: Column(
@@ -151,7 +166,7 @@ class _NotesPageState extends State<NotesPage> {
               ),
             ),
           )
-        else if (editing)
+        else if (editing && initialized)
           Section(
             title: label(scope),
             description: context.l10n.notesMarkdown,
@@ -171,20 +186,11 @@ class _NotesPageState extends State<NotesPage> {
                           ? null
                           : () => run(() async {
                               await api.saveNote(scope, current, title.text, body.text);
-                              editing = false;
-                              await load();
+                              close();
                             }),
                       child: Text(context.l10n.commonSave),
                     ),
-                    TRButton(
-                      onPressed: busy
-                          ? null
-                          : () => setState(() {
-                              editing = false;
-                              error = null;
-                            }),
-                      child: Text(context.l10n.commonCancel),
-                    ),
+                    TRButton(onPressed: busy ? null : close, child: Text(context.l10n.commonCancel)),
                     if (current != null)
                       TRButton(
                         intent: TRIntent.danger,
@@ -197,7 +203,7 @@ class _NotesPageState extends State<NotesPage> {
               ],
             ),
           )
-        else ...[
+        else if (!editing) ...[
           Section(
             title: context.l10n.notesAccess,
             description: context.l10n.notesAccessHint,

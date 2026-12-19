@@ -6,6 +6,9 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'chat/chat_page.dart';
 import 'pages/connect_page.dart';
+import 'pages/apps_page.dart';
+import 'pages/notes_page.dart';
+import 'pages/schedules_page.dart';
 import 'pages/home_shell.dart';
 import 'pages/login_page.dart';
 import 'pages/settings_page.dart';
@@ -136,12 +139,83 @@ abstract final class Routes {
   static String project(String id) => '/p/$id';
   static const settings = '/settings';
   static String settingsCategory(SettingsCategory c) => '/settings/${c.slug}';
-  static const skills = '/settings/skills';
-  static String skill(String id) => '/settings/skills/$id';
+  static String detail(SettingsCategory category, String id) =>
+      '${settingsCategory(category)}/${Uri.encodeComponent(id)}';
+  static String skill(String id) => detail(SettingsCategory.skills, id);
+  static String note(String id, String? project) =>
+      Uri.parse(detail(SettingsCategory.notes, id))
+          .replace(queryParameters: project == null ? null : {'project': project})
+          .toString();
+  static String schedule(String id) => detail(SettingsCategory.scheduledTasks, id);
   static const connect = '/connect';
   static const setup = '/setup';
   static const login = '/login';
   static const loading = '/loading';
+}
+
+// Every full-screen drill-down must be a child of its visible parent.
+// This builds the same stack on cold links, reload and in-app navigation.
+GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
+  GoRoute detail(String path, Widget Function(GoRouterState) build, {List<RouteBase> routes = const []}) =>
+      GoRoute(
+        path: path,
+        routes: routes,
+        pageBuilder: (context, state) =>
+            settingsPage(context, key: ValueKey(state.matchedLocation), child: build(state)),
+      );
+  return GoRoute(
+    path: category.slug,
+    pageBuilder: (context, state) => settingsPage(
+      context,
+      key: ValueKey(category),
+      child: SettingsCategoryPage(session: session, category: category),
+    ),
+    routes: switch (category) {
+      SettingsCategory.skills => [
+        detail(':id', (s) => SkillEditorPage(session: session, id: s.pathParameters['id']!)),
+      ],
+      SettingsCategory.notes => [
+        detail(
+          ':id',
+          (s) => NotesPage(
+            session: session,
+            id: s.pathParameters['id'],
+            project: s.uri.queryParameters['project'],
+            leading: const SettingsUp(),
+          ),
+        ),
+      ],
+      SettingsCategory.apps => [
+        detail(
+          ':name',
+          (s) => AppsSettings(session: session, name: s.pathParameters['name'], leading: const SettingsUp()),
+        ),
+      ],
+      SettingsCategory.scheduledTasks => [
+        detail(
+          'new',
+          (_) => SchedulesPage(session: session, editor: ScheduleEditor.create, leading: const SettingsUp()),
+        ),
+        detail(
+          ':task',
+          (s) => SchedulesPage(session: session, id: s.pathParameters['task'], leading: const SettingsUp()),
+          routes: [
+            for (final mode in [ScheduleEditor.edit, ScheduleEditor.duplicate])
+              detail(
+                mode.name,
+                (s) => SchedulesPage(
+                  session: session,
+                  id: s.pathParameters['task'],
+                  editor: mode,
+                  leading: const SettingsUp(),
+                ),
+              ),
+          ],
+        ),
+      ],
+      _ => [],
+    },
+  );
 }
 
 GoRouter buildRouter(AppSession session) {
@@ -305,35 +379,12 @@ GoRouter buildRouter(AppSession session) {
                   child: SettingsIndexPage(session: session),
                 ),
                 routes: [
-                  // Before ':category', so 'skills/<id>' is not read as a
-                  // category.
-                  GoRoute(
-                    path: 'skills/:id',
-                    pageBuilder: (context, state) => settingsPage(
-                      context,
-                      key: ValueKey('skill-${state.pathParameters['id']}'),
-                      child: SkillEditorPage(session: session, id: state.pathParameters['id']!),
-                    ),
-                  ),
+                  for (final c in SettingsCategory.values) _categoryRoute(session, c),
                   GoRoute(
                     path: 'features',
-                    redirect: (context, state) => Routes.settingsCategory(SettingsCategory.notes),
+                    redirect: (_, _) => Routes.settingsCategory(SettingsCategory.notes),
                   ),
-                  GoRoute(
-                    path: ':category',
-                    redirect: (context, state) =>
-                        SettingsCategory.parse(state.pathParameters['category']) == null
-                        ? Routes.settings
-                        : null,
-                    pageBuilder: (context, state) {
-                      final category = SettingsCategory.parse(state.pathParameters['category'])!;
-                      return settingsPage(
-                        context,
-                        key: ValueKey('settings-${category.name}'),
-                        child: SettingsCategoryPage(session: session, category: category),
-                      );
-                    },
-                  ),
+                  GoRoute(path: ':unknown', redirect: (_, _) => Routes.settings),
                 ],
               ),
             ],

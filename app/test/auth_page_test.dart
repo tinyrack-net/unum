@@ -73,11 +73,37 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('1234ABCD'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    expect(find.text('Cancel'), findsOneWidget);
+    expect(await tester.binding.handlePopRoute(), isTrue);
     await tester.pumpAndSettle();
     expect(session.confirmation, isNull);
     expect(find.text('1234ABCD'), findsNothing);
     expect(find.text('Continue with Example ID'), findsOneWidget);
+  });
+
+  testWidgets('system Back returns to password without losing setup input', (t) async {
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: SetupPage(
+          config: config,
+          status: status(false),
+          localCode: 'test',
+          onDone: (_) => fail('unexpected setup'),
+        ),
+      ),
+    );
+    final inputs = find.byType(EditableText);
+    for (final input in [inputs.first, inputs.last]) {
+      await t.enterText(input, 'test-only');
+    }
+    await t.tap(find.text('Continue'));
+    await t.pumpAndSettle();
+    expect(find.text('Finish setup'), findsOneWidget);
+    expect(await t.binding.handlePopRoute(), isTrue);
+    await t.pumpAndSettle();
+    expect(t.widget<EditableText>(inputs.first).controller.text, 'test-only');
   });
 
   test('server defaults are ready without loading models or toggling presets', () {

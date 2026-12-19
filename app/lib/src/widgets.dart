@@ -26,6 +26,24 @@ class AppDensity extends StatelessWidget {
 TRUiSize secondaryActionSize(BuildContext context) =>
     TRUiDensityScope.of(context) == TRUiDensity.comfortable ? TRUiSize.xl : TRUiSize.sm;
 
+/// Nested routes keep their parent mounted. Refresh its data, not its form,
+/// filters or scroll position, when the user returns from a child.
+mixin ReloadOnReturn<T extends StatefulWidget> on State<T> {
+  bool? _current;
+  void reload();
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final previous = _current;
+    _current = ModalRoute.isCurrentOf(context);
+    if (previous == false && _current == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _current == true) reload();
+      });
+    }
+  }
+}
+
 /// Shared desktop limit for the workspace, excluding its horizontal insets.
 const double pageMaxWidth = 1024;
 

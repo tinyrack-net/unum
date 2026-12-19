@@ -139,47 +139,55 @@ class _SetupPageState extends State<SetupPage> {
 
   @override
   Widget build(BuildContext context) {
-    return AuthScaffold(
-      step: (_steps.indexOf(_step), _steps.length),
-      title: _titles[_step],
-      description: _descriptions[_step],
-      fields: [..._body(), if (_step >= 2 && _error != null) ErrorAlert(_error!)],
-      actions: [
-        if (_step == _steps.first && widget.onChangeServer != null)
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: _busy ? null : widget.onChangeServer,
-            child: Text(context.l10n.authChangeServer),
+    return PopScope<void>(
+      canPop: _step == _steps.first && !_busy,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_busy && _step != _steps.first) _back();
+      },
+      child: AuthScaffold(
+        step: (_steps.indexOf(_step), _steps.length),
+        title: _titles[_step],
+        description: _descriptions[_step],
+        fields: [..._body(), if (_step >= 2 && _error != null) ErrorAlert(_error!)],
+        actions: [
+          if (_step == _steps.first && widget.onChangeServer != null)
+            TRButton(
+              appearance: TRAppearance.ghost,
+              onPressed: _busy ? null : widget.onChangeServer,
+              child: Text(context.l10n.authChangeServer),
+            ),
+          if (_step != _steps.first)
+            TRButton(
+              appearance: TRAppearance.ghost,
+              onPressed: _busy ? null : _back,
+              child: Text(context.l10n.commonBack),
+            ),
+          if (_step == 2)
+            TRButton(
+              appearance: TRAppearance.ghost,
+              onPressed: _busy ? null : () => _finish(skip: true),
+              child: Text(context.l10n.setupLater),
+            ),
+          ListenableBuilder(
+            listenable: _llm,
+            builder: (context, _) => TRButton(
+              intent: TRIntent.primary,
+              loading: _busy,
+              onPressed: _busy || _llm.loading ? null : _next,
+              child: Text(
+                _step == _titles.length - 1 ? context.l10n.setupFinish : context.l10n.commonContinue,
+              ),
+            ),
           ),
-        if (_step != _steps.first)
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: _busy
-                ? null
-                : () => setState(() {
-                    _error = null;
-                    _step = _steps[_steps.indexOf(_step) - 1];
-                  }),
-            child: Text(context.l10n.commonBack),
-          ),
-        if (_step == 2)
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: _busy ? null : () => _finish(skip: true),
-            child: Text(context.l10n.setupLater),
-          ),
-        ListenableBuilder(
-          listenable: _llm,
-          builder: (context, _) => TRButton(
-            intent: TRIntent.primary,
-            loading: _busy,
-            onPressed: _busy || _llm.loading ? null : _next,
-            child: Text(_step == _titles.length - 1 ? context.l10n.setupFinish : context.l10n.commonContinue),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
+
+  void _back() => setState(() {
+    _error = null;
+    _step = _steps[_steps.indexOf(_step) - 1];
+  });
 
   List<String> get _descriptions => [
     context.l10n.setupWelcomeHint,

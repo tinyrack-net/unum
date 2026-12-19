@@ -237,6 +237,20 @@ class SettingsIndexPage extends StatelessWidget {
   }
 }
 
+/// Always pop the same nested navigator as platform Back. The split-pane
+/// sidebar has a separate exit action because it belongs to the shell.
+class SettingsUp extends StatelessWidget {
+  const SettingsUp({this.label, super.key});
+  final String? label;
+  @override
+  Widget build(BuildContext context) => TRIconButton(
+    appearance: TRAppearance.ghost,
+    label: label ?? context.l10n.commonBack,
+    icon: const Icon(LucideIcons.arrowLeft),
+    onPressed: () => Navigator.of(context).maybePop(),
+  );
+}
+
 /// `/settings/skills/<id>`: the skill editor, with Back to the list.
 class SkillEditorPage extends StatelessWidget {
   const SkillEditorPage({required this.session, required this.id, super.key});
@@ -248,12 +262,7 @@ class SkillEditorPage extends StatelessWidget {
   Widget build(BuildContext context) => SkillEditor(
     session: session,
     id: id,
-    leading: TRIconButton(
-      appearance: TRAppearance.ghost,
-      label: context.l10n.settingsBackToSkills,
-      icon: const Icon(LucideIcons.arrowLeft),
-      onPressed: () => context.go(Routes.skills),
-    ),
+    leading: SettingsUp(label: context.l10n.settingsBackToSkills),
   );
 }
 
@@ -267,16 +276,7 @@ class SettingsCategoryPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final compact = TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact;
-    final leading = compact
-        ? TRIconButton(
-            appearance: TRAppearance.ghost,
-            label: context.l10n.settingsBackToSettings,
-            icon: const Icon(LucideIcons.arrowLeft),
-            // Back to the parent route, whether the category was opened from
-            // the list or by a deep link.
-            onPressed: () => context.go(Routes.settings),
-          )
-        : null;
+    final leading = compact ? SettingsUp(label: context.l10n.settingsBackToSettings) : null;
     return switch (category) {
       SettingsCategory.instructions => InstructionsPage(session: session, leading: leading),
       SettingsCategory.developer => DeveloperPage(
