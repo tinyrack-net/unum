@@ -66,6 +66,8 @@ void main() {
     expect(lines, findsNWidgets(rows.evaluate().length - 1));
     for (var i = 0; i < lines.evaluate().length; i++) {
       final line = tester.getRect(lines.at(i));
+      expect(line.left, closeTo(inner.left, .01));
+      expect(line.right, closeTo(inner.right, .01));
       expect(line.top - tester.getRect(rows.at(i)).bottom, closeTo(inset, .01));
       expect(tester.getRect(rows.at(i + 1)).top - line.bottom, closeTo(inset, .01));
     }

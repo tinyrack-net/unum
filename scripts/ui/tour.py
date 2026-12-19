@@ -145,6 +145,27 @@ def check_card_alignment(path: pathlib.Path, size: str, scheme: str, skills: boo
     x = 265 if desktop else 10
     top = 115 if desktop else (210 if skills else 155)
     bottom = (350 if skills else 305) if desktop else (495 if skills else 380)
+    if skills:
+        # Find the first long rule below the header, then compare its endpoints
+        # to the vertical borders on the preceding scanline. Ignore glyphs.
+        center = (x + image.width) // 2
+        for y in range(bottom, image.height - 2):
+            color = image.getpixel((center, y))
+            background = image.getpixel((center, y - 2))
+            # CanvasKit tiles may round a partially covered pixel differently.
+            if abs(color - background) < 4 or not all(
+                abs(image.getpixel((center + dx, y)) - color) <= 1 for dx in (-120, -60, 60, 120)
+            ):
+                continue
+            borders = [i for i in range(x, image.width) if image.getpixel((i, y - 2)) != background]
+            if len(borders) != 2:
+                continue
+            left, right = borders
+            if not all(abs(image.getpixel((i, y)) - color) <= 1 for i in range(left + 1, right)):
+                problems.append(f"{path.name}: divider does not reach both borders at y={y}")
+            break
+        else:
+            problems.append(f"{path.name}: missing Skills divider")
     strip = image.crop((x, top, x + 120, bottom))
     ink = strip.point(lambda v: 255 if (v > 120 if scheme == "dark" else v < 160) else 0)
     starts = []
