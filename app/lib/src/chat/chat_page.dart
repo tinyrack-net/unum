@@ -16,6 +16,8 @@ import 'package:go_router/go_router.dart';
 import '../core_client.dart';
 import '../connection_monitor.dart';
 import '../pages/home_shell.dart';
+import '../pages/project_dialog.dart';
+import '../overlay_history_stub.dart' if (dart.library.js_interop) '../overlay_history_web.dart';
 import '../router.dart';
 import '../pages/settings_page.dart' show SettingsCategory;
 import '../session.dart';
@@ -324,7 +326,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void didUpdateWidget(ChatPage old) {
     super.didUpdateWidget(old);
     final id = widget.conversationId;
-    if (id != _open || (id == null && widget.projectId != old.projectId)) {
+    if (id == null && _open == null && widget.projectId != old.projectId) {
+      // Same unsent draft: change the socket scope, not the model, files or focus.
+      _usage = null;
+      if (_link == _Link.online) _conn?.open(null, project: widget.projectId);
+      return;
+    }
+    if (id != _open) {
       _pendingModel = null;
       _selection = null;
       if (TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)) {
@@ -553,6 +561,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   void _send(String text) {
     if (_loading || _running || _link != _Link.online) return;
+    if (_open == null && widget.projectId != null && _project == null) return;
     final parsed = parseCommand(text);
     if (parsed != null || text == '/') {
       final command = parsed?.command ?? (text == '/' ? ChatCommand.help : null);
@@ -636,6 +645,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     );
     final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
     final project = _project;
+    final missingProject = _open == null && widget.projectId != null && project == null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -729,7 +739,17 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
+                  spacing: TRSpacing.small,
                   children: [
+                    if (_open == null)
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: _ChatLocation(
+                          session: widget.session,
+                          projectId: widget.projectId,
+                          enabled: !_running,
+                        ),
+                      ),
                     for (final (i, c) in _choices.indexed)
                       TRButton(
                         appearance: i == _selected ? TRAppearance.outline : TRAppearance.ghost,
@@ -762,7 +782,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                         running: _running,
                         onStop: _stop,
                         // The draft stays editable while the socket reconnects.
-                        sendEnabled: _link == _Link.online && !_loading && _draft.ready,
+                        sendEnabled: _link == _Link.online && !_loading && !missingProject && _draft.ready,
                         placeholder: secureEntry
                             ? (_items.whereType<_RequestItem>().any(
                                     (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
@@ -781,7 +801,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           enabled: !_running && !_loading && !secureEntry,
                           onChanged: _chooseModel,
                         ),
-                        scope: project == null ? null : '${project.name} · ${project.env}:${project.path}',
+                        scope: _open == null || project == null
+                            ? null
+                            : '${project.name} · ${project.env}:${project.path}',
                         scopeIcon: project == null ? null : LucideIcons.folder,
                         onSend: (text) {
                           final matches = suggestions(text);
@@ -1443,6 +1465,81 @@ class _ToolCall extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+enum _LocationAction { general, add }
+
+/// Project IDs are strings; the two actions never collide with a project ID.
+class _ChatLocation extends StatelessWidget {
+  const _ChatLocation({required this.session, required this.projectId, required this.enabled});
+  final AppSession session;
+  final String? projectId;
+  final bool enabled;
+
+  void _choose(BuildContext context, Object choice) {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    afterOverlayPop(navigator, () async {
+      if (!context.mounted) return;
+      if (choice == _LocationAction.add) {
+        final project = await showTREditor<Project>(
+          context: context,
+          builder: (_) => NewProjectDialog(session: session),
+        );
+        if (project == null || !context.mounted) return;
+        afterOverlayPop(navigator, () {
+          if (context.mounted) context.go(Routes.project(project.id));
+        });
+      } else if (choice == _LocationAction.general) {
+        context.go(Routes.chat);
+      } else {
+        context.go(Routes.project(choice as String));
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final value = projectId ?? _LocationAction.general;
+    return TRSelect<Object>.controlled(
+      uiSize: TRUiDensityScope.resolveSize(context, null) == TRUiSize.xl ? TRUiSize.lg : TRUiSize.md,
+      value: value,
+      enabled: enabled,
+      appearance: TRFieldAppearance.ghost,
+      leading: Icon(projectId == null ? LucideIcons.messageSquare : LucideIcons.folder),
+      placeholder: l.homeProjects,
+      presentation: TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
+          ? const TRSelectPresentation.sheet(maxExtent: .85)
+          : const TRSelectPresentation.layer(
+              placement: TRLayerPlacement.topStart,
+              width: TRLayerWidth.fixed(TRMeasurements.measureXl),
+            ),
+      items: [
+        TRSelectItem(
+          value: _LocationAction.general,
+          label: l.chatGeneral,
+          leading: const Icon(LucideIcons.messageSquare),
+          trailing: projectId == null ? const Icon(LucideIcons.check) : null,
+        ),
+        for (final p in session.projects ?? const <Project>[])
+          TRSelectItem(
+            value: p.id,
+            label: p.name,
+            description: '${session.environmentName(p.env)} · ${p.path}',
+            leading: const Icon(LucideIcons.folder),
+            trailing: projectId == p.id ? const Icon(LucideIcons.check) : null,
+          ),
+        TRSelectItem(
+          value: _LocationAction.add,
+          label: l.homeNewProject,
+          leading: const Icon(LucideIcons.folderPlus),
+        ),
+      ],
+      onValueChange: (choice) {
+        if (choice != null && choice != value) _choose(context, choice);
+      },
     );
   }
 }

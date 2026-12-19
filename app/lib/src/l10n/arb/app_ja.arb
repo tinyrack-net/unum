@@ -633,6 +633,7 @@
   "environmentPurposeHint": "Unum は名前と説明を読めます。環境の用途を記入し、機密情報は含めないでください。",
   "environmentSaved": "環境を保存しました。",
   "homeNoConversationsYet": "まだチャットがありません。",
+  "chatGeneral": "一般チャット",
   "projectNewChat": "{name} で新しいチャット",
   "projectOptions": "プロジェクト {name} のオプション",
   "homeDeleteProject": "プロジェクトを削除",

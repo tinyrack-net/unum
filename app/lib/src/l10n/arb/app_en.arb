@@ -968,6 +968,7 @@
   "environmentPurposeHint": "Unum can read both fields. Describe what this environment is for. Don’t include secrets.",
   "environmentSaved": "Environment saved",
   "homeNoConversationsYet": "No conversations yet.",
+  "chatGeneral": "General chat",
   "projectNewChat": "New chat in {name}",
   "@projectNewChat": {
     "placeholders": {

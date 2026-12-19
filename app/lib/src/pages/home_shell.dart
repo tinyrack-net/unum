@@ -315,6 +315,8 @@ class _Sidebar extends StatelessWidget {
     final conversations = session.conversations;
     final projects = session.projects ?? const <Project>[];
     final open = _openConversation;
+    final projectId = _openProject ?? conversations?.where((c) => c.id == open).firstOrNull?.project;
+    void newChat() => onGo(projectId == null ? Routes.chat : Routes.project(projectId));
     final inSettings = location == Routes.settings || location.startsWith('${Routes.settings}/');
     // One inset for every block, so the brand, the rows, the section label
     // and the footer share a left edge. The brand bar stands at the pane
@@ -357,8 +359,8 @@ class _Sidebar extends StatelessWidget {
               leading: const Icon(LucideIcons.squarePen),
               label: Text(context.l10n.chatNewConversation),
               disclosure: false,
-              selected: location == Routes.chat,
-              onPressed: () => onGo(Routes.chat),
+              selected: location == Routes.chat || _openProject != null,
+              onPressed: newChat,
             ),
           ),
         Expanded(
@@ -468,7 +470,7 @@ class _Sidebar extends StatelessWidget {
                         intent: TRIntent.primary,
                         uiSize: TRUiSize.xl,
                         leading: const Icon(LucideIcons.squarePen),
-                        onPressed: () => onGo(Routes.chat),
+                        onPressed: newChat,
                         child: Text(context.l10n.chatNewConversation),
                       ),
                     ),
@@ -530,7 +532,7 @@ class SidebarLoading extends StatelessWidget {
               ),
               Padding(
                 padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
-                child: TRNavigationGroup(children: [if (mobile) row(.38), row(.75), row(.46)]),
+                child: TRNavigationGroup(children: [row(.75), row(.46)]),
               ),
             ],
           ),
@@ -555,9 +557,11 @@ class _SectionLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: _mobile(context)
-        ? const EdgeInsetsDirectional.only(start: TRSpacing.medium, top: TRSpacing.small)
-        : const EdgeInsetsDirectional.fromSTEB(TRSpacing.medium, TRSpacing.large, 0, TRSpacing.small),
+    padding: EdgeInsetsDirectional.only(
+      start: TRSpacing.medium,
+      top: _mobile(context) ? TRSpacing.small : TRSpacing.large,
+      bottom: TRSpacing.small,
+    ),
     child: ConstrainedBox(
       constraints: BoxConstraints(
         minHeight: TRControlMetrics.heightOf(_mobile(context) ? TRUiSize.xl : TRUiSize.sm),
@@ -574,8 +578,7 @@ class _SectionLabel extends StatelessWidget {
   );
 }
 
-/// One project: a header row that opens a new chat in it and folds its
-/// conversations, which are listed below it.
+/// Tap to fold saved chats; the contextual shortcut preselects this project.
 class _ProjectGroup extends StatefulWidget {
   const _ProjectGroup({
     super.key,
@@ -668,7 +671,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
             description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
             disclosure: false,
             onPressed: _toggle,
-            selected: widget.newChatOpen && (!mobile || !_expanded),
+            selected: widget.newChatOpen,
             trailing: mobile
                 ? null
                 : Row(
@@ -691,21 +694,11 @@ class _ProjectGroupState extends State<_ProjectGroup> {
                   ),
           ),
         ),
-        if (_expanded && (mobile || widget.conversations.isNotEmpty))
+        if (_expanded && widget.conversations.isNotEmpty)
           Padding(
             padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
             child: TRNavigationGroup(
               children: [
-                if (mobile)
-                  TRNavigationRow(
-                    compact: true,
-                    uiSize: TRUiSize.xl,
-                    leading: const Icon(LucideIcons.plus),
-                    label: Text(l.chatNewConversation, semanticsLabel: l.projectNewChat(p.name)),
-                    disclosure: false,
-                    selected: widget.newChatOpen,
-                    onPressed: newChat,
-                  ),
                 for (final c in widget.conversations)
                   _ConversationRow(
                     conversation: c,
