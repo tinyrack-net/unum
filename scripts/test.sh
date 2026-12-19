@@ -39,6 +39,7 @@ declare -A SUITES=(
   [mcp-refresh]='uv run -q scripts/mcp_refresh_check.py'
   [ui-subagents]='uv run -q scripts/ui/subagents.py "$BASE" DEV-SETUP "$OUT"'
   [ui-instructions]='uv run -q scripts/ui/instructions.py "$BASE" DEV-SETUP "$OUT"'
+  [ui-history]='uv run -q scripts/ui/history.py "$BASE" DEV-SETUP "$OUT"'
   [ui-context]='uv run -q scripts/ui/context.py "$BASE" DEV-SETUP "$OUT"'
   [ui-models]='uv run -q scripts/ui/chat_models.py "$BASE" "$OUT/ui-models.out"'
   [ui-flows]='uv run -q scripts/ui/flows.py "$BASE" DEV-SETUP 00000000 desktop'
@@ -56,7 +57,7 @@ declare -A SUITES=(
 )
 # android and desktop-windows run on the Windows host (WSL2 with Windows
 # interop only); on other hosts they are skipped.
-ORDER=(android desktop-windows desktop-linux ui-subagents ui-instructions ui-context ui-models ui-flows ui-tour ui-tour-settings ui-tour-settings-extra e2e ui-flows-phone ui-requests ui-mcp ui-browser ui-projects browser vault mcp-refresh)
+ORDER=(android desktop-windows desktop-linux ui-subagents ui-instructions ui-history ui-context ui-models ui-flows ui-tour ui-tour-settings ui-tour-settings-extra e2e ui-flows-phone ui-requests ui-mcp ui-browser ui-projects browser vault mcp-refresh)
 if (($#)); then
   # `suite*N` runs a suite N times side by side (to find flaky checks).
   ORDER=()

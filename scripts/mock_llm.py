@@ -15,6 +15,7 @@ ignored, so a message can start with a readable title. Each LLM request
 plays the step whose number is the count of assistant messages since that
 user message:
 
+    @document N                  N numbered Markdown sections in a single reply
     @progress NAME {json args}   stream public summary and split tool arguments
     @call NAME {json args}       call a tool
     @calls [[NAME, {args}], ...]  call several tools in one reply
@@ -60,7 +61,7 @@ def text_of(content) -> str:
     return ""
 
 
-STEP = re.compile(r"(?:^|\s)@(?=(?:interleave|progress|calls?|say|count|slow|fail) )")
+STEP = re.compile(r"(?:^|\s)@(?=(?:document|interleave|progress|calls?|say|count|slow|fail) )")
 
 
 def steps(text: str) -> list[str]:
@@ -214,6 +215,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                           (0, {"reasoning_summary": "workspace first."}),
                           (0, deltas[0]),
                           (0.6, {"tool_calls": [{"index": 0, "function": {"arguments": args[1:]}}]})]
+        elif verb == "document":
+            sections = [f"## 기록 {i:03}\n\n" + "긴 대화에서 읽고 있던 문단의 위치가 유지되는지 확인합니다. " * 8
+                        + "\n\n```python\n" + "\n".join(f"print({j}, '" + "x" * 140 + "')" for j in range(8))
+                        + "\n```\n\n| 번호 | 상태 |\n| --- | --- |\n" + f"| {i} | 완료 |\n\n"
+                        for i in range(1, int(rest) + 1)]
+            chunks = [(0, {"content": section}) for section in sections + ["END-DOCUMENT"]]
         elif verb == "interleave":
             chunks = [(0, {"content": "First"}), (0, {"reasoning_summary": "Public"}),
                       (0, {"content": "Second"})]
