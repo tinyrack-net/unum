@@ -13,6 +13,28 @@ $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
 $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/$cpu/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
 if (!$crt) { throw "Visual C++ runtime not found for $cpu" }
 Copy-Item "$($crt.FullName)/*.dll" $env:BUNDLE -Force
+if ($Arch -eq 'arm64') {
+  # Load the packaged plugin (including its EGL/GLES imports) on the native runner.
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class MediaCheck {
+  [DllImport("libmpv-2.dll")] public static extern IntPtr mpv_create();
+  [DllImport("libmpv-2.dll")] public static extern int mpv_initialize(IntPtr handle);
+  [DllImport("libmpv-2.dll")] public static extern void mpv_terminate_destroy(IntPtr handle);
+}
+'@
+  $env:PATH = "$env:BUNDLE;$env:PATH"
+  $plugin = [System.Runtime.InteropServices.NativeLibrary]::Load("$env:BUNDLE/media_kit_video_plugin.dll")
+  $player = [MediaCheck]::mpv_create()
+  if ($player -eq [IntPtr]::Zero) { throw 'mpv_create failed' }
+  try {
+    if ([MediaCheck]::mpv_initialize($player) -lt 0) { throw 'mpv_initialize failed' }
+  } finally {
+    [MediaCheck]::mpv_terminate_destroy($player)
+    [System.Runtime.InteropServices.NativeLibrary]::Free($plugin)
+  }
+}
 Set-Content -Path "$env:BUNDLE/portable.txt" -Value 'GitHub portable distribution'
 Compress-Archive -Path "$env:BUNDLE/*" -DestinationPath "$env:DIST/$env:BASENAME.zip" -Force
 Remove-Item "$env:BUNDLE/portable.txt"
