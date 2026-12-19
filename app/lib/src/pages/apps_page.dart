@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:convert';
@@ -29,6 +31,8 @@ class _AppsState extends State<AppsSettings> {
   @override
   void initState() {
     super.initState();
+    names = widget.session.queries.peek(Queries.apps);
+
     load();
   }
 
@@ -69,7 +73,7 @@ class _AppsState extends State<AppsSettings> {
           name = null;
         }
       }
-      final apps = await api.apps();
+      final apps = await widget.session.queries.fetch(Queries.apps);
       final details = name != null && apps.contains(name) ? await api.appInfo(name) : null;
       if (mounted) {
         setState(() {

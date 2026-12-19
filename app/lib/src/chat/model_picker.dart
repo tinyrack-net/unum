@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'dart:async';
 
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -51,14 +53,22 @@ class _ModelSelectState extends State<ModelSelect> {
   @override
   void initState() {
     super.initState();
+    catalog = widget.session.queries.peek(Queries.providers);
+    if (catalog case final data?) {
+      loading = false;
+      for (final p in data.providers) {
+        models[p.id] = widget.session.queries.peek(widget.session.queries.models(p.id)) ?? [p.model];
+      }
+    }
+
     _load();
   }
 
   Future<void> _load() async {
     partial = false;
-    final api = widget.session.api;
+    final queries = widget.session.queries;
     try {
-      final data = await api.providers();
+      final data = await widget.session.queries.fetch(Queries.providers);
       if (!mounted) return;
       catalog = data;
       // The sheet takes a snapshot of its rows. Bound discovery so an offline
@@ -66,7 +76,7 @@ class _ModelSelectState extends State<ModelSelect> {
       await Future.wait(
         data.providers.map((p) async {
           try {
-            models[p.id] = await api.providerModels(p.id).timeout(const Duration(seconds: 4));
+            models[p.id] = await queries.fetch(queries.models(p.id)).timeout(const Duration(seconds: 4));
           } on ApiException catch (e) {
             if (e.unauthorized) rethrow;
             partial = true;

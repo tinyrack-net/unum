@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -274,7 +276,7 @@ class SettingsCategoryPage extends StatelessWidget {
       ),
       SettingsCategory.model => ModelSettings(session: session, leading: leading),
       SettingsCategory.environments => EnvironmentsPage(
-        config: session.config!,
+        session: session,
         onUnauthorized: session.unauthorized,
         leading: leading,
       ),
@@ -315,12 +317,13 @@ class _ModelSettingsState extends State<ModelSettings> {
   @override
   void initState() {
     super.initState();
+    _connections = widget.session.queries.peek(Queries.providers);
     _load();
   }
 
   Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
     if (_error != null) setState(() => _error = null);
-    final connections = await _api.providers();
+    final connections = await widget.session.queries.fetch(Queries.providers);
     if (!mounted) return;
     setState(() {
       _error = null;
@@ -520,12 +523,13 @@ class _DeviceSettingsState extends State<DeviceSettings> {
   @override
   void initState() {
     super.initState();
+    _sessions = widget.session.queries.peek(Queries.sessions);
     _load();
   }
 
   Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
     if (_error != null) setState(() => _error = null);
-    final sessions = await _api.sessions();
+    final sessions = await widget.session.queries.fetch(Queries.sessions);
     if (mounted) setState(() => _sessions = sessions);
   });
 

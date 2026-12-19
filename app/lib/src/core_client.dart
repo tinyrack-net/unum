@@ -342,7 +342,9 @@ class SystemPrompt {
 
 class CoreApi {
   final String? setupTicket;
-  CoreApi(this.config, {http.Client? client, this.setupTicket}) : _http = client ?? http.Client();
+  final void Function(Uri)? onMutation;
+  CoreApi(this.config, {http.Client? client, this.setupTicket, this.onMutation})
+    : _http = client ?? http.Client();
 
   final CoreConfig config;
   final http.Client _http;
@@ -929,6 +931,10 @@ class CoreApi {
         message = (jsonDecode(resp.body) as Map<String, dynamic>)['error'] as String;
       } catch (_) {}
       throw ApiException(resp.statusCode, currentMessages.serverError(message));
+    }
+    final sent = resp.request;
+    if (sent != null && const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(sent.method)) {
+      onMutation?.call(sent.url);
     }
     if (resp.body.isEmpty) return null;
     try {

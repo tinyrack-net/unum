@@ -9,6 +9,7 @@ import 'package:unum_app/src/pages/home_shell.dart';
 import 'package:unum_app/src/pages/project_dialog.dart';
 import 'package:unum_app/src/pages/skills_page.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/queries.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -16,6 +17,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 class _Session implements AppSession {
   @override
   final _Api api = _Api();
+  @override
+  late final queries = SessionQueries(api);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
@@ -110,6 +113,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(TRSkeleton), findsNothing);
     expect(tester.getRect(rows), bounds);
+    // A route remount must show cached rows before the new request settles.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(_app(FilesSettings(session: session)));
+    expect(find.text('demo.txt'), findsOneWidget);
+    expect(find.byType(TRSkeleton), findsNothing);
+    expect(session.api.files, hasLength(2));
+    session.api.files.last.complete(['demo.txt']);
+    await tester.pumpAndSettle();
     await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Refresh files'));
     await tester.pump();
     expect(find.text('demo.txt'), findsOneWidget);

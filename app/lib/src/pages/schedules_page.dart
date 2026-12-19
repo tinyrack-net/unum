@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:intl/intl.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
@@ -88,6 +90,8 @@ class _SchedulesState extends State<SchedulesPage> {
   @override
   void initState() {
     super.initState();
+    index = widget.session.queries.peek(Queries.schedules);
+
     run(load);
     timer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!editing && !busy && error == null) run(load, silent: true);
@@ -121,7 +125,7 @@ class _SchedulesState extends State<SchedulesPage> {
 
   Future<void> load() async {
     final id = selected;
-    final next = await api.schedules();
+    final next = await widget.session.queries.fetch(Queries.schedules);
     if (!mounted || editing || id != selected) return;
     index = next;
     if (task == null) {

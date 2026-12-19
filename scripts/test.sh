@@ -79,6 +79,7 @@ failed=()
 step "checks and builds"
 pids=()
 run_bg() { local name=$1; shift; ( exec 9>&-; "$@" ) >"$OUT/$name.log" 2>&1 & pids+=("$!:$name"); }
+run_bg query-boundary python3 scripts/check_queries.py
 run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --example module_check && cargo build -p envd && cargo build --release -p envd'
 run_bg flutter bash -c 'cargo build -p unum-core && export UNUM_TEST_SERVER="$PWD/target/debug/unum-server" && cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && flutter test'
 export HUB_INITIAL_TOKEN="$(openssl rand -hex 32)"

@@ -1,0 +1,116 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'core_client.dart';
+
+/// The key and decoder travel together. Only explicitly declared reads can
+/// enter the in-memory cache; credentials and one-shot responses never do.
+class Query<T> {
+  const Query(this.load);
+  final Future<T> Function(CoreApi api) load;
+}
+
+abstract final class Queries {
+  static final providers = Query((a) => a.providers());
+  static final sessions = Query((a) => a.sessions());
+  static final projects = Query((a) => a.projects());
+  static final conversations = Query((a) => a.conversations());
+  static final envs = Query((a) => a.envs());
+  static final skills = Query((a) => a.skills());
+  static final skillAccess = Query((a) => a.skillAccess());
+  static final mcpServers = Query((a) => a.mcpServers());
+  static final mcpAccess = Query((a) => a.mcpAccess());
+  static final sharedFiles = Query((a) => a.sharedFiles());
+  static final apps = Query((a) => a.apps());
+  static final secrets = Query((a) => a.secrets());
+  static final policy = Query((a) => a.policy());
+  static final schedules = Query((a) => a.schedules());
+  static final unreadSchedules = Query((a) => a.unreadSchedules());
+  static final noteAccess = Query((a) => a.noteAccess());
+  static final notes = Query((a) => a.searchNotes(null, '', 0));
+  static final instructions = Query((a) => a.instructions());
+  static final subagentSettings = Query((a) => a.subagentSettings());
+}
+
+/// A container is owned by exactly one authenticated session. Pages seed
+/// their first frame synchronously, then await the shared revalidation.
+/// No automatic retries: auth and explicit retry actions own error handling.
+class SessionQueries {
+  SessionQueries(this.api);
+  final CoreApi api;
+  final _scope = ProviderContainer(retry: (_, _) => null);
+  late final _reads = FutureProvider.family<Object?, Query<Object?>>((ref, key) => key.load(api));
+  final _models = <String, Query<List<String>>>{};
+  Query<List<String>> models(String id) => _models.putIfAbsent(id, () => Query((a) => a.providerModels(id)));
+  bool _closed = false;
+
+  T? peek<T>(Query<T> key) {
+    final provider = _reads(key);
+    if (_closed || !_scope.read(provider.exists)) return null;
+    return _scope.read(provider).value as T?;
+  }
+
+  Future<T> fetch<T>(Query<T> key) async {
+    if (_closed) throw StateError('Session ended');
+    final provider = _reads(key);
+    if (_scope.read(provider.exists) && !_scope.read(provider).isLoading) {
+      _scope.invalidate(provider);
+    }
+    return await _scope.read(provider.future) as T;
+  }
+
+  void invalidate(Iterable<Query<Object?>> keys) {
+    if (_closed) return;
+    for (final key in keys) {
+      _scope.invalidate(_reads(key), asReload: true);
+    }
+  }
+
+  Future<CustomInstructions> saveInstructions(CustomInstructions value) => api.instructions(value);
+
+  void mutation(Uri uri) {
+    final path = uri.pathSegments;
+    final index = path.lastIndexOf('api');
+    if (index < 0 || index + 1 >= path.length) return;
+    final resource = path[index + 1] == 'settings' ? path.elementAtOrNull(index + 2) : path[index + 1];
+    switch (resource) {
+      case 'providers':
+        invalidate([Queries.providers, ..._models.values]);
+        _models.clear();
+      case 'sessions':
+        invalidate([Queries.sessions]);
+      case 'projects':
+        invalidate([Queries.projects, Queries.conversations, Queries.notes]);
+      case 'conversations':
+        invalidate([Queries.conversations]);
+      case 'envs':
+        invalidate([Queries.envs]);
+      case 'skills':
+        invalidate([Queries.skills, Queries.skillAccess]);
+      case 'mcp':
+        invalidate([Queries.mcpServers, Queries.mcpAccess]);
+      case 'files':
+        invalidate([Queries.sharedFiles]);
+      case 'apps':
+        invalidate([Queries.apps]);
+      case 'vault':
+        invalidate([Queries.secrets]);
+      case 'policy':
+        invalidate([Queries.policy]);
+      case 'schedules':
+        invalidate([Queries.schedules, Queries.unreadSchedules]);
+      case 'features':
+        invalidate([Queries.noteAccess, Queries.subagentSettings]);
+      case 'notes':
+        invalidate([Queries.notes]);
+      case 'instructions':
+        invalidate([Queries.instructions]);
+    }
+  }
+
+  void dispose() {
+    if (_closed) return;
+    _closed = true;
+    _scope.dispose();
+    _models.clear();
+  }
+}

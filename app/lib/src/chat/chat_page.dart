@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:async';
@@ -247,7 +249,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   Future<void> _checkProviders() async {
     try {
-      final data = await widget.session.api.providers();
+      final data = await widget.session.queries.fetch(Queries.providers);
       if (mounted) setState(() => _needsModel = data.providers.isEmpty);
     } on ApiException catch (e) {
       if (mounted && e.unauthorized) await widget.session.unauthorized();

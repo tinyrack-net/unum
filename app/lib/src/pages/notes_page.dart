@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -27,13 +29,22 @@ class _NotesPageState extends State<NotesPage> {
   @override
   void initState() {
     super.initState();
+    access = widget.session.queries.peek(Queries.noteAccess);
+    projects = widget.session.queries.peek(Queries.projects) ?? [];
+    final cached = widget.session.queries.peek(Queries.notes);
+    if (cached != null && access != null) {
+      initialized = true;
+      notes = cached.$1;
+      more = cached.$2;
+    }
+
     initialize();
   }
 
   void initialize() {
     run(() async {
-      access = await api.noteAccess();
-      projects = await api.projects();
+      access = await widget.session.queries.fetch(Queries.noteAccess);
+      projects = await widget.session.queries.fetch(Queries.projects);
       initialized = true;
       await load();
     });
@@ -79,7 +90,9 @@ class _NotesPageState extends State<NotesPage> {
       appending = append;
       fetching = true;
     });
-    final (rows, hasMore) = await api.searchNotes(project, search.text, append ? notes.length : 0);
+    final (rows, hasMore) = project == null && search.text.isEmpty && !append
+        ? await widget.session.queries.fetch(Queries.notes)
+        : await api.searchNotes(project, search.text, append ? notes.length : 0);
     notes = append ? [...notes, ...rows] : rows;
     more = hasMore;
   }

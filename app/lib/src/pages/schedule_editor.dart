@@ -79,8 +79,8 @@ class _EditorState extends State<_Editor> {
           /* The editable UTC fallback is explicit. */
         }
       }
-      projects = await api.projects();
-      apps = await api.apps();
+      projects = await widget.session.queries.fetch(Queries.projects);
+      apps = await widget.session.queries.fetch(Queries.apps);
     } catch (e) {
       error = e.toString();
     }

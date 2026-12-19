@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'dart:async';
 
 import 'package:go_router/go_router.dart';
@@ -65,7 +67,7 @@ class _HomeShellState extends State<HomeShell> {
 
   Future<void> _refreshUnread() async {
     try {
-      final count = await widget.session.api.unreadSchedules();
+      final count = await widget.session.queries.fetch(Queries.unreadSchedules);
       if (mounted && count != _unread) setState(() => _unread = count);
     } on ApiException {
       // Offline: retry on the next poll.

@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -22,6 +24,9 @@ class _InstructionsPageState extends State<InstructionsPage> {
   @override
   void initState() {
     super.initState();
+    saved = widget.session.queries.peek(Queries.instructions);
+    if (saved != null) restore();
+
     request();
   }
 
@@ -45,7 +50,9 @@ class _InstructionsPageState extends State<InstructionsPage> {
       confirmed = false;
     });
     try {
-      final result = await widget.session.api.instructions(value);
+      final result = value == null
+          ? await widget.session.queries.fetch(Queries.instructions)
+          : await widget.session.queries.saveInstructions(value);
       if (!mounted) return;
       saved = result;
       restore();

@@ -1,3 +1,4 @@
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -66,7 +67,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
       error = null;
     });
     try {
-      final result = await widget.session.api.providerModels(saved!.id);
+      final result = await widget.session.queries.fetch(widget.session.queries.models(saved!.id));
       if (!mounted) return;
       setState(() {
         models = result.toSet().toList();

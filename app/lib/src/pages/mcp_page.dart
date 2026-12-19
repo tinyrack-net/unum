@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -34,6 +36,9 @@ class _McpSettingsState extends State<McpSettings> {
   @override
   void initState() {
     super.initState();
+    _servers = widget.session.queries.peek(Queries.mcpServers);
+    _access = widget.session.queries.peek(Queries.mcpAccess);
+
     _seenVersion = widget.session.mcpVersion;
     widget.session.addListener(_onSession);
     _load();
@@ -68,11 +73,11 @@ class _McpSettingsState extends State<McpSettings> {
     if (_error != null) setState(() => _error = null);
     await Future.wait([
       _guard(() async {
-        final rows = await _api.mcpServers();
+        final rows = await widget.session.queries.fetch(Queries.mcpServers);
         if (mounted) setState(() => _servers = rows);
       }),
       _guard(() async {
-        final access = await _api.mcpAccess();
+        final access = await widget.session.queries.fetch(Queries.mcpAccess);
         if (mounted) setState(() => _access = access);
       }),
     ]);

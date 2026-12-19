@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -28,6 +30,8 @@ class _VaultSettingsState extends State<VaultSettings> {
   @override
   void initState() {
     super.initState();
+    _secrets = widget.session.queries.peek(Queries.secrets);
+
     _load();
   }
 
@@ -45,7 +49,7 @@ class _VaultSettingsState extends State<VaultSettings> {
 
   Future<void> _load() => _guard(() async {
     if (_error != null) setState(() => _error = null);
-    final s = await _api.secrets();
+    final s = await widget.session.queries.fetch(Queries.secrets);
     if (mounted) {
       setState(() {
         _secrets = s;
