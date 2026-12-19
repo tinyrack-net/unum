@@ -1019,7 +1019,7 @@ fn bad_request(e: anyhow::Error) -> ApiError {
 }
 
 async fn list_capsules(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
-    Ok(Json(app.runtime.list("capsules").await?))
+    Ok(Json(app.runtime.capsule_names().await?))
 }
 async fn capsule_info(
     State(app): State<AppState>,

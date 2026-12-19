@@ -47,8 +47,8 @@ impl Tool {
         ToolSpec {
             kind: "function",
             function: FunctionSpec {
-                name: self.name(),
-                description,
+                name: self.name().into(),
+                description: description.into(),
                 parameters: json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
             },
         }

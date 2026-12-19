@@ -31,12 +31,6 @@ pub struct McpTurn {
     pub read_only: Vec<String>,
 }
 
-/// Leaks a string for the `&'static str` the spec types use. Tool specs live
-/// for one turn; the strings are small and per connected tool.
-fn leak(s: String) -> &'static str {
-    Box::leak(s.into_boxed_str())
-}
-
 pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
     let mut routes = HashMap::new();
     let mut specs = Vec::new();
@@ -70,11 +64,7 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
                 format!("[{}] {}", s.title, t.description.chars().take(1000).collect::<String>());
             specs.push(ToolSpec {
                 kind: "function",
-                function: FunctionSpec {
-                    name: leak(name.clone()),
-                    description: leak(description),
-                    parameters: schema,
-                },
+                function: FunctionSpec { name: name.clone(), description, parameters: schema },
             });
             if t.read_only {
                 read_only.push(name.clone());
@@ -86,8 +76,8 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
         specs.push(ToolSpec {
             kind: "function",
             function: FunctionSpec {
-                name: "mcp_add",
-                description: "Add a remote MCP server (Streamable HTTP URL) so its tools become available. The user is shown a card to sign in or enter a token; you never see the credential. Its tools appear from your next message on.",
+                name: "mcp_add".into(),
+                description: "Add a remote MCP server (Streamable HTTP URL) so its tools become available. The user is shown a card to sign in or enter a token; you never see the credential. Its tools appear from your next message on.".into(),
                 parameters: json!({"type": "object", "properties": {
                     "title": {"type": "string", "description": "Name shown to the user, e.g. GitHub"},
                     "url": {"type": "string", "description": "The server's MCP endpoint URL"},

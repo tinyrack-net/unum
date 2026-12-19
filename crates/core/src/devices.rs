@@ -42,10 +42,6 @@ pub struct DeviceTurn {
     pub prompt: String,
 }
 
-fn leak(s: String) -> &'static str {
-    Box::leak(s.into_boxed_str())
-}
-
 impl Devices {
     pub fn connect(
         &self,
@@ -158,8 +154,8 @@ impl Devices {
             specs.push(ToolSpec {
                 kind: "function",
                 function: FunctionSpec {
-                    name: leak(format!("device_{name}")),
-                    description: leak(format!("{} (runs on the user's device)", tool.description)),
+                    name: format!("device_{name}"),
+                    description: format!("{} (runs on the user's device)", tool.description),
                     parameters: params,
                 },
             });

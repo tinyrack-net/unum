@@ -333,7 +333,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
   Widget panel(BuildContext context) {
     final l = context.l10n;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final small = MediaQuery.sizeOf(context).width < 600;
+    final small = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final index = Scenario.all.indexWhere((s) => s.id == widget.scenario.id) + 1;
     final title = switch (view) {
@@ -342,137 +342,125 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
       _View.saved => l.demoSaved,
       _View.save => l.demoSaveCurrent,
     };
-    return Padding(
-      padding: EdgeInsets.only(bottom: keyboard),
-      child: Align(
-        alignment: small ? Alignment.bottomCenter : Alignment.centerRight,
-        child: Material(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          elevation: 6,
-          borderRadius: const BorderRadius.all(TRRadii.large),
-          child: SizedBox(
-            width: small ? double.infinity : 420,
-            height: small ? MediaQuery.sizeOf(context).height * .9 : double.infinity,
-            child: Padding(
-              padding: const EdgeInsets.all(TRSpacing.medium),
-              child: LayoutBuilder(
-                builder: (context, box) {
-                  final compact = box.maxHeight < 440;
-                  return Column(
+    return Align(
+      alignment: small ? Alignment.bottomCenter : AlignmentDirectional.centerEnd,
+      child: TRDrawer(
+        placement: small ? TRDrawerPlacement.bottom : TRDrawerPlacement.end,
+        scrollContent: false,
+        dragBehavior: TRDrawerDragBehavior.handleOnly,
+        onDismiss: toggle,
+        content: LayoutBuilder(
+          builder: (context, box) {
+            // Preserve room for the search field and results when the keyboard opens.
+            final compact = box.maxHeight < TRMeasurements.measureXl;
+            return Column(
+              spacing: TRSpacing.small,
+              children: [
+                Row(
+                  children: [
+                    if (view != _View.browse)
+                      TRIconButton(
+                        label: l.demoBack,
+                        icon: const Icon(LucideIcons.arrowLeft),
+                        onPressed: () => show(view == _View.save ? _View.saved : _View.browse),
+                      ),
+                    Expanded(
+                      child: TRText(
+                        title,
+                        variant: TRTextVariant.headingSm,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (view == _View.browse)
+                      TRIconButton(
+                        label: l.demoSaved,
+                        icon: const Icon(LucideIcons.bookmark),
+                        onPressed: () => show(_View.saved),
+                      ),
+                    TRIconButton(label: l.windowClose, icon: const Icon(LucideIcons.x), onPressed: toggle),
+                  ],
+                ),
+                if (!compact)
+                  Row(
+                    children: [
+                      TRIconButton(
+                        label: l.demoPrevious,
+                        icon: const Icon(LucideIcons.chevronLeft),
+                        onPressed: () => step(-1),
+                      ),
+                      Expanded(
+                        child: Text(
+                          '$index/${Scenario.all.length} · ${widget.scenario.label(l)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                      TRIconButton(
+                        label: l.demoNext,
+                        icon: const Icon(LucideIcons.chevronRight),
+                        onPressed: () => step(1),
+                      ),
+                    ],
+                  ),
+                if (!compact && view == _View.browse)
+                  Row(
                     spacing: TRSpacing.small,
                     children: [
-                      Row(
-                        children: [
-                          if (view != _View.browse)
-                            TRIconButton(
-                              label: l.demoBack,
-                              icon: const Icon(LucideIcons.arrowLeft),
-                              onPressed: () => show(view == _View.save ? _View.saved : _View.browse),
-                            ),
-                          Expanded(
-                            child: Text(
-                              title,
-                              style: Theme.of(context).textTheme.titleMedium,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (view == _View.browse)
-                            TRIconButton(
-                              label: l.demoSaved,
-                              icon: const Icon(LucideIcons.bookmark),
-                              onPressed: () => show(_View.saved),
-                            ),
-                          TRIconButton(
-                            label: l.windowClose,
-                            icon: const Icon(LucideIcons.x),
-                            onPressed: toggle,
-                          ),
-                        ],
+                      Expanded(child: LanguagePicker(compact: true)),
+                      TRIconButton(
+                        label: l.demoDark,
+                        icon: Icon(dark ? LucideIcons.sun : LucideIcons.moon),
+                        onPressed: () => widget.theme(dark ? ThemeMode.light : ThemeMode.dark),
                       ),
-                      if (!compact)
-                        Row(
-                          children: [
-                            TRIconButton(
-                              label: l.demoPrevious,
-                              icon: const Icon(LucideIcons.chevronLeft),
-                              onPressed: () => step(-1),
-                            ),
-                            Expanded(
-                              child: Text(
-                                '$index/${Scenario.all.length} · ${widget.scenario.label(l)}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                              ),
-                            ),
-                            TRIconButton(
-                              label: l.demoNext,
-                              icon: const Icon(LucideIcons.chevronRight),
-                              onPressed: () => step(1),
-                            ),
-                          ],
-                        ),
-                      if (!compact && view == _View.browse)
-                        Row(
-                          spacing: TRSpacing.small,
-                          children: [
-                            Expanded(child: LanguagePicker(compact: true)),
-                            TRIconButton(
-                              label: l.demoDark,
-                              icon: Icon(dark ? LucideIcons.sun : LucideIcons.moon),
-                              onPressed: () => widget.theme(dark ? ThemeMode.light : ThemeMode.dark),
-                            ),
-                            TRIconButton(
-                              label: l.instructionsReset,
-                              icon: const Icon(LucideIcons.rotateCcw),
-                              onPressed: () => step(0),
-                            ),
-                          ],
-                        ),
-                      Expanded(
-                        child: switch (view) {
-                          _View.browse => browser(context),
-                          _View.saved || _View.save => presets(context),
-                          _View.controls => DemoControls(
-                            backend: widget.backend,
-                            apply: (flags) {
-                              if (setEquals(flags, widget.scenario.flags)) {
-                                toggle();
-                              } else {
-                                select(widget.scenario.withFlags(flags));
-                              }
-                            },
-                            hide: () => setState(() {
-                              open = false;
-                              hidden = true;
-                            }),
-                          ),
-                        },
+                      TRIconButton(
+                        label: l.instructionsReset,
+                        icon: const Icon(LucideIcons.rotateCcw),
+                        onPressed: () => step(0),
                       ),
-                      if (keyboard == 0)
-                        SizedBox(
-                          width: double.infinity,
-                          child: Wrap(
-                            alignment: WrapAlignment.spaceBetween,
-                            runSpacing: TRSpacing.small,
-                            children: [
-                              TRButton(
-                                appearance: TRAppearance.ghost,
-                                onPressed: widget.exit,
-                                child: Text(l.demoExit),
-                              ),
-                              if (view == _View.browse)
-                                TRButton(onPressed: () => show(_View.controls), child: Text(l.demoControls)),
-                            ],
-                          ),
-                        ),
                     ],
-                  );
-                },
-              ),
-            ),
-          ),
+                  ),
+                Expanded(
+                  child: switch (view) {
+                    _View.browse => browser(context),
+                    _View.saved || _View.save => presets(context),
+                    _View.controls => DemoControls(
+                      backend: widget.backend,
+                      apply: (flags) {
+                        if (setEquals(flags, widget.scenario.flags)) {
+                          toggle();
+                        } else {
+                          select(widget.scenario.withFlags(flags));
+                        }
+                      },
+                      hide: () => setState(() {
+                        open = false;
+                        hidden = true;
+                      }),
+                    ),
+                  },
+                ),
+                if (keyboard == 0)
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      runSpacing: TRSpacing.small,
+                      children: [
+                        TRButton(
+                          appearance: TRAppearance.ghost,
+                          onPressed: widget.exit,
+                          child: Text(l.demoExit),
+                        ),
+                        if (view == _View.browse)
+                          TRButton(onPressed: () => show(_View.controls), child: Text(l.demoControls)),
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -492,14 +480,14 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
       fit: StackFit.expand,
       children: [
         ExcludeFocus(excluding: open || !ready, child: widget.child),
-        if (open) ModalBarrier(color: Colors.black38, onDismiss: toggle),
+        if (open) ModalBarrier(color: context.tinyrackTheme.scrim, onDismiss: toggle),
         if (hidden)
           Align(
             alignment: Alignment.centerRight,
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onLongPress: toggle,
-              child: const SizedBox(width: 24, height: 96),
+              child: const SizedBox(width: TRSpacing.extraLarge, height: TRMeasurements.measureSm),
             ),
           ),
         if (ready && !hidden)
@@ -526,10 +514,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                                 ),
                               );
                             },
-                            child: Material(
-                              elevation: 6,
-                              borderRadius: const BorderRadius.all(TRRadii.large),
-                              color: Theme.of(context).scaffoldBackgroundColor,
+                            child: TRSurface.overlay(
                               child: TRIconButton(
                                 uiSize: TRUiSize.xl,
                                 intent: TRIntent.primary,

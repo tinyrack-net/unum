@@ -30,7 +30,12 @@ void main() {
       expect(l.requestSaveToVault, contains(vault));
       expect(l.commonCapsule, capsule);
       expect(l.settingsCapsules, startsWith(capsule));
-      for (final label in [l.approvalCapsuleInstall, l.activityRunCapsule, l.schedulesCapsule('demo')]) {
+      for (final label in [
+        l.activityEditCapsule,
+        l.capsuleTool,
+        l.activityRunCapsule,
+        l.schedulesCapsule('demo'),
+      ]) {
         expect(label.toLowerCase(), contains(capsule.toLowerCase()));
       }
     }

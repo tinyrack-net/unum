@@ -122,6 +122,7 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
                     "name": {
                       "type": "string"
                     },
+                    "tool": {"type":"string"},
                     "args": {
                       "type": "object"
                     }
@@ -149,7 +150,7 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
         }
         let description = match name {
             "schedule_create" => {
-                "Schedule an agent (prompt), reminder (message) or installed capsule (type: capsule, name and args). Weekdays: Monday=1. Requires user confirmation."
+                "Schedule an agent (prompt), reminder (message) or installed capsule (type: capsule, name, tool and args). Weekdays: Monday=1. Requires user confirmation."
             }
             "schedule_update" => "Replace the full task definition and restart its schedule.",
             "schedule_run" => "Run once now without shifting future runs.",
@@ -162,7 +163,10 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
         };
         let parameters = json!({"type":"object", "properties":properties,
             "required":required, "additionalProperties":false});
-        specs.push(ToolSpec { kind: "function", function: FunctionSpec { name, description, parameters } });
+        specs.push(ToolSpec {
+            kind: "function",
+            function: FunctionSpec { name: name.into(), description: description.into(), parameters },
+        });
     }
     Ok(if specs.len() > before {
         format!(

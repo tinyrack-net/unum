@@ -1,4 +1,23 @@
 use serde_json::{Value, json};
+#[test]
+fn virtual_modules_only() {
+    for (path, ok) in [
+        ("../lib.js", true),
+        ("../../lib.js", false),
+        ("/lib.js", false),
+        ("node:fs", false),
+        ("https://example.org/lib.js", false),
+        ("./missing.js", false),
+    ] {
+        let req = json!({"code":"return (await import('./tools/main.js')).default(args)","args":41,"modules":{"tools/main.js":format!("import {{inc}} from '{path}'; export default inc"),"lib.js":"export const inc=x=>x+1"}});
+        let out = unum_runtime::run(serde_json::from_value(req).unwrap(), |_| panic!());
+        if ok {
+            assert_eq!(out.result, json!(42), "{:?}", out.error);
+        } else {
+            assert!(out.error.is_some(), "{path}");
+        }
+    }
+}
 fn run(code: &str) -> Value {
     run_tests(code, "")
 }
