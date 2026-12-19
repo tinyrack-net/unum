@@ -277,6 +277,33 @@ class _EnvCard extends StatelessWidget {
       isNode ? 'Computer' : 'Sandbox',
       if (env.hostname != null && isNode) env.hostname!,
     ];
+    final phone = TRUiDensityScope.of(context) == TRUiDensity.comfortable;
+    final status = _StatusDot(color: stateColor, label: stateLabel);
+    final actions = <Widget>[
+      Semantics(
+        container: true,
+        child: TRSwitch(
+          semanticLabel: env.name,
+          checked: env.enabled,
+          disabled: onToggle == null,
+          onCheckedChange: onToggle,
+        ),
+      ),
+      if (busy)
+        const TRSpinner()
+      else
+        TRMenu.icon(
+          icon: const Icon(LucideIcons.ellipsis),
+          label: context.l10n.environmentActions(env.name.toString()),
+          menuChildren: [
+            TRMenuItem(
+              leadingIcon: const Icon(LucideIcons.unlink),
+              onPressed: onDelete,
+              child: const Text('Disconnect'),
+            ),
+          ],
+        ),
+    ];
     return TRCard(
       padding: TRCardPadding.lg,
       child: Column(
@@ -303,39 +330,27 @@ class _EnvCard extends StatelessWidget {
                     Row(
                       spacing: TRSpacing.small,
                       children: [
-                        Flexible(child: TRText(env.name, variant: TRTextVariant.headingSm, truncate: true)),
-                        _StatusDot(color: stateColor, label: stateLabel),
+                        Flexible(
+                          child: TRText(env.name, variant: TRTextVariant.headingSm, truncate: !phone),
+                        ),
+                        if (!phone) status,
                       ],
                     ),
                     TRText(meta.join('  ·  '), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
                   ],
                 ),
               ),
-              Semantics(
-                container: true,
-                child: TRSwitch(
-                  semanticLabel: env.name,
-                  checked: env.enabled,
-                  disabled: onToggle == null,
-                  onCheckedChange: onToggle,
-                ),
-              ),
-              if (busy)
-                const TRSpinner()
-              else
-                TRMenu.icon(
-                  icon: const Icon(LucideIcons.ellipsis),
-                  label: context.l10n.environmentActions(env.name.toString()),
-                  menuChildren: [
-                    TRMenuItem(
-                      leadingIcon: const Icon(LucideIcons.unlink),
-                      onPressed: onDelete,
-                      child: const Text('Disconnect'),
-                    ),
-                  ],
-                ),
+              if (!phone) ...actions,
             ],
           ),
+          if (phone)
+            Row(
+              spacing: TRSpacing.medium,
+              children: [
+                Expanded(child: status),
+                ...actions,
+              ],
+            ),
         ],
       ),
     );
