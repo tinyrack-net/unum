@@ -1,4 +1,5 @@
 //! Shared LLM interface and message types.
+pub mod catalog;
 mod native;
 mod openai_chat;
 
@@ -40,10 +41,15 @@ pub struct LlmClient {
     binding: String,
     pub model: String,
     pub window: usize,
+    pub window_source: unum_proto::client::WindowSource,
 }
 
 fn default_window(model: &str) -> usize {
-    tiktoken_rs::model::get_context_size(model.rsplit('/').next().unwrap_or_default()).unwrap_or(32768)
+    catalog::known_window(model).unwrap_or(catalog::FALLBACK_WINDOW)
+}
+fn default_source(model: &str) -> unum_proto::client::WindowSource {
+    use unum_proto::client::WindowSource;
+    if catalog::known_window(model).is_some() { WindowSource::Known } else { WindowSource::Fallback }
 }
 #[derive(Debug)]
 pub struct Overflow;
@@ -79,15 +85,29 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Resp
     anyhow::bail!("LLM returned {status}. Check the provider configuration.")
 }
 fn detected(item: &Value) -> Option<usize> {
-    ["context_window", "context_length", "max_model_len", "inputTokenLimit"]
+    ["context_window", "max_input_tokens", "context_length", "max_model_len", "inputTokenLimit"]
         .iter()
         .find_map(|key| item[*key].as_u64())
         .filter(|n| (1024..=100_000_000).contains(n))
         .map(|n| n as usize)
 }
 impl LlmClient {
+    /// Test helper: a fixed window.
+    #[cfg(test)]
     pub fn with_window(mut self, n: Option<usize>) -> Self {
         self.window = n.unwrap_or_else(|| default_window(&self.model));
+        self
+    }
+    /// Sets the model and resolves its window (see [`catalog::Catalog::resolve`]).
+    pub fn for_model(
+        mut self,
+        catalog: &catalog::Catalog,
+        model: String,
+        override_window: Option<usize>,
+    ) -> Self {
+        self.model = model;
+        (self.window, self.window_source) =
+            catalog.resolve(&self.window_key(&self.model), &self.model, override_window);
         self
     }
     pub fn window_key(&self, id: &str) -> String {
@@ -98,6 +118,7 @@ impl LlmClient {
             transport: Transport::provider(p, vault, session),
             model: p.model.clone(),
             window: default_window(&p.model),
+            window_source: default_source(&p.model),
             protocol: Protocol::from_preset(&p.preset),
             provider_id: p.id,
             binding: binding(&p.base_url, &p.preset, p.credential),
@@ -112,6 +133,7 @@ impl LlmClient {
             binding: binding(&base_url, "bifrost", None),
             transport: Transport::bifrost(base_url, api_key),
             window: default_window(&model),
+            window_source: default_source(&model),
             model,
             protocol: Protocol::Chat,
             provider_id: uuid::Uuid::nil(),

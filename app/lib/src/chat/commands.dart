@@ -6,7 +6,6 @@ extension SlashCommand on ChatCommand {
   String get label => '/$name';
   String get description => switch (this) {
     ChatCommand.compact => currentMessages.commandCompact,
-    ChatCommand.context => currentMessages.commandContext,
     ChatCommand.help => currentMessages.commandHelp,
   };
 }

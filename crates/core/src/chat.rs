@@ -59,6 +59,9 @@ struct Stored {
     history: Vec<Message>,
     /// Client-facing transcript.
     items: Vec<TranscriptItem>,
+    /// Context usage of the latest request.
+    #[serde(default)]
+    usage: Option<unum_proto::client::ContextUsage>,
 }
 
 impl Stored {
@@ -141,7 +144,7 @@ impl Conversations {
     /// keeping them in memory is simpler than paging.
     pub async fn load(db: Db) -> Result<Self> {
         let rows = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history, items, project_id, scheduled, running FROM conversations",
+            "SELECT id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage FROM conversations",
         )
         .fetch_all(&db.pool)
         .await?;
@@ -190,6 +193,24 @@ impl Conversations {
     }
 
     /// Creates a conversation titled after its first message.
+    /// An empty, unsaved conversation in `project`, to measure what a new
+    /// conversation would send.
+    pub(crate) fn draft(&self, project: Option<Uuid>) -> Conversation {
+        let summary = ConversationSummary {
+            id: Uuid::new_v4(),
+            title: String::new(),
+            created_at: now(),
+            updated_at: now(),
+            project,
+        };
+        let mut draft = Conversation::new(
+            self.db.clone(),
+            Stored { summary, history: vec![], items: vec![], scheduled: false, usage: None },
+        );
+        draft.ephemeral = true;
+        draft
+    }
+
     pub async fn create(&self, first_message: &str, project: Option<Uuid>) -> Result<Arc<Conversation>> {
         self.create_run(first_message, project, false).await
     }
@@ -212,6 +233,7 @@ impl Conversations {
             },
             history: vec![],
             items: vec![],
+            usage: None,
         };
         let c = Arc::new(Conversation::new(self.db.clone(), stored));
         c.persist().await?;
@@ -263,6 +285,11 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
         },
         history: serde_json::from_str(&row.get::<String, _>("history"))?,
         items: serde_json::from_str(&row.get::<String, _>("items"))?,
+        usage: row
+            .try_get::<Option<String>, _>("usage")
+            .ok()
+            .flatten()
+            .and_then(|u| serde_json::from_str(&u).ok()),
     })
 }
 
@@ -305,7 +332,13 @@ impl Conversation {
         summary.title.clear();
         let mut child = Self::new(
             self.db.clone(),
-            Stored { summary, history: vec![Message::user(task)], items: vec![], scheduled: false },
+            Stored {
+                summary,
+                history: vec![Message::user(task)],
+                items: vec![],
+                scheduled: false,
+                usage: None,
+            },
         );
         child.ephemeral = true;
         child
@@ -391,7 +424,7 @@ impl Conversation {
             return Ok(());
         }
         let _guard = self.save.lock().await;
-        let (summary, history, items, scheduled, running) = {
+        let (summary, history, items, scheduled, running, usage) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
                 return Ok(());
@@ -409,13 +442,15 @@ impl Conversation {
                 },
                 st.stored.scheduled,
                 i64::from(st.activity.is_some()),
+                st.stored.usage.as_ref().map(serde_json::to_string).transpose()?,
             )
         };
         sqlx::query(
-            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id, scheduled, running) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
              ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
-             history = excluded.history, items = excluded.items, scheduled = excluded.scheduled, running = excluded.running",
+             history = excluded.history, items = excluded.items, scheduled = excluded.scheduled, running = excluded.running, \
+             usage = excluded.usage",
         )
         .bind(summary.id.to_string())
         .bind(&summary.title)
@@ -426,6 +461,7 @@ impl Conversation {
         .bind(summary.project.map(|p| p.to_string()))
         .bind(i64::from(scheduled))
         .bind(running)
+        .bind(usage)
         .execute(&self.db.pool)
         .await
         .context("save conversation")?;
@@ -467,6 +503,17 @@ impl Conversation {
     }
     pub(crate) async fn checkpoint(&self, cp: unum_proto::client::Checkpoint) -> Result<()> {
         self.save_with(Some(cp)).await
+    }
+    /// Records and publishes the context usage of the latest request. It is
+    /// written with the conversation's next save.
+    pub(crate) fn set_usage(&self, usage: unum_proto::client::ContextUsage) {
+        self.with(|st| {
+            st.stored.usage = Some(usage.clone());
+            self.emit_locked(st, CoreToClient::ContextUsage { usage });
+        });
+    }
+    pub fn usage(&self) -> Option<unum_proto::client::ContextUsage> {
+        self.with(|st| st.stored.usage.clone())
     }
     pub(crate) fn notify(&self, event: CoreToClient) {
         self.with(|st| self.emit_locked(st, event));

@@ -344,12 +344,11 @@ async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
         .await
         .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("could not list models: {e:#}")))?;
-    let mut detected = app.detected_windows.lock().unwrap();
-    for (id, n) in &models {
-        if let Some(n) = n {
-            detected.insert(client.window_key(id), *n);
-        }
-    }
+    // Remember reported windows across restarts; a failed write only
+    // loses the hint.
+    let windows: Vec<(String, usize)> =
+        models.iter().filter_map(|(id, n)| n.map(|n| (client.window_key(id), n))).collect();
+    let _ = app.models.record_windows(windows).await;
     Ok(Json(models.into_iter().map(|(id, _)| id).collect()))
 }
 
@@ -503,6 +502,70 @@ async fn turn_deps(
     })
 }
 
+/// The client for a conversation's next turn, by id, and the route to save.
+///
+/// A conversation keeps the model it used last. Only a removed provider
+/// moves it to the default model.
+async fn resolve_model(
+    app: &AppState,
+    conv: Option<&Conversation>,
+    selection: Option<ModelSelection>,
+) -> Result<(impl Fn(Uuid) -> LlmClient + use<>, TurnModel), String> {
+    let settings = app.store.llm().await.map_err(|_| "the server is not set up".to_owned())?;
+    let saved = match selection {
+        Some(ModelSelection::Pinned { provider, model, context_window }) => {
+            let model = model.trim();
+            if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
+                return Err("Choose a valid model ID.".into());
+            }
+            if !settings.providers.iter().any(|p| p.id == provider) {
+                return Err("This provider was removed. Choose another model and resend.".into());
+            }
+            if context_window.is_some_and(|n| !(1024..=100_000_000).contains(&n)) {
+                return Err("Invalid context window".into());
+            }
+            Some(TurnModel { provider, model: model.to_owned(), context_window })
+        }
+        _ => conv.and_then(|c| c.route()),
+    };
+    let (connection, model, override_window) =
+        settings.route(saved.as_ref()).ok_or_else(|| "Configure a default model".to_owned())?;
+    let route = TurnModel { provider: connection.id, model: model.clone(), context_window: override_window };
+    let connection = connection.clone();
+    let app = app.clone();
+    Ok((
+        move |id| {
+            LlmClient::provider(&connection, &app.vault, id).for_model(
+                &app.models,
+                model.clone(),
+                override_window,
+            )
+        },
+        route,
+    ))
+}
+
+/// Context usage of the next request of `conv` (or of a new conversation in
+/// `project`) with the model `llm_for` builds.
+async fn estimate_usage(
+    app: &AppState,
+    conv: Option<&Conversation>,
+    project: Option<Uuid>,
+    llm_for: impl Fn(Uuid) -> LlmClient,
+    session: Uuid,
+) -> Result<unum_proto::client::ContextUsage, String> {
+    let draft;
+    let conv = match conv {
+        Some(c) => c,
+        None => {
+            draft = app.conversations.draft(project);
+            &draft
+        }
+    };
+    let deps = turn_deps(app, conv, llm_for(conv.id), session).await.map_err(|e| format!("{e:#}"))?;
+    crate::agent::usage(&deps.turn(conv)).await.map_err(|e| format!("{e:#}"))
+}
+
 /// Browsers cannot set headers on WebSocket requests, so the token may also
 /// come from the `token` query parameter (see [`bearer`]).
 async fn ws_handler(State(app): State<AppState>, Authed(session): Authed, ws: WebSocketUpgrade) -> Response {
@@ -592,9 +655,9 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                     ClientToCore::ExecuteCommand { command, selection } => {
                         let notice = match command {
                             ChatCommand::Help => Some(
-                                "/compact [focus] — summarize older messages\n/context — show token budget\n/help — list commands\n// — send a literal slash",
+                                "/compact [focus] — summarize older messages\n/help — list commands\n// — send a literal slash",
                             ),
-                            _ if current.is_none() => Some("No conversation to inspect or compact yet."),
+                            _ if current.is_none() => Some("No conversation to compact yet."),
                             _ => None,
                         };
                         if let Some(text) = notice {
@@ -605,31 +668,12 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                     }
                     _ => unreachable!(),
                 };
-                let Ok(settings) = app.store.llm().await else {
-                    send_error("the server is not set up".into()).await;
-                    continue;
-                };
-                // A conversation keeps the model it used last. Only a removed
-                // provider moves it to the default model.
-                let saved = match selection {
-                    Some(ModelSelection::Pinned { provider, model, context_window }) => {
-                        let model = model.trim();
-                        if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
-                            send_error("Choose a valid model ID.".into()).await;
-                            continue;
-                        }
-                        if !settings.providers.iter().any(|p| p.id == provider) {
-                            send_error("This provider was removed. Choose another model and resend.".into())
-                                .await;
-                            continue;
-                        }
-                        Some(TurnModel { provider, model: model.to_owned(), context_window })
+                let (llm_for, route) = match resolve_model(&app, current.as_deref(), selection).await {
+                    Ok(r) => r,
+                    Err(message) => {
+                        send_error(message).await;
+                        continue;
                     }
-                    _ => current.as_ref().and_then(|c| c.route()),
-                };
-                let Some((connection, model, override_window)) = settings.route(saved.as_ref()) else {
-                    send_error("Configure a default model".into()).await;
-                    continue;
                 };
                 let conv = match current.clone() {
                     Some(c) => c,
@@ -646,21 +690,7 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                         }
                     },
                 };
-                let mut llm = LlmClient::provider(connection, &app.vault, conv.id);
-                llm.model = model;
-                if override_window.is_some_and(|n| !(1024..=100_000_000).contains(&n)) {
-                    send_error("Invalid context window".into()).await;
-                    continue;
-                }
-                let selected_window = override_window.or_else(|| {
-                    app.detected_windows.lock().unwrap().get(&llm.window_key(&llm.model)).copied()
-                });
-                llm = llm.with_window(selected_window);
-                let route = TurnModel {
-                    provider: connection.id,
-                    model: llm.model.clone(),
-                    context_window: override_window,
-                };
+                let llm = llm_for(conv.id);
                 let deps = match turn_deps(&app, &conv, llm, session).await {
                     Ok(d) => d,
                     Err(e) => {
@@ -670,6 +700,30 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                 };
                 if let Err(e) = chat::start_turn(conv, deps, text, command, route).await {
                     send_error(format!("{e:#}")).await;
+                }
+            }
+            Ok(ClientToCore::Usage { selection }) => {
+                let usage = match resolve_model(&app, current.as_deref(), selection).await {
+                    Ok((llm_for, _)) => {
+                        // The last reported usage is what the provider
+                        // counted; keep it while the model and window match.
+                        let probe = llm_for(Uuid::nil());
+                        match current.as_ref().and_then(|c| c.usage()) {
+                            Some(saved) if saved.model == probe.model && saved.window == probe.window => {
+                                Ok(saved)
+                            }
+                            _ => {
+                                estimate_usage(&app, current.as_deref(), new_project, llm_for, session).await
+                            }
+                        }
+                    }
+                    Err(message) => Err(message),
+                };
+                match usage {
+                    Ok(usage) => {
+                        let _ = out_tx.send(CoreToClient::ContextUsage { usage }).await;
+                    }
+                    Err(message) => send_error(message).await,
                 }
             }
             Ok(ClientToCore::Stop) => {

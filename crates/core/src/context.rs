@@ -85,18 +85,38 @@ impl<'a> Manager<'a> {
     fn summary_cost(&self, s: &str) -> usize {
         if s.is_empty() { 0 } else { self.cost(&Message::user(format!("{HANDOFF}{s}"))) }
     }
-    pub fn report(&self, conv: &Conversation, history: usize, summary: usize) -> ContextUsage {
-        let usage = ContextUsage {
+    /// Usage of a request with `history` message tokens, of which `summary`
+    /// are a compaction handoff. `measured` when the provider counted it.
+    pub fn usage(&self, history: usize, summary: usize, measured: bool) -> ContextUsage {
+        ContextUsage {
             model: self.llm.model.clone(),
             window: self.llm.window,
+            window_source: self.llm.window_source,
             fixed: self.fixed,
             budget: self.budget,
+            compact_at: self.budget * 8 / 10,
             history,
             summary,
-        };
-        conv.notify(CoreToClient::ContextUsage { usage: usage.clone() });
+            measured,
+        }
+    }
+    pub fn report(&self, conv: &Conversation, usage: ContextUsage) -> ContextUsage {
+        conv.set_usage(usage.clone());
         usage
     }
+
+    /// The usage of the conversation's next request, without preparing it.
+    pub async fn estimate(&self, conv: &Conversation) -> Result<ContextUsage> {
+        let (_, summary, history) = conv.active_history();
+        let tokenizer = self.tokenizer;
+        let history = tokio::task::spawn_blocking(move || {
+            history.iter().map(|m| count(tokenizer, &serde_json::to_string(m).unwrap()) + 4).sum::<usize>()
+        })
+        .await?;
+        let summary = self.summary_cost(&summary);
+        Ok(self.usage(history + summary, summary, false))
+    }
+
     pub async fn prepare(
         &self,
         conv: &Conversation,
@@ -113,21 +133,6 @@ impl<'a> Manager<'a> {
         })
         .await?;
         let before = costs.iter().sum::<usize>() + self.summary_cost(&summary);
-        if matches!(command, Some(ChatCommand::Context)) {
-            let usage = self.report(conv, before, self.summary_cost(&summary));
-            let text = format!(
-                "{} · estimated {} / {} tokens\nSystem & tools: {} · History: {} (summary: {})\nAuto compact at {} history tokens",
-                usage.model,
-                before + self.fixed,
-                usage.window,
-                self.fixed,
-                before,
-                usage.summary,
-                self.budget * 8 / 10
-            );
-            conv.notify(CoreToClient::CommandResult { text });
-            return Ok((vec![], usage, None));
-        }
         let manual = command.is_some();
         let mut checkpoint = None;
         let budget = if overflow { self.budget.min(before * 2 / 3) } else { self.budget };
@@ -209,14 +214,7 @@ impl<'a> Manager<'a> {
             messages.push(Message::user(format!("{HANDOFF}{summary}")));
         }
         messages.extend(history);
-        let usage = ContextUsage {
-            model: self.llm.model.clone(),
-            window: self.llm.window,
-            fixed: self.fixed,
-            budget: self.budget,
-            history: checkpoint.as_ref().map_or(before, |c| c.after),
-            summary: summary_cost,
-        };
+        let usage = self.usage(checkpoint.as_ref().map_or(before, |c| c.after), summary_cost, false);
         Ok((messages, usage, checkpoint))
     }
 

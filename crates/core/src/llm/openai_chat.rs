@@ -15,6 +15,15 @@ struct ChatRequest<'a> {
     max_tokens: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_completion_tokens: Option<usize>,
+    /// Asks for the token counts in the last streamed chunk. Servers that do
+    /// not know the option ignore it; the context meter then estimates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
+}
+
+#[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
 }
 
 /// One server-sent chunk of a streamed completion.
@@ -127,6 +136,7 @@ impl LlmClient {
             stream: true,
             max_tokens: if modern { None } else { max_tokens },
             max_completion_tokens: if modern { max_tokens } else { None },
+            stream_options: Some(StreamOptions { include_usage: true }),
         });
         let resp = self.transport.send(req).await.context("LLM request failed")?;
         let resp = super::check_response(resp).await?;

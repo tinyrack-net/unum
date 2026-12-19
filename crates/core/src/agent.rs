@@ -234,6 +234,14 @@ pub async fn preview(turn: &Turn<'_>) -> Result<unum_proto::instructions::Prompt
     Ok(system.snapshot(turn, manager.system_tokens))
 }
 
+/// Context usage of the conversation's next request: its system prompt and
+/// tools as this turn would build them, and its history.
+pub async fn usage(turn: &Turn<'_>) -> Result<unum_proto::client::ContextUsage> {
+    let prepared = prepare(turn).await?;
+    let manager = crate::context::Manager::new(turn.llm, &prepared.system.text, &prepared.specs)?;
+    manager.estimate(turn.conv).await
+}
+
 pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatCommand>) -> Result<bool> {
     let Prepared { system, inherited_prompt_len, specs, mcp, features, delegation } = prepare(turn).await?;
     let runner = Runner {
@@ -325,8 +333,8 @@ impl Runner<'_> {
                     conv.checkpoint(cp).await?;
                     conv.progress(Phase::Preparing, None);
                 }
-                if !messages.is_empty() {
-                    manager.report(conv, usage.history, usage.summary);
+                if !messages.is_empty() && worker.is_none() {
+                    manager.report(conv, usage.clone());
                 }
                 if command.is_some() {
                     return Ok(Outcome::Completed(String::new()));
@@ -374,21 +382,25 @@ impl Runner<'_> {
                         let (reply, actual) = r?;
                         let mut usage = usage;
                         if let Some(w) = worker {
-                            w.usage(manager.account(
-                                &actual,
-                                usage.fixed + usage.history + usage.summary,
-                                &reply,
-                            ));
+                            w.usage(manager.account(&actual, usage.fixed + usage.history, &reply));
                         }
+                        // The provider's count includes everything the
+                        // request carried; prefer it to the estimate.
                         if let Some(n) = actual.input {
                             usage.history = n.saturating_sub(usage.fixed);
+                            usage.measured = true;
                         }
                         break (reply, usage);
                     }
                 }
             };
             conv.commit_reply(&reply).await;
-            manager.report(conv, usage.history + manager.cost(&reply), usage.summary);
+            if worker.is_none() {
+                // The reply is part of the next request.
+                let mut next = usage;
+                next.history += manager.cost(&reply);
+                manager.report(conv, next);
+            }
             if reply.tool_calls.is_empty() {
                 return Ok(Outcome::Completed(reply.content.unwrap_or_default()));
             }

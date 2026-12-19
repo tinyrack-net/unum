@@ -27,13 +27,32 @@ async def exercise(token):
                 if ev['type'] == 'turn_done':
                     return events
 
+        async def usage(**request):
+            await ws.send(json.dumps({'type': 'usage', **request}))
+            while True:
+                ev = json.loads(await asyncio.wait_for(ws.recv(), 8))
+                assert ev['type'] != 'error', ev
+                if ev['type'] == 'context_usage':
+                    return ev['usage']
+
         await ws.send('{"type":"open"}')
         assert json.loads(await ws.recv())['type'] == 'opened'
         provider = httpx.get(BASE + '/api/settings/providers', headers={'Authorization':'Bearer '+token}).raise_for_status().json()['default_id']
+        # A new chat already has a meter: system prompt and tools only.
+        fresh = await usage()
+        assert fresh['history'] == 0 and fresh['fixed'] > 0 and not fresh['measured'], fresh
+        assert fresh['window_source'] == 'fallback' and fresh['window'] == 32768, fresh
+        assert fresh['compact_at'] == fresh['budget'] * 8 // 10, fresh
+        pinned = await usage(selection={'mode': 'pinned', 'provider': provider, 'model': 'claude-sonnet-4-5', 'context_window': None})
+        assert pinned['window_source'] == 'known' and pinned['window'] == 200000, pinned
         large = {'mode': 'pinned', 'provider': provider, 'model': 'mock-model', 'context_window': 131072}
         events = await turn(type='user_message', selection=large, text='Previous work ' + ' foo' * 40000 + ' @say ready')
         cid = next(e['conversation']['id'] for e in events if e['type'] == 'created')
         assert not any(e['type'] == 'compacted' for e in events)
+        # The provider's count wins over the estimate once a reply arrives.
+        reported = [e['usage'] for e in events if e['type'] == 'context_usage']
+        assert reported[-1]['measured'] and reported[-1]['window_source'] == 'configured', reported[-1]
+        assert (await usage())['history'] > 40000
         small = {'mode': 'pinned', 'provider': provider,
                  'model': 'mock-other', 'context_window': 32768}
         events = await turn(type='user_message', selection=small, text='Continue @say resumed')
@@ -49,6 +68,8 @@ async def exercise(token):
         await ws.send(json.dumps({'type': 'open', 'id': cid}))
         opened = json.loads(await ws.recv())
         assert sum(i['type'] == 'compacted' for i in opened['items']) == 2
+        # Reopening keeps the last reported usage for the meter.
+        assert (await usage())['model'] == 'mock-model'
         assert sum(i['type'] == 'user' for i in opened['items']) == 3
 
 

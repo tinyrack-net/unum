@@ -255,6 +255,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                       "choices": [{"index": 0, "delta": delta}]})
             emit({"id": "mock", "object": "chat.completion.chunk", "model": model,
                   "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+            if (body.get("stream_options") or {}).get("include_usage"):
+                # A deterministic stand-in for the provider's count: the
+                # request size in bytes / 4, so tests can tell it from the
+                # local estimate.
+                emit({"id": "mock", "object": "chat.completion.chunk", "model": model, "choices": [],
+                      "usage": {"prompt_tokens": len(json.dumps(body["messages"]) + json.dumps(body.get("tools") or [])) // 4,
+                                "completion_tokens": 7}})
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):

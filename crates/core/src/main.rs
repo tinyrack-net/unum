@@ -82,7 +82,8 @@ pub struct App {
     diagnostics: diagnostics::Cache,
     auth: api::oidc::Auth,
     pub args: Args,
-    pub detected_windows: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    /// Context windows and image support learned per model.
+    pub models: llm::catalog::Catalog,
     pub store: Store,
     pub conversations: chat::Conversations,
     pub runtime: Arc<runtime::Resources>,
@@ -164,7 +165,7 @@ async fn serve() -> Result<()> {
     let app = Arc::new(App {
         diagnostics: diagnostics::Cache::default(),
         auth,
-        detected_windows: Default::default(),
+        models: llm::catalog::Catalog::load(db.clone()).await?,
         hub,
         vault: vault.clone(),
         store,

@@ -1475,20 +1475,35 @@ class CommandResult extends CoreEvent {
   final String text;
 }
 
+/// Where a context window comes from (`WindowSource` in crates/proto).
+enum WindowSource { configured, provider, known, fallback }
+
 class ContextUsage extends CoreEvent {
   ContextUsage.fromJson(Map<String, dynamic> j)
     : model = j['model'],
       window = j['window'],
+      windowSource = WindowSource.values.asNameMap()[j['window_source']] ?? WindowSource.fallback,
       fixed = j['fixed'],
       history = j['history'],
       budget = j['budget'],
-      summary = j['summary'];
+      summary = j['summary'],
+      compactAt = j['compact_at'] as int? ?? 0,
+      measured = j['measured'] as bool? ?? false;
   final String model;
-  final int window, fixed, history, budget, summary;
-  int get percent => window > 0 ? ((fixed + history) * 100 / window).round() : 0;
+  final int window, fixed, history, budget, summary, compactAt;
+  final WindowSource windowSource;
+
+  /// The provider counted the latest request; otherwise every number is a
+  /// local estimate.
+  final bool measured;
+
+  /// Tokens of the next request.
+  int get used => fixed + history;
+  double get fraction => window > 0 ? (used / window).clamp(0, 1).toDouble() : 0;
+  int get percent => (fraction * 100).round();
 }
 
-enum ChatCommand { compact, context, help }
+enum ChatCommand { compact, help }
 
 sealed class CoreEvent {
   const CoreEvent();
@@ -1657,6 +1672,11 @@ class ChatConnection {
   );
 
   void stop() => _channel?.sink.add(jsonEncode({'type': 'stop'}));
+
+  /// Asks for the open conversation's context usage with [selection] (or its
+  /// own model). The answer arrives as a [ContextUsage] event.
+  void usage({ModelSelection? selection}) =>
+      _channel?.sink.add(jsonEncode({'type': 'usage', 'selection': ?selection?.toJson()}));
 
   void approve(String request, {ApprovalScope scope = ApprovalScope.once}) => _respond(request, {
     'type': switch (scope) {

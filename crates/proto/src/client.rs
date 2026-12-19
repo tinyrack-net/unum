@@ -39,6 +39,14 @@ pub enum ClientToCore {
         #[serde(default)]
         selection: Option<ModelSelection>,
     },
+    /// Asks for the open conversation's context usage with `selection` (or
+    /// its own model), without running a turn. Also works for a new
+    /// conversation, where only the system prompt and tools count. Answered
+    /// with `ContextUsage`.
+    Usage {
+        #[serde(default)]
+        selection: Option<ModelSelection>,
+    },
     /// Cancels the running turn. Text streamed so far is kept.
     Stop,
     /// Answers a pending [`UserRequest`] of the open conversation.
@@ -54,7 +62,6 @@ pub enum ChatCommand {
         #[serde(default)]
         instructions: String,
     },
-    Context,
     Help,
 }
 
@@ -68,14 +75,42 @@ pub struct Checkpoint {
     pub created_at: u64,
     pub trigger: String,
 }
+/// How much of the model's context the next request uses.
+///
+/// `fixed + history` is the whole request (system prompt, tool definitions
+/// and messages); `summary` is the part of `history` taken by an earlier
+/// compaction's handoff. History is compacted once it reaches `compact_at`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextUsage {
     pub model: String,
     pub window: usize,
+    #[serde(default)]
+    pub window_source: WindowSource,
     pub fixed: usize,
     pub history: usize,
     pub budget: usize,
     pub summary: usize,
+    #[serde(default)]
+    pub compact_at: usize,
+    /// The provider reported the request size of the latest reply; otherwise
+    /// every number is a local token estimate.
+    #[serde(default)]
+    pub measured: bool,
+}
+
+/// Where a context window comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowSource {
+    /// Set for this conversation.
+    Configured,
+    /// Reported by the provider's model list.
+    Provider,
+    /// Built-in table of model families.
+    Known,
+    /// Nothing known; a conservative default.
+    #[default]
+    Fallback,
 }
 
 // Requests from the agent to the user
