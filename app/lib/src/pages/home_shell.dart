@@ -2,6 +2,7 @@ import '../queries.dart';
 
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show DragStartBehavior, PointerDeviceKind;
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -17,7 +18,7 @@ import 'project_dialog.dart';
 
 /// Signed-in chrome: the main sidebar (new chat, conversations, settings at
 /// the bottom) beside the routed content. On phones the sidebar is a drawer
-/// opened by [menuButton].
+/// opened by [menuButton] or a rightward swipe.
 class HomeShell extends StatefulWidget {
   const HomeShell({required this.session, required this.location, required this.child, super.key});
 
@@ -47,6 +48,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   final _shell = TRAppShellController();
+  double _swipeStart = 0;
   Timer? _poll;
   int _unread = 0;
   String _returnLocation = Routes.chat;
@@ -96,6 +98,8 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final settings = widget.location == Routes.settings || widget.location.startsWith('${Routes.settings}/');
+    // Match TRAppShellBreakpoint.sm (not TRBreakpoints.small, which is 640).
+    final swipeEnabled = !settings && MediaQuery.sizeOf(context).width < 768;
     return TRAppShell(
       chrome: settings ? TRAppShellChrome.standalone : TRAppShellChrome.app,
       loadingLabel: context.l10n.homeLoadingPage,
@@ -118,7 +122,20 @@ class _HomeShellState extends State<HomeShell> {
       ),
       main: TRAppShellMain(
         viewportLabel: context.l10n.homeContent,
-        child: KeyedSubtree(key: _mainKey, child: widget.child),
+        child: GestureDetector(
+          key: _mainKey,
+          behavior: HitTestBehavior.translucent,
+          excludeFromSemantics: true,
+          supportedDevices: const {PointerDeviceKind.touch},
+          dragStartBehavior: DragStartBehavior.down,
+          onHorizontalDragStart: swipeEnabled ? (details) => _swipeStart = details.globalPosition.dx : null,
+          onHorizontalDragEnd: swipeEnabled
+              ? (details) {
+                  if (details.globalPosition.dx - _swipeStart >= 64) _shell.openMobileNavigation();
+                }
+              : null,
+          child: widget.child,
+        ),
       ),
     );
   }

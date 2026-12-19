@@ -8,6 +8,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/model_picker.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/pages/home_shell.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
@@ -94,6 +95,56 @@ class _Session extends AppSession {
 }
 
 void main() {
+  testWidgets('phone main pane opens navigation only on a deliberate right swipe', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final session = _Session()
+      ..stage = AppStage.ready
+      ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
+      ..projects = []
+      ..conversations = [];
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: HomeShell(
+          session: session,
+          location: Routes.chat,
+          child: const Column(
+            children: [
+              SizedBox(
+                height: 120,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SizedBox(width: 900, height: 120),
+                ),
+              ),
+              Expanded(child: SizedBox.expand()),
+            ],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final controller = t.widget<TRAppShell>(find.byType(TRAppShell)).controller!;
+    const start = Offset(120, 400);
+    const right = Offset(160, 0);
+    await t.dragFrom(const Offset(120, 60), right);
+    await t.pumpAndSettle();
+    expect(controller.mobileOpen, isFalse);
+    for (final delta in [const Offset(40, 0), const Offset(0, 150), -right]) {
+      await t.dragFrom(start, delta);
+      await t.pumpAndSettle();
+      expect(controller.mobileOpen, isFalse);
+    }
+    await t.dragFrom(start, right);
+    await t.pumpAndSettle();
+    expect(controller.mobileOpen, isTrue);
+    expect(find.text('Settings'), findsOneWidget);
+  });
+
   for (final width in [390.0, 1280.0]) {
     testWidgets('production router: every category and detail at $width', (t) async {
       // Match MediaQuery and layout constraints. setSurfaceSize alone leaves
