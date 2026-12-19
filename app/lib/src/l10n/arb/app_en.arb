@@ -341,6 +341,7 @@
   "browserScrollUp": "Scroll up",
   "browserScrollDown": "Scroll down",
   "browserNextField": "Next field",
+  "chatViewFullText": "View full text",
   "chatMoreLines": "{count} more lines",
   "@chatMoreLines": {
     "placeholders": {
@@ -396,6 +397,13 @@
   },
   "chatWebBrowsing": "Web browsing",
   "chatMiniApp": "Mini-app",
+  "chatGroupTools": "Group tool calls",
+  "chatGroupHint": "Show consecutive actions together on this device.",
+  "chatBranch": "Branch from here",
+  "chatRegenerate": "Regenerate answer",
+  "chatRepeatWarning": "Start a new chat and run this request again? Tools may repeat changes to files or external services.",
+  "chatEmptyAnswer": "No answer was returned.",
+  "chatThinking": "Thinking",
   "chatActivity": "Activity",
   "chatRunning": "Running",
   "chatDone": "Done",

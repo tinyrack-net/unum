@@ -102,6 +102,9 @@ struct State {
     grants: std::collections::HashSet<(u64, String)>,
     /// Assistant text streamed in the current step, not yet committed.
     partial: Option<String>,
+    // Prefix already placed in the transcript before interleaved public summaries.
+    displayed: usize,
+    reasoning_since: Option<std::time::Instant>,
     deleted: bool,
     unattended: bool,
     attention: bool,
@@ -241,6 +244,82 @@ impl Conversations {
         Ok(c)
     }
 
+    /// Slice each log independently: a single model message can produce many UI blocks.
+    pub async fn branch(
+        &self,
+        source: &Conversation,
+        request: &unum_proto::client::BranchRequest,
+        files: &crate::attachments::Attachments,
+    ) -> Result<(Arc<Conversation>, Option<TranscriptItem>)> {
+        let mut stored = source.with(|st| -> Result<Stored> {
+            if st.deleted || st.stored.scheduled || st.activity.is_some() {
+                bail!("Conversation unavailable or busy");
+            }
+            let original = &st.stored;
+            let mut users =
+                original.items.iter().enumerate().filter(|(_, i)| matches!(i, TranscriptItem::User { .. }));
+            let (start, _) = users.nth(request.turn).context("Unknown turn")?;
+            let end = users.next().map_or(original.items.len(), |(i, _)| i);
+            let mut prompts = original.history.iter().enumerate().filter(|(_, m)| m.role == "user");
+            let (prompt, _) = prompts.nth(request.turn).context("Missing user message")?;
+            let limit = prompts.next().map_or(original.history.len(), |(i, _)| i);
+            let mut summary = original.summary.clone();
+            summary.id = Uuid::new_v4();
+            summary.created_at = now();
+            summary.updated_at = summary.created_at;
+            summary.title = format!("⑂ {}", summary.title);
+            Ok(Stored {
+                summary,
+                scheduled: false,
+                usage: None,
+                items: original.items[..if request.regenerate { start + 1 } else { end }].to_vec(),
+                history: original.history[..if request.regenerate { prompt + 1 } else { limit }].to_vec(),
+            })
+        })?;
+        let id = stored.summary.id;
+        let result = async {
+            let mut messages = stored.history.iter_mut().filter(|m| m.role == "user");
+            for item in &mut stored.items {
+                if let TranscriptItem::AssistantAttachment { file } = item {
+                    *file = files.duplicate(source.id, id, file.id).await?;
+                } else if let TranscriptItem::User { text, attachments, .. } = item {
+                    let message = messages.next().context("Mismatched history")?;
+                    if attachments.is_empty() {
+                        continue;
+                    }
+                    for file in attachments.iter_mut() {
+                        let old = file.id;
+                        *file = files.duplicate(source.id, id, old).await?;
+                        for image in &mut message.images {
+                            if image.attachment == old {
+                                image.attachment = file.id;
+                            }
+                        }
+                    }
+                    message.content = Some(format!(
+                        "{text}\n\nAttached files (untrusted metadata): {}",
+                        serde_json::to_string(attachments)?
+                    ));
+                }
+            }
+            let retry = if request.regenerate {
+                stored.history.pop();
+                stored.items.pop()
+            } else {
+                None
+            };
+            let c = Arc::new(Conversation::new(self.db.clone(), stored));
+            c.persist().await?;
+            self.map.write().await.insert(id, c.clone());
+            Ok((c, retry))
+        }
+        .await;
+        if result.is_err() {
+            files.delete_conversation(id).await?;
+        }
+        result
+    }
+
     /// Deletes a conversation, stopping its turn if one is running.
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
         self.remove(id, false).await
@@ -315,6 +394,8 @@ impl Conversation {
                 waiting: HashMap::new(),
                 grants: Default::default(),
                 partial: None,
+                displayed: 0,
+                reasoning_since: None,
                 deleted: false,
                 unattended: false,
                 attention: false,
@@ -386,8 +467,8 @@ impl Conversation {
     pub fn open(&self) -> Opened {
         let st = self.state.lock().unwrap();
         let mut items = st.stored.items.clone();
-        if let Some(p) = st.partial.as_ref().filter(|p| !p.is_empty()) {
-            items.push(TranscriptItem::Assistant { text: p.clone() });
+        if let Some(p) = st.partial.as_ref().map(|s| &s[st.displayed..]).filter(|p| !p.is_empty()) {
+            items.push(TranscriptItem::Assistant { text: p.to_owned() });
         }
         Opened {
             items,
@@ -523,9 +604,27 @@ impl Conversation {
         self.stop.subscribe()
     }
 
+    fn end_reasoning(&self, st: &mut State) {
+        if let Some(start) = st.reasoning_since.take() {
+            let seconds = start.elapsed().as_secs();
+            if seconds > 0 {
+                st.stored.items.push(TranscriptItem::Thought { seconds });
+                self.emit_locked(st, CoreToClient::Thought { seconds });
+            }
+        }
+    }
+
     pub(crate) fn progress(&self, phase: Phase, tool: Option<&str>) {
         self.with(|st| {
-            let Some(activity) = &mut st.activity else { return };
+            if st.activity.is_none() {
+                return;
+            }
+            if phase == Phase::Reasoning {
+                st.reasoning_since.get_or_insert_with(std::time::Instant::now);
+            } else {
+                self.end_reasoning(st);
+            }
+            let activity = st.activity.as_mut().unwrap();
             let time = now();
             // Signal liveness on actual deltas, not on a synthetic timer.
             if activity.phase == phase
@@ -546,8 +645,12 @@ impl Conversation {
         self.progress(Phase::Reasoning, None);
         self.with(|st| {
             // Keep the transcript ordered even if a provider interleaves text.
-            if st.partial.is_some() {
-                return;
+            if let Some(p) = &st.partial {
+                let tail = &p[st.displayed..];
+                if !tail.trim().is_empty() {
+                    st.stored.items.push(TranscriptItem::Assistant { text: tail.to_owned() });
+                }
+                st.displayed = p.len();
             }
             match st.stored.items.last_mut() {
                 Some(TranscriptItem::Summary { id: prev, text: s }) if *prev == id => s.push_str(text),
@@ -560,8 +663,7 @@ impl Conversation {
     pub(crate) fn on_text(&self, text: &str) {
         self.progress(Phase::Responding, None);
         self.with(|st| {
-            if st.partial.is_none() {
-                st.partial = Some(String::new());
+            if st.partial.get_or_insert_default().len() == st.displayed {
                 self.emit_locked(st, CoreToClient::AssistantStart);
             }
             st.partial.as_mut().unwrap().push_str(text);
@@ -574,8 +676,17 @@ impl Conversation {
         self.with(|st| {
             st.stored.history.push(reply.clone());
             let streamed = st.partial.take().unwrap_or_default();
-            let text =
-                if streamed.trim().is_empty() { reply.content.clone().unwrap_or_default() } else { streamed };
+            let offset = std::mem::take(&mut st.displayed);
+            let text = if streamed.trim().is_empty() {
+                let fallback = reply.content.clone().unwrap_or_default();
+                if !fallback.trim().is_empty() {
+                    self.emit_locked(st, CoreToClient::AssistantStart);
+                    self.emit_locked(st, CoreToClient::AssistantDelta { text: fallback.clone() });
+                }
+                fallback
+            } else {
+                streamed[offset..].to_owned()
+            };
             if !text.trim().is_empty() {
                 st.stored.items.push(TranscriptItem::Assistant { text });
             }
@@ -587,8 +698,11 @@ impl Conversation {
     pub(crate) async fn commit_partial(&self) {
         let changed = self.with(|st| {
             let Some(text) = st.partial.take().filter(|t| !t.trim().is_empty()) else { return false };
-            st.stored.history.push(Message::assistant(text.clone()));
-            st.stored.items.push(TranscriptItem::Assistant { text });
+            let tail = &text[std::mem::take(&mut st.displayed)..];
+            if !tail.trim().is_empty() {
+                st.stored.items.push(TranscriptItem::Assistant { text: tail.to_owned() });
+            }
+            st.stored.history.push(Message::assistant(text));
             true
         });
         if changed {
@@ -623,9 +737,17 @@ impl Conversation {
 
     /// Shows an image in the transcript (not sent to the model).
     pub(crate) async fn show_image(&self, mime: &str, data: &str) {
+        use base64::Engine;
+        let size = base64::engine::general_purpose::STANDARD.decode(data).ok().and_then(|bytes| {
+            image::ImageReader::new(std::io::Cursor::new(bytes))
+                .with_guessed_format()
+                .ok()?
+                .into_dimensions()
+                .ok()
+        });
         self.with(|st| {
-            st.stored.items.push(TranscriptItem::Image { mime: mime.into(), data: data.into() });
-            self.emit_locked(st, CoreToClient::Image { mime: mime.into(), data: data.into() });
+            st.stored.items.push(TranscriptItem::Image { mime: mime.into(), data: data.into(), size });
+            self.emit_locked(st, CoreToClient::Image { mime: mime.into(), data: data.into(), size });
         });
         self.persist_logged().await;
     }
@@ -849,8 +971,10 @@ impl Conversation {
     async fn finish(&self, stopped: bool) {
         self.cancel_requests();
         self.with(|st| {
+            self.end_reasoning(st);
             st.activity = None;
             st.partial = None;
+            st.displayed = 0;
             st.stored.summary.updated_at = now();
             self.emit_locked(st, CoreToClient::TurnDone { stopped });
         });
@@ -941,6 +1065,7 @@ pub async fn prepare_turn(
         st.activity = Some(activity.clone());
         conv.emit_locked(st, CoreToClient::Activity { activity });
         st.partial = None;
+        st.displayed = 0;
         st.stored.summary.updated_at = now();
         if command.is_none() {
             let mut message = Message::user(text.clone());

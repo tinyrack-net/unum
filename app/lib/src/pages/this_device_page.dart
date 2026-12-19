@@ -59,6 +59,18 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
         ),
         children: [
           const LanguagePicker(),
+          ValueListenableBuilder<bool>(
+            valueListenable: widget.session.groupTools,
+            builder: (context, checked, _) => Section(
+              title: context.l10n.chatGroupTools,
+              description: context.l10n.chatGroupHint,
+              trailing: TRSwitch(
+                semanticLabel: context.l10n.chatGroupTools,
+                checked: checked,
+                onCheckedChange: widget.session.setGroupTools,
+              ),
+            ),
+          ),
           if (widget.session.config?.local == true) LocalServerSettings(session: widget.session),
           TRText(
             device.isEmpty

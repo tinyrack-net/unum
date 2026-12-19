@@ -67,6 +67,7 @@ pub fn router(app: AppState) -> Router {
         .route("/conversations/{id}/viewer/{request}", post(viewer))
         .route("/conversations", get(list_conversations))
         .route("/conversations/{id}", delete(delete_conversation))
+        .route("/conversations/{id}/branch", post(branch_conversation))
         .route("/settings/features", get(note_api::settings).patch(note_api::configure))
         .route("/subagents/{id}/stop", post(stop_subagent))
         .route("/schedules", get(schedules::index).post(schedules::create).put(schedules::configure))
@@ -1372,6 +1373,49 @@ async fn viewer(
 
 async fn list_conversations(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<ConversationSummary>> {
     Ok(Json(app.conversations.list().await))
+}
+
+async fn branch_conversation(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    Json(req): Json<unum_proto::client::BranchRequest>,
+) -> ApiResult<ConversationSummary> {
+    let source = app
+        .conversations
+        .get(id)
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown conversation"))?;
+    let (conv, retry) = app.conversations.branch(&source, &req, &app.attachments).await?;
+    if let Some(unum_proto::client::TranscriptItem::User { text, route, attachments }) = retry {
+        let start = async {
+            let selection = route.map(|m| ModelSelection::Pinned {
+                provider: m.provider,
+                model: m.model,
+                context_window: m.context_window,
+            });
+            let (llm, model) =
+                resolve_model(&app, Some(&conv), selection).await.map_err(anyhow::Error::msg)?;
+            let deps = turn_deps(&app, &conv, llm(conv.id)).await?;
+            chat::prepare_turn(&conv, text, None, model, false, attachments).await?;
+            Ok::<_, anyhow::Error>(deps)
+        }
+        .await;
+        match start {
+            Ok(deps) => {
+                let running = conv.clone();
+                tokio::spawn(async move {
+                    let _ = chat::execute_turn(running, deps, None, None).await;
+                });
+            }
+            Err(err) => {
+                app.conversations.delete(conv.id).await?;
+                app.attachments.delete_conversation(conv.id).await?;
+                return Err(err.into());
+            }
+        }
+    }
+    Ok(Json(conv.summary()))
 }
 
 async fn delete_conversation(

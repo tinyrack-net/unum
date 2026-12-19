@@ -1,0 +1,163 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["httpx", "playwright", "websockets"]
+# ///
+"""Long transcript, oversized Markdown and reading during a growing reply."""
+import asyncio
+import json
+from pathlib import Path
+import sys
+import time
+
+import httpx
+from playwright.async_api import async_playwright
+import websockets
+
+BASE, CODE, DEST = sys.argv[1:4]
+OUT = Path(DEST)
+
+
+async def seed(token):
+    async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token, max_size=None) as ws:
+        await ws.send('{"type":"open"}')
+        assert json.loads(await ws.recv())['type'] == 'opened'
+        prompts = [f'질문 {i:03} @say 과거 답변 {i:03} ' + '이전 대화 내용입니다. ' * 3 for i in range(100)]
+        prompts += ['긴 입력 ' + '가나다라마바사 ' * 800 + '@say INPUT-OK', '보고서 @document 24']
+        for prompt in prompts:
+            await ws.send(json.dumps({'type': 'user_message', 'text': prompt}))
+            while True:
+                event = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                assert event['type'] != 'error', event
+                if event['type'] == 'created':
+                    cid = event['conversation']['id']
+                if event['type'] == 'turn_done':
+                    break
+        await ws.send(json.dumps({'type': 'open', 'id': cid}))
+        items = json.loads(await ws.recv())['items']
+        assert len([i for i in items if i['type'] == 'user']) == len(prompts)
+        assert len(items[-1]['text']) > 35000 and items[-1]['text'].endswith('END-DOCUMENT')
+        print('ok: seeded', len(prompts), 'turns;', len(items[-1]['text']), 'characters', flush=True)
+        return cid
+
+
+async def inspect(browser, token, cid, device, width, height):
+    page = await browser.new_page(viewport={'width': width, 'height': height}, color_scheme='dark')
+    page.set_default_timeout(5000)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('console', lambda msg: errors.append(msg.text[:180]) if msg.type == 'error' else None)
+    await page.add_init_script(f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+                               f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));")
+    host = page.locator('flt-semantics-host')
+    end = host.get_by_text('END-DOCUMENT', exact=False).or_(host.get_by_label('END-DOCUMENT', exact=False)).first
+    latest = host.get_by_role('button', name='Scroll to latest')
+    x = width * 0.6
+    # Compare body pixels, not the keyboard focus ring on the reader action.
+    clip = {'x': 300 if width > 600 else 12, 'y': 90, 'width': width - (380 if width > 600 else 84), 'height': 230}
+
+    async def frame():
+        return await page.screenshot(clip=clip)
+
+    async def wheel(amount):
+        await page.mouse.move(x, 360)
+        await page.mouse.wheel(0, amount)
+        await page.wait_for_timeout(350)
+
+    try:
+        started = time.monotonic()
+        await page.goto(BASE + '/c/' + cid)
+        await page.locator('flt-semantics-placeholder').wait_for(state='attached')
+        await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
+        await end.wait_for()
+        await host.get_by_role('button', name='Branch from here').last.wait_for()
+        print('ok:', device, 'opened in', round(time.monotonic() - started, 2), 's', flush=True)
+        for theme in ['dark', 'light']:
+            await page.emulate_media(color_scheme=theme)
+            await page.wait_for_timeout(300)
+            await page.screenshot(path=OUT / f'{device}-{theme}.png')
+        tail = await frame()
+        if device == 'mobile':
+            reader = host.get_by_role('button', name='View full text').last
+            await reader.click()
+            back = host.get_by_role('button', name='Back', exact=True).last
+            await back.wait_for()
+            await wheel(3000)
+            await host.get_by_text('print(7,', exact=False).or_(host.get_by_label('print(7,', exact=False)).first.wait_for()
+            await page.screenshot(path=OUT / 'mobile-reader.png')
+            await back.click()
+            await reader.wait_for()
+            await page.mouse.move(x, 360)
+            await page.wait_for_timeout(400)
+            assert tail == await frame(), 'closing full text moved the transcript'
+            print('ok: mobile full text reaches final line and returns to chat', flush=True)
+        await wheel(1800)
+        assert tail == await frame(), 'did not open at bottom'
+        await wheel(-1400)
+        await latest.wait_for()
+        assert tail != await frame(), 'cannot scroll within large answer'
+        await page.screenshot(path=OUT / f'{device}-middle.png')
+        await latest.click()
+        await latest.wait_for(state='hidden')
+        await page.mouse.move(x, 360)
+        await page.wait_for_timeout(400)
+        assert tail == await frame(), 'jump to latest missed the end'
+        await host.get_by_role('textbox').last.click()
+        await page.wait_for_timeout(200)
+        await page.keyboard.type('@slow 0.012 reading*280 END-LIVE')
+        await page.keyboard.press('Enter')
+        stop = host.get_by_role('button', name='Stop', exact=True)
+        await stop.wait_for()
+        await wheel(-1700)
+        await latest.wait_for()
+        before = await frame()
+        await stop.wait_for(state='hidden')
+        await page.screenshot(path=OUT / f'{device}-reading.png')
+        assert before == await frame(), 'reading position changed during streaming'
+        await latest.click()
+        await latest.wait_for(state='hidden')
+        await host.get_by_role('button', name='Branch from here').last.wait_for()
+        await page.wait_for_timeout(350)
+        await page.screenshot(path=OUT / f'{device}-latest.png')
+        # Cross the whole oversized input and answer, not just their last viewport.
+        await wheel(-200000)
+        oldest = host.get_by_text('과거 답변 000', exact=False).or_(host.get_by_label('과거 답변 000', exact=False))
+        await oldest.first.wait_for()
+        first = await frame()
+        await wheel(-2000)
+        assert first == await frame(), 'not anchored to first turn'
+        await page.screenshot(path=OUT / f'{device}-first.png')
+        await latest.click()
+        await latest.wait_for(state='hidden')
+        await page.wait_for_timeout(400)
+        bottom = await frame()
+        await wheel(2000)
+        assert bottom == await frame(), 'jump from first turn missed the end'
+        assert not errors, errors
+        print('ok:', device, 'scroll, follow and reading anchor', flush=True)
+    except Exception:
+        await page.screenshot(path=OUT / f'{device}-failed.png')
+        print(errors, flush=True)
+        raise
+    finally:
+        await page.close()
+
+
+async def main():
+    url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
+    assert url.startswith('http://host.docker.internal:')
+    token = httpx.post(BASE + '/api/setup', json={'setup_code': CODE, 'password': '00000000',
+        'device_name': 'history-test', 'use_server_key': True, 'provider': {'name': 'Server',
+        'preset': 'bifrost', 'base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
+    cid = await seed(token)
+    mobile = httpx.post(BASE + f'/api/conversations/{cid}/branch', headers={'Authorization': 'Bearer ' + token},
+                        json={'turn': 101, 'regenerate': False}).raise_for_status().json()['id']
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        try:
+            await inspect(browser, token, cid, 'desktop', 1280, 800)
+            await inspect(browser, token, mobile, 'mobile', 390, 844)
+        finally:
+            await browser.close()
+
+
+asyncio.run(main())

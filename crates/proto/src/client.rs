@@ -326,6 +326,9 @@ pub enum CoreToClient {
     Activity {
         activity: Activity,
     },
+    Thought {
+        seconds: u64,
+    },
     SummaryDelta {
         id: Uuid,
         text: String,
@@ -362,6 +365,7 @@ pub enum CoreToClient {
         mime: String,
         /// Base64.
         data: String,
+        size: Option<(u32, u32)>,
     },
     /// A request was answered (on this or another device) or cancelled.
     RequestUpdated {
@@ -411,6 +415,9 @@ pub enum TranscriptItem {
     Compacted {
         checkpoint: Checkpoint,
     },
+    Thought {
+        seconds: u64,
+    },
     Summary {
         id: Uuid,
         text: String,
@@ -448,6 +455,8 @@ pub enum TranscriptItem {
     Image {
         mime: String,
         data: String,
+        #[serde(default)]
+        size: Option<(u32, u32)>,
     },
 }
 
@@ -493,6 +502,13 @@ impl Attachment {
     pub fn is_image(&self) -> bool {
         self.metadata.width.is_some()
     }
+}
+
+/// Zero-based user turn in the append-only conversation.
+#[derive(Debug, Deserialize)]
+pub struct BranchRequest {
+    pub turn: usize,
+    pub regenerate: bool,
 }
 
 /// `GET /api/conversations` (newest first).
