@@ -265,6 +265,7 @@
   "browserScrollUp": "위로 스크롤",
   "browserScrollDown": "아래로 스크롤",
   "browserNextField": "다음 입력란",
+  "chatViewFullText": "전체 내용 보기",
   "chatMoreLines": "{count}줄 더 보기",
   "commonCopy": "복사",
   "chatCopied": "복사됨",

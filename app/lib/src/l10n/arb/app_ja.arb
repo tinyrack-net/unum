@@ -265,6 +265,7 @@
   "browserScrollUp": "上にスクロール",
   "browserScrollDown": "下にスクロール",
   "browserNextField": "次の入力欄",
+  "chatViewFullText": "全文を表示",
   "chatMoreLines": "さらに{count}行を表示",
   "commonCopy": "コピー",
   "chatCopied": "コピーしました",

@@ -393,7 +393,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients || !_followBottom) return;
       final pos = _scroll.position;
-      if (pos.extentAfter > 0) {
+      // A long animated jump targets a stale estimate when large, unbuilt
+      // messages enter the viewport. Jump idle so the position can correct
+      // the estimate during layout before painting the destination.
+      if (pos.extentAfter > pos.viewportDimension * 2) {
+        _scroll.jumpTo(pos.maxScrollExtent);
+      } else if (pos.extentAfter > 0) {
         _scroll.animateTo(pos.maxScrollExtent, duration: TRMotion.normal, curve: TRMotion.standard);
       }
     });

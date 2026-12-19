@@ -343,6 +343,7 @@
   "browserScrollUp": "Scroll up",
   "browserScrollDown": "Scroll down",
   "browserNextField": "Next field",
+  "chatViewFullText": "View full text",
   "chatMoreLines": "{count} more lines",
   "@chatMoreLines": {
     "placeholders": {

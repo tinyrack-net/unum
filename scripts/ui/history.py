@@ -52,7 +52,8 @@ async def inspect(browser, token, cid, device, width, height):
     end = host.get_by_text('END-DOCUMENT', exact=False).or_(host.get_by_label('END-DOCUMENT', exact=False)).first
     latest = host.get_by_role('button', name='Scroll to latest')
     x = width * 0.6
-    clip = {'x': 300 if width > 600 else 12, 'y': 90, 'width': width - (380 if width > 600 else 84), 'height': 375}
+    # Compare body pixels, not the keyboard focus ring on the reader action.
+    clip = {'x': 300 if width > 600 else 12, 'y': 90, 'width': width - (380 if width > 600 else 84), 'height': 230}
 
     async def frame():
         return await page.screenshot(clip=clip)
@@ -75,6 +76,20 @@ async def inspect(browser, token, cid, device, width, height):
             await page.wait_for_timeout(300)
             await page.screenshot(path=OUT / f'{device}-{theme}.png')
         tail = await frame()
+        if device == 'mobile':
+            reader = host.get_by_role('button', name='View full text').last
+            await reader.click()
+            back = host.get_by_role('button', name='Back', exact=True).last
+            await back.wait_for()
+            await wheel(3000)
+            await host.get_by_text('print(7,', exact=False).or_(host.get_by_label('print(7,', exact=False)).first.wait_for()
+            await page.screenshot(path=OUT / 'mobile-reader.png')
+            await back.click()
+            await reader.wait_for()
+            await page.mouse.move(x, 360)
+            await page.wait_for_timeout(400)
+            assert tail == await frame(), 'closing full text moved the transcript'
+            print('ok: mobile full text reaches final line and returns to chat', flush=True)
         await wheel(1800)
         assert tail == await frame(), 'did not open at bottom'
         await wheel(-1400)
@@ -83,6 +98,7 @@ async def inspect(browser, token, cid, device, width, height):
         await page.screenshot(path=OUT / f'{device}-middle.png')
         await latest.click()
         await latest.wait_for(state='hidden')
+        await page.mouse.move(x, 360)
         await page.wait_for_timeout(400)
         assert tail == await frame(), 'jump to latest missed the end'
         await host.get_by_role('textbox').last.click()

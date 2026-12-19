@@ -288,7 +288,10 @@ class _ApprovalCard extends StatelessWidget {
           child: TRCodeBlock(
             code: code,
             wrap: true,
-            trailing: CopyIconButton(text: code),
+            footer: Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: CopyIconButton(text: code),
+            ),
           ),
         ),
       );

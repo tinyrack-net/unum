@@ -45,6 +45,8 @@ class ChatMarkdown extends StatelessWidget {
   static MarkdownStyleSheet _styleSheet(BuildContext context) {
     final colors = context.tinyrackTheme;
     TextStyle role(TRTextVariant v) => TRTypography.resolve(context, v).copyWith(color: colors.text);
+    final compact =
+        TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
     final body = role(TRTextVariant.body);
     final strong = body.copyWith(fontWeight: FontWeight.w700);
     return MarkdownStyleSheet(
@@ -65,7 +67,7 @@ class ChatMarkdown extends StatelessWidget {
       del: body.copyWith(decoration: TextDecoration.lineThrough),
       code: role(TRTextVariant.code).copyWith(backgroundColor: colors.surfaceMuted),
       listBullet: body,
-      listIndent: TRSpacing.extraLarge,
+      listIndent: compact ? TRSpacing.large : TRSpacing.extraLarge,
       blockSpacing: TRSpacing.small,
       blockquote: body.copyWith(color: colors.textMuted),
       blockquotePadding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium, vertical: TRSpacing.small),
@@ -75,7 +77,10 @@ class ChatMarkdown extends StatelessWidget {
       tableHead: strong,
       tableBody: body,
       tableBorder: TableBorder.all(color: colors.border),
-      tableCellsPadding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium, vertical: TRSpacing.small),
+      tableCellsPadding: EdgeInsets.symmetric(
+        horizontal: compact ? TRSpacing.small : TRSpacing.medium,
+        vertical: TRSpacing.small,
+      ),
       tableHeadCellsDecoration: BoxDecoration(color: colors.surfaceMuted),
       // Columns share the message width and cell text wraps, so a table never
       // overflows the column or hides a column behind a scrollbar.
@@ -131,31 +136,81 @@ class CodeBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final capped = text.length > 20000 ? text.substring(0, 20000) : text;
+    final compact =
+        TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
+    // Bound both logical lines and wrapped text. Keep the original for the
+    // reader and clipboard, even for a single huge line without newlines.
+    final limit = compact ? 320 : 20000;
+    final lineLimit = compact && maxLines > 10 ? 10 : maxLines;
+    final capped = text.length > limit ? text.characters.take(limit).toString() : text;
     final lines = capped.split('\n');
-    final hidden = lines.length > maxLines ? lines.length - maxLines : 0;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        TRCodeBlock(
-          code: hidden > 0 ? lines.take(maxLines).join('\n') : capped,
-          language: language,
-          wrap: wrap,
-          trailing: CopyIconButton(text: text),
-        ),
-        if (hidden > 0)
-          Padding(
-            padding: const EdgeInsets.only(top: TRSpacing.extraSmall),
-            child: TRText(
-              context.l10n.chatMoreLines(hidden.toString()),
-              variant: TRTextVariant.bodySm,
-              color: TRTextColor.muted,
+    final preview = lines.take(lineLimit).join('\n');
+    final truncated = preview.length < text.length;
+    return TRCodeBlock(
+      code: preview,
+      language: language,
+      wrap: wrap,
+      footer: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          if (truncated)
+            Expanded(
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TRButton(
+                  appearance: TRAppearance.ghost,
+                  uiSize: secondaryActionSize(context),
+                  onPressed: () => showTRDialog<void>(context: context, builder: (_) => _FullText(text)),
+                  child: Text(
+                    capped == text
+                        ? context.l10n.chatMoreLines((lines.length - lineLimit).toString())
+                        : context.l10n.chatViewFullText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
             ),
-          ),
-      ],
+          CopyIconButton(text: text),
+        ],
+      ),
     );
   }
+}
+
+/// Keep the transcript in place while reading large code or tool output.
+/// Only visible lines need text layout, with no horizontal scrolling.
+class _FullText extends StatelessWidget {
+  _FullText(this.text) : lines = text.split('\n');
+  final String text;
+  final List<String> lines;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Column(
+      children: [
+        TRPaneHeader(
+          leading: TRIconButton(
+            appearance: TRAppearance.ghost,
+            label: context.l10n.commonBack,
+            icon: const Icon(LucideIcons.arrowLeft),
+            onPressed: () => Navigator.pop(context),
+          ),
+          title: Text(context.l10n.chatViewFullText),
+          actions: [CopyIconButton(text: text)],
+        ),
+        Expanded(
+          child: SelectionArea(
+            child: ListView.builder(
+              padding: EdgeInsets.all(TRPaneHeader.inlineInsetFor(MediaQuery.sizeOf(context).width)),
+              itemCount: lines.length,
+              itemBuilder: (context, index) => TRText(lines[index], variant: TRTextVariant.code),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 /// Ghost icon button that copies [text] and briefly shows a check mark.
