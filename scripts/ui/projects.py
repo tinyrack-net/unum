@@ -88,6 +88,7 @@ async def main():
             break
         time.sleep(0.5)
     env = envs[0]["name"]
+    c.put(f"{BASE}/api/envs/{env}", headers=h, json={"display_name": "Dev box", "description": "Builds"}).raise_for_status()
     # A folder with instructions, made through the agent (mock LLM script).
     import websockets
     async with websockets.connect(BASE.replace("http", "ws", 1) + f"/ws?token={token}") as ws:
@@ -115,7 +116,7 @@ async def main():
         await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
         await page.wait_for_timeout(1200)
-        check(await wait(page, r"Work in a folder"), "the sidebar explains projects when there are none")
+        check(await wait(page, r"New project", 3) and await wait(page, r"General chats", 3), "empty projects have a distinct action above general chats")
         await shots(page, "01-empty")
         toggle = sem(page).get_by_role("button", name="Toggle sidebar")
         # Flutter drops the placeholder from semantics once the field has text.
@@ -169,11 +170,28 @@ async def main():
         await page.set_viewport_size({"width": 390, "height": 844})
         await page.wait_for_timeout(500)
         await sem(page).get_by_role("button", name="Open navigation").click()
-        check(await wait(page, r"^site$"), "the drawer shows the project")
+        check(await wait(page, r"site", 3) and await wait(page, r"Dev box", 3), "the drawer shows the project and environment")
         await shots(page, "06-drawer", sizes=("mobile",))
         await page.keyboard.press("Escape")
         await page.set_viewport_size({"width": 1280, "height": 860})
 
+        await page.goto(BASE + "/settings/environments")
+        await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=10000)
+        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+        await sem(page).get_by_role("button", name="Actions for Dev box").click(timeout=5000)
+        await sem(page).get_by_text("Edit", exact=True).click(timeout=3000)
+        check(await wait(page, r"Edit environment", 3), "environment editor opens")
+        await shots(page, "07-edit-environment")
+        for i, value in enumerate(["Build server", "Use for CI runs"]):
+            await sem(page).get_by_role("textbox").nth(i).click(timeout=3000)
+            await page.wait_for_timeout(200)
+            await page.keyboard.press("Control+a")
+            await page.keyboard.type(value)
+        await sem(page).get_by_role("button", name="Save", exact=True).click(timeout=3000)
+        check(await wait(page, r"Use for CI runs", 3), "the environment card shows the purpose")
+        saved = c.get(f"{BASE}/api/envs", headers=h).json()[0]
+        check(saved["display_name"] == "Build server" and saved["description"] == "Use for CI runs"
+              and saved["name"] == env, "editing preserves the environment ID")
         check(not errors, f"no page errors {errors[:3]}")
         await b.close()
     print(f"{len(fails)} failure(s)")

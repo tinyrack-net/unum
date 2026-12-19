@@ -275,11 +275,16 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(root in out.split("||")[0], f"commands run in the project folder by default ({out[:100]!r})")
     check("deep" in out.split("||")[1] and "SUB-RULE-22" in out.split("||")[1],
           "reading below a folder with AGENTS.md shows that file")
+    details = {"display_name": "개발 PC", "description": "Run test builds"}
+    saved = await c.put(f"{BASE}/api/envs/{ENV}", headers=h, json=details)
+    check(saved.is_success and saved.json()["name"] == ENV, "editing details preserves the pairing ID")
     _, ev = await chat(token, script(call("env_exec", {"env": "other-env", "cmd": "pwd"}), call("env_list"),
                                      "@say {{out:0}} || {{out:1}}"), cid)
     out = answer(ev)
     check("works only in environment" in out.split("||")[0], "another environment is refused")
     check(out.count('"name"') == 1 and ENV in out.split("||")[1], "env_list shows only the project environment")
+    check(all(v in out for v in details.values()), "the agent sees the display name and purpose")
+    await c.put(f"{BASE}/api/envs/{ENV}", headers=h, json={"display_name": ENV, "description": ""})
 
     _, ev = await chat(token, "@say {{system}}")
     check("ROOT-RULE-11" not in answer(ev), "a global conversation has no project instructions")

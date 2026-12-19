@@ -38,7 +38,15 @@ pub struct EnvEnabled {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvDetails {
+    pub display_name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvInfo {
+    pub display_name: String,
+    pub description: String,
     pub enabled: bool,
     pub name: String,
     pub provider: ProviderKind,

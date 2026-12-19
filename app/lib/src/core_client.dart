@@ -161,8 +161,12 @@ class SessionInfo {
 
 class EnvInfo {
   final bool enabled;
+  final String displayName;
+  final String description;
   EnvInfo.fromJson(Map<String, dynamic> j)
-    : enabled = j['enabled'] as bool? ?? true,
+    : displayName = (j['display_name'] ?? j['name']) as String,
+      description = j['description'] as String? ?? '',
+      enabled = j['enabled'] as bool? ?? true,
       name = j['name'] as String,
       provider = j['provider'] as String,
       state = j['state'] as String,
@@ -905,6 +909,17 @@ class CoreApi {
       body['pairing_token'] as String?,
     );
   }
+
+  Future<EnvInfo> setEnvDetails(String name, String displayName, String description) async =>
+      EnvInfo.fromJson(
+        await _json(
+          _http.put(
+            config.http('/api/envs/$name'),
+            headers: _headers,
+            body: jsonEncode({'display_name': displayName, 'description': description}),
+          ),
+        ) as Map<String, dynamic>,
+      );
 
   Future<EnvInfo> setEnvEnabled(String name, bool enabled) async => EnvInfo.fromJson(
     await _json(

@@ -112,7 +112,7 @@ pub fn router(app: AppState) -> Router {
         .route("/skills/{id}/export", get(export_skill))
         .route("/devices", get(list_devices))
         .route("/envs", get(list_envs).post(create_env))
-        .route("/envs/{name}", delete(delete_env))
+        .route("/envs/{name}", delete(delete_env).put(set_env_details))
         .route("/envs/{name}/enabled", axum::routing::put(set_env_enabled))
         .route("/envs/{name}/dir", get(list_env_dir))
         // An unknown API path is an error, not the web client.
@@ -419,6 +419,26 @@ async fn delete_session(
 
 async fn list_envs(State(app): State<AppState>, _: Authed) -> Result<Response, ApiError> {
     Ok(Json(app.hub.all().await?).into_response())
+}
+
+async fn set_env_details(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+    Json(mut body): Json<unum_proto::hub::EnvDetails>,
+) -> Result<Response, ApiError> {
+    body.display_name = body.display_name.trim().to_owned();
+    body.description = body.description.trim().to_owned();
+    if !(1..=80).contains(&body.display_name.chars().count())
+        || body.display_name.chars().any(char::is_control)
+        || body.description.chars().count() > 1000
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Expected a single-line name (1–80 characters) and description (up to 1000 characters)",
+        ));
+    }
+    Ok(Json(app.hub.set_details(&name, body).await?).into_response())
 }
 
 async fn set_env_enabled(

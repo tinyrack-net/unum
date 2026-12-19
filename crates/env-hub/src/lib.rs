@@ -54,6 +54,8 @@ impl App {
         };
         EnvInfo {
             enabled: rec.enabled,
+            display_name: rec.details.as_ref().map_or_else(|| rec.name.clone(), |d| d.display_name.clone()),
+            description: rec.details.as_ref().map(|d| d.description.clone()).unwrap_or_default(),
             name: rec.name.clone(),
             provider: rec.provider,
             state,
@@ -106,12 +108,21 @@ impl Environments {
         }
         let rec = EnvRecord {
             enabled: true,
+            details: None,
             name: req.name.clone(),
             provider: ProviderKind::Node,
             token: token.clone(),
         };
         app.registry.insert(rec.clone()).await.map_err(ApiError::bad_request)?;
         Ok(CreateEnvResponse { env: app.info(&rec), pairing_token: Some(token) })
+    }
+    pub async fn set_details(&self, name: &str, details: unum_proto::hub::EnvDetails) -> Result<EnvInfo> {
+        let app = &self.0;
+        let _guard = app.pairing.lock().await;
+        let mut rec = app.record(name).await?;
+        rec.details = Some(details);
+        app.registry.update(&rec).await?;
+        Ok(app.info(&rec))
     }
     pub async fn set_enabled(&self, name: &str, body: &unum_proto::hub::EnvEnabled) -> Result<EnvInfo> {
         let app = &self.0;

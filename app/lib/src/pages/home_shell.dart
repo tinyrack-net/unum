@@ -258,6 +258,7 @@ class _Sidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final conversations = session.conversations;
+    final projects = session.projects ?? const <Project>[];
     final open = _openConversation;
     final inSettings = location == Routes.settings || location.startsWith('${Routes.settings}/');
     // One inset for every block, so the brand, the rows, the section label
@@ -323,27 +324,28 @@ class _Sidebar extends StatelessWidget {
                   children: [
                     _SectionLabel(
                       context.l10n.homeProjects,
-                      action: TRIconButton(
-                        icon: const Icon(LucideIcons.folderPlus),
-                        label: context.l10n.homeNewProject,
-                        appearance: TRAppearance.ghost,
-                        uiSize: secondaryActionSize(context),
+                      action: projects.isEmpty
+                          ? null
+                          : TRIconButton(
+                              icon: const Icon(LucideIcons.folderPlus),
+                              label: context.l10n.homeNewProject,
+                              appearance: TRAppearance.ghost,
+                              uiSize: secondaryActionSize(context),
+                              onPressed: () => _newProject(context),
+                            ),
+                    ),
+                    if (projects.isEmpty)
+                      TRNavigationRow(
+                        leading: const Icon(LucideIcons.folderPlus),
+                        label: Text(context.l10n.homeNewProject),
+                        disclosure: false,
                         onPressed: () => _newProject(context),
                       ),
-                    ),
-                    if ((session.projects ?? const []).isEmpty)
-                      Padding(
-                        padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
-                        child: TRText(
-                          context.l10n.homeWorkInAFolderWithItsOwn,
-                          variant: TRTextVariant.bodySm,
-                          color: TRTextColor.muted,
-                        ),
-                      ),
-                    for (final p in session.projects ?? const <Project>[])
+                    for (final p in projects)
                       _ProjectGroup(
                         developer: session.developer,
                         project: p,
+                        environment: session.environmentName(p.env),
                         conversations: conversations.where((c) => c.project == p.id).toList(),
                         openConversation: open,
                         newChatOpen: _openProject == p.id,
@@ -352,6 +354,8 @@ class _Sidebar extends StatelessWidget {
                         onRename: () => _renameProject(context, p),
                         onDeleteProject: () => _deleteProject(context, p),
                       ),
+                    const SizedBox(height: TRSpacing.large),
+                    const TRSeparator(),
                     _SectionLabel(context.l10n.homeConversations),
                     if (!conversations.any((c) => c.project == null))
                       Padding(
@@ -460,9 +464,7 @@ class _SectionLabel extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(TRSpacing.medium, TRSpacing.large, 0, TRSpacing.small),
     child: Row(
       children: [
-        Expanded(
-          child: TRText(text, variant: TRTextVariant.label, color: TRTextColor.muted),
-        ),
+        Expanded(child: TRText(text, variant: TRTextVariant.headingSm)),
         ?action,
       ],
     ),
@@ -476,6 +478,7 @@ class _ProjectGroup extends StatefulWidget {
   const _ProjectGroup({
     required this.developer,
     required this.project,
+    required this.environment,
     required this.conversations,
     required this.openConversation,
     required this.newChatOpen,
@@ -486,6 +489,7 @@ class _ProjectGroup extends StatefulWidget {
   });
 
   final Project project;
+  final String environment;
   final List<ConversationSummary> conversations;
   final String? openConversation;
   final bool newChatOpen;
@@ -522,6 +526,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
         TRNavigationRow(
           leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
           label: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
           disclosure: false,
           onPressed: () => setState(() => _expanded = !_expanded),
           selected: widget.newChatOpen,

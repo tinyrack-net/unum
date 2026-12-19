@@ -48,7 +48,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   Future<void> _refresh() async {
     if (_envs == null && _error != null && mounted) setState(() => _error = null);
     try {
-      final envs = await widget.session.queries.fetch(Queries.envs);
+      final envs = await widget.session.fetchEnvironments();
       if (mounted) setState(() => _envs = envs);
     } on ApiException catch (e) {
       if (e.unauthorized) return widget.onUnauthorized();
@@ -93,6 +93,19 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
         );
       }
       return 'Registered $result';
+    });
+  }
+
+  Future<void> _edit(EnvInfo env) async {
+    final details = await showTRDialog<(String, String)>(
+      context: context,
+      builder: (_) => _EditEnvironment(env),
+    );
+    if (details == null || !mounted) return;
+    final message = context.l10n.environmentSaved;
+    await _run(env.name, () async {
+      await _api.setEnvDetails(env.name, details.$1, details.$2);
+      return message;
     });
   }
 
@@ -191,6 +204,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
               env: env,
               busy: _busy == env.name,
               onToggle: _busy == null ? (v) => _toggle(env, v) : null,
+              onEdit: () => _edit(env),
               onDelete: () => _delete(env),
             ),
       ],
@@ -261,11 +275,18 @@ const _loadingEnvironment = TRCard(
 );
 
 class _EnvCard extends StatelessWidget {
-  const _EnvCard({required this.env, required this.busy, required this.onToggle, required this.onDelete});
+  const _EnvCard({
+    required this.env,
+    required this.busy,
+    required this.onToggle,
+    required this.onEdit,
+    required this.onDelete,
+  });
 
   final EnvInfo env;
   final bool busy;
   final ValueChanged<bool>? onToggle;
+  final VoidCallback onEdit;
   final VoidCallback onDelete;
 
   @override
@@ -279,6 +300,7 @@ class _EnvCard extends StatelessWidget {
     };
     final meta = <String>[
       if (!env.enabled) context.l10n.agentsDisabled,
+      if (env.displayName != env.name) env.name,
       isNode ? 'Computer' : 'Sandbox',
       if (env.hostname != null && isNode) env.hostname!,
     ];
@@ -288,7 +310,7 @@ class _EnvCard extends StatelessWidget {
       Semantics(
         container: true,
         child: TRSwitch(
-          semanticLabel: env.name,
+          semanticLabel: env.displayName,
           checked: env.enabled,
           disabled: onToggle == null,
           onCheckedChange: onToggle,
@@ -299,8 +321,13 @@ class _EnvCard extends StatelessWidget {
       else
         TRMenu.icon(
           icon: const Icon(LucideIcons.ellipsis),
-          label: context.l10n.environmentActions(env.name.toString()),
+          label: context.l10n.environmentActions(env.displayName),
           menuChildren: [
+            TRMenuItem(
+              leadingIcon: const Icon(LucideIcons.pencil),
+              onPressed: onEdit,
+              child: Text(context.l10n.commonEdit),
+            ),
             TRMenuItem(
               leadingIcon: const Icon(LucideIcons.unlink),
               onPressed: onDelete,
@@ -336,7 +363,7 @@ class _EnvCard extends StatelessWidget {
                       spacing: TRSpacing.small,
                       children: [
                         Flexible(
-                          child: TRText(env.name, variant: TRTextVariant.headingSm, truncate: !phone),
+                          child: TRText(env.displayName, variant: TRTextVariant.headingSm, truncate: !phone),
                         ),
                         if (!phone) status,
                       ],
@@ -348,6 +375,7 @@ class _EnvCard extends StatelessWidget {
               if (!phone) ...actions,
             ],
           ),
+          if (env.description.isNotEmpty) TRText(env.description, variant: TRTextVariant.bodySm),
           if (phone)
             Row(
               spacing: TRSpacing.medium,
@@ -381,6 +409,67 @@ class _StatusDot extends StatelessWidget {
       TRText(label, variant: TRTextVariant.caption, color: TRTextColor.muted),
     ],
   );
+}
+
+class _EditEnvironment extends StatefulWidget {
+  const _EditEnvironment(this.env);
+  final EnvInfo env;
+
+  @override
+  State<_EditEnvironment> createState() => _EditEnvironmentState();
+}
+
+class _EditEnvironmentState extends State<_EditEnvironment> {
+  late String name = widget.env.displayName;
+  late String description = widget.env.description;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final nameLength = name.trim().runes.length;
+    final length = description.trim().runes.length;
+    final valid = nameLength > 0 && nameLength <= 80 && length <= 1000;
+    return TRDialog(
+      title: Text(l.environmentEdit),
+      description: Text(l.environmentPurposeHint),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: TRSpacing.medium,
+        children: [
+          TRTextField(
+            label: '${l.environmentDisplayName} ($nameLength/80)',
+            initialValue: widget.env.displayName,
+            autofocus: true,
+            onChanged: (v) => setState(() => name = v),
+          ),
+          TRText('${l.environmentDescription} ($length/1000)', variant: TRTextVariant.label),
+          TRTextarea(
+            name: l.environmentDescription,
+            initialValue: widget.env.description,
+            minLines: 3,
+            onChanged: (v) => setState(() => description = v),
+          ),
+        ],
+      ),
+      actions: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        spacing: TRSpacing.small,
+        children: [
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: () => Navigator.pop(context),
+            child: Text(l.commonCancel),
+          ),
+          TRButton(
+            intent: TRIntent.primary,
+            onPressed: valid ? () => Navigator.pop(context, (name.trim(), description.trim())) : null,
+            child: Text(l.commonSave),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _CreateDialog extends StatefulWidget {

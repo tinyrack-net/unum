@@ -19,6 +19,8 @@ class _Session implements AppSession {
   final _Api api = _Api();
   @override
   late final queries = SessionQueries(api);
+  @override
+  Future<List<EnvInfo>> fetchEnvironments() => queries.fetch(Queries.envs);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');

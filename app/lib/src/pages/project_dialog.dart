@@ -1,5 +1,3 @@
-import '../queries.dart';
-
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -47,7 +45,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   Future<void> _load() async {
     if (_error != null) setState(() => _error = null);
     try {
-      final envs = (await widget.session.queries.fetch(Queries.envs))
+      final envs = (await widget.session.fetchEnvironments())
           .where((e) => e.enabled && e.state == 'connected')
           .toList();
       if (!mounted) return;
@@ -186,7 +184,13 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                       label: context.l10n.projectEnvironment,
                       width: double.infinity,
                       value: _env,
-                      items: [for (final e in envs) TRSelectItem(value: e.name, label: e.name)],
+                      items: [
+                        for (final e in envs)
+                          TRSelectItem(
+                            value: e.name,
+                            label: e.displayName == e.name ? e.name : '${e.displayName} (${e.name})',
+                          ),
+                      ],
                       onValueChange: (v) => _pickEnv(envs.firstWhere((e) => e.name == v)),
                     ),
                     TRTextField(

@@ -18,7 +18,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "env_list",
-            "List environments, connection state, operating systems and hostnames.",
+            "List environments with user-provided display_name and purpose (description), connection state, OS and hostname. Use name, not display_name, for tool calls.",
             json!({"type": "object", "properties": {}}),
         ),
         spec(

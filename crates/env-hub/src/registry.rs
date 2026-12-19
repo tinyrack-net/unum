@@ -9,6 +9,8 @@ use unum_proto::hub::ProviderKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvRecord {
+    #[serde(default)]
+    pub details: Option<unum_proto::hub::EnvDetails>,
     pub enabled: bool,
     pub name: String,
     pub provider: ProviderKind,
@@ -91,6 +93,7 @@ impl Registry {
         {
             let rec = EnvRecord {
                 enabled: true,
+                details: None,
                 name: "sandbox-1".into(),
                 provider: ProviderKind::Sandbox,
                 token: token.into(),
@@ -151,6 +154,10 @@ mod tests {
         let dir = tmp.path();
         let rec = EnvRecord {
             enabled: true,
+            details: Some(unum_proto::hub::EnvDetails {
+                display_name: "개발".into(),
+                description: "Builds".into(),
+            }),
             name: "desktop".into(),
             provider: ProviderKind::Node,
             token: new_token(),
@@ -173,6 +180,9 @@ mod tests {
         let db = Registry::load(&fresh, Some(&url)).await?;
         let saved = db.get(&rec.name).await?.unwrap();
         assert_eq!(saved.token, rec.token);
+        let details = saved.details.unwrap();
+        assert_eq!(details.display_name, "개발");
+        assert_eq!(details.description, "Builds");
         assert!(!saved.enabled);
         db.seed(&new_token()).await?;
         assert!(db.get("sandbox-1").await?.is_none());

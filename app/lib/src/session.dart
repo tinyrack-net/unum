@@ -1,5 +1,6 @@
 import 'l10n/localization.dart';
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -60,6 +61,7 @@ class AppSession extends ChangeNotifier {
     if (identical(value, _config)) return;
     _queries?.dispose();
     _queries = null;
+    _environmentNames.clear();
     _api = null;
     _config = value;
   }
@@ -70,6 +72,7 @@ class AppSession extends ChangeNotifier {
   @override
   void dispose() {
     _queries?.dispose();
+    _queries = null;
     super.dispose();
   }
 
@@ -85,6 +88,28 @@ class AppSession extends ChangeNotifier {
   List<ConversationSummary>? conversations;
   String? conversationError;
   List<Project>? projects;
+  final _environmentNames = <String, String>{};
+  String environmentName(String id) => _environmentNames[id] ?? id;
+
+  Future<List<EnvInfo>> fetchEnvironments() async {
+    final q = queries;
+    final envs = await q.fetch(Queries.envs);
+    if (identical(q, _queries)) {
+      _environmentNames
+        ..clear()
+        ..addEntries(envs.map((e) => MapEntry(e.name, e.displayName)));
+      notifyListeners();
+    }
+    return envs;
+  }
+
+  Future<void> _refreshEnvironmentNames() async {
+    try {
+      await fetchEnvironments();
+    } on ApiException {
+      // A missing label should never block the chat list. Show the stable ID.
+    }
+  }
 
   Project? project(String? id) => id == null ? null : projects?.where((p) => p.id == id).firstOrNull;
 
@@ -193,6 +218,7 @@ class AppSession extends ChangeNotifier {
         final rows = await q.fetch(Queries.conversations);
         if (opening != _attempt) return;
         projects = folders;
+        if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
         conversations = rows;
       } on ApiException catch (e) {
         if (e.unauthorized) {
@@ -384,6 +410,7 @@ class AppSession extends ChangeNotifier {
       final rows = await q.fetch(Queries.conversations);
       if (!identical(current, config)) return;
       projects = folders;
+      if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
       conversations = rows;
       notifyListeners();
     } on ApiException catch (e) {
