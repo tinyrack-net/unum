@@ -2,89 +2,141 @@
 # requires-python = ">=3.11"
 # dependencies = ["playwright", "pillow", "av"]
 # ///
-"""Records navigation on a phone viewport and reports whether each change
-animates (intermediate frames) or cuts.
-
-    uv run scripts/ui/motion.py http://localhost:7000 <token>
-
-Page transitions are 180 ms, faster than screenshot round trips, so the
-browser records video and the frames are compared afterwards.
-"""
-
+"""Record every action separately in a phone navigation trace, without a live account."""
 import asyncio
-import glob
-import os
+from pathlib import Path
 import re
 import sys
-import tempfile
+from urllib.parse import urlsplit
 
 import av
 from PIL import ImageChops, ImageStat
 from playwright.async_api import async_playwright
 
-BASE, TOKEN = sys.argv[1].rstrip("/"), sys.argv[2]
-W, H = 390, 700
 
+async def main(base, output):
+    out = Path(output)
+    out.mkdir(exist_ok=True, parents=True)
+    responses = {'/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
+                 llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+                 '/api/schedules/unread': 0, '/api/settings/features': {},
+                 '/api/settings/providers': {'providers': [], 'presets': []}}
 
-def dist(a, b):
-    return sum(ImageStat.Stat(ImageChops.difference(a, b)).mean)
+    async def fixture(route):
+        await route.fulfill(json=responses.get(urlsplit(route.request.url).path, []))
 
-
-async def main():
-    out = tempfile.mkdtemp()
-    marks: list[tuple[str, float]] = []
     async with async_playwright() as p:
-        b = await p.chromium.launch()
-        ctx = await b.new_context(viewport={"width": W, "height": H}, color_scheme="dark",
-                                  record_video_dir=out, record_video_size={"width": W, "height": H})
+        browser = await p.chromium.launch()
+        size = dict(width=390, height=844)
+        ctx = await browser.new_context(viewport=size, color_scheme='dark', has_touch=True,
+                                        record_video_dir=out, record_video_size=size)
         page = await ctx.new_page()
-        start = asyncio.get_event_loop().time()
-        await page.goto(BASE + "/")
-        await page.evaluate(
-            f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
-            f"localStorage.setItem('flutter.core.token', JSON.stringify('{TOKEN}'));"
-        )
-        await page.goto(BASE + "/settings")
-        await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
-        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
-        await page.wait_for_timeout(2500)
-        host = page.locator("flt-semantics-host")
-        steps = [
-            ("push category", lambda: host.get_by_role("button", name=re.compile(r"^Devices\b")).click()),
-            ("browser back", lambda: page.go_back()),
-            ("push category", lambda: host.get_by_role("button", name=re.compile(r"^Account\b")).click()),
-            ("in-app back", lambda: host.get_by_role("button", name="Back to settings").click()),
-        ]
-        for name, action in steps:
-            marks.append((name, asyncio.get_event_loop().time() - start))
-            await action()
-            await page.wait_for_timeout(1500)
+        page.set_default_timeout(5000)
+        await page.route('**/api/**', fixture)
+        await page.route_web_socket(re.compile('.*'), lambda ws: None)
+        await page.add_init_script("localStorage.setItem('flutter.core.url', JSON.stringify(location.origin));"
+                                   "localStorage.setItem('flutter.core.token', JSON.stringify('fixture'));")
+        await page.goto(base)
+        await page.locator('flt-semantics-placeholder').wait_for(state='attached', timeout=15000)
+        await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
+        host = page.locator('flt-semantics-host')
+
+        def button(label):
+            return host.get_by_role('button', name=label, exact=True).first
+
+        await button('Open navigation').wait_for()
+        # A small marker in the video attributes frames to actions even when a
+        # transition is completely missing. Exclude it from pixel comparisons.
+        await page.evaluate('''() => {
+          const m = document.createElement('div'); m.id = 'motion-marker';
+          m.style.cssText = 'position:fixed;top:0;right:0;width:24px;height:24px;z-index:99999;pointer-events:none';
+          document.body.appendChild(m);
+        }''')
+        steps = [('drawer', 'Open navigation'), ('editor', 'Add project'), ('editor back', 'Back'),
+                 ('settings', 'Settings'), ('category', re.compile(r'^Skills\b')),
+                 ('header back', 'Back to settings'), ('category again', re.compile(r'^Skills\b')),
+                 ('browser back', None), ('leave settings', 'Back')]
+        for i, (name, label) in enumerate(steps, 1):
+            if label:
+                await button(label).wait_for()
+            await page.evaluate('v => document.querySelector("#motion-marker").style.background = `rgb(${v},${v},${v})`', i*24)
+            await page.wait_for_timeout(100)
+            if label:
+                await button(label).tap()
+            else:
+                await page.go_back()
+            await page.wait_for_timeout(480)
+            await page.screenshot(path=out / f'{i}.png')
+        await button('Open navigation').wait_for()
+        await page.evaluate('document.querySelector("#motion-marker").style.background = "#fff"')
+        await page.wait_for_timeout(120)
+        await page.evaluate('document.querySelector("#motion-marker").remove()')
+        # Exercise real touches, not a semantics activation. A cancelled drag
+        # must leave the URL stack unchanged; Back closes a committed drawer.
+        cdp = await ctx.new_cdp_session(page)
+        await host.evaluate('el => el.inert = true')
+        history = await page.evaluate('history.length')
+        for end in (135, 305):
+            for x in range(35, end + 1, 10):
+                await cdp.send('Input.dispatchTouchEvent', dict(
+                    type='touchStart' if x == 35 else 'touchMove', touchPoints=[dict(x=x, y=395)]))
+                if x == 135:
+                    await page.screenshot(path=out / 'drag.png')
+            await page.wait_for_timeout(100)
+            await cdp.send('Input.dispatchTouchEvent', dict(type='touchEnd', touchPoints=[]))
+            await page.wait_for_timeout(480)
+            if end == 135:
+                assert await page.evaluate('history.length') == history
+                await button('Open navigation').wait_for(state='attached')
+        await host.evaluate('el => el.inert = false')
+        await button('Add project').wait_for()
+        await page.go_back()
+        await button('Open navigation').wait_for()
+        await page.wait_for_timeout(300)
+        for width, device in [(390, 'phone'), (1280, 'desktop')]:
+            await page.set_viewport_size(dict(width=width, height=844))
+            if device == 'phone':
+                await button('Open navigation').tap()
+            await button('Add project').click()
+            for theme in ['dark', 'light']:
+                await page.emulate_media(color_scheme=theme)
+                await page.wait_for_timeout(350)
+                await page.screenshot(path=out / f'{device}-{theme}.png')
+            if device == 'phone':
+                await button('Back').tap()
+                await button('Settings').wait_for()
+                await page.go_back()
+                await button('Open navigation').wait_for()
+                await page.wait_for_timeout(300)
+            else:
+                await page.keyboard.press('Escape')
+                await button('Settings').wait_for()
         await ctx.close()
-        await b.close()
-    frames = []
-    with av.open(glob.glob(f"{out}/*.webm")[0]) as c:
-        for fr in c.decode(video=0):
-            frames.append(fr.to_image().convert("RGB"))
-    d = [dist(frames[i], frames[i + 1]) for i in range(len(frames) - 1)]
-    groups: list[list[int]] = []
-    for i, v in enumerate(d):
-        if v <= 1.0:
-            continue
-        if groups and i - groups[-1][-1] <= 12:
-            groups[-1].append(i)
-        else:
-            groups.append([i])
-    # The first group is the app loading.
-    changes = groups[-len(marks):] if len(groups) >= len(marks) else groups
-    fails = 0
-    for (name, _), g in zip(marks, changes):
-        n = g[-1] + 1 - g[0]
-        ok = n >= 3
-        fails += not ok
-        print(("ok   " if ok else "FAIL ") + f"{name}: {n} changing frames ({'animated' if ok else 'cut'})")
-    for f in glob.glob(f"{out}/*"):
-        os.remove(f)
-    sys.exit(fails)
+        await browser.close()
+    counts = [0]*len(steps)
+    previous = None
+    last_step = -1
+    with av.open(str(await page.video.path())) as video:
+        for frame in video.decode(video=0):
+            image = frame.to_image().convert('RGB')
+            level = image.getpixel((378, 12))
+            if last_step == len(steps) - 1 and min(level) > 245:
+                break
+            index = round(level[0]/24)-1
+            if index < last_step or index > last_step + 1:
+                continue
+            if max(level) - min(level) > 8 or abs(level[0] - (index+1)*24) > 5:
+                continue
+            last_step = index
+            body = image.crop((0, 28, 390, 804))
+            if previous and previous[0] == index and 0 <= index < len(steps):
+                diff = ImageChops.difference(previous[1], body)
+                if sum(ImageStat.Stat(diff).mean) > 1:
+                    counts[index] += 1
+            previous = index, body
+    for (name, _), count in zip(steps, counts):
+        print(f'{name}: {count} changing frames')
+    assert min(counts) >= 3, 'missing or abrupt transition'
 
 
-asyncio.run(main())
+asyncio.run(main(*sys.argv[1:]))

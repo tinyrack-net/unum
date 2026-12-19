@@ -347,33 +347,22 @@ GoRouter buildRouter(AppSession session) {
         ),
       ),
       StatefulShellRoute(
-        pageBuilder: (context, state, shell) => NoTransitionPage(
-          child: HomeShell(session: session, location: state.uri.path, child: shell),
-        ),
-        // Keep only the current chat mounted. Settings still closes completely
-        // on exit, including any editors and their back handlers.
+        pageBuilder: (context, state, shell) => NoTransitionPage(child: shell),
+        // Keep the chat navigator and its entire chrome mounted behind settings.
         navigatorContainerBuilder: (context, shell, children) {
           final inSettings = shell.currentIndex == 1;
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              Offstage(
-                offstage: inSettings,
-                child: ExcludeFocus(
-                  excluding: inSettings,
-                  child: TickerMode(
-                    enabled: !inSettings,
-                    child: shellNavigator(chatKey, children.first, enabled: !inSettings),
-                  ),
-                ),
-              ),
-              if (inSettings)
-                SettingsShell(
-                  session: session,
-                  location: GoRouterState.of(context).uri.path,
-                  child: shellNavigator(settingsKey, children.last),
-                ),
-            ],
+          final location = GoRouterState.of(context).uri.path;
+          return HomeShell(
+            session: session,
+            location: location,
+            settings: inSettings
+                ? SettingsShell(
+                    session: session,
+                    location: location,
+                    child: shellNavigator(settingsKey, children.last),
+                  )
+                : null,
+            child: shellNavigator(chatKey, children.first, enabled: !inSettings),
           );
         },
         branches: [
