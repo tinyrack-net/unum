@@ -5,6 +5,8 @@ import 'package:re_editor/re_editor.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/asset_documents.dart';
+import 'package:unum_app/src/pages/skills_page.dart';
+import 'package:unum_app/src/session.dart';
 
 void main() {
   test('instructions stay outside the path namespace and cannot be moved', () {
@@ -30,6 +32,56 @@ void main() {
     expect(draft.dirty, isTrue);
     draft.markSaved(draft.files);
     expect(draft.dirty, isFalse);
+  });
+
+  testWidgets('skill instructions scroll the form only when the editor cannot scroll farther', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 780);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final session = AppSession();
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.dark(),
+        home: Scaffold(
+          body: TRUiDensityScope(
+            density: TRUiDensity.comfortable,
+            child: SkillEditor(session: session, id: 'new'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final editor = find.byType(CodeEditor);
+    final form = Scrollable.of(tester.element(editor)).position;
+    form.jumpTo(form.maxScrollExtent);
+    await tester.pumpAndSettle();
+    await tester.tap(editor);
+    await tester.pumpAndSettle();
+    tester.widget<CodeEditor>(editor).controller!.replaceSelection('one\ntwo');
+    await tester.pumpAndSettle();
+    await tester.drag(editor, const Offset(0, 120));
+    await tester.pumpAndSettle();
+    expect(form.pixels, lessThan(form.maxScrollExtent - 50));
+    form.jumpTo(form.maxScrollExtent);
+    tester.widget<CodeEditor>(editor).controller!.text = 'line\n' * 60;
+    await tester.pumpAndSettle();
+    final inner = tester.widget<CodeEditor>(editor).scrollController!.verticalScroller;
+    inner.jumpTo(200);
+    await tester.pumpAndSettle();
+    await tester.drag(editor, const Offset(0, 80));
+    await tester.pumpAndSettle();
+    expect(inner.offset, lessThan(200));
+    expect(form.pixels, form.maxScrollExtent);
+    inner.jumpTo(0);
+    await tester.pumpAndSettle();
+    await tester.drag(editor, const Offset(0, 120));
+    await tester.pumpAndSettle();
+    expect(form.pixels, lessThan(form.maxScrollExtent - 50));
   });
 
   testWidgets('narrow touch editor keeps the filename and moves secondary actions into overflow', (
