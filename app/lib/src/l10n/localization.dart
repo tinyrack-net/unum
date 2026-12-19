@@ -166,7 +166,12 @@ class LanguagePicker extends StatelessWidget {
       width: double.infinity,
       value: controller.value?.toLanguageTag() ?? 'system',
       items: [
-        TRSelectItem(value: 'system', label: context.l10n.settingsSystem(names[system.toLanguageTag()]!)),
+        TRSelectItem(
+          value: 'system',
+          label: compact
+              ? context.l10n.authSystemLanguage
+              : context.l10n.settingsSystem(names[system.toLanguageTag()]!),
+        ),
         for (final locale in supported)
           TRSelectItem(value: locale.toLanguageTag(), label: names[locale.toLanguageTag()]!),
       ],

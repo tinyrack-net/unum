@@ -131,6 +131,7 @@
   "desktopFailure": "ローカルサーバーを利用できません。ポート 7117 と他のインスタンスを確認してください。",
   "desktopInvalid": "パスを含めず、ポート付きの HTTP アドレスを入力してください。",
   "authConnect": "サーバーに接続",
+  "authSystemLanguage": "端末の言語",
   "authInvalidAddress": "https://unum.example.com のようにサーバーのアドレスを入力してください。",
   "authRetryAddress": "Unum に接続できません。アドレスとネットワーク接続を確認して、もう一度お試しください。",
   "setupLater": "後で設定する",

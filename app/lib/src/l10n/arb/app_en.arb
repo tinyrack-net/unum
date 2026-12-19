@@ -140,6 +140,7 @@
   "desktopFailure": "Local server unavailable. Check port 7117 and whether another copy is running.",
   "desktopInvalid": "Enter an HTTP address with a port and no path.",
   "authConnect": "Connect to your server",
+  "authSystemLanguage": "System default",
   "authInvalidAddress": "Enter a server address, such as https://unum.example.com.",
   "authRetryAddress": "Could not reach Unum. Check the address and your network, then try again.",
   "setupLater": "Set up later",

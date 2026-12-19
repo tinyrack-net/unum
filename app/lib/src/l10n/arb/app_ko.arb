@@ -131,6 +131,7 @@
   "desktopFailure": "로컬 서버에 연결할 수 없습니다. 7117 포트와 다른 인스턴스의 실행 여부를 확인하세요.",
   "desktopInvalid": "경로 없이 포트를 포함한 HTTP 주소를 입력하세요.",
   "authConnect": "서버 연결",
+  "authSystemLanguage": "기기 언어 사용",
   "authInvalidAddress": "https://unum.example.com처럼 서버 주소를 입력하세요.",
   "authRetryAddress": "Unum에 연결하지 못했어요. 주소와 네트워크 연결을 확인한 뒤 다시 시도하세요.",
   "setupLater": "나중에 설정하기",
