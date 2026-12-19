@@ -3,9 +3,11 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  desktop_drop
   file_selector_windows
   flutter_timezone
   geolocator_windows
+  pasteboard
   tinyrack_ui
   url_launcher_windows
 )

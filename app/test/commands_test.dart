@@ -11,7 +11,9 @@ void main() {
     expect(parseCommand('/unknown')!.command, isNull);
     expect(parseCommand('/home/dev/project'), isNull);
     expect(parseCommand('//compact'), isNull);
-    expect(suggestions('/co'), [ChatCommand.compact, ChatCommand.context]);
+    expect(suggestions('/co'), [ChatCommand.compact]);
+    expect(suggestions('/context'), isEmpty);
+    expect(parseCommand('/context')!.command, isNull);
     expect(suggestions('a /co'), isEmpty);
   });
 }

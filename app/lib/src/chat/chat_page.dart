@@ -21,6 +21,11 @@ import '../widgets.dart' show pageMaxWidth, secondaryActionSize;
 import '../loading.dart';
 import 'activity.dart';
 import 'commands.dart';
+import 'attachments.dart';
+import 'context_meter.dart';
+
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/services.dart' show HardwareKeyboard;
 
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, KeyEvent;
 
@@ -32,7 +37,8 @@ import 'model_picker.dart';
 sealed class _Item {}
 
 class _UserItem extends _Item {
-  _UserItem(this.text);
+  _UserItem(this.text, this.files);
+  final List<ChatAttachment> files;
   final String text;
 }
 
@@ -185,6 +191,22 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   ChatConnection? _conn;
   StreamSubscription<CoreEvent>? _sub;
   final _items = <_Item>[];
+  late final _draft = DraftAttachments(widget.session.api)..addListener(_draftChanged);
+  void _draftChanged() {
+    if (mounted) setState(() {});
+  }
+
+  bool _paste(KeyEvent e) {
+    final keyboard = HardwareKeyboard.instance;
+    if (_inputFocus.hasFocus &&
+        e is KeyDownEvent &&
+        e.logicalKey == LogicalKeyboardKey.keyV &&
+        (keyboard.isControlPressed || keyboard.isMetaPressed)) {
+      unawaited(_draft.paste());
+    }
+    return false;
+  }
+
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
   late final _scroll = _TranscriptController(() => _followBottom);
@@ -260,6 +282,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_paste);
     _checkProviders();
     _input.addListener(() {
       if (_input.text.startsWith('/') || _lastSlash) {
@@ -291,6 +314,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_paste);
+    _draft.dispose();
     _monitor.dispose();
     _sub?.cancel();
     _conn?.close();
@@ -320,6 +345,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   /// the user is already typing restarts the text input connection on the web
   /// and drops the keystroke in flight.
   void _switchTo(String? id) {
+    _draft.clear();
+    _usage = null;
     _open = id;
     setState(() {
       _items.clear();
@@ -365,7 +392,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   static _Item _fromTranscript(TranscriptItem i) => switch (i) {
-    UserItem(:final text) => _UserItem(text),
+    UserItem(:final text, :final attachments) => _UserItem(text, attachments),
     CompactItem(:final checkpoint) => _SummaryItem.compacted(checkpoint),
     SummaryItem(:final id, :final text) => _SummaryItem(id, text),
     AssistantItem(:final text) => _AssistantItem(text),
@@ -396,7 +423,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _items
             ..clear()
             ..addAll(items.map(_fromTranscript));
-          _usage = null;
+          if (!running && !_needsModel) _conn?.usage(selection: _selection);
           _running = running;
           _activity = e.activity;
           _loading = false;
@@ -478,6 +505,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _selection = result;
       _usage = null;
       _pendingModel = result;
+      _conn?.usage(selection: result);
     });
   }
 
@@ -501,13 +529,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       return;
     }
     if (text.startsWith('//')) text = text.substring(1);
+    if (!_draft.ready) return;
+    final files = _draft.take();
     setState(() {
-      _items.add(_UserItem(text));
+      _items.add(_UserItem(text, files));
       _activity = null;
       _running = true;
       _followBottom = true;
     });
-    _conn?.send(text, selection: _pendingModel);
+    _conn?.send(text, selection: _pendingModel, attachments: files);
     _scrollToBottom();
   }
 
@@ -566,8 +596,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       children: [
         TRPaneHeader(
           leading: HomeShell.menuButton,
-          // Keep the jump action out of the transcript. Its slot is stable
-          // even when long titles truncate or the user scrolls away.
           title: Row(
             children: [
               Expanded(
@@ -579,29 +607,17 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                         overflow: TextOverflow.ellipsis,
                       ),
               ),
-              if (_usage case final usage?)
-                TRButton(
-                  appearance: TRAppearance.ghost,
-                  uiSize: secondaryActionSize(context),
-                  onPressed: _running ? null : () => _send('/context'),
-                  child: Text(context.l10n.chatContextUsage((usage.percent).toString())),
-                ),
-              if (_link == _Link.offline) Flexible(child: _LinkBadge(link: _link)),
-              Visibility(
-                visible: !_followBottom && !empty && !_loading,
-                maintainSize: true,
-                maintainAnimation: true,
-                maintainState: true,
-                child: TRIconButton(
-                  appearance: TRAppearance.ghost,
-                  uiSize: secondaryActionSize(context),
-                  label: context.l10n.chatScrollToLatest,
-                  icon: const Icon(LucideIcons.arrowDownToLine),
-                  onPressed: () {
-                    setState(() => _followBottom = true);
-                    _scrollToBottom();
-                  },
-                ),
+              TRChatConnectionDot(
+                state: switch (_link) {
+                  _Link.online => TRChatConnection.connected,
+                  _Link.connecting => TRChatConnection.connecting,
+                  _Link.offline => TRChatConnection.disconnected,
+                },
+                label: switch (_link) {
+                  _Link.online => context.l10n.requestConnected,
+                  _Link.offline => context.l10n.chatOfflineReconnecting,
+                  _Link.connecting => context.l10n.chatConnecting,
+                },
               ),
             ],
           ),
@@ -630,7 +646,25 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                         ),
                       )
                     : _EmptyState(onPick: _pickSuggestion, project: project)
-              : _transcript(),
+              : Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _transcript(),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: TRChatJumpButton(
+                        visible: !_followBottom,
+                        label: context.l10n.chatScrollToLatest,
+                        onPressed: () {
+                          setState(() => _followBottom = true);
+                          _scrollToBottom();
+                        },
+                      ),
+                    ),
+                  ],
+                ),
         ),
         if (!_needsModel)
           _centered(
@@ -658,41 +692,54 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                         },
                         child: Text('${c.label} · ${c.description}'),
                       ),
-                    TRChatComposer(
-                      sendLabel: context.l10n.requestSend,
-                      stopLabel: context.l10n.chatStop,
-                      controller: _input,
-                      focusNode: _inputFocus,
-                      enabled: !secureEntry,
-                      running: _running,
-                      onStop: _stop,
-                      // The draft stays editable while the socket reconnects.
-                      sendEnabled: _link == _Link.online && !_loading,
-                      placeholder: secureEntry
-                          ? (_items.whereType<_RequestItem>().any(
-                                  (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
-                                )
-                                ? context.l10n.chatOpenTheBrowserAbove
-                                : context.l10n.chatUseTheSecureFormAbove)
-                          : context.l10n.chatMessageUnum,
-                      toolbar: ModelSelect(
-                        session: widget.session,
-                        compact: true,
-                        value: switch (_selection) {
-                          final s? => (provider: s.provider, model: s.model),
-                          null => null,
+                    DropTarget(
+                      enable: !secureEntry,
+                      onDragDone: (event) => _draft.add(event.files),
+                      child: TRChatComposer(
+                        leading: secureEntry ? null : _draft.menu(context),
+                        attachments: _draft.chips(context),
+                        canSendEmpty: _draft.hasFiles && _draft.ready,
+                        accessory: ContextMeter(
+                          usage: _usage,
+                          compact: _running || _loading || _link != _Link.online
+                              ? null
+                              : () => _send('/compact'),
+                        ),
+                        sendLabel: context.l10n.requestSend,
+                        stopLabel: context.l10n.chatStop,
+                        controller: _input,
+                        focusNode: _inputFocus,
+                        enabled: !secureEntry,
+                        running: _running,
+                        onStop: _stop,
+                        // The draft stays editable while the socket reconnects.
+                        sendEnabled: _link == _Link.online && !_loading && _draft.ready,
+                        placeholder: secureEntry
+                            ? (_items.whereType<_RequestItem>().any(
+                                    (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
+                                  )
+                                  ? context.l10n.chatOpenTheBrowserAbove
+                                  : context.l10n.chatUseTheSecureFormAbove)
+                            : context.l10n.chatMessageUnum,
+                        toolbar: ModelSelect(
+                          session: widget.session,
+                          compact: true,
+                          value: switch (_selection) {
+                            final s? => (provider: s.provider, model: s.model),
+                            null => null,
+                          },
+                          enabled: !_running && !_loading && !secureEntry,
+                          onChanged: _chooseModel,
+                        ),
+                        scope: project == null ? null : '${project.name} · ${project.env}:${project.path}',
+                        scopeIcon: project == null ? null : LucideIcons.folder,
+                        onSend: (text) {
+                          final matches = suggestions(text);
+                          _send(
+                            matches.isEmpty || _dismissed ? text : matches[_selected % matches.length].label,
+                          );
                         },
-                        enabled: !_running && !_loading && !secureEntry,
-                        onChanged: _chooseModel,
                       ),
-                      scope: project == null ? null : '${project.name} · ${project.env}:${project.path}',
-                      scopeIcon: project == null ? null : LucideIcons.folder,
-                      onSend: (text) {
-                        final matches = suggestions(text);
-                        _send(
-                          matches.isEmpty || _dismissed ? text : matches[_selected % matches.length].label,
-                        );
-                      },
                     ),
                   ],
                 ),
@@ -910,7 +957,23 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   Widget _buildItem(_Item item, {required bool endsTurn, Widget? progress}) => switch (item) {
-    _UserItem(:final text) => _userBubble(TRText(text)),
+    _UserItem(:final text, :final files) => _userBubble(
+      files.isEmpty
+          ? TRText(text)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Wrap(
+                  children: [
+                    for (final file in files)
+                      SentAttachment(widget.session.api, file, key: ValueKey(file.id)),
+                  ],
+                ),
+                if (text.isNotEmpty) TRText(text),
+              ],
+            ),
+    ),
     final _SummaryItem summary => TRChatToolDisclosure(
       icon: LucideIcons.bookOpenText,
       label: summary.checkpoint == null
@@ -952,7 +1015,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       responder: this,
     ),
     _ImageItem(:final bytes) => _Screenshot(bytes: bytes),
-    _CommandItem(:final text) => TRText(context.l10n.commandResult(text)),
+    _CommandItem(:final text) => TRText(context.l10n.serverError(text)),
     _NoticeItem(:final message) => TRChatStatusRow(
       label: message,
       status: TRChatToolStatus.denied,
@@ -1218,25 +1281,6 @@ class _ToolCall extends StatelessWidget {
             if (item.output != null) CodeBlock(text: item.output!.trimRight(), wrap: true),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _LinkBadge extends StatelessWidget {
-  const _LinkBadge({required this.link});
-
-  final _Link link;
-
-  @override
-  Widget build(BuildContext context) {
-    final offline = link == _Link.offline;
-    return TRBadge(
-      variant: offline ? TRStatusVariant.danger : TRStatusVariant.warning,
-      child: Text(
-        offline ? context.l10n.chatOfflineReconnecting : context.l10n.chatConnecting,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
       ),
     );
   }

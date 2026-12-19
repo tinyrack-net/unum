@@ -43,6 +43,9 @@ dependencies:
   web_socket_channel: ^3.0.3
   window_manager: ^0.7.2
   package_info_plus: ^10.2.0
+  image_picker: ^1.2.4
+  desktop_drop: ^0.8.4
+  pasteboard: ^0.6.2
 
 dev_dependencies:
   flutter_test:
