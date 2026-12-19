@@ -1,3 +1,4 @@
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -25,9 +26,10 @@ class _ContextMeterState extends State<ContextMeter> {
     final l = context.l10n;
     final u = widget.usage;
     final source = u?.measured == true ? l.chatMeasured : l.chatEstimated;
-    final label = u == null
-        ? l.chatContext
-        : '${l.chatContext} ${u.percent}% · ${u.used} / ${u.window} · $source';
+    final numbers = NumberFormat.decimalPattern(l.localeName);
+    final percent = NumberFormat.decimalPercentPattern(locale: l.localeName, decimalDigits: 1);
+    final totals = u == null ? '' : '${numbers.format(u.used)} / ${numbers.format(u.window)} · $source';
+    final label = u == null ? l.chatContext : '${l.chatContext} ${percent.format(u.fraction)} · $totals';
     final title = Text(l.chatContext);
     final details = u == null
         ? Text(l.chatContext)
@@ -37,10 +39,10 @@ class _ContextMeterState extends State<ContextMeter> {
             spacing: TRSpacing.small,
             children: [
               TRText(u.model),
-              TRText('${u.used} / ${u.window} · $source'),
-              TRText('${l.chatFixed}: ${u.fixed}'),
-              TRText('${l.chatHistory}: ${u.history}'),
-              TRText('${l.chatCompactAt}: ${u.fixed + u.compactAt}'),
+              TRText(totals),
+              TRText('${l.chatFixed}: ${numbers.format(u.fixed)}'),
+              TRText('${l.chatHistory}: ${numbers.format(u.history)}'),
+              TRText('${l.chatCompactAt}: ${numbers.format(u.fixed + u.compactAt)}'),
               TRText(
                 '${l.chatWindowSource}: ${switch (u.windowSource) {
                   WindowSource.configured => l.chatConfigured,
