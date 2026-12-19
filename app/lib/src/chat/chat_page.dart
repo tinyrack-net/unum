@@ -27,7 +27,8 @@ import 'attachments.dart';
 import '../files/viewer.dart';
 import 'context_meter.dart';
 
-import 'package:desktop_drop/desktop_drop.dart';
+import 'file_drop.dart';
+
 import 'package:flutter/services.dart' show HardwareKeyboard;
 
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, KeyEvent;
@@ -651,132 +652,148 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           ),
         ),
         Expanded(
-          child: _loading && _link == _Link.offline
-              ? Center(
-                  child: TRButton(onPressed: _monitor.start, child: Text(context.l10n.routerRetry)),
-                )
-              : _loading
-              ? const TranscriptLoading()
-              : empty
-              ? _needsModel
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: TRSpacing.medium,
+          child: ChatFileDrop(
+            enabled: !secureEntry && !_needsModel,
+            conversation: (_open, widget.projectId),
+            onFiles: (files) {
+              _inputFocus.requestFocus();
+              return _draft.add(files);
+            },
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _loading && _link == _Link.offline
+                      ? Center(
+                          child: TRButton(onPressed: _monitor.start, child: Text(context.l10n.routerRetry)),
+                        )
+                      : _loading
+                      ? const TranscriptLoading()
+                      : empty
+                      ? _needsModel
+                            ? Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  spacing: TRSpacing.medium,
+                                  children: [
+                                    TRText(context.l10n.setupChatHint),
+                                    TRButton(
+                                      intent: TRIntent.primary,
+                                      onPressed: () =>
+                                          context.go(Routes.settingsCategory(SettingsCategory.model)),
+                                      child: Text(context.l10n.setupModel),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            : _EmptyState(onPick: _pickSuggestion, project: project)
+                      : Stack(
+                          fit: StackFit.expand,
                           children: [
-                            TRText(context.l10n.setupChatHint),
-                            TRButton(
-                              intent: TRIntent.primary,
-                              onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.model)),
-                              child: Text(context.l10n.setupModel),
+                            ValueListenableBuilder<bool>(
+                              valueListenable: widget.session.groupTools,
+                              builder: (_, grouped, _) => _transcript(grouped),
+                            ),
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: TRChatJumpButton(
+                                visible: !_followBottom,
+                                label: context.l10n.chatScrollToLatest,
+                                onPressed: () {
+                                  setState(() => _followBottom = true);
+                                  _scrollToBottom();
+                                },
+                              ),
                             ),
                           ],
                         ),
-                      )
-                    : _EmptyState(onPick: _pickSuggestion, project: project)
-              : Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ValueListenableBuilder<bool>(
-                      valueListenable: widget.session.groupTools,
-                      builder: (_, grouped, _) => _transcript(grouped),
-                    ),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: TRChatJumpButton(
-                        visible: !_followBottom,
-                        label: context.l10n.chatScrollToLatest,
-                        onPressed: () {
-                          setState(() => _followBottom = true);
-                          _scrollToBottom();
-                        },
-                      ),
-                    ),
-                  ],
                 ),
-        ),
-        if (!_needsModel)
-          _centered(
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                TRSpacing.large,
-                TRSpacing.small,
-                TRSpacing.large,
-                TRSpacing.large,
-              ),
-              child: Focus(
-                canRequestFocus: false,
-                onKeyEvent: _commandKey,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final (i, c) in _choices.indexed)
-                      TRButton(
-                        appearance: i == _selected ? TRAppearance.outline : TRAppearance.ghost,
-                        onPressed: () {
-                          _input.clear();
-                          _send(c.label);
-                          _inputFocus.requestFocus();
-                        },
-                        child: Text('${c.label} · ${c.description}'),
+                if (!_needsModel)
+                  _centered(
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        TRSpacing.large,
+                        TRSpacing.small,
+                        TRSpacing.large,
+                        TRSpacing.large,
                       ),
-                    DropTarget(
-                      enable: !secureEntry,
-                      onDragDone: (event) => _draft.add(event.files),
-                      child: TRChatComposer(
-                        leading: secureEntry ? null : _draft.menu(context),
-                        attachments: _draft.chips(context),
-                        canSendEmpty: _draft.hasFiles && _draft.ready,
-                        accessory: ContextMeter(
-                          usage: _usage,
-                          compact: _running || _loading || _link != _Link.online
-                              ? null
-                              : () => _send('/compact'),
+                      child: Focus(
+                        canRequestFocus: false,
+                        onKeyEvent: _commandKey,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final (i, c) in _choices.indexed)
+                              TRButton(
+                                appearance: i == _selected ? TRAppearance.outline : TRAppearance.ghost,
+                                onPressed: () {
+                                  _input.clear();
+                                  _send(c.label);
+                                  _inputFocus.requestFocus();
+                                },
+                                child: Text('${c.label} · ${c.description}'),
+                              ),
+                            TRChatComposer(
+                              leading: secureEntry ? null : _draft.menu(context),
+                              attachments: _draft.chips(context),
+                              canSendEmpty: _draft.hasFiles && _draft.ready,
+                              accessory: ContextMeter(
+                                usage: _usage,
+                                compact: _running || _loading || _link != _Link.online
+                                    ? null
+                                    : () => _send('/compact'),
+                              ),
+                              sendLabel: context.l10n.requestSend,
+                              stopLabel: context.l10n.chatStop,
+                              controller: _input,
+                              focusNode: _inputFocus,
+                              enabled: !secureEntry,
+                              running: _running,
+                              onStop: _stop,
+                              // The draft stays editable while the socket reconnects.
+                              sendEnabled: _link == _Link.online && !_loading && _draft.ready,
+                              placeholder: secureEntry
+                                  ? (_items.whereType<_RequestItem>().any(
+                                          (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
+                                        )
+                                        ? context.l10n.chatOpenTheBrowserAbove
+                                        : context.l10n.chatUseTheSecureFormAbove)
+                                  : context.l10n.chatMessageUnum,
+                              toolbar: ModelSelect(
+                                session: widget.session,
+                                compact: true,
+                                value: switch (_selection) {
+                                  final s? => (provider: s.provider, model: s.model),
+                                  null => null,
+                                },
+                                enabled: !_running && !_loading && !secureEntry,
+                                onChanged: _chooseModel,
+                              ),
+                              scope: project == null
+                                  ? null
+                                  : '${project.name} · ${project.env}:${project.path}',
+                              scopeIcon: project == null ? null : LucideIcons.folder,
+                              onSend: (text) {
+                                final matches = suggestions(text);
+                                _send(
+                                  matches.isEmpty || _dismissed
+                                      ? text
+                                      : matches[_selected % matches.length].label,
+                                );
+                              },
+                            ),
+                          ],
                         ),
-                        sendLabel: context.l10n.requestSend,
-                        stopLabel: context.l10n.chatStop,
-                        controller: _input,
-                        focusNode: _inputFocus,
-                        enabled: !secureEntry,
-                        running: _running,
-                        onStop: _stop,
-                        // The draft stays editable while the socket reconnects.
-                        sendEnabled: _link == _Link.online && !_loading && _draft.ready,
-                        placeholder: secureEntry
-                            ? (_items.whereType<_RequestItem>().any(
-                                    (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
-                                  )
-                                  ? context.l10n.chatOpenTheBrowserAbove
-                                  : context.l10n.chatUseTheSecureFormAbove)
-                            : context.l10n.chatMessageUnum,
-                        toolbar: ModelSelect(
-                          session: widget.session,
-                          compact: true,
-                          value: switch (_selection) {
-                            final s? => (provider: s.provider, model: s.model),
-                            null => null,
-                          },
-                          enabled: !_running && !_loading && !secureEntry,
-                          onChanged: _chooseModel,
-                        ),
-                        scope: project == null ? null : '${project.name} · ${project.env}:${project.path}',
-                        scopeIcon: project == null ? null : LucideIcons.folder,
-                        onSend: (text) {
-                          final matches = suggestions(text);
-                          _send(
-                            matches.isEmpty || _dismissed ? text : matches[_selected % matches.length].label,
-                          );
-                        },
                       ),
                     ),
-                  ],
-                ),
-              ),
+                  ),
+              ],
             ),
           ),
+        ),
       ],
     );
   }
