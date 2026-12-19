@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:typed_data';
@@ -28,6 +30,8 @@ class _FilesState extends State<FilesSettings> {
   @override
   void initState() {
     super.initState();
+    names = widget.session.queries.peek(Queries.sharedFiles);
+
     refresh();
   }
 
@@ -39,7 +43,7 @@ class _FilesState extends State<FilesSettings> {
     });
     try {
       await action?.call();
-      final list = await api.sharedFiles();
+      final list = await widget.session.queries.fetch(Queries.sharedFiles);
       if (mounted) setState(() => names = list);
     } on ApiException catch (e) {
       if (e.unauthorized) {

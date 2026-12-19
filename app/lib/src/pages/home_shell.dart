@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'dart:async';
 
 import 'package:go_router/go_router.dart';
@@ -11,7 +13,6 @@ import '../loading.dart';
 import '../widgets.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
-import '../settings.dart';
 import 'project_dialog.dart';
 
 /// Signed-in chrome: the main sidebar (new chat, conversations, settings at
@@ -66,7 +67,7 @@ class _HomeShellState extends State<HomeShell> {
 
   Future<void> _refreshUnread() async {
     try {
-      final count = await widget.session.api.unreadSchedules();
+      final count = await widget.session.queries.fetch(Queries.unreadSchedules);
       if (mounted && count != _unread) setState(() => _unread = count);
     } on ApiException {
       // Offline: retry on the next poll.
@@ -394,16 +395,6 @@ class _Sidebar extends StatelessWidget {
                 selected: inSettings,
                 onPressed: () => onGo(Routes.settings),
               ),
-              if (webOrigin() == null && session.config != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
-                  child: TRText(
-                    CoreConfig.normalize(session.config!.baseUrl),
-                    variant: TRTextVariant.caption,
-                    color: TRTextColor.muted,
-                    truncate: true,
-                  ),
-                ),
             ],
           ),
         ),

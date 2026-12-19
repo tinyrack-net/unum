@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -14,7 +16,7 @@ import 'environments_page.dart';
 import 'home_shell.dart';
 import 'instructions_page.dart';
 import 'developer_page.dart';
-import '../device/updates.dart';
+import 'about_page.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
 import 'provider_dialog.dart';
@@ -57,7 +59,8 @@ enum SettingsCategory {
   policy(_SettingsGroup.security, LucideIcons.shieldCheck),
   devices(_SettingsGroup.security, LucideIcons.monitorSmartphone),
   account(_SettingsGroup.security, LucideIcons.userRound),
-  developer(_SettingsGroup.security, LucideIcons.code);
+  developer(_SettingsGroup.security, LucideIcons.code),
+  about(_SettingsGroup.security, LucideIcons.info);
 
   const SettingsCategory(this._group, this.icon);
   final _SettingsGroup _group;
@@ -79,6 +82,7 @@ enum SettingsCategory {
     SettingsCategory.policy => l.settingsPolicy,
     SettingsCategory.devices => l.settingsDevices,
     SettingsCategory.account => l.settingsAccount,
+    SettingsCategory.about => l.settingsAbout,
   };
   String description(AppLocalizations l) => switch (this) {
     SettingsCategory.instructions => l.instructionsHint,
@@ -97,6 +101,7 @@ enum SettingsCategory {
     SettingsCategory.policy => l.settingsPolicyHint,
     SettingsCategory.devices => l.settingsDevicesHint,
     SettingsCategory.account => l.settingsAccountHint,
+    SettingsCategory.about => l.settingsAboutHint,
   };
 
   /// Path segment: `this-device` for [thisDevice].
@@ -185,21 +190,6 @@ class SettingsCategoryList extends StatelessWidget {
               ],
             ),
           ),
-        TRNavigationSection(
-          label: Semantics(header: true, child: Text(context.l10n.settingsAbout)),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              VersionButton(session: session),
-              if (updatesEnabled)
-                TRButton(
-                  appearance: TRAppearance.ghost,
-                  onPressed: () => checkUpdates(context, session.device, manual: true),
-                  child: Text(context.l10n.updateCheck),
-                ),
-            ],
-          ),
-        ),
       ],
     ),
   );
@@ -286,7 +276,7 @@ class SettingsCategoryPage extends StatelessWidget {
       ),
       SettingsCategory.model => ModelSettings(session: session, leading: leading),
       SettingsCategory.environments => EnvironmentsPage(
-        config: session.config!,
+        session: session,
         onUnauthorized: session.unauthorized,
         leading: leading,
       ),
@@ -301,6 +291,7 @@ class SettingsCategoryPage extends StatelessWidget {
       SettingsCategory.policy => PolicySettings(session: session, leading: leading),
       SettingsCategory.thisDevice => ThisDeviceSettings(session: session, leading: leading),
       SettingsCategory.devices => DeviceSettings(session: session, leading: leading),
+      SettingsCategory.about => AboutPage(session: session, leading: leading),
       SettingsCategory.account => AccountSettings(session: session, leading: leading),
     };
   }
@@ -326,12 +317,13 @@ class _ModelSettingsState extends State<ModelSettings> {
   @override
   void initState() {
     super.initState();
+    _connections = widget.session.queries.peek(Queries.providers);
     _load();
   }
 
   Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
     if (_error != null) setState(() => _error = null);
-    final connections = await _api.providers();
+    final connections = await widget.session.queries.fetch(Queries.providers);
     if (!mounted) return;
     setState(() {
       _error = null;
@@ -531,12 +523,13 @@ class _DeviceSettingsState extends State<DeviceSettings> {
   @override
   void initState() {
     super.initState();
+    _sessions = widget.session.queries.peek(Queries.sessions);
     _load();
   }
 
   Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
     if (_error != null) setState(() => _error = null);
-    final sessions = await _api.sessions();
+    final sessions = await widget.session.queries.fetch(Queries.sessions);
     if (mounted) setState(() => _sessions = sessions);
   });
 

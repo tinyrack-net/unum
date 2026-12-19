@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:intl/intl.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
@@ -100,6 +102,8 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
   void initState() {
     super.initState();
     if (widget.editor == ScheduleEditor.create) return;
+    index = widget.session.queries.peek(Queries.schedules);
+
     run(load);
     if (editing) return;
     timer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -134,7 +138,7 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
 
   Future<void> load() async {
     final id = selected;
-    final next = await api.schedules();
+    final next = await widget.session.queries.fetch(Queries.schedules);
     if (!mounted) return;
     index = next;
     if (id == null) return;

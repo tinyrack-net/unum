@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -7,12 +9,13 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../chat/chat_markdown.dart';
 import '../core_client.dart';
 import '../widgets.dart';
+import '../session.dart';
 import '../loading.dart';
 
 class EnvironmentsPage extends StatefulWidget {
-  const EnvironmentsPage({required this.config, required this.onUnauthorized, this.leading, super.key});
+  const EnvironmentsPage({required this.session, required this.onUnauthorized, this.leading, super.key});
 
-  final CoreConfig config;
+  final AppSession session;
   final VoidCallback onUnauthorized;
   final Widget? leading;
 
@@ -21,7 +24,7 @@ class EnvironmentsPage extends StatefulWidget {
 }
 
 class _EnvironmentsPageState extends State<EnvironmentsPage> {
-  late final CoreApi _api = CoreApi(widget.config);
+  late final CoreApi _api = widget.session.api;
   List<EnvInfo>? _envs;
   String? _error;
   String? _busy;
@@ -29,6 +32,8 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   @override
   void initState() {
     super.initState();
+    _envs = widget.session.queries.peek(Queries.envs);
+
     _refresh();
   }
 
@@ -43,7 +48,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   Future<void> _refresh() async {
     if (_envs == null && _error != null && mounted) setState(() => _error = null);
     try {
-      final envs = await _api.envs();
+      final envs = await widget.session.queries.fetch(Queries.envs);
       if (mounted) setState(() => _envs = envs);
     } on ApiException catch (e) {
       if (e.unauthorized) return widget.onUnauthorized();
@@ -83,7 +88,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
           builder: (_) => _PairingDialog(
             env: result,
             token: token,
-            host: CoreConfig.normalize(widget.config.baseUrl).replaceFirst('http', 'ws'),
+            host: CoreConfig.normalize(widget.session.config!.baseUrl).replaceFirst('http', 'ws'),
           ),
         );
       }

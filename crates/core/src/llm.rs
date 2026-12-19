@@ -1,4 +1,5 @@
 //! Shared LLM interface and message types.
+pub mod catalog;
 mod native;
 mod openai_chat;
 
@@ -40,10 +41,15 @@ pub struct LlmClient {
     binding: String,
     pub model: String,
     pub window: usize,
+    pub window_source: unum_proto::client::WindowSource,
 }
 
 fn default_window(model: &str) -> usize {
-    tiktoken_rs::model::get_context_size(model.rsplit('/').next().unwrap_or_default()).unwrap_or(32768)
+    catalog::known_window(model).unwrap_or(catalog::FALLBACK_WINDOW)
+}
+fn default_source(model: &str) -> unum_proto::client::WindowSource {
+    use unum_proto::client::WindowSource;
+    if catalog::known_window(model).is_some() { WindowSource::Known } else { WindowSource::Fallback }
 }
 #[derive(Debug)]
 pub struct Overflow;
@@ -76,18 +82,42 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Resp
     {
         return Err(Overflow.into());
     }
+    if status.is_client_error()
+        && ["image", "vision", "multimodal", "image_url", "unsupported content"]
+            .iter()
+            .any(|s| body.contains(s))
+        && ["not support", "unsupported", "does not accept", "invalid", "only text", "cannot"]
+            .iter()
+            .any(|s| body.contains(s))
+    {
+        return Err(ImagesUnsupported.into());
+    }
     anyhow::bail!("LLM returned {status}. Check the provider configuration.")
 }
 fn detected(item: &Value) -> Option<usize> {
-    ["context_window", "context_length", "max_model_len", "inputTokenLimit"]
+    ["context_window", "max_input_tokens", "context_length", "max_model_len", "inputTokenLimit"]
         .iter()
         .find_map(|key| item[*key].as_u64())
         .filter(|n| (1024..=100_000_000).contains(n))
         .map(|n| n as usize)
 }
 impl LlmClient {
+    /// Test helper: a fixed window.
+    #[cfg(test)]
     pub fn with_window(mut self, n: Option<usize>) -> Self {
         self.window = n.unwrap_or_else(|| default_window(&self.model));
+        self
+    }
+    /// Sets the model and resolves its window (see [`catalog::Catalog::resolve`]).
+    pub fn for_model(
+        mut self,
+        catalog: &catalog::Catalog,
+        model: String,
+        override_window: Option<usize>,
+    ) -> Self {
+        self.model = model;
+        (self.window, self.window_source) =
+            catalog.resolve(&self.window_key(&self.model), &self.model, override_window);
         self
     }
     pub fn window_key(&self, id: &str) -> String {
@@ -98,6 +128,7 @@ impl LlmClient {
             transport: Transport::provider(p, vault, session),
             model: p.model.clone(),
             window: default_window(&p.model),
+            window_source: default_source(&p.model),
             protocol: Protocol::from_preset(&p.preset),
             provider_id: p.id,
             binding: binding(&p.base_url, &p.preset, p.credential),
@@ -112,6 +143,7 @@ impl LlmClient {
             binding: binding(&base_url, "bifrost", None),
             transport: Transport::bifrost(base_url, api_key),
             window: default_window(&model),
+            window_source: default_source(&model),
             model,
             protocol: Protocol::Chat,
             provider_id: uuid::Uuid::nil(),
@@ -135,7 +167,45 @@ pub struct Message {
     /// Private continuation parts are persisted only in core history, not the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation: Option<Continuation>,
+    /// Images sent with a user message, by attachment id. History stores the
+    /// reference; the runner loads the bytes for one
+    /// request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImagePart>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImagePart {
+    pub attachment: uuid::Uuid,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    /// Base64 bytes, present only while a request is being built.
+    #[serde(skip)]
+    pub data: Option<String>,
+}
+
+impl ImagePart {
+    /// Tokens an image costs, by the common tiling rule (OpenAI high detail:
+    /// 512 px tiles of 170 tokens plus 85; Anthropic and Gemini are close).
+    pub fn tokens(&self) -> usize {
+        let tiles = self.width.div_ceil(512) as usize * self.height.div_ceil(512) as usize;
+        85 + 170 * tiles.max(1)
+    }
+    pub(crate) fn data_url(&self) -> Option<String> {
+        Some(format!("data:{};base64,{}", self.mime, self.data.as_deref()?))
+    }
+}
+
+/// A model rejected an image. The turn is retried without images.
+#[derive(Debug)]
+pub struct ImagesUnsupported;
+impl std::fmt::Display for ImagesUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This model does not accept images")
+    }
+}
+impl std::error::Error for ImagesUnsupported {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Continuation {
@@ -170,6 +240,26 @@ impl Message {
     pub fn strip_private(&mut self) {
         self.reasoning_content = None;
         self.continuation = None;
+        for image in &mut self.images {
+            image.data = None;
+        }
+    }
+    /// Replaces images with a note for models that cannot see them.
+    pub fn without_images(&self) -> Self {
+        let mut m = self.clone();
+        if m.images.is_empty() {
+            return m;
+        }
+        let note = format!(
+            "[{} image(s) attached; this model cannot view images. Refer to the attached file metadata above instead.]",
+            m.images.len()
+        );
+        m.content = Some(match m.content.take().filter(|c| !c.is_empty()) {
+            Some(c) => format!("{c}\n\n{note}"),
+            None => note,
+        });
+        m.images.clear();
+        m
     }
     fn new(role: &str, content: String) -> Self {
         Self {
@@ -179,6 +269,7 @@ impl Message {
             tool_call_id: None,
             reasoning_content: None,
             continuation: None,
+            images: vec![],
         }
     }
     pub fn system(text: impl Into<String>) -> Self {

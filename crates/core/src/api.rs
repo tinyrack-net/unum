@@ -97,6 +97,12 @@ pub fn router(app: AppState) -> Router {
         .route("/apps", get(list_apps))
         .route("/apps/{name}", get(app_info).delete(uninstall_app))
         .route("/apps/{name}/reset", post(reset_app))
+        .route(
+            "/attachments",
+            post(upload_attachment)
+                .layer(axum::extract::DefaultBodyLimit::max(unum_proto::client::MAX_FILE_BYTES)),
+        )
+        .route("/attachments/{id}", get(download_attachment).delete(discard_attachment))
         .route("/files", get(shared_files))
         .route("/files/{name}", get(shared_file).put(upload_file).delete(remove_file))
         .route("/skills", get(list_skills).post(create_skill))
@@ -344,12 +350,11 @@ async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
         .await
         .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("could not list models: {e:#}")))?;
-    let mut detected = app.detected_windows.lock().unwrap();
-    for (id, n) in &models {
-        if let Some(n) = n {
-            detected.insert(client.window_key(id), *n);
-        }
-    }
+    // Remember reported windows across restarts; a failed write only
+    // loses the hint.
+    let windows: Vec<(String, usize)> =
+        models.iter().filter_map(|(id, n)| n.map(|n| (client.window_key(id), n))).collect();
+    let _ = app.models.record_windows(windows).await;
     Ok(Json(models.into_iter().map(|(id, _)| id).collect()))
 }
 
@@ -503,6 +508,70 @@ async fn turn_deps(
     })
 }
 
+/// The client for a conversation's next turn, by id, and the route to save.
+///
+/// A conversation keeps the model it used last. Only a removed provider
+/// moves it to the default model.
+async fn resolve_model(
+    app: &AppState,
+    conv: Option<&Conversation>,
+    selection: Option<ModelSelection>,
+) -> Result<(impl Fn(Uuid) -> LlmClient + use<>, TurnModel), String> {
+    let settings = app.store.llm().await.map_err(|_| "the server is not set up".to_owned())?;
+    let saved = match selection {
+        Some(ModelSelection::Pinned { provider, model, context_window }) => {
+            let model = model.trim();
+            if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
+                return Err("Choose a valid model ID.".into());
+            }
+            if !settings.providers.iter().any(|p| p.id == provider) {
+                return Err("This provider was removed. Choose another model and resend.".into());
+            }
+            if context_window.is_some_and(|n| !(1024..=100_000_000).contains(&n)) {
+                return Err("Invalid context window".into());
+            }
+            Some(TurnModel { provider, model: model.to_owned(), context_window })
+        }
+        _ => conv.and_then(|c| c.route()),
+    };
+    let (connection, model, override_window) =
+        settings.route(saved.as_ref()).ok_or_else(|| "Configure a default model".to_owned())?;
+    let route = TurnModel { provider: connection.id, model: model.clone(), context_window: override_window };
+    let connection = connection.clone();
+    let app = app.clone();
+    Ok((
+        move |id| {
+            LlmClient::provider(&connection, &app.vault, id).for_model(
+                &app.models,
+                model.clone(),
+                override_window,
+            )
+        },
+        route,
+    ))
+}
+
+/// Context usage of the next request of `conv` (or of a new conversation in
+/// `project`) with the model `llm_for` builds.
+async fn estimate_usage(
+    app: &AppState,
+    conv: Option<&Conversation>,
+    project: Option<Uuid>,
+    llm_for: impl Fn(Uuid) -> LlmClient,
+    session: Uuid,
+) -> Result<unum_proto::client::ContextUsage, String> {
+    let draft;
+    let conv = match conv {
+        Some(c) => c,
+        None => {
+            draft = app.conversations.draft(project);
+            &draft
+        }
+    };
+    let deps = turn_deps(app, conv, llm_for(conv.id), session).await.map_err(|e| format!("{e:#}"))?;
+    crate::agent::usage(&deps.turn(conv)).await.map_err(|e| format!("{e:#}"))
+}
+
 /// Browsers cannot set headers on WebSocket requests, so the token may also
 /// come from the `token` query parameter (see [`bearer`]).
 async fn ws_handler(State(app): State<AppState>, Authed(session): Authed, ws: WebSocketUpgrade) -> Response {
@@ -536,6 +605,9 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
             }
         };
         match serde_json::from_str::<ClientToCore>(&text) {
+            Ok(ClientToCore::Ping) => {
+                let _ = out_tx.send(CoreToClient::Pong).await;
+            }
             Ok(ClientToCore::Open { id, project }) => {
                 if let Some(f) = forward.take() {
                     f.abort();
@@ -587,49 +659,32 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
             }
             Ok(input @ (ClientToCore::UserMessage { .. } | ClientToCore::ExecuteCommand { .. })) => {
                 use unum_proto::client::ChatCommand;
-                let (text, command, selection) = match input {
-                    ClientToCore::UserMessage { text, selection } => (text, None, selection),
+                let (text, command, selection, attachments) = match input {
+                    ClientToCore::UserMessage { text, selection, attachments } => {
+                        (text, None, selection, attachments)
+                    }
                     ClientToCore::ExecuteCommand { command, selection } => {
                         let notice = match command {
                             ChatCommand::Help => Some(
-                                "/compact [focus] — summarize older messages\n/context — show token budget\n/help — list commands\n// — send a literal slash",
+                                "/compact [focus] — summarize older messages\n/help — list commands\n// — send a literal slash",
                             ),
-                            _ if current.is_none() => Some("No conversation to inspect or compact yet."),
+                            _ if current.is_none() => Some("No conversation to compact yet."),
                             _ => None,
                         };
                         if let Some(text) = notice {
                             let _ = out_tx.send(CoreToClient::CommandResult { text: text.into() }).await;
                             continue;
                         }
-                        (String::new(), Some(command), selection)
+                        (String::new(), Some(command), selection, vec![])
                     }
                     _ => unreachable!(),
                 };
-                let Ok(settings) = app.store.llm().await else {
-                    send_error("the server is not set up".into()).await;
-                    continue;
-                };
-                // A conversation keeps the model it used last. Only a removed
-                // provider moves it to the default model.
-                let saved = match selection {
-                    Some(ModelSelection::Pinned { provider, model, context_window }) => {
-                        let model = model.trim();
-                        if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
-                            send_error("Choose a valid model ID.".into()).await;
-                            continue;
-                        }
-                        if !settings.providers.iter().any(|p| p.id == provider) {
-                            send_error("This provider was removed. Choose another model and resend.".into())
-                                .await;
-                            continue;
-                        }
-                        Some(TurnModel { provider, model: model.to_owned(), context_window })
+                let (llm_for, route) = match resolve_model(&app, current.as_deref(), selection).await {
+                    Ok(r) => r,
+                    Err(message) => {
+                        send_error(message).await;
+                        continue;
                     }
-                    _ => current.as_ref().and_then(|c| c.route()),
-                };
-                let Some((connection, model, override_window)) = settings.route(saved.as_ref()) else {
-                    send_error("Configure a default model".into()).await;
-                    continue;
                 };
                 let conv = match current.clone() {
                     Some(c) => c,
@@ -646,21 +701,7 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                         }
                     },
                 };
-                let mut llm = LlmClient::provider(connection, &app.vault, conv.id);
-                llm.model = model;
-                if override_window.is_some_and(|n| !(1024..=100_000_000).contains(&n)) {
-                    send_error("Invalid context window".into()).await;
-                    continue;
-                }
-                let selected_window = override_window.or_else(|| {
-                    app.detected_windows.lock().unwrap().get(&llm.window_key(&llm.model)).copied()
-                });
-                llm = llm.with_window(selected_window);
-                let route = TurnModel {
-                    provider: connection.id,
-                    model: llm.model.clone(),
-                    context_window: override_window,
-                };
+                let llm = llm_for(conv.id);
                 let deps = match turn_deps(&app, &conv, llm, session).await {
                     Ok(d) => d,
                     Err(e) => {
@@ -668,8 +709,32 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                         continue;
                     }
                 };
-                if let Err(e) = chat::start_turn(conv, deps, text, command, route).await {
+                if let Err(e) = chat::start_turn(conv, deps, text, command, route, attachments).await {
                     send_error(format!("{e:#}")).await;
+                }
+            }
+            Ok(ClientToCore::Usage { selection }) => {
+                let usage = match resolve_model(&app, current.as_deref(), selection).await {
+                    Ok((llm_for, _)) => {
+                        // The last reported usage is what the provider
+                        // counted; keep it while the model and window match.
+                        let probe = llm_for(Uuid::nil());
+                        match current.as_ref().and_then(|c| c.usage()) {
+                            Some(saved) if saved.model == probe.model && saved.window == probe.window => {
+                                Ok(saved)
+                            }
+                            _ => {
+                                estimate_usage(&app, current.as_deref(), new_project, llm_for, session).await
+                            }
+                        }
+                    }
+                    Err(message) => Err(message),
+                };
+                match usage {
+                    Ok(usage) => {
+                        let _ = out_tx.send(CoreToClient::ContextUsage { usage }).await;
+                    }
+                    Err(message) => send_error(message).await,
                 }
             }
             Ok(ClientToCore::Stop) => {
@@ -754,6 +819,7 @@ async fn delete_project(
     }
     for c in app.conversations.list().await.into_iter().filter(|c| c.project == Some(id)) {
         app.conversations.delete(c.id).await?;
+        app.attachments.delete_conversation(c.id).await?;
         app.browsers.close(c.id).await;
     }
     Ok(StatusCode::NO_CONTENT)
@@ -781,6 +847,9 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
         return;
     };
     let (tx, mut rx) = mpsc::channel::<CoreToDevice>(32);
+    // Only the device registry owns a strong sender. A heartbeat must not
+    // keep the writer (and the revoked socket) alive after sign-out.
+    let heartbeat = tx.downgrade();
     let id = app.devices.connect(session.id, &session.name, &platform, tools, tx);
     info!(device = %session.name, %platform, "device online");
     // The writer ends when the registry drops this connection (session
@@ -802,6 +871,10 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
         let Some(Ok(msg)) = msg else { break };
         let Message::Text(text) = msg else { continue };
         match serde_json::from_str::<DeviceToCore>(&text) {
+            Ok(DeviceToCore::Ping) => {
+                let Some(tx) = heartbeat.upgrade() else { break };
+                let _ = tx.send(CoreToDevice::Pong).await;
+            }
             Ok(DeviceToCore::Tools { tools }) => app.devices.set_tools(id, tools),
             Ok(DeviceToCore::Result { id: call, ok, output }) => app.devices.result(id, call, ok, output),
             Ok(DeviceToCore::Hello { .. }) => {}
@@ -892,6 +965,51 @@ async fn uninstall_app(
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     app.runtime.remove_app(&name, false).await.map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(serde::Deserialize)]
+struct UploadQuery {
+    name: String,
+}
+async fn upload_attachment(
+    State(app): State<AppState>,
+    _: Authed,
+    axum::extract::Query(q): axum::extract::Query<UploadQuery>,
+    data: axum::body::Bytes,
+) -> ApiResult<unum_proto::client::Attachment> {
+    app.attachments
+        .upload(&q.name, data.to_vec())
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
+}
+async fn download_attachment(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let a = app
+        .attachments
+        .find(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such attachment"))?;
+    let mime = if a.is_image() { a.mime.as_str() } else { "application/octet-stream" };
+    Ok((
+        [
+            ("content-type", mime),
+            ("x-content-type-options", "nosniff"),
+            ("cache-control", "private, no-store"),
+        ],
+        app.attachments.bytes(id).await?,
+    )
+        .into_response())
+}
+async fn discard_attachment(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    app.attachments.discard(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn shared_files(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
@@ -1242,6 +1360,7 @@ async fn delete_conversation(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if app.conversations.delete(id).await? {
+        app.attachments.delete_conversation(id).await?;
         app.browsers.close(id).await;
         Ok(StatusCode::NO_CONTENT)
     } else {

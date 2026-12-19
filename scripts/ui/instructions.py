@@ -123,6 +123,8 @@ async def main():
                 await visit('/settings/instructions')
                 await host.get_by_role('switch', name='Use custom instructions').wait_for()
                 await capture('instructions')
+                assert await host.get_by_role('button', name='App version').count() == 0
+                await visit('/settings/about')
                 version = host.get_by_role('button', name='App version')
                 for _ in range(3):
                     await version.click()

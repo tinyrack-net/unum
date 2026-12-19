@@ -48,15 +48,6 @@ extension LocalizedMessages on AppLocalizations {
   }
 
   // Older servers only return English messages. Preserve unknown diagnostics.
-  // Only format the server's built-in /context reply, never chat content.
-  String commandResult(String text) {
-    final match = RegExp(
-      r'^(.+) · estimated (\d+) / (\d+) tokens\nSystem & tools: (\d+) · History: (\d+) \(summary: (\d+)\)\nAuto compact at (\d+) history tokens$',
-    ).firstMatch(text);
-    if (match == null) return serverError(text);
-    return commandBudget(match[1]!, match[2]!, match[3]!, match[4]!, match[5]!, match[6]!, match[7]!);
-  }
-
   String serverError(String message) => switch (message) {
     "Sign-in denied or expired" => authDenied,
     "Identity provider unavailable" => authUnavailable,
@@ -98,7 +89,7 @@ extension LocalizedMessages on AppLocalizations {
       errorContextSpace,
     "Previous run still active" => errorTaskPrevious,
     "Missed execution window" => errorTaskMissed,
-    "/compact [focus] — summarize older messages\n/context — show token budget\n/help — list commands\n// — send a literal slash" =>
+    "/compact [focus] — summarize older messages\n/help — list commands\n// — send a literal slash" =>
       commandHelpMessage,
     'sign in required' => errorSignIn,
     'session expired; sign in again' => errorExpired,

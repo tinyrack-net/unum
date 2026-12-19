@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../queries.dart';
 import '../router.dart';
 import '../session.dart';
 import '../loading.dart';
@@ -52,6 +53,8 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
   @override
   void initState() {
     super.initState();
+    _skills = widget.session.queries.peek(Queries.skills);
+    _access = widget.session.queries.peek(Queries.skillAccess);
     _load();
   }
 
@@ -63,11 +66,11 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
     if (_error != null) setState(() => _error = null);
     await Future.wait([
       _guard(context, widget.session, _fail, () async {
-        final rows = await _api.skills();
+        final rows = await widget.session.queries.fetch(Queries.skills);
         if (mounted) setState(() => _skills = rows);
       }),
       _guard(context, widget.session, _fail, () async {
-        final access = await _api.skillAccess();
+        final access = await widget.session.queries.fetch(Queries.skillAccess);
         if (mounted) setState(() => _access = access);
       }),
     ]);

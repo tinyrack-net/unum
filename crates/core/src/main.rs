@@ -2,6 +2,7 @@
 
 mod agent;
 mod api;
+mod attachments;
 mod browser;
 mod chat;
 mod context;
@@ -82,9 +83,11 @@ pub struct App {
     diagnostics: diagnostics::Cache,
     auth: api::oidc::Auth,
     pub args: Args,
-    pub detected_windows: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    /// Context windows and image support learned per model.
+    pub models: llm::catalog::Catalog,
     pub store: Store,
     pub conversations: chat::Conversations,
+    pub attachments: attachments::Attachments,
     pub runtime: Arc<runtime::Resources>,
     pub skills: std::sync::Arc<skills::Skills>,
     pub mcp: mcp::Mcp,
@@ -161,15 +164,17 @@ async fn serve() -> Result<()> {
         warn!(dir = %args.web_dir.display(), "web client not found; only the API is served");
     }
     let conversations = chat::Conversations::load(db.clone()).await?;
+    let runtime = Arc::new(runtime::Resources::new(&args.data_dir)?);
     let app = Arc::new(App {
         diagnostics: diagnostics::Cache::default(),
         auth,
-        detected_windows: Default::default(),
+        models: llm::catalog::Catalog::load(db.clone()).await?,
         hub,
         vault: vault.clone(),
         store,
         conversations,
-        runtime: Arc::new(runtime::Resources::new(&args.data_dir)?),
+        attachments: attachments::Attachments::new(db.clone(), runtime.store.clone()),
+        runtime,
         skills: std::sync::Arc::new(skills::Skills::new(db.clone())),
         mcp: mcp::Mcp::new(db.clone(), vault),
         devices: devices::Devices::default(),
@@ -188,6 +193,9 @@ async fn serve() -> Result<()> {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             cleanup.diagnostics.expire();
+            if let Err(e) = cleanup.attachments.expire().await {
+                tracing::warn!("attachment cleanup: {e}");
+            }
         }
     });
     let setup_for_app = app.setup_code.clone();

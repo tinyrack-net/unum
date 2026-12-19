@@ -1,0 +1,179 @@
+//! What the server knows about a model: its context window and whether it
+//! accepts images.
+//!
+//! A turn's window comes from, in order: the conversation's own override,
+//! the window the provider reported for the model (stored, so it survives a
+//! restart), the built-in table of model families, and a conservative
+//! fallback. Every caller resolves through [`Catalog::resolve`], so the
+//! interactive chat, scheduled tasks and the prompt preview agree.
+use crate::db::Db;
+use anyhow::Result;
+use sqlx::Row;
+use std::{collections::HashMap, sync::Mutex};
+use unum_proto::client::WindowSource;
+
+/// Window used when nothing else is known. Small enough to be safe and to
+/// compact early rather than overflow.
+pub const FALLBACK_WINDOW: usize = 32_768;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelInfo {
+    pub window: Option<usize>,
+    /// `Some(false)` once the model rejected an image.
+    pub vision: Option<bool>,
+}
+
+pub struct Catalog {
+    db: Db,
+    cache: Mutex<HashMap<String, ModelInfo>>,
+}
+
+impl Catalog {
+    pub async fn load(db: Db) -> Result<Self> {
+        let rows =
+            sqlx::query("SELECT key, window_size, vision FROM model_catalog").fetch_all(&db.pool).await?;
+        let cache = rows
+            .iter()
+            .map(|r| {
+                let window = r.get::<Option<i64>, _>("window_size").and_then(|n| usize::try_from(n).ok());
+                let vision = r.get::<Option<i64>, _>("vision").map(|v| v != 0);
+                (r.get::<String, _>("key"), ModelInfo { window, vision })
+            })
+            .collect();
+        Ok(Self { db, cache: Mutex::new(cache) })
+    }
+
+    pub fn get(&self, key: &str) -> ModelInfo {
+        self.cache.lock().unwrap().get(key).copied().unwrap_or_default()
+    }
+
+    async fn write(&self, key: &str, info: ModelInfo) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO model_catalog (key, window_size, vision, updated_at) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (key) DO UPDATE SET window_size = excluded.window_size, vision = excluded.vision, \
+             updated_at = excluded.updated_at",
+        )
+        .bind(key)
+        .bind(info.window.map(|n| n as i64))
+        .bind(info.vision.map(i64::from))
+        .bind(crate::chat::now() as i64)
+        .execute(&self.db.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records the windows a provider reported while listing its models.
+    pub async fn record_windows(&self, entries: impl IntoIterator<Item = (String, usize)>) -> Result<()> {
+        for (key, window) in entries {
+            let changed = {
+                let mut cache = self.cache.lock().unwrap();
+                let info = cache.entry(key.clone()).or_default();
+                let changed = info.window != Some(window);
+                info.window = Some(window);
+                changed.then_some(*info)
+            };
+            if let Some(info) = changed {
+                self.write(&key, info).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn record_vision(&self, key: &str, vision: bool) -> Result<()> {
+        let info = {
+            let mut cache = self.cache.lock().unwrap();
+            let info = cache.entry(key.to_owned()).or_default();
+            if info.vision == Some(vision) {
+                return Ok(());
+            }
+            info.vision = Some(vision);
+            *info
+        };
+        self.write(key, info).await
+    }
+
+    /// The window for `model` reached through `key`, and where it came from.
+    pub fn resolve(&self, key: &str, model: &str, override_window: Option<usize>) -> (usize, WindowSource) {
+        if let Some(n) = override_window {
+            return (n, WindowSource::Configured);
+        }
+        if let Some(n) = self.get(key).window {
+            return (n, WindowSource::Provider);
+        }
+        match known_window(model) {
+            Some(n) => (n, WindowSource::Known),
+            None => (FALLBACK_WINDOW, WindowSource::Fallback),
+        }
+    }
+}
+
+/// Context windows of model families, matched on the last path segment of
+/// the model ID with dates and minor variants ignored. Only families whose
+/// published window holds for every member are listed; anything else falls
+/// back, so the table never overstates a window.
+pub fn known_window(model: &str) -> Option<usize> {
+    let id = model.rsplit('/').next().unwrap_or(model).to_ascii_lowercase();
+    let id = id.strip_prefix("models/").unwrap_or(&id);
+    if let Some(n) = tiktoken_rs::model::get_context_size(id) {
+        // tiktoken knows OpenAI models, but answers 4096 for anything that
+        // merely starts like an old completion model.
+        if n > 8192 {
+            return Some(n);
+        }
+    }
+    const FAMILIES: &[(&str, usize)] = &[
+        ("claude-", 200_000),
+        ("gemini-1.5-pro", 2_097_152),
+        ("gemini-", 1_048_576),
+        ("deepseek-v4", 1_000_000),
+        ("deepseek-", 128_000),
+        ("grok-4", 256_000),
+        ("grok-3", 131_072),
+        ("mistral-large", 128_000),
+        ("mistral-medium", 128_000),
+        ("codestral", 256_000),
+        ("qwen3", 131_072),
+        ("kimi-k2", 131_072),
+        ("glm-4.5", 131_072),
+        ("llama-4", 1_000_000),
+        ("llama-3.1", 131_072),
+        ("llama-3.3", 131_072),
+    ];
+    FAMILIES.iter().find(|(prefix, _)| id.starts_with(prefix)).map(|(_, n)| *n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn families() {
+        assert_eq!(known_window("cliproxyapi/claude-opus-5-5"), Some(200_000));
+        assert_eq!(known_window("anthropic/claude-sonnet-4-5-20250929"), Some(200_000));
+        assert_eq!(known_window("models/gemini-2.5-pro"), Some(1_048_576));
+        assert_eq!(known_window("gpt-4.1"), Some(1_047_576));
+        assert_eq!(known_window("opencode-go/gpt-6-luna"), Some(1_050_000));
+        assert_eq!(known_window("mock-model"), None);
+        assert_eq!(known_window("something-new"), None);
+    }
+
+    #[tokio::test]
+    async fn resolution_order_and_persistence() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("unum-catalog-{}", uuid::Uuid::new_v4()));
+        let url = unum_proto::sqlite::url(&dir.join("core.db"));
+        let db = Db::connect(&url).await?;
+        let c = Catalog::load(db.clone()).await?;
+        assert_eq!(c.resolve("k", "mock-model", None), (FALLBACK_WINDOW, WindowSource::Fallback));
+        assert_eq!(c.resolve("k", "claude-x", None), (200_000, WindowSource::Known));
+        c.record_windows([("k".to_owned(), 500_000)]).await?;
+        assert_eq!(c.resolve("k", "claude-x", None), (500_000, WindowSource::Provider));
+        assert_eq!(c.resolve("k", "claude-x", Some(64_000)), (64_000, WindowSource::Configured));
+        c.record_vision("k", false).await?;
+        drop(c);
+        // A restart keeps what was learned.
+        let c = Catalog::load(Db::connect(&url).await?).await?;
+        assert_eq!(c.get("k"), ModelInfo { window: Some(500_000), vision: Some(false) });
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+}

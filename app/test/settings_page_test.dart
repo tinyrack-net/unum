@@ -8,6 +8,7 @@ import 'package:unum_app/src/pages/instructions_page.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/queries.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +17,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 class _Session implements AppSession {
   @override
   final _Api api = _Api();
+  @override
+  late final queries = SessionQueries(api);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');

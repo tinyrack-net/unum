@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:convert';
@@ -103,9 +105,10 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
   bool saving = false;
   String? error;
   Future<void> loadPolicy() async {
+    policy ??= session.queries.peek(Queries.policy);
     if (error != null) setState(() => error = null);
     try {
-      final p = await session.api.policy();
+      final p = await session.queries.fetch(Queries.policy);
       if (mounted) {
         setState(() {
           policy = p;

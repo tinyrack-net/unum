@@ -748,7 +748,8 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("device_location" not in answer(ev), "no device tool while no device is online")
     async with websockets.connect(url) as dev:
         await dev.send(json.dumps({"type": "hello", "platform": "android", "app_version": "e2e", "tools": [loc]}))
-        await asyncio.sleep(0.2)
+        await dev.send(json.dumps({'type': 'ping'}))
+        check(json.loads(await asyncio.wait_for(dev.recv(), 3))['type'] == 'pong', 'device heartbeat')
         online = (await c.get(f"{BASE}/api/devices", headers=h)).json()
         check([(d["name"], d["tools"]) for d in online] == [("Test Phone", ["location"])],
               f"device listed ({[(d['name'], d['tools']) for d in online]})")
@@ -991,7 +992,7 @@ async def subagent_checks(c, token, h):
             runs = [e['run'] for e in ev if e['type']=='subagent' and e['run']['status']=='completed']
             logs = str([r['activity'][0]['output'] for r in runs])
             check(len(runs)==2 and 'allowed-marker' in logs and 'test-allowed' in logs, 'selected skill and read-only service available to child')
-            check(all(r['usage']['input']>0 and r['usage']['output']>0 and r['usage']['estimated'] for r in runs), 'usage estimated when mock omits counts')
+            check(all(r['usage']['input']>0 and r['usage']['output']>0 and not r['usage']['estimated'] for r in runs), 'child usage uses provider counts when available')
         finally:
             await c.delete(BASE+'/api/mcp/'+server['id'],headers=h)
             await c.delete(BASE+'/api/skills/'+skill['id'],headers=h)

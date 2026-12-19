@@ -34,6 +34,7 @@ fn empty_schema() -> serde_json::Value {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DeviceToCore {
+    Ping,
     /// First message: what this device is and offers.
     Hello {
         /// `android`, `ios`, `windows`, `linux`, `macos` or `web`.
@@ -43,14 +44,21 @@ pub enum DeviceToCore {
         tools: Vec<DeviceTool>,
     },
     /// The user turned a capability on or off.
-    Tools { tools: Vec<DeviceTool> },
+    Tools {
+        tools: Vec<DeviceTool>,
+    },
     /// Answer to [`CoreToDevice::Call`].
-    Result { id: Uuid, ok: bool, output: String },
+    Result {
+        id: Uuid,
+        ok: bool,
+        output: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToDevice {
+    Pong,
     Call {
         id: Uuid,
         tool: String,

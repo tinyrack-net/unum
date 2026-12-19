@@ -1,3 +1,5 @@
+import '../queries.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -45,7 +47,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   Future<void> _load() async {
     if (_error != null) setState(() => _error = null);
     try {
-      final envs = (await _api.envs()).where((e) => e.enabled && e.state == 'connected').toList();
+      final envs = (await widget.session.queries.fetch(Queries.envs))
+          .where((e) => e.enabled && e.state == 'connected')
+          .toList();
       if (!mounted) return;
       setState(() => _envs = envs);
       if (envs.isNotEmpty) _pickEnv(envs.first);

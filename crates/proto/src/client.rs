@@ -17,6 +17,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToCore {
+    Ping,
     ExecuteCommand {
         command: ChatCommand,
         #[serde(default)]
@@ -38,11 +39,26 @@ pub enum ClientToCore {
         /// with the default model.
         #[serde(default)]
         selection: Option<ModelSelection>,
+        /// Uploaded attachments (`POST /api/attachments`) sent with the
+        /// message. Each id can be sent once.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Uuid>,
+    },
+    /// Asks for the open conversation's context usage with `selection` (or
+    /// its own model), without running a turn. Also works for a new
+    /// conversation, where only the system prompt and tools count. Answered
+    /// with `ContextUsage`.
+    Usage {
+        #[serde(default)]
+        selection: Option<ModelSelection>,
     },
     /// Cancels the running turn. Text streamed so far is kept.
     Stop,
     /// Answers a pending [`UserRequest`] of the open conversation.
-    Respond { request: Uuid, response: RequestResponse },
+    Respond {
+        request: Uuid,
+        response: RequestResponse,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -54,7 +70,6 @@ pub enum ChatCommand {
         #[serde(default)]
         instructions: String,
     },
-    Context,
     Help,
 }
 
@@ -68,14 +83,42 @@ pub struct Checkpoint {
     pub created_at: u64,
     pub trigger: String,
 }
+/// How much of the model's context the next request uses.
+///
+/// `fixed + history` is the whole request (system prompt, tool definitions
+/// and messages); `summary` is the part of `history` taken by an earlier
+/// compaction's handoff. History is compacted once it reaches `compact_at`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextUsage {
     pub model: String,
     pub window: usize,
+    #[serde(default)]
+    pub window_source: WindowSource,
     pub fixed: usize,
     pub history: usize,
     pub budget: usize,
     pub summary: usize,
+    #[serde(default)]
+    pub compact_at: usize,
+    /// The provider reported the request size of the latest reply; otherwise
+    /// every number is a local token estimate.
+    #[serde(default)]
+    pub measured: bool,
+}
+
+/// Where a context window comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowSource {
+    /// Set for this conversation.
+    Configured,
+    /// Reported by the provider's model list.
+    Provider,
+    /// Built-in table of model families.
+    Known,
+    /// Nothing known; a conservative default.
+    #[default]
+    Fallback,
 }
 
 // Requests from the agent to the user
@@ -258,6 +301,7 @@ pub struct Activity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToClient {
+    Pong,
     Subagent {
         run: crate::subagents::Run,
     },
@@ -372,6 +416,8 @@ pub enum TranscriptItem {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         route: Option<TurnModel>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     Assistant {
         text: String,
@@ -397,6 +443,44 @@ pub enum TranscriptItem {
         mime: String,
         data: String,
     },
+}
+
+// ---------------------------------------------------------------------------
+// Attachments
+//
+// Files the user sends with a message. The client uploads each one first
+// (`POST /api/attachments?name=...`, raw body), shows it as pending, and
+// names the returned ids in `UserMessage::attachments`. Sending binds them
+// to the conversation; they are deleted with it. Uploads never sent expire.
+// Images go to the model as images (resized to fit the model); other files
+// are listed to the agent, which reads them with `attachment_read`.
+
+/// Most attachments in one message.
+pub const MAX_ATTACHMENTS: usize = 10;
+/// Largest image upload, before it is resized for the model.
+pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+/// Largest other file.
+pub const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: Uuid,
+    /// File name as uploaded, for display and for the agent.
+    pub name: String,
+    /// Media type the server detected (`image/png`, `application/pdf`, ...).
+    pub mime: String,
+    pub size: u64,
+    /// Image size in pixels after the server prepared it for the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+impl Attachment {
+    pub fn is_image(&self) -> bool {
+        self.width.is_some()
+    }
 }
 
 /// `GET /api/conversations` (newest first).

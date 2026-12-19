@@ -66,7 +66,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
       error = null;
     });
     try {
-      final result = await widget.session.api.providerModels(saved!.id);
+      final result = await widget.session.queries.fetch(widget.session.queries.models(saved!.id));
       if (!mounted) return;
       setState(() {
         models = result.toSet().toList();

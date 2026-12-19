@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 
 import 'core_client.dart';
+import 'queries.dart';
 import 'device/features.dart';
 import 'device/local_server.dart';
 import 'settings.dart';
@@ -53,7 +54,29 @@ class AppSession extends ChangeNotifier {
   late final DeviceFeatures device;
 
   AppStage stage = AppStage.loading;
-  CoreConfig? config;
+  CoreConfig? _config;
+  CoreConfig? get config => _config;
+  set config(CoreConfig? value) {
+    if (identical(value, _config)) return;
+    _queries?.dispose();
+    _queries = null;
+    _config = value;
+  }
+
+  SessionQueries? _queries;
+  SessionQueries get queries {
+    if (_queries case final q?) return q;
+    late final SessionQueries next;
+    next = SessionQueries(CoreApi(config!, onMutation: (uri) => next.mutation(uri)));
+    return _queries = next;
+  }
+
+  @override
+  void dispose() {
+    _queries?.dispose();
+    super.dispose();
+  }
+
   ServerStatus? status;
   String? error;
   String? setupTicket;
@@ -69,7 +92,7 @@ class AppSession extends ChangeNotifier {
 
   Project? project(String? id) => id == null ? null : projects?.where((p) => p.id == id).firstOrNull;
 
-  CoreApi get api => CoreApi(config!);
+  CoreApi get api => queries.api;
 
   /// Picks the server (stored, the page origin on the web, or ask) and
   /// checks what it needs.
@@ -159,8 +182,13 @@ class AppSession extends ChangeNotifier {
       if (!s.configured && !s.oidcOnly) return _set(AppStage.setup);
       if (c.token == null) return await _loggedOut();
       try {
-        projects = await CoreApi(c).projects();
-        conversations = await CoreApi(c).conversations();
+        final q = queries;
+        final folders = await q.fetch(Queries.projects);
+        if (opening != _attempt) return;
+        final rows = await q.fetch(Queries.conversations);
+        if (opening != _attempt) return;
+        projects = folders;
+        conversations = rows;
       } on ApiException catch (e) {
         if (e.unauthorized) {
           await _store.save(c.withToken(null));
@@ -345,9 +373,10 @@ class AppSession extends ChangeNotifier {
     conversationError = null;
     notifyListeners();
     try {
-      final client = api;
-      final folders = await client.projects();
-      final rows = await client.conversations();
+      final q = queries;
+      final folders = await q.fetch(Queries.projects);
+      if (!identical(current, config)) return;
+      final rows = await q.fetch(Queries.conversations);
       if (!identical(current, config)) return;
       projects = folders;
       conversations = rows;
@@ -365,12 +394,22 @@ class AppSession extends ChangeNotifier {
 
   /// Adds a conversation created by the chat socket without a round trip.
   void addConversation(ConversationSummary c) {
+    queries.invalidate([Queries.conversations]);
     conversations = [c, ...?conversations?.where((x) => x.id != c.id)];
     notifyListeners();
   }
 
   /// Moves a conversation to the top after a new message.
   void touchConversation(String id) {
+    queries.invalidate([
+      Queries.conversations,
+      Queries.apps,
+      Queries.sharedFiles,
+      Queries.skills,
+      Queries.notes,
+      Queries.schedules,
+      Queries.secrets,
+    ]);
     final list = conversations;
     if (list == null) return;
     final i = list.indexWhere((c) => c.id == id);
@@ -411,6 +450,7 @@ class AppSession extends ChangeNotifier {
   int mcpVersion = 0;
 
   void notifyMcpChanged() {
+    queries.invalidate([Queries.mcpServers]);
     mcpVersion++;
     notifyListeners();
   }

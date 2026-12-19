@@ -44,6 +44,16 @@ impl State {
                 buf.truncate(limit as usize);
                 Ok(OpValue::File { content: String::from_utf8_lossy(&buf).into_owned(), truncated })
             }
+            Op::WriteBytes { path, data } => {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                let bytes = STANDARD.decode(data)?;
+                let path = Path::new(&path);
+                if let Some(parent) = path.parent() {
+                    tokio::fs::create_dir_all(parent).await?;
+                }
+                tokio::fs::write(path, bytes).await?;
+                Ok(OpValue::Done)
+            }
             Op::WriteFile { path, content } => {
                 let path = Path::new(&path);
                 if let Some(parent) = path.parent() {

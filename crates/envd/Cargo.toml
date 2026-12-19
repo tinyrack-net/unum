@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.22"
 unum-proto.workspace = true
 anyhow.workspace = true
 clap.workspace = true

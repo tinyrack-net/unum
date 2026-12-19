@@ -197,6 +197,10 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     if !turn.conv.unattended() && delegation.enabled {
         specs.push(crate::subagents::spec(delegation));
     }
+    specs.push(spec("attachment_read", "Read text from an attached file by id. Offset is in characters.", json!({"type":"object","properties":{"id":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["id"]})));
+    if turn.project.is_some() {
+        specs.push(spec("attachment_copy", "Write an attached file to a path in this project's environment. Relative paths start in the project folder.",json!({"type":"object","properties":{"id":{"type":"string"},"path":{"type":"string"}},"required":["id","path"]})));
+    }
     specs.extend(features.specs());
     let schedule_hint = crate::scheduler::tools::prepare(turn, &mut specs).await?;
     let mut system = System::default();
@@ -231,6 +235,14 @@ pub async fn preview(turn: &Turn<'_>) -> Result<unum_proto::instructions::Prompt
     let system = &prepared.system;
     let manager = crate::context::Manager::new(turn.llm, &system.text, &prepared.specs)?;
     Ok(system.snapshot(turn, manager.system_tokens))
+}
+
+/// Context usage of the conversation's next request: its system prompt and
+/// tools as this turn would build them, and its history.
+pub async fn usage(turn: &Turn<'_>) -> Result<unum_proto::client::ContextUsage> {
+    let prepared = prepare(turn).await?;
+    let manager = crate::context::Manager::new(turn.llm, &prepared.system.text, &prepared.specs)?;
+    manager.estimate(turn.conv).await
 }
 
 pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatCommand>) -> Result<bool> {
@@ -315,7 +327,7 @@ impl Runner<'_> {
             let summary_id = Uuid::new_v4();
             let mut overflow = false;
             let (reply, usage) = loop {
-                let (messages, usage, checkpoint) = tokio::select! {
+                let (mut messages, usage, checkpoint) = tokio::select! {
                     biased;
                     _=stopped(&mut stop)=>return Ok(Outcome::Cancelled),
                     result=manager.prepare(conv,command,overflow)=>result?,
@@ -324,13 +336,29 @@ impl Runner<'_> {
                     conv.checkpoint(cp).await?;
                     conv.progress(Phase::Preparing, None);
                 }
-                if !messages.is_empty() {
-                    manager.report(conv, usage.history, usage.summary);
+                if !messages.is_empty() && worker.is_none() {
+                    manager.report(conv, usage.clone());
                 }
                 if command.is_some() {
                     return Ok(Outcome::Completed(String::new()));
                 }
+                let key = turn.llm.window_key(&turn.llm.model);
+                let has_images = messages.iter().any(|m| !m.images.is_empty());
+                let vision = has_images && turn.server.models.get(&key).vision != Some(false);
                 let inference = async {
+                    if has_images {
+                        use base64::{Engine, engine::general_purpose::STANDARD};
+                        for message in &mut messages {
+                            if !vision {
+                                *message = message.without_images();
+                                continue;
+                            }
+                            for image in &mut message.images {
+                                let bytes = turn.server.attachments.bytes(image.attachment).await?;
+                                image.data = Some(STANDARD.encode(bytes));
+                            }
+                        }
+                    }
                     if let (Some(session), Some(source)) = (turn.session, self.source) {
                         turn.server
                             .diagnostics
@@ -368,26 +396,34 @@ impl Runner<'_> {
                     r = inference => r,
                 };
                 match result {
+                    Err(e) if vision && e.is::<crate::llm::ImagesUnsupported>() => {
+                        turn.server.models.record_vision(&key, false).await?;
+                        continue;
+                    }
                     Err(e) if !overflow && e.is::<crate::llm::Overflow>() => overflow = true,
                     r => {
                         let (reply, actual) = r?;
                         let mut usage = usage;
                         if let Some(w) = worker {
-                            w.usage(manager.account(
-                                &actual,
-                                usage.fixed + usage.history + usage.summary,
-                                &reply,
-                            ));
+                            w.usage(manager.account(&actual, usage.fixed + usage.history, &reply));
                         }
+                        // The provider's count includes everything the
+                        // request carried; prefer it to the estimate.
                         if let Some(n) = actual.input {
                             usage.history = n.saturating_sub(usage.fixed);
+                            usage.measured = true;
                         }
                         break (reply, usage);
                     }
                 }
             };
             conv.commit_reply(&reply).await;
-            manager.report(conv, usage.history + manager.cost(&reply), usage.summary);
+            if worker.is_none() {
+                // The reply is part of the next request.
+                let mut next = usage;
+                next.history += manager.cost(&reply);
+                manager.report(conv, next);
+            }
             if reply.tool_calls.is_empty() {
                 return Ok(Outcome::Completed(reply.content.unwrap_or_default()));
             }
@@ -490,7 +526,7 @@ async fn authorize(
     let key = service_key(mcp, name);
     let read_only = is_read(mcp, name);
     let env = args["env"].as_str().or_else(|| turn.project.map(|p| p.env.as_str()));
-    let local_write = matches!(name, "env_exec" | "env_write_file" | "skill_install");
+    let local_write = matches!(name, "attachment_copy" | "env_exec" | "env_write_file" | "skill_install");
     if let Some(project) = turn.project
         && local_write
         && env != Some(project.env.as_str())
@@ -572,6 +608,37 @@ async fn dispatch(
         n if n.starts_with("schedule_") => crate::scheduler::tools::call(turn, n, args).await,
         n if crate::runtime::is_tool(n) => crate::runtime::call(turn, n, args).await,
         n if crate::features::Prepared::owns(n) => features.call(turn, n, args).await,
+        "attachment_read" => {
+            turn.server
+                .attachments
+                .read_text(
+                    turn.conv.id,
+                    serde_json::from_value(args["id"].clone())?,
+                    args["offset"].as_u64().unwrap_or_default() as usize,
+                )
+                .await
+        }
+        "attachment_copy" => {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            use unum_proto::envd::{Op, OpResult};
+            let project = turn.project.context("attachment_copy requires a project")?;
+            let a = turn
+                .server
+                .attachments
+                .get(turn.conv.id, serde_json::from_value(args["id"].clone())?)
+                .await?;
+            let path = args["path"].as_str().filter(|s| !s.is_empty()).context("missing destination path")?;
+            let path = if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
+                path.to_owned()
+            } else {
+                crate::projects::join(&project.path, path)
+            };
+            let data = STANDARD.encode(turn.server.attachments.bytes(a.id).await?);
+            match turn.hub.op(&project.env, &Op::WriteBytes { path, data }).await? {
+                OpResult::Ok { .. } => Ok(format!("Copied {} bytes", a.size)),
+                OpResult::Err { message } => bail!("{message}"),
+            }
+        }
         "ask_user" => ask_user(turn, args).await,
         "request_credential" => request_credential(turn, args).await,
         n if n == "mcp_add" || mcp.routes.contains_key(n) => {

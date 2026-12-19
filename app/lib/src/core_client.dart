@@ -342,7 +342,9 @@ class SystemPrompt {
 
 class CoreApi {
   final String? setupTicket;
-  CoreApi(this.config, {http.Client? client, this.setupTicket}) : _http = client ?? http.Client();
+  final void Function(Uri)? onMutation;
+  CoreApi(this.config, {http.Client? client, this.setupTicket, this.onMutation})
+    : _http = client ?? http.Client();
 
   final CoreConfig config;
   final http.Client _http;
@@ -701,6 +703,22 @@ class CoreApi {
       (await _json(_http.get(config.http('/api/files'), headers: _headers)) as List).cast<String>();
 
   Uri _file(String name) => config.http('/api/files/${Uri.encodeComponent(name)}');
+  Future<ChatAttachment> uploadAttachment(String name, List<int> bytes) async {
+    final uri = config.http('/api/attachments').replace(queryParameters: {'name': name});
+    final result = await _json(
+      _http.post(uri, headers: {..._headers, 'content-type': 'application/octet-stream'}, body: bytes),
+    );
+    return ChatAttachment.fromJson(result as Map<String, dynamic>);
+  }
+
+  Future<void> discardAttachment(String id) =>
+      _json(_http.delete(config.http('/api/attachments/$id'), headers: _headers));
+  Future<List<int>> attachmentBytes(String id) async {
+    final result = await _http.get(config.http('/api/attachments/$id'), headers: _headers);
+    if (result.statusCode >= 400) throw ApiException(result.statusCode, currentMessages.coreDownloadFailed);
+    return result.bodyBytes;
+  }
+
   Future<void> uploadFile(String name, List<int> bytes) => _json(
     _http.put(_file(name), headers: {..._headers, 'content-type': 'application/octet-stream'}, body: bytes),
   );
@@ -915,6 +933,10 @@ class CoreApi {
       } catch (_) {}
       throw ApiException(resp.statusCode, currentMessages.serverError(message));
     }
+    final sent = resp.request;
+    if (sent != null && const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(sent.method)) {
+      onMutation?.call(sent.url);
+    }
     if (resp.body.isEmpty) return null;
     try {
       return jsonDecode(utf8.decode(resp.bodyBytes));
@@ -1070,6 +1092,9 @@ sealed class TranscriptItem {
   static TranscriptItem fromJson(Map<String, dynamic> j) => switch (j['type']) {
     'user' => UserItem(
       j['text'] as String,
+      attachments: (j['attachments'] as List? ?? const [])
+          .map((a) => ChatAttachment.fromJson(a as Map<String, dynamic>))
+          .toList(),
       route: j['route'] == null ? null : TurnModel.fromJson(j['route'] as Map<String, dynamic>),
     ),
     'compacted' => CompactItem(Checkpoint.fromJson(j['checkpoint'])),
@@ -1126,8 +1151,25 @@ class ModelSelection {
   }
 }
 
+class ChatAttachment {
+  const ChatAttachment(this.id, this.name, this.mime, this.size, this.width, this.height);
+  factory ChatAttachment.fromJson(Map<String, dynamic> j) => ChatAttachment(
+    j['id'] as String,
+    j['name'] as String,
+    j['mime'] as String,
+    j['size'] as int,
+    j['width'] as int?,
+    j['height'] as int?,
+  );
+  final String id, name, mime;
+  final int size;
+  final int? width, height;
+  bool get isImage => width != null;
+}
+
 class UserItem extends TranscriptItem {
-  const UserItem(this.text, {this.route});
+  const UserItem(this.text, {this.route, this.attachments = const []});
+  final List<ChatAttachment> attachments;
   final TurnModel? route;
   final String text;
 }
@@ -1467,20 +1509,35 @@ class CommandResult extends CoreEvent {
   final String text;
 }
 
+/// Where a context window comes from (`WindowSource` in crates/proto).
+enum WindowSource { configured, provider, known, fallback }
+
 class ContextUsage extends CoreEvent {
   ContextUsage.fromJson(Map<String, dynamic> j)
     : model = j['model'],
       window = j['window'],
+      windowSource = WindowSource.values.asNameMap()[j['window_source']] ?? WindowSource.fallback,
       fixed = j['fixed'],
       history = j['history'],
       budget = j['budget'],
-      summary = j['summary'];
+      summary = j['summary'],
+      compactAt = j['compact_at'] as int? ?? 0,
+      measured = j['measured'] as bool? ?? false;
   final String model;
-  final int window, fixed, history, budget, summary;
-  int get percent => window > 0 ? ((fixed + history) * 100 / window).round() : 0;
+  final int window, fixed, history, budget, summary, compactAt;
+  final WindowSource windowSource;
+
+  /// The provider counted the latest request; otherwise every number is a
+  /// local estimate.
+  final bool measured;
+
+  /// Tokens of the next request.
+  int get used => fixed + history;
+  double get fraction => window > 0 ? (used / window).clamp(0, 1).toDouble() : 0;
+  int get percent => (fraction * 100).round();
 }
 
-enum ChatCommand { compact, context, help }
+enum ChatCommand { compact, help }
 
 sealed class CoreEvent {
   const CoreEvent();
@@ -1606,7 +1663,9 @@ class CoreError extends CoreEvent {
 }
 
 class ChatConnection {
-  ChatConnection(this.config);
+  ChatConnection(this.config, {this.onReceive});
+  final void Function()? onReceive;
+  void ping() => _channel?.sink.add(jsonEncode({'type': 'ping'}));
 
   /// Message of the [CoreError] emitted when the socket closes.
   static const disconnected = 'disconnected from the server';
@@ -1619,10 +1678,16 @@ class ChatConnection {
 
   Future<void> connect() async {
     final channel = WebSocketChannel.connect(config.ws('/ws'));
-    await channel.ready;
     _channel = channel;
+    await channel.ready;
+    if (_events.isClosed) return;
     channel.stream.listen(
-      (data) => _events.add(CoreEvent.fromJson(jsonDecode(data as String) as Map<String, dynamic>)),
+      (data) {
+        if (_events.isClosed) return;
+        onReceive?.call();
+        final json = jsonDecode(data as String) as Map<String, dynamic>;
+        if (json['type'] != 'pong') _events.add(CoreEvent.fromJson(json));
+      },
       onError: (Object e) {
         if (!_events.isClosed) _events.add(const CoreError(disconnected));
       },
@@ -1644,11 +1709,22 @@ class ChatConnection {
       'command': {'name': command.name, if (command == ChatCommand.compact) 'instructions': instructions},
     }),
   );
-  void send(String text, {ModelSelection? selection}) => _channel?.sink.add(
-    jsonEncode({'type': 'user_message', 'text': text, 'selection': ?selection?.toJson()}),
-  );
+  void send(String text, {ModelSelection? selection, List<ChatAttachment> attachments = const []}) =>
+      _channel?.sink.add(
+        jsonEncode({
+          'type': 'user_message',
+          'text': text,
+          'selection': ?selection?.toJson(),
+          if (attachments.isNotEmpty) 'attachments': attachments.map((a) => a.id).toList(),
+        }),
+      );
 
   void stop() => _channel?.sink.add(jsonEncode({'type': 'stop'}));
+
+  /// Asks for the open conversation's context usage with [selection] (or its
+  /// own model). The answer arrives as a [ContextUsage] event.
+  void usage({ModelSelection? selection}) =>
+      _channel?.sink.add(jsonEncode({'type': 'usage', 'selection': ?selection?.toJson()}));
 
   void approve(String request, {ApprovalScope scope = ApprovalScope.once}) => _respond(request, {
     'type': switch (scope) {

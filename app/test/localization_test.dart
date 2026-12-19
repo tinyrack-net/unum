@@ -13,10 +13,8 @@ import 'auth_page_test.dart' show config, status;
 void main() {
   test('localize built-in replies without rewriting custom text or identifiers', () {
     final ko = lookupAppLocalizations(const Locale('ko'));
-    const budget =
-        'model-x · estimated 31 / 1024 tokens\nSystem & tools: 20 · History: 11 (summary: 3)\nAuto compact at 800 history tokens';
-    expect(ko.commandResult(budget), ko.commandBudget('model-x', '31', '1024', '20', '11', '3', '800'));
-    expect(ko.commandResult('custom: $budget'), startsWith('custom: model-x'));
+    expect(ko.commandHelpMessage, isNot(contains('/context')));
+    expect(ko.commandHelpMessage, contains('/compact'));
     expect(ko.serverError('Sign-in denied or expired'), ko.authDenied);
     expect(ko.serverError('service: custom error'), 'service: custom error');
   });
