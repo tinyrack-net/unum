@@ -54,7 +54,7 @@ token=$(curl -fsS --json '{"setup_code":"TEST-ONLY","password":"00000000","devic
 user=(-H "Authorization: Bearer $token")
 curl -fsS "${user[@]}" --json '{"name":"desktop","provider":"node"}' "$core/api/envs" >/dev/null
 curl -fsS "${user[@]}" -X DELETE "$core/api/envs/sandbox-1"
-curl -fsS "${user[@]}" -X PUT --data-binary 'round-trip' "$core/api/files/probe.txt"
+probe=$(curl -fsS "${user[@]}" --data-binary 'round-trip' "$core/api/attachments?name=probe.txt" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
 pg() { "${compose[@]}" exec -T postgres psql -U unum -d unum -At -v ON_ERROR_STOP=1 -c "$1"; }
 pg "INSERT INTO conversations(id,title,created_at,updated_at,history,items,running) VALUES ('00000000-0000-4000-8000-000000000000','test',1,1,'[]','[]',1)"
 # Restore the three databases into new databases; retain the external bucket and key.
@@ -67,6 +67,6 @@ export DATABASE_URL=postgres://unum:unum@postgres/restored_unum HUB_DATABASE_URL
 start
 curl -fsS "${user[@]}" "$core/api/envs" | python3 -c 'import json,sys; names={e["name"] for e in json.load(sys.stdin)}; assert "desktop" in names and "sandbox-1" not in names'
 test -n "$("${compose[@]}" ps -q sandbox)"
-test "$(curl -fsS "${user[@]}" "$core/api/files/probe.txt")" = round-trip
+test "$(curl -fsS "${user[@]}" "$core/api/attachments/$probe")" = round-trip
 "${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc 'SELECT running,items FROM conversations' | grep -q '^0|.*Server restarted'
 echo 'PostgreSQL restore, interrupted turn, S3 round trip and persistent unlink passed.'

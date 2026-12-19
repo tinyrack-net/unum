@@ -171,12 +171,14 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     if !turn.conv.unattended() && delegation.enabled {
         specs.push(crate::subagents::spec(delegation));
     }
-    let required = if turn.project.is_some() { vec!["path"] } else { vec!["env", "path"] };
-    specs.push(spec("attachment_send", "Send a file from the environment to the user as a downloadable snapshot in this chat (up to 32 MiB). Project paths may be relative. Optional name overrides the displayed filename.", json!({"type":"object","properties":{"env":{"type":"string"},"path":{"type":"string"},"name":{"type":"string"}},"required":required})));
-    specs.push(spec("attachment_read", "Read text from an attached file by id. Offset is in characters.", json!({"type":"object","properties":{"id":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["id"]})));
-    if turn.project.is_some() {
-        specs.push(spec("attachment_copy", "Write an attached file to a path in this project's environment. Relative paths start in the project folder.",json!({"type":"object","properties":{"id":{"type":"string"},"path":{"type":"string"}},"required":["id","path"]})));
-    }
+    specs.push(spec(
+        "file_list",
+        "List files exchanged in this chat only.",
+        json!({"type":"object","properties":{}}),
+    ));
+    specs.push(spec("file_send", "Send exactly one: UTF-8 text with name, path in an environment (env required outside projects, optional name), or existing file id from this chat. Up to 32 MiB.", json!({"type":"object","additionalProperties":false,"properties":{"env":{"type":"string"},"path":{"type":"string"},"name":{"type":"string"},"text":{"type":"string"},"id":{"type":"string"}}})));
+    specs.push(spec("file_read", "Read text from an attached file by id. Offset is in characters.", json!({"type":"object","properties":{"id":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["id"]})));
+    specs.push(spec("file_copy", "Copy a file from this chat into an environment. Provide env outside a project. Relative project paths start in its folder.",json!({"type":"object","properties":{"id":{"type":"string"},"env":{"type":"string"},"path":{"type":"string"}},"required":["id","path"]})));
     specs.extend(features.specs());
     let schedule_hint = crate::scheduler::tools::prepare(turn, &mut specs).await?;
     let mut system = System::default();
@@ -248,7 +250,7 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
     let specs: Vec<_> = parent
         .specs
         .iter()
-        .filter(|s| !matches!(s.function.name, "subagent_run" | "attachment_send"))
+        .filter(|s| !matches!(s.function.name, "subagent_run" | "file_send"))
         .cloned()
         .collect();
     let system = format!(
@@ -328,13 +330,16 @@ impl Runner<'_> {
                                 *message = message.without_images();
                                 continue;
                             }
-                            for image in &mut message.images {
-                                let (bytes, mime, width, height) =
-                                    turn.server.attachments.model_image(image.attachment).await?;
-                                image.mime = mime.to_owned();
-                                image.width = width;
-                                image.height = height;
-                                image.data = Some(STANDARD.encode(bytes));
+                            for mut image in std::mem::take(&mut message.images) {
+                                if turn.server.attachments.find(image.attachment).await?.is_some() {
+                                    let (bytes, mime, width, height) =
+                                        turn.server.attachments.model_image(image.attachment).await?;
+                                    image.mime = mime.to_owned();
+                                    image.width = width;
+                                    image.height = height;
+                                    image.data = Some(STANDARD.encode(bytes));
+                                    message.images.push(image);
+                                }
                             }
                         }
                     }
@@ -500,9 +505,9 @@ async fn authorize(
     let key = service_key(mcp, name);
     let read_only = is_read(mcp, name);
     let env = args["env"].as_str().or_else(|| turn.project.map(|p| p.env.as_str()));
-    let local_write = matches!(name, "attachment_copy" | "env_exec" | "env_write_file" | "skill_install");
+    let local_write = matches!(name, "file_copy" | "env_exec" | "env_write_file" | "skill_install");
     if let Some(project) = turn.project
-        && (local_write || name == "attachment_send")
+        && (local_write || name == "file_send")
         && env != Some(project.env.as_str())
     {
         bail!(
@@ -582,7 +587,7 @@ async fn dispatch(
         n if n.starts_with("schedule_") => crate::scheduler::tools::call(turn, n, args).await,
         n if crate::runtime::is_tool(n) => crate::runtime::call(turn, n, args).await,
         n if crate::features::Prepared::owns(n) => features.call(turn, n, args).await,
-        "attachment_read" => {
+        "file_read" => {
             turn.server
                 .attachments
                 .read_text(
@@ -592,36 +597,61 @@ async fn dispatch(
                 )
                 .await
         }
-        "attachment_send" => {
+        "file_list" => Ok(serde_json::to_string(&turn.server.attachments.list(turn.conv.id).await?)?),
+        "file_send" => {
+            let fields = args.as_object().context("expected file arguments")?;
+            anyhow::ensure!(
+                fields.keys().all(|key| matches!(key.as_str(), "id" | "text" | "path" | "env" | "name"))
+                    && fields.values().all(Value::is_string),
+                "unsupported file argument"
+            );
+            let file = match (args["id"].as_str(), args["text"].as_str(), args["path"].as_str()) {
+                (Some(id), None, None) if fields.len() == 1 => {
+                    turn.server.attachments.get(turn.conv.id, id.parse()?).await?
+                }
+                (None, Some(text), None) if !fields.contains_key("env") => {
+                    let name = args["name"]
+                        .as_str()
+                        .filter(|v| !v.trim().is_empty())
+                        .context("missing file name")?;
+                    turn.server.attachments.stage(name, text.as_bytes().to_vec()).await?
+                }
+                (None, None, Some(path)) if !path.is_empty() => {
+                    use base64::{Engine, engine::general_purpose::STANDARD};
+                    use unum_proto::envd::{Op, OpResult, OpValue};
+                    let env = turn
+                        .project
+                        .map(|p| p.env.as_str())
+                        .or_else(|| args["env"].as_str())
+                        .context("missing environment")?;
+                    let name = args["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(path);
+                    let path = match turn.project {
+                        Some(p) if !path.starts_with('/') && path.as_bytes().get(1) != Some(&b':') => {
+                            crate::projects::join(&p.path, path)
+                        }
+                        _ => path.to_owned(),
+                    };
+                    let bytes = match turn.hub.op(env, &Op::ReadBytes { path }).await? {
+                        OpResult::Ok { value: OpValue::Bytes { data } } => STANDARD.decode(data)?,
+                        OpResult::Err { message } => bail!("{message}"),
+                        _ => bail!("Unexpected response from envd"),
+                    };
+                    turn.server.attachments.stage(name, bytes).await?
+                }
+                _ => bail!("provide text and name, an environment path, or a file id"),
+            };
+            let result = serde_json::to_string(&file)?;
+            turn.conv.show_attachment(file).await?;
+            Ok(result)
+        }
+        "file_copy" => {
             use base64::{Engine, engine::general_purpose::STANDARD};
-            use unum_proto::envd::{Op, OpResult, OpValue};
+            use unum_proto::envd::{Op, OpResult};
             let env = turn
                 .project
                 .map(|p| p.env.as_str())
                 .or_else(|| args["env"].as_str())
                 .context("missing environment")?;
-            let path = args["path"].as_str().filter(|p| !p.is_empty()).context("missing file path")?;
-            let name = args["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(path);
-            let path = match turn.project {
-                Some(p) if !path.starts_with('/') && path.as_bytes().get(1) != Some(&b':') => {
-                    crate::projects::join(&p.path, path)
-                }
-                _ => path.to_owned(),
-            };
-            let bytes = match turn.hub.op(env, &Op::ReadBytes { path }).await? {
-                OpResult::Ok { value: OpValue::Bytes { data } } => STANDARD.decode(data)?,
-                OpResult::Err { message } => bail!("{message}"),
-                _ => bail!("Unexpected response from envd"),
-            };
-            let file = turn.server.attachments.deliver(turn.conv.id, name, bytes).await?;
-            let result = serde_json::to_string(&file)?;
-            turn.conv.show_attachment(file).await;
-            Ok(result)
-        }
-        "attachment_copy" => {
-            use base64::{Engine, engine::general_purpose::STANDARD};
-            use unum_proto::envd::{Op, OpResult};
-            let project = turn.project.context("attachment_copy requires a project")?;
             let a = turn
                 .server
                 .attachments
@@ -630,11 +660,13 @@ async fn dispatch(
             let path = args["path"].as_str().filter(|s| !s.is_empty()).context("missing destination path")?;
             let path = if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
                 path.to_owned()
-            } else {
+            } else if let Some(project) = turn.project {
                 crate::projects::join(&project.path, path)
+            } else {
+                path.to_owned()
             };
             let data = STANDARD.encode(turn.server.attachments.bytes(a.id).await?);
-            match turn.hub.op(&project.env, &Op::WriteBytes { path, data }).await? {
+            match turn.hub.op(env, &Op::WriteBytes { path, data }).await? {
                 OpResult::Ok { .. } => Ok(format!("Copied {} bytes", a.size)),
                 OpResult::Err { message } => bail!("{message}"),
             }

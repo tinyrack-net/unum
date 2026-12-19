@@ -161,7 +161,7 @@ class SentAttachment extends StatefulWidget {
 }
 
 class _SentAttachmentState extends State<SentAttachment> {
-  late final image = widget.file.isImage ? source.read() : null;
+  late final image = widget.file.removal == null && widget.file.isImage ? source.read() : null;
   IconData get icon => switch (source.extension) {
     'zip' || 'tar' || 'gz' || 'tgz' => LucideIcons.fileArchive,
     'csv' || 'tsv' || 'xlsx' => LucideIcons.fileSpreadsheet,
@@ -185,6 +185,14 @@ class _SentAttachmentState extends State<SentAttachment> {
   Widget build(BuildContext context) => FutureBuilder<Uint8List>(
     future: image,
     builder: (context, snapshot) {
+      if (widget.file.removal case final reason?) {
+        return TRNavigationRow(
+          disclosure: false,
+          leading: const Icon(LucideIcons.fileX),
+          label: Text(widget.file.name),
+          description: Text(reason == 'expired' ? context.l10n.filesExpired : context.l10n.filesRemoved),
+        );
+      }
       final preview = snapshot.hasData ? MemoryImage(snapshot.data!) : null;
       final file = widget.file;
       final size = byteLabel(file.size);

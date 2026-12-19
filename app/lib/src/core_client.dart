@@ -741,12 +741,16 @@ class CoreApi {
   Future<void> resetCapsule(String name) => _json(_http.post(_capsule(name, '/reset'), headers: _headers));
   Future<void> uninstallCapsule(String name) => _json(_http.delete(_capsule(name), headers: _headers));
 
-  // Shared files
+  Future<FileTimeline> fileTimeline() async => FileTimeline.fromJson(
+    await _json(_http.get(config.http('/api/files'), headers: _headers)) as Map<String, dynamic>,
+  );
+  Future<void> setRetention(int days) => _json(
+    _http.put(config.http('/api/files/retention'), headers: _headers, body: jsonEncode({'days': days})),
+  );
+  Future<void> keepFile(String id, bool kept) =>
+      _json(_http.put(config.http('/api/files/$id'), headers: _headers, body: jsonEncode({'kept': kept})));
+  Future<void> deleteFile(String id) => _json(_http.delete(config.http('/api/files/$id'), headers: _headers));
 
-  Future<List<String>> sharedFiles() async =>
-      (await _json(_http.get(config.http('/api/files'), headers: _headers)) as List).cast<String>();
-
-  Uri _file(String name) => config.http('/api/files/${Uri.encodeComponent(name)}');
   Future<ChatAttachment> uploadAttachment(String name, List<int> bytes) async {
     final uri = config.http('/api/attachments').replace(queryParameters: {'name': name});
     final result = await _json(
@@ -758,9 +762,8 @@ class CoreApi {
   Future<void> discardAttachment(String id) =>
       _json(_http.delete(config.http('/api/attachments/$id'), headers: _headers));
   // Keep credentials inside CoreApi, including when previewing media.
-  Future<http.Response> fileRange({String? attachment, String? shared, required int end}) async {
-    assert((attachment == null) != (shared == null));
-    final uri = attachment == null ? _file(shared!) : config.http('/api/attachments/$attachment');
+  Future<http.Response> fileRange({required String attachment, required int end}) async {
+    final uri = config.http('/api/attachments/$attachment');
     final response = await _http.get(uri, headers: {..._headers, 'Range': 'bytes=0-$end'});
     if (response.statusCode >= 400) {
       throw ApiException(response.statusCode, currentMessages.coreDownloadFailed);
@@ -772,18 +775,6 @@ class CoreApi {
     final result = await _http.get(config.http('/api/attachments/$id'), headers: _headers);
     if (result.statusCode >= 400) throw ApiException(result.statusCode, currentMessages.coreDownloadFailed);
     return result.bodyBytes;
-  }
-
-  Future<void> uploadFile(String name, List<int> bytes) => _json(
-    _http.put(_file(name), headers: {..._headers, 'content-type': 'application/octet-stream'}, body: bytes),
-  );
-  Future<void> deleteFile(String name) => _json(_http.delete(_file(name), headers: _headers));
-  Future<List<int>> downloadFile(String name) async {
-    final response = await _http.get(_file(name), headers: _headers);
-    if (response.statusCode >= 400) {
-      throw ApiException(response.statusCode, currentMessages.coreDownloadFailed);
-    }
-    return response.bodyBytes;
   }
 
   Future<List<SkillSummary>> skills() async {
@@ -1224,8 +1215,40 @@ class ModelSelection {
   }
 }
 
+class FileTimeline {
+  const FileTimeline(this.days, this.count, this.bytes, this.transfers);
+  factory FileTimeline.fromJson(Map<String, dynamic> j) => FileTimeline(
+    j['days'] as int,
+    j['count'] as int,
+    j['bytes'] as int,
+    [for (final t in j['transfers'] as List) FileTransfer.fromJson(t as Map<String, dynamic>)],
+  );
+  final int days, count, bytes;
+  final List<FileTransfer> transfers;
+}
+
+class FileTransfer {
+  FileTransfer.fromJson(Map<String, dynamic> j)
+    : file = ChatAttachment.fromJson(j['file'] as Map<String, dynamic>),
+      conversation = j['conversation'] as String,
+      title = j['title'] as String?,
+      received = j['received'] as bool,
+      kept = j['kept'] as bool,
+      sentAt = DateTime.fromMillisecondsSinceEpoch((j['sent_at'] as int) * 1000),
+      expiresAt = j['expires_at'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch((j['expires_at'] as int) * 1000);
+  final ChatAttachment file;
+  final String conversation;
+  final String? title;
+  final bool received, kept;
+  final DateTime sentAt;
+  final DateTime? expiresAt;
+}
+
 class ChatAttachment {
-  const ChatAttachment(this.id, this.name, this.mime, this.size, this.width, this.height);
+  const ChatAttachment(this.id, this.name, this.mime, this.size, this.width, this.height, [this.removal]);
+  final String? removal;
   factory ChatAttachment.fromJson(Map<String, dynamic> j) => ChatAttachment(
     j['id'] as String,
     j['name'] as String,
@@ -1233,6 +1256,7 @@ class ChatAttachment {
     j['size'] as int,
     j['width'] as int?,
     j['height'] as int?,
+    j['removal'] as String?,
   );
   final String id, name, mime;
   final int size;

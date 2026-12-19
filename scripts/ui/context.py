@@ -104,7 +104,7 @@ async def attachments(token):
         photo = await upload('icon.png', base64.b64decode(
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='))
         note = await upload('note.txt', '첨부 본문'.encode())
-        cid, answer = await turn('mock-model', [photo, note], '@call attachment_read ' +
+        cid, answer = await turn('mock-model', [photo, note], '@call file_read ' +
                                  json.dumps({'id':note}) + ' @say {{images}} {{last}}')
         assert answer == '1 첨부 본문', answer
         first = (await send(type='open', id=cid))['items'][0]
@@ -115,15 +115,28 @@ async def attachments(token):
         _, answer = await turn('mock-text-only',[other], '@say {{images}} {{fallback}}')
         assert answer == '0 True', answer
         (await client.delete('/api/conversations/' + cid)).raise_for_status()
-        assert (await client.get('/api/attachments/' + note)).status_code == 404
+        assert (await client.get('/api/attachments/' + note)).status_code == 200
         assert (await send(type='open'))['type'] == 'opened'
-        cid, _ = await turn('mock-model', [], '@call attachment_send ' + json.dumps({
+        cid, _ = await turn('mock-model', [], '@call file_send ' + json.dumps({
             'env': 'sandbox-1', 'path': '/etc/os-release', 'name': 'system.txt'}) + ' @say File attached.')
         items = (await send(type='open', id=cid))['items']
         files = [i['file'] for i in items if i['type'] == 'assistant_attachment']
         assert len(files) == 1, items
         sent = files[0]
         data = (await client.get('/api/attachments/' + sent['id'])).raise_for_status().content
+        timeline = (await client.get('/api/files')).raise_for_status().json()
+        assert timeline['days'] == 0
+        entries = {t['file']['id']: t for t in timeline['transfers']}
+        assert entries[note]['title'] is None and not entries[note]['received']
+        assert entries[sent['id']]['received'] and entries[sent['id']]['conversation'] == cid
+        assert timeline['bytes'] == sum(t['file']['size'] for t in entries.values())
+        await turn('mock-model', [], '@call file_send ' + json.dumps({'id': sent['id']}) + ' @say Again.')
+        again = (await client.get('/api/files')).raise_for_status().json()
+        assert again['bytes'] == timeline['bytes'] and len(again['transfers']) == len(timeline['transfers']) + 1
+        (await client.put('/api/files/retention', json={'days':30})).raise_for_status()
+        (await client.put('/api/files/' + note, json={'kept':True})).raise_for_status()
+        (await client.delete('/api/files/' + other)).raise_for_status()
+        assert (await client.get('/api/attachments/' + other)).status_code == 404
         return cid, data
 
 
@@ -174,6 +187,15 @@ async def main():
         saved = await pending.value
         assert saved.suggested_filename == 'system.txt' and (await saved.path()).read_bytes() == data
         print('attachment download OK')
+        await page.goto(BASE + '/settings/files')
+        await page.locator('flt-semantics-placeholder').evaluate('(e) => e.click()')
+        await host.get_by_text('system.txt', exact=False).first.or_(host.get_by_label('system.txt', exact=False).first).first.wait_for()
+        for size, w, h in [('desktop', 1280, 800), ('mobile', 390, 844)]:
+            await page.set_viewport_size({'width': w, 'height': h})
+            for scheme in ('dark', 'light'):
+                await page.emulate_media(color_scheme=scheme)
+                await page.wait_for_timeout(250)
+                await page.screenshot(path=pathlib.Path(OUT) / f'files-{size}-{scheme}.png')
         await browser.close()
 
 

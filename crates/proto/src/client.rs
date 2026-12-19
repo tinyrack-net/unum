@@ -461,6 +461,33 @@ pub enum TranscriptItem {
 }
 
 // ---------------------------------------------------------------------------
+// File timeline. A zero-day policy means unlimited retention.
+#[derive(Serialize, Deserialize)]
+pub struct FileRetention {
+    pub days: i64,
+}
+#[derive(Serialize, Deserialize)]
+pub struct FileKeep {
+    pub kept: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub struct FileTransfer {
+    pub file: Attachment,
+    pub conversation: String,
+    pub title: Option<String>,
+    pub received: bool,
+    pub sent_at: i64,
+    pub expires_at: Option<i64>,
+    pub kept: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub struct FileTimeline {
+    pub days: i64,
+    pub count: i64,
+    pub bytes: i64,
+    pub transfers: Vec<FileTransfer>,
+}
+
 // Attachments
 //
 // Files the user sends with a message. The client uploads each one first
@@ -468,7 +495,7 @@ pub enum TranscriptItem {
 // names the returned ids in `UserMessage::attachments`. Sending binds them
 // to the conversation; they are deleted with it. Uploads never sent expire.
 // Images go to the model as images (resized to fit the model); other files
-// are listed to the agent, which reads them with `attachment_read`.
+// are listed to the agent, which reads them with `file_read`.
 
 /// Most attachments in one message.
 pub const MAX_ATTACHMENTS: usize = 10;
@@ -492,6 +519,8 @@ pub struct Attachment {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

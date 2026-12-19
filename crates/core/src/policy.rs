@@ -59,8 +59,9 @@ pub fn decide(
                 | "request_credential"
                 | "env_list"
                 | "env_status"
-                | "attachment_read"
-                | "attachment_send"
+                | "file_list"
+                | "file_read"
+                | "file_send"
                 | "env_read_file"
                 | "env_list_dir"
                 | "notes_search"
@@ -83,7 +84,7 @@ pub fn decide(
     match name {
         "browser_click" | "browser_type" | "browser_press" => Auto,
         "env_exec" if sandbox && inspection(args) => Auto,
-        "attachment_copy" | "env_write_file" | "skill_install" if sandbox => Auto,
+        "file_copy" | "env_write_file" | "skill_install" if sandbox => Auto,
         "notes_write"
         | "skill_write"
         | "mcp_add"

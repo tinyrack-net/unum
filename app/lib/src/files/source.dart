@@ -15,11 +15,6 @@ class FileSource {
     mime: file.mime,
     prefix: (end) => api.fileRange(attachment: file.id, end: end),
   );
-  factory FileSource.shared(CoreApi api, String name) => FileSource(
-    name,
-    () => api.downloadFile(name),
-    prefix: (end) => api.fileRange(shared: name, end: end),
-  );
   factory FileSource.memory(String name, Uint8List data) =>
       FileSource(name, () async => data, size: data.length);
   final String name;

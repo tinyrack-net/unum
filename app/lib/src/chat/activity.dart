@@ -19,9 +19,10 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
       a['capsule'] != null || a['tests'] != null ? l.activityTestCapsule : l.activityTryATestRun,
     ),
     'runtime_run' => (LucideIcons.play, a['capsule'] != null ? l.activityRunCapsule : l.activityRunTheTask),
-    'files_list' => (LucideIcons.folderOpen, l.activityFindSharedFiles),
-    'files_read' => (LucideIcons.fileText, l.activityReadASharedFile),
-    'files_write' => (LucideIcons.filePen, l.activitySaveASharedFile),
+    'file_copy' => (LucideIcons.copy, l.filesCopy),
+    'file_list' => (LucideIcons.folderOpen, l.activityFindSharedFiles),
+    'file_read' => (LucideIcons.fileText, l.activityReadASharedFile),
+    'file_send' => (LucideIcons.filePen, l.activitySaveASharedFile),
     'fetch' => (
       LucideIcons.globe,
       switch (a['method']) {
@@ -129,7 +130,7 @@ String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? me
       'capsule_save' => l.activityPreparingCapsule,
       'dry_run' => l.activityPreparingATestRun,
       'runtime_run' => l.activityPreparingTheTask,
-      'env_write_file' || 'files_write' => l.activityPreparingFileContents,
+      'env_write_file' || 'file_send' => l.activityPreparingFileContents,
       'ask_user' => l.activityPreparingAQuestion,
       _ => l.activityPreparingTheNextAction,
     },
