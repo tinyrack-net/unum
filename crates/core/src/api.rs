@@ -847,7 +847,10 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
         return;
     };
     let (tx, mut rx) = mpsc::channel::<CoreToDevice>(32);
-    let id = app.devices.connect(session.id, &session.name, &platform, tools, tx.clone());
+    // Only the device registry owns a strong sender. A heartbeat must not
+    // keep the writer (and the revoked socket) alive after sign-out.
+    let heartbeat = tx.downgrade();
+    let id = app.devices.connect(session.id, &session.name, &platform, tools, tx);
     info!(device = %session.name, %platform, "device online");
     // The writer ends when the registry drops this connection (session
     // revoked, signed out); that ends the socket too.
@@ -869,6 +872,7 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
         let Message::Text(text) = msg else { continue };
         match serde_json::from_str::<DeviceToCore>(&text) {
             Ok(DeviceToCore::Ping) => {
+                let Some(tx) = heartbeat.upgrade() else { break };
                 let _ = tx.send(CoreToDevice::Pong).await;
             }
             Ok(DeviceToCore::Tools { tools }) => app.devices.set_tools(id, tools),
