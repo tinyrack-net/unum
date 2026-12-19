@@ -152,12 +152,12 @@ class _McpSettingsState extends State<McpSettings> {
         leading: widget.leading,
         title: Text(context.l10n.settingsMcp),
         contentMaxWidth: pageMaxWidth,
-        actions: [
-          TRButton(
+        paneActions: [
+          TRPaneAction(
             intent: TRIntent.primary,
-            leading: const Icon(LucideIcons.plus),
+            icon: LucideIcons.plus,
             onPressed: _add,
-            child: Text(context.l10n.mcpAddServer),
+            label: context.l10n.mcpAddServer,
           ),
         ],
       ),

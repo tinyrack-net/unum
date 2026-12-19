@@ -116,18 +116,13 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
         leading: widget.leading,
         title: Text(context.l10n.settingsSkills),
         contentMaxWidth: pageMaxWidth,
-        actions: [
-          TRButton(
-            appearance: TRAppearance.outline,
-            leading: const Icon(LucideIcons.upload),
-            onPressed: _import,
-            child: Text(context.l10n.skillsImport),
-          ),
-          TRButton(
+        paneActions: [
+          TRPaneAction(icon: LucideIcons.upload, onPressed: _import, label: context.l10n.skillsImport),
+          TRPaneAction(
             intent: TRIntent.primary,
-            leading: const Icon(LucideIcons.plus),
+            icon: LucideIcons.plus,
             onPressed: () => context.go(Routes.skill('new')),
-            child: Text(context.l10n.skillsNewSkill),
+            label: context.l10n.skillsNewSkill,
           ),
         ],
       ),
@@ -391,19 +386,19 @@ class _SkillEditorState extends State<SkillEditor> {
           _isNew ? context.l10n.skillsNewSkill : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
         ),
         contentMaxWidth: pageMaxWidth,
-        actions: [
+        paneActions: [
           if (!_isNew && !_loading && !_loadFailed)
-            TRIconButton(
-              appearance: TRAppearance.ghost,
+            TRPaneAction(
+              iconOnly: true,
               label: context.l10n.requestDeleteSkill,
-              icon: const Icon(LucideIcons.trash2),
+              icon: LucideIcons.trash2,
               onPressed: _delete,
             ),
-          TRButton(
+          TRPaneAction(
             intent: TRIntent.primary,
             loading: _saving,
             onPressed: _loading || _loadFailed || _saving ? null : _save,
-            child: Text(context.l10n.commonSave),
+            label: context.l10n.commonSave,
           ),
         ],
       ),

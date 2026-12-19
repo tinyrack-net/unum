@@ -104,16 +104,18 @@ class _FilesState extends State<FilesSettings> {
       leading: widget.leading,
       title: Text(context.l10n.settingsFiles),
       contentMaxWidth: pageMaxWidth,
-      actions: [
-        TRIconButton(
+      paneActions: [
+        TRPaneAction(
+          iconOnly: true,
           label: context.l10n.filesRefreshFiles,
-          icon: const Icon(LucideIcons.refreshCw),
+          icon: LucideIcons.refreshCw,
           onPressed: busy ? null : () => refresh(),
         ),
-        TRButton(
+        TRPaneAction(
           intent: TRIntent.primary,
           onPressed: busy || names == null ? null : () => refresh(upload),
-          child: Text(context.l10n.filesUpload),
+          icon: LucideIcons.upload,
+          label: context.l10n.filesUpload,
         ),
       ],
     ),

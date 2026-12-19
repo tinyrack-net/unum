@@ -273,6 +273,31 @@ void main() {
     expect(session.api.saved.enabled, isTrue);
     expect(session.api.saved.content, isEmpty);
   });
+  testWidgets('phone model settings keep Add provider beside the title', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 720);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final session = _Session();
+    addTearDown(session.queries.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: AppDensity(
+            child: ModelSettings(session: session, leading: const SizedBox.square(dimension: 48)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final add = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Add provider');
+    expect(tester.getCenter(add).dy, tester.getCenter(find.text('Language model')).dy);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(find.byType(TRDialog), findsOneWidget);
+  });
   testWidgets('the first provider uses the standard settings list', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
