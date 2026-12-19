@@ -36,10 +36,11 @@ RUN flutter config --no-analytics --enable-web >/dev/null && flutter precache --
 FROM flutter AS web-builder
 WORKDIR /app
 COPY app/pubspec.yaml app/pubspec.lock ./
-RUN --mount=type=cache,target=/root/.pub-cache flutter pub get
+# Keep dependencies in the builder layer. BuildKit may evict a cache mount
+# independently of the layer containing .dart_tool/package_config.json.
+RUN flutter pub get --enforce-lockfile
 COPY app ./
-RUN --mount=type=cache,target=/root/.pub-cache \
-    flutter build web --release --no-web-resources-cdn \
+RUN flutter build web --no-pub --release --no-web-resources-cdn \
  && mkdir -p /out && cp -r build/web /out/web
 
 # ---------------------------------------------------------------------------
