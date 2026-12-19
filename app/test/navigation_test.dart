@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/model_picker.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
@@ -32,7 +33,21 @@ class _Session extends AppSession {
       final Object data = switch (r.url.path) {
         '/api/schedules/unread' => 0,
         '/api/diagnostics/prompt' => {'text': 'New chat preview'},
-        '/api/settings/providers' => {'providers': [], 'presets': []},
+        '/api/settings/providers' => {
+          'default_id': 'initial',
+          'providers': [
+            {
+              'id': 'initial',
+              'name': 'Example',
+              'preset': 'custom',
+              'base_url': 'https://example.test',
+              'model': 'test',
+              'key_source': 'none',
+              'header_names': [],
+            },
+          ],
+          'presets': [],
+        },
         '/api/settings/instructions' => {'enabled': true, 'content': ''},
         '/api/settings/skills' => {'access': 'read'},
         '/api/settings/mcp' => {'access': 'use'},
@@ -95,8 +110,14 @@ void main() {
         ..conversations = [];
       final router = buildRouter(session)..go('/settings');
       addTearDown(router.dispose);
+      // handlePopRoute alone bypasses Android's decision to send Back to Flutter.
+      bool? frameworkHandlesBack;
       await t.pumpWidget(
         MaterialApp.router(
+          onNavigationNotification: (notification) {
+            frameworkHandlesBack = notification.canHandlePop;
+            return true;
+          },
           builder: (_, child) => AppDensity(child: child!),
           routerConfig: router,
           localizationsDelegates: appDelegates,
@@ -114,12 +135,26 @@ void main() {
           final button = find.byWidgetPredicate((w) => w is TRIconButton && w.label.startsWith('Back')).last;
           await t.tap(button);
         } else {
+          expect(frameworkHandlesBack, isTrue, reason: 'Android must deliver Back from ${router.state.uri}');
           expect(await t.binding.handlePopRoute(), isTrue);
         }
         await check(path);
       }
 
       await check('/settings');
+      if (width < 600) {
+        await t.tap(find.text('Language model'));
+        await check('/settings/model');
+        for (var i = 0; i < 2; i++) {
+          await t.tap(find.byType(TRSelect<ModelChoice>));
+          await check('/settings/model');
+          expect(find.byType(EditableText), findsOneWidget);
+          await back('/settings/model');
+          expect(find.byType(EditableText), findsNothing);
+          expect(frameworkHandlesBack, isTrue, reason: 'Android must deliver Back after sheet dismissal');
+        }
+        await back('/settings');
+      }
       for (final c in SettingsCategory.values) {
         final url = Routes.settingsCategory(c);
         for (final header in [false, if (width < 600) true]) {
@@ -166,6 +201,7 @@ void main() {
       }
       await back('/settings');
       await back('/');
+      expect(frameworkHandlesBack, isFalse, reason: 'Return Back to Android at the chat root');
       expect(t.getSize(find.byType(TRAppShellMain).last).width, width < 600 ? width : lessThan(width));
       for (final origin in ['/c/example', '/p/example']) {
         router.go(origin);
