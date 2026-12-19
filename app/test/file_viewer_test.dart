@@ -77,11 +77,12 @@ void main() {
       size: 4,
     ));
   });
-  for (final width in [390.0, 1280.0]) {
+  for (final width in [320.0, 390.0, 1280.0]) {
     testWidgets('open, switch source and close at $width', (tester) async {
       await tester.binding.setSurfaceSize(Size(width, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      final file = FileSource.memory('report.csv', utf8.encode('name,id\nrow,1'));
+      final prefix = width == 320 ? '긴파일명-without-spaces-' * 10 : '';
+      final file = FileSource.memory('${prefix}report.csv', utf8.encode('name,id\n${prefix}row,1'));
       await tester.pumpWidget(
         MaterialApp(
           localizationsDelegates: appDelegates,

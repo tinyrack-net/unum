@@ -270,23 +270,41 @@ void main() {
     expect(prefs.getString('core.token'), 'live');
     await tester.pumpWidget(const SizedBox.shrink());
   });
-  testWidgets('every registered scenario mounts without a live session', (tester) async {
-    final prefs = await SharedPreferences.getInstance();
-    final live = AppSession();
-    final locale = LocaleController(prefs);
-    addTearDown(live.dispose);
-    addTearDown(locale.dispose);
-    for (final scenario in Scenario.all) {
-      await tester.pumpWidget(
-        DemoHost.preview(key: ValueKey(scenario.id), session: live, locale: locale, initial: scenario),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
-      await tester.pump(const Duration(milliseconds: 350));
-      expect(tester.takeException(), isNull, reason: scenario.id);
-      expect(find.byType(DemoPanel), findsOneWidget);
-      expect(live.config, isNull);
-    }
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  for (final stress in [false, true]) {
+    testWidgets('every registered scenario mounts without a live session (stress: $stress)', (tester) async {
+      if (stress) {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 568);
+        addTearDown(tester.view.reset);
+      }
+      final prefs = await SharedPreferences.getInstance();
+      final live = AppSession();
+      final locale = LocaleController(prefs);
+      addTearDown(live.dispose);
+      addTearDown(locale.dispose);
+      for (final base in Scenario.all) {
+        final scenario = stress
+            ? base.withFlags(
+                availableFlags(base.id).intersection({
+                  DemoFlag.many,
+                  DemoFlag.longNames,
+                  DemoFlag.files,
+                  DemoFlag.tools,
+                  DemoFlag.longChat,
+                }),
+              )
+            : base;
+        await tester.pumpWidget(
+          DemoHost.preview(key: ValueKey(scenario.id), session: live, locale: locale, initial: scenario),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(tester.takeException(), isNull, reason: scenario.id);
+        expect(find.byType(DemoPanel), findsOneWidget);
+        expect(live.config, isNull);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 }

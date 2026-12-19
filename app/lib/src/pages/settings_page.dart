@@ -666,14 +666,8 @@ class _DeviceRow extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: TRSpacing.extraSmall,
             children: [
-              Row(
-                spacing: TRSpacing.small,
-                children: [
-                  Flexible(child: TRText(s.name, truncate: true)),
-                  if (s.current)
-                    TRBadge(variant: TRStatusVariant.info, child: Text(context.l10n.settingsThisDevice)),
-                ],
-              ),
+              if (s.current) TRText(context.l10n.settingsThisDevice, variant: TRTextVariant.caption),
+              TRText(s.name),
               TRText(
                 "${s.authMethod == 'oidc' ? 'OIDC' : context.l10n.authPassword} · ${context.l10n.settingsSessionActivity(context.l10n.relativeTime(s.lastSeen), context.l10n.relativeTime(s.createdAt))}",
                 variant: TRTextVariant.bodySm,
