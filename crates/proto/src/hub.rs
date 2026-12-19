@@ -53,6 +53,10 @@ pub struct EnvInfo {
     pub state: EnvState,
     pub os: Option<String>,
     pub hostname: Option<String>,
+    #[serde(default)]
+    pub create_dir: bool,
+    #[serde(default)]
+    pub home: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
