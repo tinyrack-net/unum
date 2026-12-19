@@ -3,7 +3,7 @@ use anyhow::Result;
 use browser_hub::{Services, Session};
 use serde_json::{Value, from_value, json};
 use std::{collections::HashMap, io::BufRead, sync::Arc};
-use unum_proto::browser::LoginRequest;
+
 use uuid::Uuid;
 use vault::Vault;
 
@@ -40,15 +40,20 @@ impl Fixture {
                 let s = &self.sessions[&id.parse::<Uuid>()?];
                 Ok(match op {
                     ["act"] => json!(s.act(from_value(data)?).await?),
-                    ["login_form"] => json!(s.login_form(Default::default()).await?),
-                    ["login"] => {
-                        let req: LoginRequest = from_value(data)?;
-                        json!(s.login(req.secret, req.fields).await?)
-                    }
+                    ["fill"] => json!(
+                        s.fill_secret(
+                            from_value(data["ref"].clone())?,
+                            from_value(data["secret"].clone())?,
+                            from_value(data["field"].clone())?
+                        )
+                        .await?
+                    ),
                     ["code"] => {
-                        json!(s.code_challenge(data["ref"].as_u64().unwrap_or_default() as u32).await?)
+                        json!(s.code_challenge(&from_value::<Vec<u32>>(data["refs"].clone())?).await?)
                     }
-                    ["enter_code"] => json!(s.enter_code(from_value(data)?).await?),
+                    ["enter_code"] => {
+                        json!(s.enter_code(&from_value::<Vec<u8>>(data["sealed_code"].clone())?).await?)
+                    }
                     ["screenshot"] => json!(s.screenshot().await?),
                     ["handoff"] => json!(s.handoff().await?),
                     ["viewer", device] => json!(s.viewer(device.parse()?, from_value(data)?).await?),

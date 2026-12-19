@@ -247,7 +247,7 @@
   "activityReadThePage": "Read the page",
   "activityCaptureThePage": "Capture the page",
   "activityAskForHelpInTheBrowser": "Ask for help in the browser",
-  "activitySignInToTheWebsite": "Sign in to the website",
+  "activitySignInToTheWebsite": "Fill sign-in details",
   "activityEnterAVerificationCode": "Enter a verification code",
   "activityCloseTheBrowser": "Close the browser",
   "activityWorkOnYourRequest": "Work on your request",
@@ -540,7 +540,7 @@
       }
     }
   },
-  "requestSaveSignIn": "Save & sign in",
+  "requestSaveSignIn": "Save & fill",
   "requestSaveToVault": "Save to vault",
   "requestTheTokenWasNotAccepted": "The token was not accepted.",
   "requestTheServiceDidNotAnswer": "The service did not answer.",

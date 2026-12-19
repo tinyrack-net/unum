@@ -92,6 +92,17 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("content-type", "application/json")
             self.end_headers()
             return self.wfile.write(json.dumps(stats).encode())
+        if path == "/custom":
+            return self.send(page("Custom", '''<div id="host"></div><script>
+              const root = document.querySelector('#host').attachShadow({mode:'open'});
+              root.innerHTML = '<div role="textbox" contenteditable="true" aria-label="Private"></div>' +
+                Array.from({length:6}, (_, i) => '<input maxlength="1" aria-label="Box '+i+'">').join('') +
+                '<button>Check</button>';
+              root.querySelector('button').onclick = () => {
+                const digits = [...root.querySelectorAll('input')].map(x=>x.value).join('');
+                document.body.innerText = digits==='012345' && root.querySelector('div').innerText==='test42' ? 'Accepted' : 'Rejected';
+              };
+            </script>'''))
         if path == "/choose":
             return self.redirect("/login", [("set-cookie", "choose=1; Path=/; HttpOnly")])
         if path == "/login":

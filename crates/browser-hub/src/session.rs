@@ -13,13 +13,11 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, OnceCell};
 use tracing::{debug, warn};
 use unum_proto::browser::{
-    Action, BrowserState, CodeChallenge, EnterCode, FillRequest, FillValues, LoginFields, LoginForm,
-    PageView, Screenshot, SiteState,
+    Action, BrowserState, CodeChallenge, Element, FillRequest, FillValues, LoginField, PageView, Screenshot,
+    SiteState,
 };
 use uuid::Uuid;
 
-const PAGE_JS: &str = include_str!("page.js");
-const LOGIN_JS: &str = include_str!("login.js");
 const MASK: &str = "••••";
 
 /// Runs in every document: links and `window.open` stay in this one page,
@@ -95,6 +93,8 @@ mod viewer;
 
 pub struct Session {
     viewer: Mutex<Option<viewer::Lease>>,
+    private_documents: StdMutex<HashSet<String>>,
+    refs: StdMutex<Vec<u64>>,
     verification: StdMutex<Option<Verification>>,
     pub id: Uuid,
     shared: Arc<Shared>,
@@ -150,6 +150,8 @@ impl Session {
             id,
             shared,
             secrets: StdMutex::default(),
+            private_documents: StdMutex::default(),
+            refs: StdMutex::default(),
             verification: StdMutex::default(),
             used: StdMutex::new(Instant::now()),
             busy: Mutex::default(),
@@ -184,7 +186,7 @@ impl Session {
 
     fn mask(&self, s: &str) -> String {
         let mut out = s.to_string();
-        for v in self.secrets.lock().unwrap().iter().filter(|v| v.len() >= 3) {
+        for v in self.secrets.lock().unwrap().iter().filter(|v| !v.is_empty()) {
             out = out.replace(v.as_str(), MASK);
         }
         out
@@ -196,7 +198,6 @@ impl Session {
         v.text = self.mask(&v.text);
         for e in &mut v.elements {
             e.name = self.mask(&e.name);
-            e.value = e.value.as_deref().map(|x| self.mask(x));
         }
         v
     }
@@ -228,19 +229,7 @@ impl Session {
                 self.settle().await;
             }
             Action::Type { r#ref, text, submit } => {
-                let kind = self
-                    .on_element(
-                        r#ref,
-                        "el.focus(); if ('value' in el) { el.select && el.select(); } \
-                         return (el.type || '').toLowerCase() === 'password' || el.hasAttribute('data-unum-filled') || 'unumChallenge' in el.dataset || (el.autocomplete || '').includes('one-time-code') \
-                         ? 'secret' : 'ok';",
-                    )
-                    .await?;
-                if kind == "secret" {
-                    bail!("this is a password or code field; use browser_login or browser_enter_code");
-                }
-                // Replace what is there.
-                self.on_element(r#ref, "if ('value' in el) { el.value = ''; el.dispatchEvent(new Event('input', {bubbles: true})); } return 'ok';").await?;
+                self.focus(self.node(r#ref)?, "plain", None).await?;
                 cdp.call("Input.insertText", json!({"text": text})).await?;
                 if submit {
                     self.key("Enter").await?;
@@ -262,6 +251,10 @@ impl Session {
             }
             Action::Snapshot => {}
         }
+        self.result().await
+    }
+
+    async fn result(&self) -> Result<PageView> {
         let view = self.view().await?;
         if let Err(e) = self.shared.save().await {
             warn!(id = %self.id, "could not save browser state: {e:#}");
@@ -340,255 +333,212 @@ impl Session {
         Ok(())
     }
 
-    /// Runs `body` with `el` bound to the element of `ref`; returns its
-    /// string result.
-    async fn on_element(&self, r: u32, body: &str) -> Result<String> {
-        let v = self
-            .shared
-            .cdp
-            .eval(&format!(
-                "(() => {{ const el = document.querySelector('[data-unum-ref=\"{r}\"]'); \
-                 if (!el) return '__missing'; {body} }})()"
-            ))
-            .await?;
-        match v.as_str() {
-            Some("__missing") => bail!("element {r} is gone; take a new snapshot"),
-            Some(s) => Ok(s.to_string()),
-            None => Ok(v.to_string()),
-        }
+    fn node(&self, r: u32) -> Result<u64> {
+        self.refs
+            .lock()
+            .unwrap()
+            .get(r.wrapping_sub(1) as usize)
+            .copied()
+            .context("unknown element; read the page again")
     }
-
+    // Backend IDs stay bound to the original node even if the page replaces it.
+    async fn on_node(&self, node: u64, body: &str) -> Result<Value> {
+        let cdp = &self.shared.cdp;
+        let object = cdp.call("DOM.resolveNode", json!({"backendNodeId":node})).await?;
+        let id = object["object"]["objectId"].as_str().context("element gone")?;
+        let result=cdp.call("Runtime.callFunctionOn",json!({"objectId":id,"functionDeclaration":format!("function(){{ {body} }}"),"returnByValue":true})).await;
+        let _ = cdp.call("Runtime.releaseObject", json!({"objectId":id})).await;
+        result?.pointer("/result/value").cloned().context("element unavailable; refresh the page view")
+    }
     async fn locate(&self, r: u32) -> Result<(f64, f64)> {
-        let v = self
-            .on_element(
-                r,
-                "el.scrollIntoView({block: 'center', inline: 'center'}); const b = el.getBoundingClientRect(); \
-                 return JSON.stringify([b.left + b.width / 2, b.top + b.height / 2]);",
-            )
-            .await?;
-        let xy: (f64, f64) = serde_json::from_str(&v).context("could not locate the element")?;
-        Ok(xy)
+        let xy=self.on_node(self.node(r)?,"this.scrollIntoView({block:'center',inline:'center'}); const b=this.getBoundingClientRect();return [b.left+b.width/2,b.top+b.height/2]").await?;
+        Ok(serde_json::from_value(xy)?)
     }
-
     async fn view(&self) -> Result<PageView> {
-        let mut last = anyhow!("the page did not respond");
-        for _ in 0..5 {
-            match self.shared.cdp.eval(PAGE_JS).await {
-                Ok(v) => {
-                    let view: PageView = serde_json::from_value(v).context("could not read the page")?;
-                    self.shared.remember_storage(&view.url).await;
-                    return Ok(view);
-                }
-                // A navigation replaced the document while reading.
-                Err(e) => {
-                    last = e;
-                    tokio::time::sleep(Duration::from_millis(400)).await;
-                }
+        let tree = self.shared.cdp.call("Accessibility.getFullAXTree", json!({})).await?;
+        let nodes = tree["nodes"].as_array().context("no accessibility tree")?;
+        let mut refs = vec![];
+        let mut elements = vec![];
+        let mut lines = vec![];
+        let mut hidden = HashSet::new();
+        for n in nodes {
+            let role = n["role"]["value"].as_str().unwrap_or_default();
+            let prop = |key: &str| {
+                n["properties"]
+                    .as_array()
+                    .is_some_and(|ps| ps.iter().any(|p| p["name"] == key && p["value"]["value"] != false))
+            };
+            // Never return field values, including editable descendants.
+            let private = hidden.contains(n["nodeId"].as_str().unwrap_or_default());
+            if private || prop("editable") || matches!(role, "textbox" | "searchbox" | "spinbutton") {
+                hidden.extend(n["childIds"].as_array().into_iter().flatten().filter_map(Value::as_str));
             }
+            if private || n["ignored"] == true {
+                continue;
+            }
+            let name = n["name"]["value"].as_str().unwrap_or_default();
+            if role == "StaticText" {
+                lines.push(name);
+                continue;
+            }
+            if role == "RootWebArea"
+                || refs.len() >= 150
+                || prop("disabled")
+                || !(prop("focusable")
+                    || prop("editable")
+                    || matches!(
+                        role,
+                        "link" | "button" | "menuitem" | "option" | "tab" | "checkbox" | "radio" | "switch"
+                    ))
+            {
+                continue;
+            }
+            let Some(node) = n["backendDOMNodeId"].as_u64() else { continue };
+            refs.push(node);
+            elements.push(Element {
+                r#ref: refs.len() as u32,
+                role: role.into(),
+                name: name.chars().take(120).collect(),
+            });
         }
-        Err(last)
+        let url = self.frame_value("url").await?;
+        let title = nodes.first().and_then(|n| n["name"]["value"].as_str()).unwrap_or_default().to_owned();
+        self.shared.remember_storage(&url).await;
+        *self.refs.lock().unwrap() = refs;
+        Ok(PageView { url, title, elements, text: lines.join("\n").chars().take(8000).collect() })
     }
 
     pub async fn screenshot(&self) -> Result<Screenshot> {
         let _busy = self.agent_lock().await?;
         let cdp = &self.shared.cdp;
-        // Hide what is in password and vault-filled fields while capturing.
-        cdp.eval(
-            "(() => { const s = document.createElement('style'); s.id = '__unum_mask'; \
-             s.textContent = 'input[type=password], [data-unum-filled] { color: transparent !important; \
-             text-shadow: none !important; -webkit-text-fill-color: transparent !important; }'; \
-             document.documentElement.appendChild(s); })()",
-        )
-        .await
-        .ok();
+        // CSS masking misses custom widgets and shadow roots. Don't capture
+        // a document that has received private input, even after a SPA update.
+        let loader = self.frame_value("loaderId").await?;
+        anyhow::ensure!(
+            !self.private_documents.lock().unwrap().contains(&loader),
+            "screenshot unavailable on a document with private input"
+        );
         let r = cdp.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 70})).await;
-        cdp.eval("document.getElementById('__unum_mask')?.remove()").await.ok();
         let jpeg = r?.get("data").and_then(Value::as_str).context("no screenshot")?.to_string();
         Ok(Screenshot { jpeg_base64: jpeg })
     }
 
-    /// Marks the sign-in fields of the current step (see login.js).
-    async fn mark_login(&self, fields: LoginFields) -> Result<(bool, bool)> {
-        let script = format!("({LOGIN_JS})({})", serde_json::to_string(&fields)?);
-        let found = self.shared.cdp.eval(&script).await?;
-        if let Some(e) = found.get("error").and_then(Value::as_str) {
-            bail!("{e}");
-        }
-        let has = |k: &str| found.get(k).and_then(Value::as_bool).unwrap_or(false);
-        Ok((has("username"), has("password")))
+    async fn frame_value(&self, key: &str) -> Result<String> {
+        let tree = self.shared.cdp.call("Page.getFrameTree", json!({})).await?;
+        Ok(tree["frameTree"]["frame"][key].as_str().context("missing document")?.to_owned())
     }
 
-    pub async fn login_form(&self, fields: LoginFields) -> Result<LoginForm> {
-        let _busy = self.agent_lock().await?;
-        // Not a new view: that would renumber the elements the caller named.
-        let url = self.shared.cdp.eval("location.href").await?;
-        let (username, password) = self.mark_login(fields).await?;
-        Ok(LoginForm {
-            origin: url.as_str().and_then(origin_of).unwrap_or_default(),
-            present: username || password,
-        })
+    pub async fn origin(&self) -> Result<String> {
+        origin_of(&self.frame_value("url").await?).context("open a website first")
     }
 
-    /// Fills the current sign-in step (username, password or both) from the
-    /// vault and submits it. One step per call: the agent reads the next
-    /// page and decides what comes next.
-    pub async fn login(&self, secret: Uuid, fields: LoginFields) -> Result<PageView> {
-        let _busy = self.agent_lock().await?;
-        self.verification.lock().unwrap().take();
-        let cdp = &self.shared.cdp;
-        let (has_username, has_password) = self.mark_login(fields).await?;
-        if !has_username && !has_password {
-            bail!("no sign-in field found on this page; name the fields by element number");
-        }
-        let url = cdp.eval("location.href").await?.as_str().unwrap_or_default().to_string();
-        let origin = origin_of(&url).context("this page cannot be signed in to")?;
-        // The values are asked for the page's own origin; the vault refuses
-        // a secret of another origin.
-        let v = self.shared.services.fill_values(secret, &origin).await?;
-        if let Some(x) = &v.password {
-            self.secrets.lock().unwrap().push(x.clone());
-        }
-        let mut step = Vec::new();
-        let mut last = "";
-        for (kind, value, present) in [
-            ("username", v.username.as_deref(), has_username),
-            ("password", v.password.as_deref(), has_password),
-        ] {
-            if !present {
-                continue;
-            }
-            let value = value.with_context(|| format!("the stored sign-in has no {kind}"))?;
-            let script = format!(
-                r#"(() => {{
-                if (location.origin !== {} || location.href !== {}) return false;
-                const el = document.querySelector('[data-unum-login="{kind}"]');
-                if (!el) return false;
-                el.focus(); el.value = ''; el.setAttribute('data-unum-filled', '');
-                return document.activeElement === el;
-            }})()"#,
-                json!(origin),
-                json!(url)
-            );
-            if cdp.eval(&script).await? != true {
-                bail!("sign-in form changed; read the page and try again");
-            }
-            cdp.call("Input.insertText", json!({"text": value})).await?;
-            step.push(kind);
-            last = kind;
-        }
-        self.submit(&format!(r#"[data-unum-login="{last}"]"#)).await?;
-        let mut view = self.view().await?;
-        view.filled = step.into_iter().map(str::to_owned).collect();
-        if let Err(e) = self.shared.save().await {
-            warn!(id = %self.id, "could not save browser state: {e:#}");
-        }
-        Ok(self.masked(view))
-    }
-
-    /// Submits the form of `selector` the way the page expects: its own
-    /// submit handling (`requestSubmit`), else Enter in the field.
-    async fn submit(&self, selector: &str) -> Result<()> {
-        let submitted = self
-            .shared
-            .cdp
-            .eval(&format!(
-                r#"(() => {{
-                const el = document.querySelector({sel});
-                if (!el || !el.form) return false;
-                const button = el.form.querySelector('button[type=submit], input[type=submit], button:not([type])');
-                el.form.requestSubmit(button || undefined);
-                return true;
-            }})()"#,
-                sel = json!(selector)
-            ))
-            .await?;
-        if submitted != true {
-            self.key("Enter").await?;
-        }
-        self.settle().await;
+    async fn mark_private(&self) -> Result<()> {
+        let loader = self.frame_value("loaderId").await?;
+        self.private_documents.lock().unwrap().insert(loader);
         Ok(())
     }
 
-    /// Prepares a one-time code for the field `r` of the current page. The
-    /// field must be a text field; the code is bound to it, to the page and
-    /// to a key that never leaves this browser.
-    pub async fn code_challenge(&self, r: u32) -> Result<CodeChallenge> {
-        let _busy = self.agent_lock().await?;
-        let cdp = &self.shared.cdp;
-        let marker = Uuid::new_v4();
-        let ok = self
-            .on_element(
-                r,
-                &format!(
-                    "const t = (el.type || 'text').toLowerCase(); \
-                     if (el.tagName !== 'INPUT' || !['text', 'tel', 'number', 'password', ''].includes(t) || el.disabled || el.readOnly) return 'no'; \
-                     el.dataset.unumChallenge = '{marker}'; return 'ok';"
-                ),
+    async fn focus(&self, node: u64, kind: &str, url: Option<&str>) -> Result<()> {
+        let script = format!(
+            r#"
+            const kind={}, url={};
+            const valid=()=>this.isConnected && this.ownerDocument===document && window===top &&
+              (!url || location.href===url) && !this.disabled && !this.readOnly && this.checkVisibility();
+            const password=this.matches('input[type=password]');
+            const code=this.matches('[autocomplete~=one-time-code]');
+            if(!valid() || !(this.isContentEditable || this.matches('textarea') ||
+               (this.matches('input') && ['text','tel','email','number','password','search','url'].includes(this.type)))) return false;
+            if(kind==='plain' && (code || this.hasAttribute('data-unum-filled'))) return false;
+            if(kind==='password' ? !password || code : password || (kind==='username' && code)) return false;
+            if(kind==='check') return true;
+            this.focus();
+            if(this.isContentEditable) getSelection().selectAllChildren(this);
+            else this.select();
+            if(kind!=='plain') this.setAttribute('data-unum-filled','');
+            return valid() && this.getRootNode().activeElement===this && (kind!=='password'||this.type==='password');
+        "#,
+            json!(kind),
+            json!(url)
+        );
+        if self.on_node(node, &script).await? != true {
+            bail!(
+                "invalid password or code field; check the target and use the appropriate secure input tool"
             )
-            .await?;
-        if ok != "ok" {
-            bail!("element {r} is not a text field for a code");
         }
-        let url = cdp.eval("location.href").await?.as_str().unwrap_or_default().to_string();
-        let origin = origin_of(&url).context("this page cannot take a code")?;
+        Ok(())
+    }
+
+    pub async fn fill_secret(&self, r: u32, secret: Uuid, field: LoginField) -> Result<PageView> {
+        let _busy = self.agent_lock().await?;
+        self.verification.lock().unwrap().take();
+        let node = self.node(r)?;
+        let url = self.frame_value("url").await?;
+        let origin = origin_of(&url).context("open a website first")?;
+        let v = self.shared.services.fill_values(secret, &origin).await?;
+        let (kind, value) = match field {
+            LoginField::Username => ("username", v.username),
+            LoginField::Password => ("password", v.password),
+        };
+        self.mark_private().await?;
+        self.focus(node, kind, Some(&url)).await?;
+        let value = value.context("missing credential field")?;
+        self.secrets.lock().unwrap().push(value.clone());
+        self.shared.cdp.call("Input.insertText", json!({"text":value})).await?;
+        self.settle().await;
+        self.result().await
+    }
+
+    pub async fn code_challenge(&self, refs: &[u32]) -> Result<CodeChallenge> {
+        let _busy = self.agent_lock().await?;
+        anyhow::ensure!(matches!(refs.len(), 1 | 4..=12), "select one field or one per character");
+        let url = self.frame_value("url").await?;
+        let origin = origin_of(&url).context("open a website first")?;
+        let mut nodes = vec![];
+        for &r in refs {
+            let node = self.node(r)?;
+            anyhow::ensure!(!nodes.contains(&node), "duplicate field");
+            self.focus(node, "check", Some(&url)).await?;
+            nodes.push(node);
+        }
         let key = crypto_box::SecretKey::generate(&mut crypto_box::aead::OsRng);
         let public_key = *key.public_key().as_bytes();
-        *self.verification.lock().unwrap() = Some(Verification { key, url, marker, issued: Instant::now() });
+        *self.verification.lock().unwrap() = Some(Verification { key, url, nodes, issued: Instant::now() });
         Ok(CodeChallenge { origin, public_key })
     }
 
-    /// Types the sealed code into the challenged field, if the page is still
-    /// the one it was asked for. The code is masked in everything returned.
-    pub async fn enter_code(&self, req: EnterCode) -> Result<PageView> {
+    pub async fn enter_code(&self, sealed: &[u8]) -> Result<PageView> {
         let _busy = self.agent_lock().await?;
-        let cdp = &self.shared.cdp;
         let p = self
             .verification
             .lock()
             .unwrap()
             .take()
             .filter(|p| p.issued.elapsed() < Duration::from_secs(180))
-            .context("the code request expired; ask again")?;
-        let bytes = p.key.unseal(&req.sealed_code).map_err(|_| anyhow!("invalid verification response"))?;
-        if !(4..=12).contains(&bytes.len()) || !bytes.iter().all(u8::is_ascii_alphanumeric) {
-            bail!("invalid verification code format");
-        }
-        let code = String::from_utf8(bytes).map_err(|_| anyhow!("invalid code"))?;
-        self.secrets.lock().unwrap().push(code.clone());
-        let selector = format!("[data-unum-challenge='{}']", p.marker);
-        let script = format!(
-            r#"(() => {{
-            if (location.href !== {url}) return false;
-            const el = document.querySelector({sel});
-            if (!el) return false;
-            el.focus(); el.value = ''; el.setAttribute('data-unum-filled', '');
-            return document.activeElement === el;
-        }})()"#,
-            url = json!(p.url),
-            sel = json!(selector)
+            .context("code expired")?;
+        let bytes = p.key.unseal(sealed).map_err(|_| anyhow!("invalid verification response"))?;
+        anyhow::ensure!(
+            (4..=12).contains(&bytes.len())
+                && bytes.iter().all(u8::is_ascii_alphanumeric)
+                && (p.nodes.len() == 1 || bytes.len() == p.nodes.len()),
+            "invalid code length or format"
         );
-        if cdp.eval(&script).await? != true {
-            bail!("the page changed before the code arrived; read it and ask again");
+        let code = String::from_utf8(bytes)?;
+        self.secrets.lock().unwrap().push(code.clone());
+        self.mark_private().await?;
+        let width = code.len() / p.nodes.len();
+        for (i, node) in p.nodes.into_iter().enumerate() {
+            self.focus(node, "code", Some(&p.url)).await?;
+            self.shared.cdp.call("Input.insertText", json!({"text":&code[i*width..(i+1)*width]})).await?;
         }
-        cdp.call("Input.insertText", json!({"text": code})).await?;
-        if req.submit {
-            self.submit(&selector).await?;
-        } else {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        let view = self.view().await?;
-        if let Err(e) = self.shared.save().await {
-            warn!(id = %self.id, "could not save browser state: {e:#}");
-        }
-        Ok(self.masked(view))
+        self.settle().await;
+        self.result().await
     }
 }
 
-// This key never leaves this browser and is consumed before any submission.
 struct Verification {
     key: crypto_box::SecretKey,
     url: String,
-    marker: Uuid,
+    nodes: Vec<u64>,
     issued: Instant,
 }
 

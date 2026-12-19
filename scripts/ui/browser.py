@@ -100,9 +100,12 @@ async def main():
         ask = json.dumps({"question": "How do you want to verify?", "options": ["Acme Guard app", "Approve on your Watch"]})
         one = json.dumps({"ref": 1})
         await page.keyboard.type(
-            f"I'll sign you in. @call browser_open {open_} @call browser_login {{}} @call browser_login {{}} "
+            f"Sign in @call browser_open {open_} "
+            '@call browser_fill_secret {"field":"username","ref":1} @call browser_click {"ref":2} '
+            '@call browser_fill_secret {"field":"password","ref":1} @call browser_click {"ref":2} '
             f"@call browser_click {one} @call ask_user {ask} @call browser_click {one} "
-            f"@call browser_enter_code {one} @call browser_screenshot {{}} @say {{{{out:6}}}}")
+            '@call browser_enter_code {"refs":[1]} @call browser_click {"ref":2} '
+            '@call browser_screenshot {} @say {{out:9}}')
         await page.keyboard.press("Enter")
         check(await wait(page, r"^Sign in to ", 180), "sign-in card shown")
         check(await wait(page, r"Stored safely in the vault", 2), "sign-in card has a short vault line")
@@ -150,7 +153,7 @@ async def main():
         check(code not in await sem(page).inner_text(), "code is masked")
         await sem(page).get_by_role("button", name="Verify", exact=True).click()
         check(await wait(page, r"Browser screenshot", 15), "the screenshot shows in the chat")
-        check(await wait(page, r"Signed in as ada", 5), "the agent reports who is signed in")
+        check(await wait(page, r"Signed in as ••••", 5), "sign-in confirmed without username")
         await page.wait_for_timeout(1500)
         await shots(page, "02-after-signin")
         html = await page.content()
