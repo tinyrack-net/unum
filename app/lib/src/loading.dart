@@ -132,6 +132,7 @@ class LoadingIdentities extends StatelessWidget {
 /// typography) as the interactive list. Widths are stable across rebuilds.
 class LoadingRows extends StatelessWidget {
   const LoadingRows({
+    this.alignToControl = false,
     this.leading,
     this.trailing,
     this.description = false,
@@ -139,6 +140,7 @@ class LoadingRows extends StatelessWidget {
     this.widths = const [.58, .38, .69],
     super.key,
   });
+  final bool alignToControl;
   final Widget? leading, trailing;
   final bool description;
   final List<double> widths;
@@ -149,6 +151,7 @@ class LoadingRows extends StatelessWidget {
     final rows = <Widget>[
       for (final width in widths)
         TRNavigationRow(
+          alignToControl: alignToControl,
           leading: leading,
           label: LoadingLine(width),
           description: description ? LoadingLine(1 - width / 2) : null,

@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,6 +21,15 @@ class NewProjectDialog extends StatefulWidget {
 
 class _NewProjectDialogState extends State<NewProjectDialog> {
   final _search = TextEditingController();
+  final _results = <String>[];
+  final _scroll = ScrollController();
+  Timer? _debounce;
+  int _generation = 0;
+  int _index = -1;
+  bool _loading = false;
+  bool _limited = false;
+  String? _searchError;
+  bool get _searching => _query.isNotEmpty && !_absolute;
   final _name = TextEditingController();
   final _history = <String>[];
   final _locations = <String, String>{};
@@ -25,6 +37,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   List<EnvInfo>? _envs;
   EnvInfo? _env;
   List<String>? _dirs;
+  final _hiddenNames = <String>{};
   String _path = '';
   String? _error;
   bool _new = false;
@@ -74,6 +87,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
 
   @override
   void dispose() {
+    _debounce?.cancel();
+    _scroll.dispose();
     _search.dispose();
     _name.dispose();
     super.dispose();
@@ -115,14 +130,25 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     setState(() {
       if (remember && path != _path) _history.add(_path);
       _search.clear();
+      _resetResults();
+      _new = false;
+      _name.clear();
       _path = path;
       _dirs = null;
       _error = null;
     });
     if (env.state != 'connected') return;
     try {
-      final dirs = await widget.session.api.envDirs(env.name, path);
-      if (mounted && request == _request) setState(() => _dirs = dirs);
+      final hiddenNames = <String>{};
+      final dirs = await widget.session.api.envDirs(env.name, path, hiddenNames: hiddenNames);
+      if (mounted && request == _request) {
+        setState(() {
+          _hiddenNames
+            ..clear()
+            ..addAll(hiddenNames);
+          _dirs = dirs;
+        });
+      }
     } on ApiException catch (e) {
       if (mounted && request == _request) setState(() => _error = e.message);
     }
@@ -136,17 +162,114 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           ? _join(_home, _query.substring(2))
           : _query;
       _browse(_canonical(path));
-    } else if (_matches.isNotEmpty) {
-      _browse(_join(_path, _matches.first));
+    } else if (_results.isNotEmpty) {
+      _browse(_results[_index < 0 ? 0 : _index]);
     }
   }
 
-  List<String> get _matches => [
-    for (final d in _dirs ?? <String>[])
-      if ((_hidden || !d.startsWith('.') || _query.startsWith('.')) &&
-          d.toLowerCase().contains(_query.toLowerCase()))
-        d,
-  ];
+  void _resetResults() {
+    _generation++;
+    _debounce?.cancel();
+    _results.clear();
+    _index = -1;
+    _loading = false;
+    _limited = false;
+    _searchError = null;
+  }
+
+  void _changed() {
+    setState(() {
+      _resetResults();
+      if (!_searching || _env == null) return;
+      _loading = true;
+      final id = _generation;
+      _debounce = Timer(const Duration(milliseconds: 250), () => _find(id));
+    });
+  }
+
+  Future<void> _find(int id) async {
+    final query = _query.toLowerCase();
+    int rank(String path) {
+      final name = _base(path).toLowerCase();
+      return name == query
+          ? 0
+          : name.startsWith(query)
+          ? 1
+          : 2;
+    }
+
+    String? cursor;
+    try {
+      do {
+        final page = await widget.session.api.searchDirs(_env!.name, query, _hidden, cursor);
+        if (!mounted || id != _generation) return;
+        cursor = page.cursor;
+        setState(() {
+          _results.addAll(page.paths);
+          if (_index < 0) {
+            _results.sort((a, b) {
+              final r = rank(a).compareTo(rank(b));
+              return r == 0 ? a.compareTo(b) : r;
+            });
+          }
+          _limited = page.truncated;
+          _loading = cursor != null;
+        });
+      } while (cursor != null);
+    } on ApiException catch (e) {
+      if (mounted && id == _generation) {
+        setState(() {
+          _loading = false;
+          _searchError = e.message;
+        });
+      }
+    }
+  }
+
+  void _toggleHidden() {
+    setState(() => _hidden = !_hidden);
+    if (_searching) _changed();
+  }
+
+  void _creating(bool value) {
+    setState(() {
+      _new = value;
+      _name.clear();
+      _error = null;
+    });
+  }
+
+  KeyEventResult _keyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape && (_new || _query.isNotEmpty)) {
+      if (_new) {
+        _creating(false);
+      } else {
+        _search.clear();
+        _changed();
+      }
+      return KeyEventResult.handled;
+    }
+    if (_results.isEmpty || (key != LogicalKeyboardKey.arrowDown && key != LogicalKeyboardKey.arrowUp)) {
+      return KeyEventResult.ignored;
+    }
+    setState(
+      () => _index = (_index + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)).clamp(0, _results.length - 1),
+    );
+    if (_scroll.hasClients) {
+      final pos = _scroll.position;
+      final extent = (pos.maxScrollExtent + pos.viewportDimension) / _results.length;
+      final top = extent * _index;
+      _scroll.jumpTo(
+        pos.pixels.clamp(
+          (top + extent - pos.viewportDimension).clamp(0, pos.maxScrollExtent),
+          top.clamp(0, pos.maxScrollExtent),
+        ),
+      );
+    }
+    return KeyEventResult.handled;
+  }
 
   String? get _problem {
     if (!_new || _env == null) return null;
@@ -195,7 +318,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     final l = context.l10n;
     return TRSelect<String>.controlled(
       width: double.infinity,
-      leading: const Icon(LucideIcons.monitor),
+      leadingIcon: LucideIcons.monitor,
       placeholder: l.projectEnvironment,
       value: _env?.name,
       presentation: phone
@@ -214,62 +337,174 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     );
   }
 
-  Widget _toolbar() {
+  Widget _toolbar(bool phone) {
     final l = context.l10n;
     final parents = <String>[];
     for (String? p = _path; p != null; p = _parent(p)) {
       parents.add(p);
       if (p == _home) break;
     }
-    return IgnorePointer(
-      ignoring: _env == null || _env!.state != 'connected',
-      child: Row(
-        children: [
-          _icon(
-            LucideIcons.arrowLeft,
-            l.projectBack,
-            _history.isEmpty ? null : () => _browse(_history.removeLast(), remember: false),
-          ),
-          _icon(
-            LucideIcons.arrowUp,
-            l.projectUp,
-            _parent(_path) == null ? null : () => _browse(_parent(_path)!),
-          ),
-          _icon(LucideIcons.house, l.projectHome, _env == null ? null : () => _browse(_home)),
-          Expanded(
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                reverse: true,
-                child: Row(
-                  children: [
-                    for (final p in parents.reversed) ...[
-                      if (p != parents.last) const Icon(LucideIcons.chevronRight, size: 16),
-                      TRButton(
-                        appearance: TRAppearance.ghost,
-                        onPressed: () => _browse(p),
-                        child: Text(
-                          p.isEmpty
-                              ? l.projectDrives
-                              : p == _home && _env?.provider != 'sandbox' && _env?.home != null
-                              ? l.projectHome
-                              : _base(p),
+    final chain = parents.reversed.toList();
+    String title(String p) => p.isEmpty
+        ? l.projectDrives
+        : p == _home && _env?.provider != 'sandbox' && _env?.home != null
+        ? l.projectHome
+        : _base(p);
+    final atHome = chain.first == _home;
+    final crumbs = atHome && chain.length > 1 ? chain.skip(1).toList() : chain;
+    final canBrowse = _env?.state == 'connected' && !_new;
+    return Row(
+      children: [
+        _icon(
+          LucideIcons.arrowLeft,
+          l.projectBack,
+          !canBrowse
+              ? null
+              : _query.isNotEmpty
+              ? () {
+                  _search.clear();
+                  _changed();
+                }
+              : _history.isEmpty
+              ? null
+              : () => _browse(_history.removeLast(), remember: false),
+        ),
+        _icon(
+          LucideIcons.arrowUp,
+          l.projectUp,
+          !canBrowse || _searching || _parent(_path) == null ? null : () => _browse(_parent(_path)!),
+        ),
+        _icon(LucideIcons.house, l.projectHome, canBrowse ? () => _browse(_home) : null),
+        Expanded(
+          child: _searching
+              ? TRText(
+                  phone ? l.projectHome : l.projectSearchHome,
+                  variant: TRTextVariant.bodySm,
+                  truncate: true,
+                  color: TRTextColor.muted,
+                )
+              : LayoutBuilder(
+                  builder: (context, box) {
+                    final fold = crumbs.length > 1 && (crumbs.length > 2 || box.maxWidth < 220);
+                    final visible = fold ? [crumbs.last] : crumbs;
+                    const arrow = Icon(LucideIcons.chevronRight, size: TRSpacing.medium);
+                    return Row(
+                      children: [
+                        if (fold &&
+                            box.maxWidth >
+                                TRControlMetrics.heightOf(TRUiDensityScope.resolveSize(context, null)))
+                          TRMenu.icon(
+                            icon: const Icon(LucideIcons.ellipsis),
+                            label: l.projectParents,
+                            enabled: canBrowse,
+                            menuChildren: [
+                              for (final p in crumbs.take(crumbs.length - 1))
+                                TRMenuItem(onPressed: () => _browse(p), child: Text(title(p))),
+                            ],
+                          ),
+                        Expanded(
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              reverse: true,
+                              child: Row(
+                                children: [
+                                  if (fold || atHome && chain.length > 1)
+                                    const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        arrow,
+                                        SizedBox(width: TRSpacing.small),
+                                      ],
+                                    ),
+                                  TRBreadcrumbs(
+                                    separator: arrow,
+                                    items: [
+                                      for (final p in visible)
+                                        TRBreadcrumbsItem(
+                                          label: title(p),
+                                          onTap: !canBrowse || p == _path ? null : () => _browse(p),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
-                  ],
+                      ],
+                    );
+                  },
                 ),
+        ),
+        _icon(
+          LucideIcons.folderPlus,
+          l.projectNewFolder,
+          !canBrowse || _dirs == null || _query.isNotEmpty || _path.isEmpty ? null : () => _creating(true),
+        ),
+        _icon(
+          _hidden ? LucideIcons.eyeOff : LucideIcons.eye,
+          _hidden ? l.projectHide : l.projectHidden,
+          canBrowse ? _toggleHidden : null,
+        ),
+      ],
+    );
+  }
+
+  Widget _highlight(String value, {bool path = false}) {
+    final match = RegExp(
+      RegExp.escape(_windows ? _query.replaceAll('/', _sep) : _query),
+      caseSensitive: false,
+      unicode: true,
+    ).firstMatch(value);
+    final span = TextSpan(
+      children: match == null
+          ? [TextSpan(text: value)]
+          : [
+              TextSpan(text: value.substring(0, match.start)),
+              TextSpan(
+                text: match.group(0),
+                style: TextStyle(fontWeight: FontWeight.bold, color: context.tinyrackTheme.text),
               ),
-            ),
-          ),
-          _icon(
-            _hidden ? LucideIcons.eyeOff : LucideIcons.eye,
-            l.projectHidden,
-            () => setState(() => _hidden = !_hidden),
-          ),
-        ],
-      ),
+              TextSpan(text: value.substring(match.end)),
+            ],
+    );
+    if (!path) return Text.rich(span, maxLines: 1, overflow: TextOverflow.ellipsis);
+    // Preserve both the root and the matching leaf on narrow screens.
+    return LayoutBuilder(
+      builder: (context, box) {
+        final style = DefaultTextStyle.of(context).style;
+        final measure = TextPainter(
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1,
+        );
+        bool fits(InlineSpan s) {
+          measure.text = TextSpan(style: style, children: [s]);
+          measure.layout();
+          return measure.width <= box.maxWidth;
+        }
+
+        try {
+          if (fits(span)) return Text.rich(span, maxLines: 1);
+          final parts = value.split(_sep);
+          for (var i = 2; i < parts.length; i++) {
+            final short = [parts.first, '…', ...parts.skip(i)].join(_sep);
+            if (fits(
+              TextSpan(
+                text: short,
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            )) {
+              return Semantics(label: value, excludeSemantics: true, child: _highlight(short));
+            }
+          }
+          return Text.rich(span, maxLines: 1, overflow: TextOverflow.ellipsis);
+        } finally {
+          measure.dispose();
+        }
+      },
     );
   }
 
@@ -298,12 +533,37 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     if (_dirs == null) {
       return const LoadingRegion(
         child: SingleChildScrollView(
-          child: LoadingRows(leading: Icon(LucideIcons.folder), widths: [.45, .64, .3, .5]),
+          child: LoadingRows(
+            alignToControl: true,
+            leading: Icon(LucideIcons.folder),
+            widths: [.45, .64, .3, .5],
+          ),
         ),
       );
     }
-    final recent = _path == _home && _query.isEmpty ? _recent.where((p) => p != _path).toList() : <String>[];
-    final matches = _matches;
+    if (_searching && _results.isEmpty && _loading) {
+      return const LoadingRegion(
+        child: SingleChildScrollView(
+          child: LoadingRows(
+            alignToControl: true,
+            description: true,
+            leading: Icon(LucideIcons.folder),
+            widths: [.6, .4, .7],
+          ),
+        ),
+      );
+    }
+    if (_searching && _results.isEmpty && (_searchError != null || _limited)) {
+      return Center(child: TRText(_searchError ?? l.projectLimited));
+    }
+    final recent = _path == _home && _query.isEmpty
+        ? _recent
+              .where((p) => p != _path && (_hidden || !p.split(_sep).any((s) => s.startsWith('.'))))
+              .toList()
+        : <String>[];
+    final matches = _searching
+        ? _results
+        : _dirs!.where((d) => _hidden || (!d.startsWith('.') && !_hiddenNames.contains(d))).toList();
     if (matches.isEmpty && recent.isEmpty) {
       return Center(
         child: TRText(_query.isEmpty ? l.projectNoFoldersHere : l.projectNoMatch, color: TRTextColor.muted),
@@ -312,6 +572,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     final prefix = recent.isEmpty ? 0 : recent.length + 2;
     return ListView.separated(
       separatorBuilder: (_, _) => const SizedBox(height: TRSpacing.extraSmall),
+      controller: _searching ? _scroll : null,
       key: ValueKey((_env!.name, _path, _query)),
       padding: EdgeInsets.zero,
       itemCount: prefix + matches.length,
@@ -323,11 +584,26 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           return TRText(l.projectFolder, variant: TRTextVariant.label, color: TRTextColor.muted);
         }
         final last = i < prefix;
-        final path = last ? recent[i - 1] : _join(_path, matches[i - prefix]);
+        final path = last
+            ? recent[i - 1]
+            : _searching
+            ? matches[i]
+            : _join(_path, matches[i - prefix]);
         return TRNavigationRow(
+          alignToControl: true,
+          selected: _searching && _index == i,
           leading: Icon(last ? LucideIcons.history : LucideIcons.folder),
-          label: Text(_base(path), maxLines: 1, overflow: TextOverflow.ellipsis),
-          description: last ? Text(path, maxLines: 1, overflow: TextOverflow.ellipsis) : null,
+          label: _searching
+              ? _highlight(_base(path))
+              : Text(_base(path), maxLines: 1, overflow: TextOverflow.ellipsis),
+          description: last || _searching
+              ? Tooltip(
+                  message: path,
+                  child: _searching
+                      ? _highlight(path, path: true)
+                      : Text(path, maxLines: 1, overflow: TextOverflow.ellipsis),
+                )
+              : null,
           onPressed: () => _browse(path),
         );
       },
@@ -354,6 +630,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       child: Text(label),
     );
     final target = _new ? _join(_path, _folder) : _path;
+    final status = _searching
+        ? _searchError ?? (_limited ? l.projectLimited : _home)
+        : issue ?? (target.isEmpty ? l.projectFolder : target);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: TRSpacing.medium,
@@ -385,44 +664,43 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                 spacing: TRSpacing.small,
                 children: [
                   if (phone) _environment(true),
-                  TRTabs(
-                    value: _new ? 'new' : 'existing',
-                    tabs: [
-                      TRTabsTab(
-                        value: 'existing',
-                        label: l.projectExisting,
-                        leading: const Icon(LucideIcons.folder),
-                      ),
-                      TRTabsTab(
-                        value: 'new',
-                        label: l.projectNewFolder,
-                        leading: const Icon(LucideIcons.folderPlus),
-                      ),
-                    ],
-                    onValueChange: (v) => setState(() {
-                      _new = v == 'new';
-                      _search.clear();
-                      if (_dirs != null) _error = null;
-                    }),
+                  TRTextField(
+                    key: const ValueKey('folder-search'),
+                    controller: _search,
+                    enabled: !_new && _env?.state == 'connected',
+                    placeholder: l.projectSearch,
+                    leadingIcon: LucideIcons.search,
+                    onSubmitted: _submitSearch,
+                    onChanged: (_) => _changed(),
+                    trailingAction: _query.isEmpty
+                        ? null
+                        : TRFieldAction(
+                            icon: LucideIcons.x,
+                            label: l.commonCancel,
+                            onPressed: () {
+                              _search.clear();
+                              _changed();
+                            },
+                          ),
                   ),
+                  _toolbar(phone),
                   if (_new)
-                    TRTextField(
-                      controller: _name,
-                      placeholder: l.projectFolderName,
-                      onChanged: (_) => setState(() => _error = _dirs == null ? _error : null),
-                    )
-                  else
-                    TRTextField(
-                      key: const ValueKey('folder-search'),
-                      controller: _search,
-                      placeholder: l.projectSearch,
-                      onSubmitted: _submitSearch,
-                      onChanged: (_) => setState(() {}),
-                      suffix: _query.isEmpty
-                          ? const Icon(LucideIcons.search)
-                          : _icon(LucideIcons.x, l.commonCancel, () => setState(_search.clear)),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TRTextField(
+                            autofocus: true,
+                            controller: _name,
+                            leadingIcon: LucideIcons.folder,
+                            placeholder: l.projectFolderName,
+                            onChanged: (_) => setState(() => _error = null),
+                            onSubmitted: (_) => FocusScope.of(context).unfocus(),
+                          ),
+                        ),
+                        _icon(LucideIcons.x, l.projectCancelNew, () => _creating(false)),
+                      ],
                     ),
-                  _toolbar(),
+                  if (_loading && _results.isNotEmpty) const LinearProgressIndicator(),
                   Expanded(child: _list()),
                 ],
               );
@@ -433,22 +711,29 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
             },
           ),
         ),
-        Row(
-          spacing: TRSpacing.small,
-          children: [
-            Icon(issue == null ? LucideIcons.folderOpen : LucideIcons.circleAlert),
-            Expanded(
-              child: Tooltip(
-                message: issue ?? target,
-                child: TRText(
-                  issue ?? (target.isEmpty ? l.projectFolder : target),
-                  variant: TRTextVariant.bodySm,
-                  color: issue == null ? TRTextColor.muted : TRTextColor.danger,
-                  truncate: true,
-                ),
+        const TRSeparator(),
+        // The fixed status region is separate from the scrolling folder list.
+        Semantics(
+          container: true,
+          liveRegion: issue != null || _searchError != null,
+          child: TRNavigationRow.staticContent(
+            leading: Icon(
+              (_searching ? _searchError : issue) != null
+                  ? LucideIcons.circleAlert
+                  : _searching
+                  ? LucideIcons.search
+                  : LucideIcons.folderOpen,
+            ),
+            label: Tooltip(
+              message: status,
+              child: TRText(
+                status,
+                variant: TRTextVariant.bodySm,
+                color: (_searching ? _searchError : issue) == null ? TRTextColor.muted : TRTextColor.danger,
+                truncate: true,
               ),
             ),
-          ],
+          ),
         ),
         if (phone)
           action
@@ -480,30 +765,33 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
         },
         child: Material(
           type: MaterialType.transparency,
-          child: DefaultTextStyle.merge(
-            style: TextStyle(color: context.tinyrackTheme.text),
-            child: Padding(
-              padding: MediaQuery.viewInsetsOf(context),
-              child: AbsorbPointer(
-                absorbing: _busy,
-                child: phone
-                    ? TRSurface(
-                        child: Padding(padding: const EdgeInsets.all(TRSpacing.large), child: _body(true)),
-                      )
-                    : Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(TRSpacing.large),
-                          child: SizedBox(
-                            width: 580,
-                            height: 580,
-                            child: TRCard(
-                              padding: TRCardPadding.lg,
-                              semanticContainer: false,
-                              child: _body(false),
+          child: Focus(
+            onKeyEvent: _keyEvent,
+            child: DefaultTextStyle.merge(
+              style: TextStyle(color: context.tinyrackTheme.text),
+              child: Padding(
+                padding: MediaQuery.viewInsetsOf(context),
+                child: AbsorbPointer(
+                  absorbing: _busy,
+                  child: phone
+                      ? TRSurface(
+                          child: Padding(padding: const EdgeInsets.all(TRSpacing.large), child: _body(true)),
+                        )
+                      : Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(TRSpacing.large),
+                            child: SizedBox(
+                              width: 580,
+                              height: 580,
+                              child: TRCard(
+                                padding: TRCardPadding.lg,
+                                semanticContainer: false,
+                                child: _body(false),
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                ),
               ),
             ),
           ),

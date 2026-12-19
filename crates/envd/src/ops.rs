@@ -16,13 +16,14 @@ const MAX_READ_BYTES: u64 = 1024 * 1024;
 
 pub struct State {
     started: Instant,
+    searches: crate::search::Searches,
     /// Running child groups reported by status.
     pgids: Mutex<HashSet<u32>>,
 }
 
 impl State {
     pub fn new() -> Self {
-        Self { started: Instant::now(), pgids: Mutex::new(HashSet::new()) }
+        Self { searches: Default::default(), started: Instant::now(), pgids: Mutex::new(HashSet::new()) }
     }
 
     pub async fn handle(&self, op: Op) -> OpResult {
@@ -72,6 +73,12 @@ impl State {
                 tokio::fs::write(path, content).await?;
                 Ok(OpValue::Done)
             }
+            Op::SearchDirs { root, query, hidden, cursor } => {
+                let searches = self.searches.clone();
+                let page =
+                    tokio::task::spawn_blocking(move || searches.page(root, query, hidden, cursor)).await??;
+                Ok(OpValue::Search(page))
+            }
             Op::ListDir { path } => {
                 // An empty path is the drive picker, not the process working directory.
                 #[cfg(windows)]
@@ -84,7 +91,12 @@ impl State {
                     let entries = ('A'..='Z')
                         .enumerate()
                         .filter(|(i, _)| mask & (1 << i) != 0)
-                        .map(|(_, drive)| DirEntry { name: format!("{drive}:\\"), is_dir: true, size: 0 })
+                        .map(|(_, drive)| DirEntry {
+                            name: format!("{drive}:\\"),
+                            hidden: false,
+                            is_dir: true,
+                            size: 0,
+                        })
                         .collect();
                     return Ok(OpValue::Dir { entries });
                 }
@@ -104,6 +116,7 @@ impl State {
                         Err(e) => return Err(e.into()),
                     };
                     entries.push(DirEntry {
+                        hidden: crate::search::hidden_attribute(&meta),
                         name: e.file_name().to_string_lossy().into_owned(),
                         is_dir: meta.is_dir(),
                         size: meta.len(),
@@ -119,7 +132,12 @@ impl State {
             }
             Op::Stat { path } => {
                 let meta = tokio::fs::metadata(&path).await?;
-                Ok(OpValue::Stat(DirEntry { name: path, is_dir: meta.is_dir(), size: meta.len() }))
+                Ok(OpValue::Stat(DirEntry {
+                    hidden: crate::search::hidden_attribute(&meta),
+                    name: path,
+                    is_dir: meta.is_dir(),
+                    size: meta.len(),
+                }))
             }
             Op::Status => Ok(OpValue::Status(self.status())),
         }

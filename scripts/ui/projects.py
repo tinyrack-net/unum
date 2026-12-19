@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["playwright", "httpx", "websockets"]
+# dependencies = ["playwright", "httpx", "websockets", "pillow"]
 # ///
 """Projects in the browser: create one through the dialog (browsing folders
 of the sandbox), chat in it, and see the project and global chats apart.
@@ -20,6 +20,7 @@ import sys
 import time
 
 import httpx
+from PIL import Image
 from playwright.async_api import Page, async_playwright
 
 BASE = sys.argv[1].rstrip("/")
@@ -32,6 +33,38 @@ def check(cond, msg):
     print(("ok   " if cond else "FAIL ") + msg, flush=True)
     if not cond:
         fails.append(msg)
+
+
+def check_field_rails(scheme: str):
+    """Measure actual glyph ink, not just Flutter's equally sized icon boxes."""
+    with Image.open(OUT / f"02-search-mobile-{scheme}.png") as source:
+        im = source.convert("RGB")
+    # The mobile capture is 390 logical pixels wide at deviceScaleFactor 1.
+    # Ignore rounded corners, border and antialiasing around faint strokes.
+    background = im.getpixel((0, 0))[1]
+
+    def ink(x, y):
+        return abs(im.getpixel((x, y))[1] - background) > 65
+
+    def bounds(left, right, y):
+        xs = [x for x in range(left, right) if any(ink(x, j) for j in range(y - 19, y + 19))]
+        assert xs, f"missing {scheme} ink at {left}:{right}, y={y}"
+        return xs[0], xs[-1]
+
+    def center(pair):
+        return (pair[0] + pair[1] + 1) / 2
+
+    def width(pair):
+        return pair[1] - pair[0] + 1
+
+    select, search = [(bounds(20, 60, y), bounds(60, 175, y), bounds(330, 370, y))
+                      for y in (100, 156)]
+    for side in (0, 2):
+        check(abs(center(select[side]) - center(search[side])) <= 1,
+              f"{scheme} field icon rail {side}: {select[side]}, {search[side]}")
+    check(abs(select[1][0] - search[1][0]) <= 2, f"{scheme} text starts align")
+    check(abs(width(select[2]) - width(search[2])) <= 1,
+          f"{scheme} disclosure and clear have comparable visible widths")
 
 
 def sem(page: Page):
@@ -94,7 +127,7 @@ async def main():
     async with websockets.connect(BASE.replace("http", "ws", 1) + f"/ws?token={token}") as ws:
         await ws.send(json.dumps({"type": "open", "id": None}))
         await ws.recv()
-        cmd = "mkdir -p /workspace/site/src && printf 'Use British spelling.\\n' > /workspace/site/AGENTS.md"
+        cmd = "mkdir -p /workspace/site/src /workspace/Workspaces/tinyrack/design /workspace/Workspaces/personal/design-system /workspace/.cache/design-hidden /workspace/Documents /workspace/Downloads /workspace/Projects /workspace/backups /workspace/bin && printf 'Use British spelling.\\n' > /workspace/site/AGENTS.md"
         await ws.send(json.dumps({"type": "user_message",
                                   "text": f"@call env_exec {json.dumps({'env': env, 'cmd': cmd})} @say done"}))
         while (event := json.loads(await ws.recv()))["type"] != "turn_done":
@@ -133,13 +166,36 @@ async def main():
         await page.keyboard.press("Backspace")
 
         await sem(page).get_by_role("button", name="Add project").click()
-        check(await wait(page, r"^Add project$|A project is a folder"), "the new project dialog opens")
+        check(await wait(page, r"Open this folder", 3), "the new project dialog opens")
         check(await wait(page, r"^site$"), "the dialog lists folders of the sandbox")
         await shots(page, "02-dialog", sizes=("desktop", "tablet", "mobile", "small"))
         await sem(page).get_by_role("button", name="New folder", exact=True).first.click(timeout=3000)
         check(await wait(page, r"Create and open", 3), "switches to new folder")
         await shots(page, "02-new")
-        await sem(page).get_by_role("button", name="Existing folder", exact=True).first.click(timeout=3000)
+        await sem(page).get_by_role("button", name="Cancel new folder", exact=True).click(timeout=3000)
+        search = sem(page).get_by_role("textbox").last
+        await search.click()
+        await page.wait_for_timeout(150)
+        await page.keyboard.insert_text("design")
+        check(await wait(page, r"/workspace/Workspaces/tinyrack/design", 4), "recursive result contains the full path")
+        check(not any("design-hidden" in v for v in await labels(page)), "prunes hidden subtrees")
+        await shots(page, "02-search")
+        for scheme in ("light", "dark"):
+            check_field_rails(scheme)
+        await sem(page).get_by_role("button", name="Show hidden folders").click(timeout=3000)
+        check(await wait(page, r"design-hidden", 3), "hidden toggle restarts the search")
+        await sem(page).get_by_role("button", name="Hide hidden folders").click(timeout=3000)
+        await search.click()
+        await page.keyboard.press("Control+a")
+        await page.keyboard.press("Backspace")
+        await sem(page).get_by_role("button", name="Workspaces", exact=True).click(timeout=3000)
+        await sem(page).get_by_role("button", name="tinyrack", exact=True).click(timeout=3000)
+        check(await wait(page, r"/workspace/Workspaces/tinyrack", 3), "nested path is visible")
+        trail = sem(page).get_by_text(re.compile(r"Breadcrumb.*Workspaces", re.S)).last
+        bounds = await trail.bounding_box(timeout=3000)
+        await page.mouse.move(bounds["x"] + bounds["width"] / 4, bounds["y"] + bounds["height"] / 2)
+        await shots(page, "02-path")
+        await sem(page).get_by_role("button", name="Home", exact=True).click(timeout=3000)
         await sem(page).get_by_role("button", name="site", exact=True).click()
         check(await wait(page, r"^src$"), "opening a folder lists its sub-folders")
         await sem(page).get_by_role("button", name="Open this folder").click()
