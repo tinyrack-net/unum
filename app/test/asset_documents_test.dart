@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:re_editor/re_editor.dart';
@@ -49,13 +50,61 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(TRMenu), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(TRDocumentToolbar), matching: find.byType(TRMenu)),
+      findsOneWidget,
+    );
+    expect(find.byType(TRToolbar), findsOneWidget);
     final title = find.descendant(of: find.byType(TRButton), matching: find.byType(Text)).first;
     expect(tester.getSize(title).width, greaterThan(40));
     expect(
       tester.getRect(find.byType(CodeEditor)).top - tester.getRect(find.byType(TRDocumentToolbar)).bottom,
       TRSpacing.small,
     );
+    final code = tester.widget<CodeEditor>(find.byType(CodeEditor));
+    code.controller!.replaceSelection('test');
+    code.controller!.selectAll();
+    await tester.pump();
+    await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Bold'));
+    await tester.pump();
+    expect(draft.files[''], '**test**');
+    expect(code.controller!.selectedText, 'test');
+    expect(code.focusNode!.hasFocus, isTrue);
+    code.focusNode!.unfocus();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('desktop shortcuts, file references and preview preserve the same draft', (tester) async {
+    final draft = AssetDocuments({'': '', 'docs/test.md': '# Hi'}, selected: '', fixed: {''});
+    addTearDown(draft.dispose);
+    await tester.binding.setSurfaceSize(const Size(1300, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: AssetContent(draft)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final code = tester.widget<CodeEditor>(find.byType(CodeEditor));
+    code.controller!.replaceSelection('text');
+    code.controller!.selectAll();
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(draft.files[''], '**text**');
+    await tester.tap(find.byTooltip('Insert file reference'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('docs/test.md'));
+    await tester.pumpAndSettle();
+    expect(draft.files[''], '**[text](docs/test.md)**');
+    await tester.tap(find.text('Preview'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TRToolbar), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

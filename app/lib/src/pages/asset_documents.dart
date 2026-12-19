@@ -11,6 +11,10 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
 import '../l10n/localization.dart';
+import '../widgets.dart' show snack;
+import 'document_commands.dart';
+
+part 'document_toolbar.dart';
 
 /// The empty path is the skill body, never a file or serialized front matter.
 class AssetDocuments extends ChangeNotifier {
@@ -71,9 +75,9 @@ class AssetDocuments extends ChangeNotifier {
     );
   }
 
-  void put(String path, {required bool rename}) {
+  void put(String path, {required bool rename, String content = ''}) {
     if (!valid(path, rename: rename) || !allowFiles || (rename && fixed.contains(selected))) return;
-    docs[path] = rename ? docs.remove(selected)! : _Document('', preview: false);
+    docs[path] = rename ? docs.remove(selected)! : _Document(content, preview: false);
     select(path);
   }
 
@@ -98,6 +102,13 @@ class _Document {
   _Document(this.original, {required this.preview});
   final String original;
   bool preview;
+  bool wrap = true;
+  final focus = FocusNode();
+  // re_editor also notifies its controller while attaching it during build.
+  // Only listen to actual editor events for the toolbar and cursor display.
+  final edits = ValueNotifier(0);
+  final headingOpen = ValueNotifier(false);
+  CodeLineSelection? headingSelection;
   bool wasChanged = false;
   final scroll = CodeScrollController();
   CodeLineEditingController? _code;
@@ -109,6 +120,9 @@ class _Document {
   CodeFindController get find => _find ??= CodeFindController(code);
   String get text => _code?.text ?? original;
   void dispose() {
+    edits.dispose();
+    headingOpen.dispose();
+    focus.dispose();
     scroll.verticalScroller.dispose();
     scroll.horizontalScroller.dispose();
     scroll.dispose();
@@ -149,9 +163,10 @@ class AssetContent extends StatefulWidget {
 class _AssetContentState extends State<AssetContent> {
   AssetDocuments get draft => widget.draft;
   String label(String path) => path.isEmpty ? context.l10n.skillsInstructions : path;
-  Future<void> pathDialog({required bool rename}) async {
+  Future<void> pathDialog({required bool rename, bool duplicate = false}) async {
     final l = context.l10n;
-    var value = rename ? draft.selected : '';
+    final initial = duplicate ? draft._current.text : '';
+    var value = rename || duplicate ? draft.selected : '';
     var invalid = false;
     final result = await showTRDialog<String>(
       context: context,
@@ -166,7 +181,13 @@ class _AssetContentState extends State<AssetContent> {
           }
 
           return TRDialog(
-            title: Text(rename ? l.draftMove : l.skillsAddFile),
+            title: Text(
+              duplicate
+                  ? l.commonDuplicate
+                  : rename
+                  ? l.draftMove
+                  : l.skillsAddFile,
+            ),
             content: TRTextField(
               label: l.skillsPath,
               autofocus: true,
@@ -192,7 +213,7 @@ class _AssetContentState extends State<AssetContent> {
         },
       ),
     );
-    if (mounted && result != null) draft.put(result, rename: rename);
+    if (mounted && result != null) draft.put(result, rename: rename, content: initial);
   }
 
   Future<void> remove() async {
@@ -293,55 +314,42 @@ class _AssetContentState extends State<AssetContent> {
             TRPaneAction(label: title, icon: icon, iconOnly: true, onPressed: press);
         Widget button(String title, IconData icon, VoidCallback press) =>
             TRIconButton(appearance: TRAppearance.ghost, label: title, icon: Icon(icon), onPressed: press);
-        final identity = multi && !split
-            ? Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TRButton(
-                  appearance: TRAppearance.ghost,
-                  leading: const Icon(LucideIcons.folderTree),
-                  onPressed: choose,
-                  child: Text(
-                    path.isEmpty ? l.skillsInstructions : path.split('/').last,
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
-                  ),
-                ),
-              )
-            : Row(
-                spacing: TRSpacing.small,
-                children: [
-                  if (locked) TRTooltip(message: l.draftReadOnly, child: const Icon(LucideIcons.lockKeyhole)),
-                  Expanded(child: Text(label(path), maxLines: 1, overflow: TextOverflow.ellipsis)),
-                ],
-              );
-        final toolbar = TRDocumentToolbar(
-          title: identity,
-          actions: [
-            if (widget.expand != null) action(l.viewerExpand, LucideIcons.maximize2, widget.expand!),
-            if (draft.allowFiles && !split)
-              action(l.skillsAddFile, LucideIcons.filePlus, () => pathDialog(rename: false)),
-            if (draft.allowFiles && !draft.fixed.contains(path)) ...[
-              action(l.draftMove, LucideIcons.filePen, () => pathDialog(rename: true)),
-              action(l.skillsRemoveFile, LucideIcons.trash2, remove),
-            ],
-            if (!preview) action(l.commonSearch, LucideIcons.search, d.find.findMode),
-            if (markdown && !locked)
-              action(
-                preview ? l.commonEdit : l.commonPreview,
-                preview ? LucideIcons.pencil : LucideIcons.eye,
-                () => setState(() => d.preview = !d.preview),
-              ),
-          ],
+        final toolbar = _DocumentHeader(
+          draft: draft,
+          split: split,
+          choose: choose,
+          expand: widget.expand,
+          add: () => pathDialog(rename: false),
+          move: () => pathDialog(rename: true),
+          duplicate: () => pathDialog(rename: false, duplicate: true),
+          remove: remove,
+          toggle: markdown && !locked ? () => setState(() => d.preview = !d.preview) : null,
         );
         Widget layout(Widget? search) => TRDocumentLayout(
           toolbar: toolbar,
-          search: search,
           child: preview
               ? SingleChildScrollView(
                   key: PageStorageKey(d),
-                  child: SelectionArea(child: ChatMarkdown(d.text)),
+                  child: SelectionArea(
+                    child: ChatMarkdown(
+                      d.text,
+                      onRelativeLink: (href) {
+                        final target = resolveReference(path, href);
+                        if (target != null && draft.docs.containsKey(target)) draft.select(target);
+                      },
+                    ),
+                  ),
                 )
-              : _source(d, ext, locked),
+              : _DocumentSource(
+                  key: ObjectKey(d),
+                  draft: draft,
+                  ext: ext,
+                  locked: locked,
+                  markdown: markdown,
+                  search: search,
+                  toggleWrap: () => setState(() => d.wrap = !d.wrap),
+                  child: _source(d, ext, locked),
+                ),
         );
         final content = preview
             ? layout(null)
@@ -413,12 +421,13 @@ class _AssetContentState extends State<AssetContent> {
     return CodeEditor(
       key: ObjectKey(d),
       controller: d.code,
+      focusNode: d.focus,
       scrollController: d.scroll,
       padding: TRDocumentLayout.codePadding,
       findController: d.find,
       readOnly: locked,
       findBuilder: (_, _, _) => const PreferredSize(preferredSize: Size.zero, child: SizedBox.shrink()),
-      wordWrap: true,
+      wordWrap: d.wrap,
       style: CodeEditorStyle(
         fontFamily: TRTypography.code.fontFamily,
         fontSize: TRTypography.code.fontSize,
@@ -448,6 +457,7 @@ class _AssetContentState extends State<AssetContent> {
         focusedTextStyle: TRTypography.code.copyWith(color: colors.text),
       ),
       onChanged: (value) {
+        d.edits.value++;
         if (value.codeLines != d.code.preValue?.codeLines) draft._edited(d);
       },
     );

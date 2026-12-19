@@ -176,14 +176,28 @@ async def run(browser, mobile):
         if mobile:
             await shot("03-content")
         if mobile:
-            await click("더보기")
+            await click("파일 작업")
         await click("전체 화면")
-        await click("수정")
+        if mobile:
+            await click("수정")
+        else:
+            await root.get_by_role("switch", name="수정").click(timeout=3000)
+            await page.wait_for_timeout(400)
         await shot("04-edit")
         if mobile:
+            for width in (320, 360):
+                await page.set_viewport_size({"width": width, "height": 740})
+                await shot(f"04-width-{width}")
+            await page.set_viewport_size({"width": 390, "height": 844})
             await click("지침")
             await shot("05-tree")
         else:
+            await click("제목")
+            await shot("04-headings")
+            await page.keyboard.press("Escape")
+            await click("파일 참조 삽입")
+            await shot("04-reference")
+            await page.keyboard.press("Escape")
             await click("파일 추가")
             field = root.get_by_role("textbox").last
             await field.click(timeout=2500)
@@ -212,6 +226,9 @@ async def run(browser, mobile):
             await click("report.js")
             await shot("09-tree")
         else:
+            await click("파일 작업")
+            await shot("08-actions")
+            await page.keyboard.press("Escape")
             await click("검색")
             await shot("10-find")
             await click("닫기")
