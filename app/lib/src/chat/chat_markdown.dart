@@ -17,7 +17,8 @@ import '../widgets.dart' show secondaryActionSize;
 /// current material_ui theme into the legacy one, and the stylesheet below
 /// sets every role explicitly so nothing depends on those defaults.
 class ChatMarkdown extends StatelessWidget {
-  const ChatMarkdown(this.data, {super.key});
+  const ChatMarkdown(this.data, {this.localOnly = false, super.key});
+  final bool localOnly;
 
   final String data;
 
@@ -28,6 +29,7 @@ class ChatMarkdown extends StatelessWidget {
       child: Builder(
         builder: (context) => MarkdownBody(
           data: data,
+          imageBuilder: localOnly ? (_, _, alt) => Text(alt ?? '') : null,
           styleSheet: _styleSheet(context),
           builders: {'pre': _FencedCodeBuilder()},
           onTapLink: (_, href, _) => _open(href),

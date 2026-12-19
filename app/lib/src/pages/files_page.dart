@@ -2,7 +2,7 @@ import '../queries.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 
-import 'dart:typed_data';
+import '../files/viewer.dart';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -87,17 +87,6 @@ class _FilesState extends State<FilesSettings> {
     await api.uploadFile(file.name, await file.readAsBytes());
   }
 
-  Future<void> download(String name) async {
-    final location = await getSaveLocation(suggestedName: name);
-    if (location == null) return;
-    final data = await api.downloadFile(name);
-    await XFile.fromData(
-      Uint8List.fromList(data),
-      name: name,
-      mimeType: 'application/octet-stream',
-    ).saveTo(location.path);
-  }
-
   @override
   Widget build(BuildContext context) => PageBody(
     header: TRPaneHeader(
@@ -134,9 +123,9 @@ class _FilesState extends State<FilesSettings> {
             for (final name in names ?? <String>[])
               TRNavigationRow(
                 label: Text(name),
-                leading: const Icon(LucideIcons.download),
+                leading: const Icon(LucideIcons.file),
                 disclosure: false,
-                onPressed: () => refresh(() => download(name)),
+                onPressed: () => viewFile(context, FileSource.shared(api, name)),
                 trailing: TRIconButton(
                   label: context.l10n.filesDelete(name.toString()),
                   icon: const Icon(LucideIcons.trash2),

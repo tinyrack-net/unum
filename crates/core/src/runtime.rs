@@ -72,9 +72,13 @@ impl Resources {
         self.store.put(&key(area, name)?, data.into()).await?;
         Ok(())
     }
-    pub async fn stream(&self, name: &str) -> Result<axum::body::Body> {
-        let data = self.store.get(&key("files", name)?).await?;
-        Ok(axum::body::Body::from_stream(data.into_stream()))
+    pub async fn stream(
+        &self,
+        name: &str,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<axum::response::Response> {
+        crate::file_response::serve(&*self.store, &key("files", name)?, headers, "application/octet-stream")
+            .await
     }
     pub async fn upload(&self, name: &str, body: axum::body::Body) -> Result<usize> {
         use tokio::io::AsyncWriteExt;

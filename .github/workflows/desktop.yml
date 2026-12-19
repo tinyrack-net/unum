@@ -51,7 +51,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev liblzma-dev squashfs-tools
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev libmpv-dev libepoxy-dev liblzma-dev squashfs-tools
       - run: rustup default stable
       - name: Build native unum-server (including the JavaScript worker)
         run: python scripts/release/desktop.py build ${{ matrix.platform }}

@@ -189,7 +189,14 @@ impl ImagePart {
     /// Tokens an image costs, by the common tiling rule (OpenAI high detail:
     /// 512 px tiles of 170 tokens plus 85; Anthropic and Gemini are close).
     pub fn tokens(&self) -> usize {
-        let tiles = self.width.div_ceil(512) as usize * self.height.div_ceil(512) as usize;
+        // History retains original dimensions; inference sees a bounded copy.
+        let edge = crate::attachments::MAX_IMAGE_EDGE;
+        let longest = self.width.max(self.height).max(edge);
+        let tiles_for = |n: u32| {
+            ((f64::from(n) * f64::from(edge) / f64::from(longest)).round() as u32).max(1).div_ceil(512)
+                as usize
+        };
+        let tiles = tiles_for(self.width) * tiles_for(self.height);
         85 + 170 * tiles.max(1)
     }
     pub(crate) fn data_url(&self) -> Option<String> {

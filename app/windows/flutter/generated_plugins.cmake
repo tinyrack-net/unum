@@ -7,10 +7,12 @@ list(APPEND FLUTTER_PLUGIN_LIST
   file_selector_windows
   flutter_timezone
   geolocator_windows
+  media_kit_libs_windows_video
   pasteboard
   tinyrack_ui
   url_launcher_windows
   share_plus
+  media_kit_video
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST
