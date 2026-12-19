@@ -116,6 +116,13 @@ async def main():
               "denied card collapses to one line")
         await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
 
+        await send(page, r'Count @call runtime_run {"calls":["env_list"],"code":"return (await tools.call(\"env_list\")).length"} @say Counted')
+        check(await wait(page, lambda: allow.count(), 5), 'runtime approval appears')
+        check('Tools: env_list' in await sem(page).aria_snapshot(), 'runtime approval lists declared tools')
+        await shots(page, '01c-code')
+        await allow.first.click()
+        check(await wait(page, lambda: sem(page).get_by_text('Counted',exact=True).or_(sem(page).get_by_label('Counted',exact=True)).count(), 5), 'nested call completes in chat')
+
         # Choice.
         await send(page, 'Ask me @call ask_user {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]} @say {{last}}')
         coffee = sem(page).get_by_role("button", name=re.compile("^[Cc]offee"))

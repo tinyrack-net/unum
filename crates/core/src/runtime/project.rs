@@ -35,6 +35,8 @@ struct Definition {
     write: Vec<String>,
     #[serde(default)]
     fetch: Vec<Grant>,
+    #[serde(default)]
+    calls: Vec<String>,
 }
 impl Snapshot {
     pub(super) fn digest(&self, tool: Option<&str>) -> Result<String> {
@@ -56,7 +58,8 @@ fn definition(files: &BTreeMap<String, String>, name: &str, value: Value) -> Res
     ensure!(ident(name), "invalid tool name");
     let d: Definition = serde_json::from_value(value)?;
     ensure!(
-        d.description.len() <= 1024
+        d.calls.len() <= 32
+            && d.description.len() <= 1024
             && d.input_schema["type"] == "object"
             && d.input_schema.to_string().len() <= 8192,
         "expected description and object inputSchema"
@@ -92,13 +95,21 @@ impl Snapshot {
             "const fn=(await import({entry}))[{export}]; if(typeof fn !== 'function') throw Error('Missing exported function: '+{entry}+' '+{export});"
         );
         if !validate {
-            code.push_str("return fn(args,{storage,files,fetch,console});");
+            code.push_str("return fn(args,{storage,files,fetch,console,tools});");
         }
         let tests = match d.tests {
             None => String::new(),
             Some(p) => self.files.get(path(&p)?).with_context(|| format!("missing tests {p}"))?.clone(),
         };
-        Ok(Script { code, tests, read: d.read, write: d.write, fetch: d.fetch, args: json!({}) })
+        Ok(Script {
+            code,
+            tests,
+            read: d.read,
+            write: d.write,
+            fetch: d.fetch,
+            calls: d.calls,
+            args: json!({}),
+        })
     }
     pub(super) fn modules(&self) -> BTreeMap<String, String> {
         self.files.iter().filter(|(p, _)| p.ends_with(".js")).map(|(p, s)| (p.clone(), s.clone())).collect()
@@ -128,8 +139,38 @@ impl Snapshot {
 impl Resources {
     pub async fn schedule_digest(&self, name: &str, tool: Option<&str>, args: &Value) -> Result<String> {
         let snapshot = self.snapshot(name).await?;
-        snapshot.script(tool, args, false)?;
-        snapshot.digest(tool)
+        let script = snapshot.script(tool, args, false)?;
+        Ok(self.review(&snapshot, tool, &script).await?.0)
+    }
+
+    // Pin transitive capsule programs as well as the scheduled entry point.
+    // Preserve existing schedule digests when no other capsule is called.
+    pub(super) async fn review(
+        &self,
+        root: &Snapshot,
+        tool: Option<&str>,
+        script: &Script,
+    ) -> Result<(String, BTreeMap<String, String>)> {
+        let root_digest = root.digest(tool)?;
+        let mut pins = BTreeMap::new();
+        let mut todo = script.calls.clone();
+        while let Some(target) = todo.pop() {
+            let Some((name, entry)) = target.strip_prefix("capsule__").and_then(|s| s.split_once("__"))
+            else {
+                continue;
+            };
+            if pins.contains_key(&target) {
+                continue;
+            }
+            ensure!(pins.len() < 32, "too many capsule dependencies");
+            let dependency = self.snapshot(name).await?;
+            let child = dependency.script(Some(entry), &Value::Null, true)?;
+            todo.extend(child.calls);
+            let digest = dependency.digest(Some(entry))?;
+            pins.insert(target, digest);
+        }
+        let digest = if pins.is_empty() { root_digest } else { script_digest(&json!([root_digest, pins])) };
+        Ok((digest, pins))
     }
     pub async fn capsule_specs(&self) -> Result<Vec<ToolSpec>> {
         let mut specs = Vec::new();

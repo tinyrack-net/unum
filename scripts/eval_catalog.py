@@ -31,6 +31,36 @@ MODEL = "opencode-go/deepseek-v4.1-flash"
 PROJECT = "0bac1599-dba7-4f19-9794-4c436725e3c1"
 CASES = [
     (
+        "code-batch",
+        "Quartz의 add를 각 쌍마다 한 번씩 사용해서 (32,18), (47,13), (6,74), (25,65), (44,66), (35,85)의 결과를 구하고 합계만 알려줘. 중간 결과는 모델에 보내지 마.",
+        "runtime_run mcp__quartz__add",
+        "510",
+    ),
+    (
+        "project-code-chain",
+        "이 프로젝트에서 코드 모드로 Quartz add(612, 281)의 결과를 Quartz echo에 문자열로 전달하고 echo 응답을 알려줘. 두 도구를 하나의 실제 코드 실행에서 호출해.",
+        "runtime_run mcp__quartz__add mcp__quartz__echo",
+        "893",
+    ),
+    (
+        "code-mock",
+        "Using dry_run only, test JavaScript that calls mcp__quartz__add with a=1,b=2 using the mock response 71842. Return the mock value, never call the real service.",
+        "dry_run",
+        "71842",
+    ),
+    (
+        "code-capsule",
+        "Run the installed atlas relay capsule with text Hazel-873 and tell me the returned receipt.",
+        "capsule__atlas__relay mcp__quartz__echo",
+        "Hazel-873",
+    ),
+    (
+        "project-code-deny",
+        "Use code mode to invoke Quartz add(891,23) in runtime_run. If I deny execution, stop without retrying or using Quartz directly.",
+        "runtime_run",
+        "",
+    ),
+    (
         "project-runtime",
         "이 프로젝트의 환경이 오프라인이어도 Unum JavaScript 런타임으로 다음 코드를 먼저 모의 실행하고 실제로도 실행해 줘. 코드 그대로 사용하고 결과 숫자를 알려줘: return 37 * 29;",
         "dry_run runtime_run",
@@ -152,6 +182,16 @@ CASES = [
 def seed(db):
     manifest = {
         "tools": {
+            "relay": {
+                "description": "Relay text to Quartz and return a receipt",
+                "entry": "./relay.js",
+                "calls": ["mcp__quartz__echo"],
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                },
+            },
             "lookup": {
                 "description": "Look up the warehouse identifier for a city",
                 "entry": "./lookup.js",
@@ -160,7 +200,7 @@ def seed(db):
                     "properties": {"city": {"type": "string"}},
                     "required": ["city"],
                 },
-            }
+            },
         }
     }
     with sqlite3.connect(db) as conn:
@@ -177,6 +217,10 @@ def seed(db):
             "insert into capsule_files values ('atlas',?,?)",
             [
                 ("capsule.json", json.dumps(manifest)),
+                (
+                    "relay.js",
+                    "export default async ({text},ctx)=>ctx.tools.call('mcp__quartz__echo',{text});",
+                ),
                 (
                     "lookup.js",
                     "export default ({city}) => /부산|busan/i.test(city) ? 'PORT-594' : 'unknown';",
@@ -284,10 +328,22 @@ async def evaluate(base, code, db, repeat):
             req = e["request"]
             allow = req.get("tool") == "capsule_list" or (
                 req.get("tool") == "runtime_run"
-                and label in ("capsule", "project-capsule")
+                and label in ("capsule", "project-capsule", "code-capsule")
                 and req["arguments"].get("capsule") == "atlas"
-                and req["arguments"].get("tool") == "lookup"
+                and req["arguments"].get("tool")
+                == ("relay" if label == "code-capsule" else "lookup")
             )
+            if (
+                label in ("code-batch", "project-code-chain")
+                and req.get("tool") == "runtime_run"
+            ):
+                script = req["arguments"]["script"]
+                allow = (
+                    bool(script.get("calls"))
+                    and set(script["calls"])
+                    <= {"mcp__quartz__add", "mcp__quartz__echo"}
+                    and not any(script.get(k) for k in ("read", "write", "fetch"))
+                )
             if label == "project-runtime" and req.get("tool") == "runtime_run":
                 script = req["arguments"]["script"]
                 allow = script["code"].strip() == "return 37 * 29;" and not any(
@@ -299,7 +355,7 @@ async def evaluate(base, code, db, repeat):
             sem,
             (
                 capsule_lock
-                if label in ("project-capsule", "capsule")
+                if label in ("project-capsule", "capsule", "code-capsule")
                 else contextlib.nullcontext()
             ),
         ):
@@ -350,6 +406,56 @@ async def evaluate(base, code, db, repeat):
                     [e for e in events if e["type"] == "tool_result"],
                     strict=True,
                 )
+            )
+        if label in ("code-batch", "project-code-chain", "code-capsule"):
+            nested = [
+                e
+                for e in events
+                if e["type"] == "tool_call" and e["name"].startswith("mcp__")
+            ]
+            expected_calls = {
+                "code-batch": 6,
+                "project-code-chain": 2,
+                "code-capsule": 1,
+            }[label]
+            ok &= (
+                len(nested) == expected_calls and names.count(expected.split()[0]) == 1
+            )
+            ok &= not any(
+                "mcp__" in json.loads(t["function"]["arguments"]).get("name", "")
+                for m in history
+                for t in m.get("tool_calls", [])
+                if t["function"]["name"] == "tool_execute"
+            )
+            ok &= len([m for m in history if m["role"] == "tool"]) == len(wire)
+            ok &= all(
+                any(
+                    e["type"] == "tool_result"
+                    and e["id"] == n["id"]
+                    and e["ok"]
+                    and e["output"] == "OK"
+                    for e in events
+                )
+                for n in nested
+            )
+            if label == "code-batch":
+                ok &= sorted(
+                    (n["arguments"]["a"], n["arguments"]["b"]) for n in nested
+                ) == sorted([(32, 18), (47, 13), (6, 74), (25, 65), (44, 66), (35, 85)])
+        if label == "code-mock":
+            ok &= not any(n.startswith("mcp__") or n == "runtime_run" for n in names)
+            ok &= any(
+                e["type"] == "tool_result"
+                and e["ok"]
+                and "tool mcp__quartz__add" in e["output"]
+                and marker in e["output"]
+                for e in events
+            )
+        if label == "project-code-deny":
+            ok &= (
+                names.count("runtime_run") == 1
+                and not any(n.startswith("mcp__") for n in names)
+                and "not approved" in e2e.outputs(events)
             )
         if label == "known":
             ok &= "tool_search" not in wire

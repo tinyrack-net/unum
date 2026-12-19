@@ -331,6 +331,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
         '@say done'), cid, on_request=lambda _: {'type':'approve'})
     check('"fetch"' in outputs(runtime) and '"result":42' in outputs(runtime) and '"result":423' in outputs(runtime),
           'project exposes HTTPS, inline JavaScript preview and live execution')
+    _, nested = await chat(token,script(execute('runtime_run',{'calls':['env_exec'],'code':"return await tools.call('env_exec',{cmd:'pwd'})"}),'@say done'),cid,on_request=lambda _: {'type':'approve'})
+    check(any(e['type']=='tool_call' and e['name']=='env_exec' and e['arguments'].get('env')==ENV for e in nested) and '/workspace/' in outputs(nested),'code inherits project shell defaults')
     _, saved = await chat(token, script(execute('notes_write',{'title':'Team','content':'global-note-871','project_id':None}),'@say done'),cid,on_request=lambda _: {'type':'approve'})
     note=json.loads(outputs(saved))
     _, updated=await chat(token,script(execute('notes_write',{**note,'title':'Team','content':'global-note-872'}),'@say done'),cid,on_request=lambda _: {'type':'approve'})
@@ -476,6 +478,13 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     _, ev = await chat(token, live)
     check(not requests(ev) and 'policy denies file_send' in outputs(ev), 'denied grant blocks execution before asking')
     (await c.delete(f'{BASE}/api/files/{sent_id}', headers=h)).raise_for_status()
+    nested = script(execute('runtime_run', {'calls':['env_list'], 'code':"return (await tools.call('env_list')).length"}), '@say done')
+    await save('auto', {'env_list':'ask'})
+    _, ev = await chat(token, nested, on_request=lambda _: {'type':'deny'})
+    check([r['tool'] for r in requests(ev)] == ['env_list'] and 'denied running env_list' in outputs(ev), 'code execution approval never replaces nested permission')
+    await save('auto', {'env_list':'deny'})
+    _, ev = await chat(token, nested)
+    check(calls(ev)==['runtime_run'] and 'TOOL_NOT_FOUND' in outputs(ev), 'code cannot access a denied tool')
     await save('auto', {'env_write_file': 'deny'})
     _, ev = await chat(token, write)
     check('does not allow' in outputs(ev), 'deny overrides Auto')
@@ -521,6 +530,17 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     async def invoke(tool, args):
         _, events = await chat(token, script(call(tool, args), "@say done"), cid, on_request=lambda e: {"type": "approve"})
         return outputs(events)
+    program = "const a=await tools.call('env_list');return a.map(x=>x.name).join(',')"
+    fixture = {'code':program, 'calls':['env_list'], 'tool_results':{'env_list':[[{'name':'mock-host'}]]}}
+    _, ev = await chat(token,script(execute('dry_run',fixture),'@say done'),cid)
+    check(calls(ev)==['dry_run'] and 'mock-host' in outputs(ev), 'code tests use only mock tool queues')
+    check('Missing tool fixture' in await invoke('dry_run',{'code':program}), 'missing fixture fails closed')
+    check('undeclared tool' in await invoke('runtime_run',{'code':program}), 'code requires exact target grants')
+    check('not callable' in await invoke('runtime_run',{'calls':['tool_execute'],'code':'return 1'}),'code cannot nest tool wrappers')
+    check('call limit' in await invoke('runtime_run',{'code':"for(let i=0;i<33;i++) await tools.search({})"}), 'code search shares a bounded budget')
+    check('notes_search' in await invoke('runtime_run',{'code':"return (await tools.search({names:['notes_search']})).matches[0].name"}), 'code searches current catalog')
+    _, ev = await chat(token,script(execute('runtime_run',{'calls':['env_list'],'code':program}),'@say {{last}}'),cid,on_request=lambda _: {'type':'approve'})
+    check(calls(ev)==['runtime_run','env_list'] and ENV in answer(ev) and outputs(ev).startswith('OK | '), 'only aggregate reaches provider; nested activity is visible')
     check('revision' in await invoke('capsule_create', {'capsule':'count'}), 'create capsule')
     async def write(path, content):
         check('revision' in await invoke('capsule_write',dict(capsule='count',path=path,content=content)),path)
@@ -529,10 +549,13 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
         "const n=inc(await storage.get('n')??0); await storage.set('n',n); "
         "await files.writeText('sample.txt', (await files.readText('"+fid+"'))+n);return n;} "
         "export async function current(_, {storage}) {return storage.get('n')}")
+    await write('relay.js', "export default async (_,ctx)=> (await ctx.tools.call('env_list')).map(e=>e.name); export async function loop(_,ctx){return ctx.tools.call('capsule__count__loop')}")
     await write('tests.js', "test('count',()=>assert(result===1))")
     base=dict(entry='./tools/count.js',description='count',inputSchema={'type':'object'})
     await write('capsule.json',json.dumps(dict(tools={'inc':dict(base,read=[fid],write=['sample.txt'],tests='tests.js'),
-        'current':{**base,'export':'current'}, 'denied':base})))
+        'current':{**base,'export':'current'}, 'denied':base,
+        'relay':dict(base,entry='relay.js',calls=['env_list']),
+        'loop':{**base,'entry':'relay.js','export':'loop','calls':['capsule__count__loop']}})))
     check('"ok":true' in await invoke('capsule_validate',{'capsule':'count'}),'validate modules')
     dry = await invoke('dry_run', {'capsule':'count','tool':'inc','inputs':{fid:'mock'}})
     check('"ok":true' in dry and 'mock1' in dry, f"preview output and tests: {dry[:350]}")
@@ -540,6 +563,9 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check('"result":1' in await invoke('capsule__count__inc', {}), 'dry run cannot commit capsule state')
     check('"result":2' in await invoke('runtime_run', {'capsule':'count','tool':'inc'}), 'live capsule persists its state')
     check('"result":2' in await invoke('capsule__count__current', {}), 'tools share state')
+    check(ENV in await invoke('runtime_run', {'calls':['capsule__count__relay'],'code':"return (await tools.call('capsule__count__relay')).result"}), 'inline code calls capsule with independent nested grants')
+    check('recursive capsule' in await invoke('capsule__count__loop',{}), 'capsule recursion stops in parent')
+    check('cannot change installed grants' in await invoke('runtime_run',{'capsule':'count','tool':'relay','calls':['file_send']}), 'cannot inject grants into saved capsule')
     check('Missing file grant' in await invoke('capsule__count__denied', {}), 'tools do not share grants')
     history = (await c.get(f'{BASE}/api/files',headers=h)).json()['transfers']
     ids = [x['file']['id'] for x in history if x['conversation']==cid]
@@ -1283,10 +1309,10 @@ async def schedule_checks(c, token, h):
         commands=[]
         if value == 42:
             commands.append(call('capsule_create',dict(capsule=name)))
-            manifest=dict(tools=dict(run=dict(entry='main.js',description='run',inputSchema={'type':'object'})))
+            manifest=dict(tools=dict(run=dict(entry='main.js',description='run',inputSchema={'type':'object'},calls=['env_list'])))
             for path,content in [('capsule.json',json.dumps(manifest)),('main.js',"export {default} from './shared.js'")]:
                 commands.append(call('capsule_write',dict(capsule=name,path=path,content=content)))
-        commands.append(call('capsule_write',dict(capsule=name,path='shared.js',content=f'export default () => {value};')))
+        commands.append(call('capsule_write',dict(capsule=name,path='shared.js',content=f'export default async (_,ctx) => Array.isArray(await ctx.tools.call("env_list")) ? {value} : -1;')))
         _, events = await chat(token, script(*commands, '@say done'), on_request=lambda _: {'type':'approve'})
         check('revision' in outputs(events), 'write scheduled capsule')
     await install(42)

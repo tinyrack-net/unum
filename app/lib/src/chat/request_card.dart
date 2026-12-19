@@ -329,6 +329,8 @@ class _ApprovalCard extends StatelessWidget {
             jsonEncode(args['script']['write']),
             jsonEncode(args['script']['fetch']),
           ),
+          if (args['script']['calls'] case List calls when calls.isNotEmpty)
+            '${context.l10n.capsuleTools}: ${calls.join(', ')}',
         ].join(' '),
         'fetch' when args is Map && args['url'] is String =>
           (args['credential'] is String ? context.l10n.approvalSendAuthenticated : context.l10n.approvalSend)(

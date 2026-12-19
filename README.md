@@ -204,6 +204,15 @@ line. Optional fields include `cwd` and `enabled`. Native environments also acce
 Streamable HTTP (`{"url":"http://localhost:8000/mcp"}`); WSL supports stdio only.
 Use the switch to disable a server or the menu to edit, delete or reload tools.
 
+Code mode uses the same disposable worker and catalog. Inline programs and each
+capsule tool declare an exact `calls` list. Use `await tools.call(name, args)` (in a
+capsule: `ctx.tools.call`) or `tools.search(filters)`. The parent checks each target,
+including project defaults, approvals and delegated restrictions. Nested results
+stay out of model history unless the program returns or logs them. Calls execute
+serially and are not transactional. A run allows 32 searches/calls across up to
+four capsule levels; cycles are rejected. Dry runs consume only `tool_results`
+queues and cannot request live access.
+
 Enabled MCP services, skills and capsules are **global**, including in projects.
 Core tools are offered directly. For other tools, Unum sends a bounded namespace
 index; `tool_search` returns names and schemas, and `tool_execute` accepts an exact

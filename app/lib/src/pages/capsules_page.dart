@@ -243,6 +243,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
               child: TRText.selectable(
                 const JsonEncoder.withIndent('  ').convert({
                   for (final k in ['read', 'write', 'fetch']) k: script[k],
+                  if (script['calls'] != null) 'calls': script['calls'],
                 }),
               ),
             ),

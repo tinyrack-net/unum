@@ -44,9 +44,17 @@ async fn files_are_live_even_when_broken() -> Result<()> {
     let snap = r.snapshot("math").await?;
     assert!(snap.script(Some("sum"), &json!({}), false).is_err());
     snap.script(Some("sum"), &json!({"x":2}), false)?;
+    r.manage("capsule_create", &json!({"capsule":"report"})).await?;
+    let relay = json!({"tools":{"run":{"entry":"relay.js","description":"relay","inputSchema":{"type":"object"},"calls":["capsule__math__sum"]}}});
+    for (path, content) in [("capsule.json", relay.to_string()), ("relay.js", "export default ()=>1".into())]
+    {
+        r.manage("capsule_write", &json!({"capsule":"report","path":path,"content":content})).await?;
+    }
+    let reviewed = r.schedule_digest("report", Some("run"), &json!({})).await?;
     let edit = json!({"capsule":"math","path":"index.js","oldText":"=>x","newText":"=>x+1","revision":snap.revision});
     r.manage("capsule_edit", &edit).await?;
     assert!(r.manage("capsule_edit", &edit).await.is_err());
+    assert_ne!(reviewed, r.schedule_digest("report", Some("run"), &json!({})).await?);
     assert_ne!(snap.digest(Some("sum"))?, r.snapshot("math").await?.digest(Some("sum"))?);
     Ok(())
 }

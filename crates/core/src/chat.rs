@@ -776,6 +776,12 @@ impl Conversation {
     }
 
     pub(crate) async fn tool_finished(&self, id: Uuid, call_id: &str, ok: bool, output: String) {
+        self.finish_activity(id, Some(call_id), ok, output);
+        self.persist_logged().await;
+    }
+
+    // Nested calls have UI events but no provider call ID or model history entry.
+    pub(crate) fn finish_activity(&self, id: Uuid, call_id: Option<&str>, ok: bool, output: String) {
         self.with(|st| {
             for item in st.stored.items.iter_mut().rev() {
                 if let TranscriptItem::Tool { id: tid, ok: o, output: out, .. } = item
@@ -786,10 +792,11 @@ impl Conversation {
                     break;
                 }
             }
-            st.stored.history.push(Message::tool(call_id, output.clone()));
+            if let Some(call_id) = call_id {
+                st.stored.history.push(Message::tool(call_id, output.clone()));
+            }
             self.emit_locked(st, CoreToClient::ToolResult { id, ok, output });
         });
-        self.persist_logged().await;
     }
 
     fn set_request_state(st: &mut State, id: Uuid, new: RequestState) -> bool {
@@ -1130,7 +1137,7 @@ pub async fn execute_turn(
     let outcome = if let Some((name, tool, args, digest)) = capsule {
         let mut stop = conv.stop_signal();
         tokio::select! {
-          r=crate::runtime::scheduled(&turn,&name,tool,args,&digest)=>match r{Ok(output)=>{conv.on_text(&output);conv.commit_partial().await;Ok(false)},Err(e)=>Err(e)},
+          r=crate::agent::scheduled(&turn,&name,tool,args,&digest)=>match r{Ok(output)=>{conv.on_text(&output);conv.commit_partial().await;Ok(false)},Err(e)=>Err(e)},
           _=crate::agent::stopped(&mut stop)=>Ok(true),
         }
     } else {
