@@ -119,8 +119,9 @@ extension LocalizedMessages on AppLocalizations {
 }
 
 class LocaleController extends ValueNotifier<Locale?> {
-  LocaleController(this._prefs) : super(_resolve(_prefs.getString(_key)));
-  final SharedPreferences _prefs;
+  LocaleController(SharedPreferences prefs) : _prefs = prefs, super(_resolve(prefs.getString(_key)));
+  LocaleController.preview(super.value) : _prefs = null;
+  final SharedPreferences? _prefs;
   static const _key = 'appearance.locale';
 
   static Locale? _resolve(String? tag) =>
@@ -129,9 +130,9 @@ class LocaleController extends ValueNotifier<Locale?> {
   Future<void> select(String tag) async {
     value = _resolve(tag);
     if (value == null) {
-      await _prefs.remove(_key);
+      await _prefs?.remove(_key);
     } else {
-      await _prefs.setString(_key, tag);
+      await _prefs?.setString(_key, tag);
     }
   }
 }

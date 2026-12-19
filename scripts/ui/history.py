@@ -96,6 +96,18 @@ async def inspect(browser, token, cid, device, width, height):
         await latest.wait_for()
         assert tail != await frame(), 'cannot scroll within large answer'
         await page.screenshot(path=OUT / f'{device}-middle.png')
+        middle = await frame()
+        if device == 'mobile':
+            await host.get_by_role('button', name='Open navigation').click()
+        await host.get_by_role('button', name='Settings', exact=True).click()
+        await page.wait_for_url('**/settings')
+        await host.get_by_role('button', name='Back', exact=True).click()
+        await page.wait_for_url(BASE + '/c/' + cid)
+        await latest.wait_for()
+        await page.mouse.move(x, 360)
+        await page.wait_for_timeout(350)
+        assert middle == await frame(), 'settings round trip moved the transcript'
+        print('ok:', device, 'settings preserves reading position', flush=True)
         await latest.click()
         await latest.wait_for(state='hidden')
         await page.mouse.move(x, 360)

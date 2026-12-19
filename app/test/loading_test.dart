@@ -21,6 +21,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 class _Session implements AppSession {
   @override
+  bool get isDemo => false;
+  @override
   final _Api api = _Api();
   @override
   List<Project> get projects => [];

@@ -1,0 +1,292 @@
+import 'package:flutter/widgets.dart';
+import 'package:unum_app/src/demo/options.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:unum_app/main.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/demo/demo_panel.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/session.dart';
+
+class _OfflineSession extends AppSession {
+  @override
+  Future<void> boot() async {
+    stage = AppStage.connect;
+    notifyListeners();
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({'core.token': 'live', 'developer.server': 'live'}));
+  test('demo scenario manifest', () {
+    final ids = Scenario.all.map((s) => s.id).toList();
+    expect(ids.toSet(), hasLength(ids.length));
+    for (final scenario in Scenario.all) {
+      expect(Scenario.find(scenario.id), same(scenario));
+    }
+  });
+  test('scenario links whitelist flags and compose list states', () async {
+    final s = Scenario.fromUri(
+      Uri.parse('/?demo=env.default&flags=single,many,longNames,offline,files,bogus'),
+    )!.create();
+    addTearDown(s.dispose);
+    final row = (await s.api.envs()).single;
+    expect(row.state, 'disconnected');
+    expect(row.displayName.length, greaterThan(70));
+    expect(s.backend.flags, {DemoFlag.single, DemoFlag.longNames, DemoFlag.offline});
+    expect(Scenario.fromUri(Uri(queryParameters: s.backend.parameters))!.flags, s.backend.flags);
+    expect(Scenario.fromUri(Uri.parse('/?demo=unknown')), isNull);
+  });
+  test('one-shot errors, pending requests and chat share the gate', () async {
+    final s = Scenario.find('env.default')!.create();
+    addTearDown(s.dispose);
+    final gate = s.backend.gate;
+    gate.arm(NextResult.serverError);
+    await s.api.unreadSchedules();
+    await expectLater(
+      s.api.deleteEnv('sandbox-1'),
+      throwsA(isA<ApiException>().having((e) => e.status, 'status', 503)),
+    );
+    expect(await s.api.envs(), hasLength(3));
+    gate.arm(NextResult.hold);
+    final pending = s.api.deleteEnv('sandbox-1');
+    await Future<void>.delayed(Duration.zero);
+    expect(gate.waiting, isTrue);
+    expect(await s.api.envs(), hasLength(3));
+    gate.resume();
+    await pending;
+    expect(await s.api.envs(), hasLength(2));
+    final socket = ChatConnection(s.config!);
+    addTearDown(socket.close);
+    socket.open('demo');
+    gate.arm(NextResult.forbidden);
+    final event = socket.events.first;
+    socket.send('Hello');
+    expect(await event, isA<CoreError>());
+    expect(gate.next, NextResult.normal);
+  });
+  test('seeded lists and preview bytes use the production decoders', () async {
+    final s = Scenario.find('settings.notes')!.create();
+    addTearDown(s.dispose);
+    expect((await s.api.searchNotes(null, 'release', 0)).$1, hasLength(4));
+    expect((await s.api.readNote('item-0', null)).revision, 1);
+    expect(await s.api.mcpServers(), hasLength(4));
+    expect(await s.api.secrets(), hasLength(4));
+    expect((await s.api.schedules()).tasks, hasLength(4));
+    expect(await s.api.skills(), hasLength(4));
+    final timeline = await s.api.fileTimeline();
+    expect(timeline.transfers, hasLength(4));
+    await s.api.deleteFile(timeline.transfers.first.file.id);
+    expect((await s.api.fileTimeline()).count, 3);
+    expect((await s.api.attachmentBytes('chart')).take(4), [137, 80, 78, 71]);
+  });
+  test('demo auth cannot persist or reconnect to a real address', () async {
+    final session = Scenario.find('auth.login')!.create();
+    addTearDown(session.dispose);
+    expect(session.device.isEmpty, isTrue);
+    await session.connect('https://example.org', () => true);
+    await session.signedIn(await CoreApi(session.config!).login(password: 'fake', deviceName: 'demo'));
+    expect(session.stage, AppStage.ready);
+    expect(() => session.config!.ws('/ws'), throwsStateError);
+    await expectLater(
+      session.api.deleteMcp('missing'),
+      throwsA(isA<ApiException>().having((e) => e.status, 'status', 501)),
+    );
+    await session.signOut();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('core.token'), 'live');
+    expect(prefs.getString('developer.server'), 'live');
+  });
+  test('environment changes are scoped to one scenario', () async {
+    final scenario = Scenario.find('env.empty')!;
+    final session = scenario.create();
+    final other = scenario.create();
+    addTearDown(session.dispose);
+    addTearDown(other.dispose);
+    await session.api.createEnv(name: 'local', provider: 'node');
+    expect((await session.api.envs()).single.name, 'local');
+    expect(await other.api.envs(), isEmpty);
+    await session.api.deleteEnv('local');
+    expect(await session.api.envs(), isEmpty);
+  });
+  test('approval remains pending until answered and resets with the scenario', () async {
+    final session = Scenario.find('chat.approval')!.create();
+    final socket = ChatConnection(session.config!);
+    addTearDown(session.dispose);
+    addTearDown(socket.close);
+    await socket.connect();
+    final opened = socket.events.first;
+    socket.open('demo');
+    expect(((await opened as Opened).items.last as RequestItem).state, isA<RequestPending>());
+    final events = socket.events.take(2).toList();
+    socket.approve('review');
+    expect(await events, [isA<RequestUpdated>(), isA<TurnDone>()]);
+  });
+  testWidgets('startup does not offer demo or accept a pre-login toggle', (tester) async {
+    final live = _OfflineSession();
+    final locale = LocaleController(await SharedPreferences.getInstance());
+    addTearDown(live.dispose);
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(DemoHost(session: live, locale: locale));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('demo', findRichText: true), findsNothing);
+    live.developer = true;
+    live.toggleDemo!();
+    await tester.pumpAndSettle();
+    expect(find.byType(DemoPanel), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('phone searches and reopens a named preset', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final prefs = await SharedPreferences.getInstance();
+    final live = _OfflineSession();
+    final locale = LocaleController(prefs);
+    addTearDown(live.dispose);
+    addTearDown(locale.dispose);
+    final launcher = find.bySemanticsLabel('UI demo mode').first;
+    late Offset moved;
+    Future<void> start() async {
+      await tester.pumpWidget(
+        DemoHost.preview(key: UniqueKey(), session: live, locale: locale, initial: Scenario.all.first),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Exit demo'), findsNothing);
+      final initial = tester.getCenter(launcher);
+      await tester.drag(launcher, const Offset(-180, -120));
+      await tester.pumpAndSettle();
+      moved = tester.getCenter(launcher);
+      expect(moved.dx, lessThan(initial.dx - 100));
+      expect(moved.dy, lessThan(initial.dy - 60));
+      expect(find.text('Exit demo'), findsNothing);
+      await tester.tap(launcher);
+      await tester.pumpAndSettle();
+    }
+
+    await start();
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await tester.tap(f.first);
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('Exit demo'), findsOneWidget);
+    await tester.enterText(
+      find.descendant(of: find.byType(TRTextField).last, matching: find.byType(EditableText)),
+      'env.empty',
+    );
+    await tester.pumpAndSettle();
+    await tap(find.text('Environments · Empty'));
+    expect(tester.widget<DemoPanel>(find.byType(DemoPanel)).scenario.id, 'env.empty');
+    expect(tester.getCenter(launcher), moved);
+    await tester.drag(launcher, const Offset(-1000, -1000));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(launcher).dx, greaterThanOrEqualTo(0));
+    expect(tester.getTopLeft(launcher).dy, greaterThanOrEqualTo(0));
+    await tap(launcher);
+    await tap(find.bySemanticsLabel('Saved'));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Controls'), findsOneWidget);
+    await tap(find.bySemanticsLabel('Saved'));
+    await tap(find.text('Save current screen'));
+    await tester.enterText(find.byType(EditableText).last, 'My empty list');
+    await tester.pumpAndSettle();
+    await tap(find.text('Save'));
+    expect(find.text('My empty list'), findsOneWidget);
+    await tap(find.text('Exit demo'));
+    expect(live.config, isNull);
+    await start();
+    await tap(find.bySemanticsLabel('Saved'));
+    await tap(find.text('My empty list'));
+    expect(tester.widget<DemoPanel>(find.byType(DemoPanel)).scenario.id, 'env.empty');
+    expect(prefs.getString('developer.server'), 'live');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('controller switches routes, resets and returns to the original session', (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    final live = AppSession();
+    final locale = LocaleController(prefs);
+    addTearDown(live.dispose);
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(DemoHost.preview(session: live, locale: locale, initial: Scenario.all.first));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final first = tester.widget<UnumApp>(find.byType(UnumApp)).session;
+    await tester.tap(find.bySemanticsLabel('UI demo mode').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Envs').first);
+    await tester.pumpAndSettle();
+    final empty = find.text('Environments · Empty');
+    await tester.ensureVisible(empty);
+    await tester.pumpAndSettle();
+    await tester.tap(empty);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.widget<DemoPanel>(find.byType(DemoPanel)).scenario.id, 'env.empty');
+    expect(tester.widget<UnumApp>(find.byType(UnumApp)).session, isNot(first));
+    await tester.tap(find.bySemanticsLabel('UI demo mode').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Exit demo'));
+    await tester.pump();
+    expect(tester.widget<UnumApp>(find.byType(UnumApp)).session, same(live));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('controls combine long names and offline rows without replacing live preferences', (
+    tester,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final live = AppSession();
+    final locale = LocaleController(prefs);
+    addTearDown(live.dispose);
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      DemoHost.preview(session: live, locale: locale, initial: Scenario.find('env.default')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('UI demo mode').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Controls'));
+    await tester.pumpAndSettle();
+    for (final label in ['Long names', 'Disconnected']) {
+      final control = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == label);
+      await tester.ensureVisible(control);
+      await tester.pumpAndSettle();
+      await tester.tap(control);
+      await tester.pumpAndSettle();
+    }
+    await tester.ensureVisible(find.text('Apply'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<DemoPanel>(find.byType(DemoPanel)).scenario.flags, {
+      DemoFlag.longNames,
+      DemoFlag.offline,
+    });
+    expect(prefs.getString('core.token'), 'live');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('every registered scenario mounts without a live session', (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    final live = AppSession();
+    final locale = LocaleController(prefs);
+    addTearDown(live.dispose);
+    addTearDown(locale.dispose);
+    for (final scenario in Scenario.all) {
+      await tester.pumpWidget(
+        DemoHost.preview(key: ValueKey(scenario.id), session: live, locale: locale, initial: scenario),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.takeException(), isNull, reason: scenario.id);
+      expect(find.byType(DemoPanel), findsOneWidget);
+      expect(live.config, isNull);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}

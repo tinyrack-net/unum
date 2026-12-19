@@ -53,7 +53,7 @@ class AboutPage extends StatelessWidget {
                   navigation: true,
                   children: [
                     VersionButton(session: session),
-                    if (updatesEnabled) UpdateRow(device: session.device),
+                    if (!session.isDemo && updatesEnabled) UpdateRow(device: session.device),
                     TRNavigationRow(
                       leading: const Icon(LucideIcons.server),
                       label: Text(l.authAddress),

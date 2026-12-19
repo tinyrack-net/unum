@@ -9,6 +9,7 @@ import '../core_client.dart';
 import '../editor.dart';
 import '../mcp_connect.dart';
 import '../session.dart';
+import '../demo/demo_session.dart';
 import '../loading.dart';
 import '../widgets.dart';
 import 'policy_page.dart';
@@ -75,7 +76,10 @@ class _McpSettingsState extends State<McpSettings> {
     await Future.wait([
       _guard(() async {
         final rows = await widget.session.queries.fetch(Queries.mcpServers);
-        if (mounted) setState(() => _servers = rows);
+        if (mounted) {
+          setState(() => _servers = rows);
+          widget.session.onScenario(context, 'mcp.create', _add);
+        }
       }),
       _guard(() async {
         final access = await widget.session.queries.fetch(Queries.mcpAccess);

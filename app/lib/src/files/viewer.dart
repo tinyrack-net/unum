@@ -129,7 +129,7 @@ class _ViewerState extends State<_Viewer> {
       final file = widget.file;
       final preview = snapshot.data;
       final l = context.l10n;
-      final external = !kIsWeb && canHandOff(file.name);
+      final external = file.canExport && !kIsWeb && canHandOff(file.name);
       Future<void> save([bool open = false]) async {
         if (busy) return;
         setState(() => busy = true);
@@ -184,7 +184,7 @@ class _ViewerState extends State<_Viewer> {
                 appearance: TRAppearance.ghost,
                 label: saveLabel,
                 icon: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
-                onPressed: busy ? null : () => save(),
+                onPressed: busy || !file.canExport ? null : () => save(),
               ),
               TRIconButton(
                 appearance: TRAppearance.ghost,
@@ -235,7 +235,7 @@ class _ViewerState extends State<_Viewer> {
                           TRButton(
                             intent: TRIntent.primary,
                             leading: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
-                            onPressed: busy ? null : () => save(),
+                            onPressed: busy || !file.canExport ? null : () => save(),
                             child: Text(saveLabel),
                           ),
                         ],

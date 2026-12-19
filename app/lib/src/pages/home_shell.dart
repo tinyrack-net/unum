@@ -32,6 +32,18 @@ class HomeShell extends StatefulWidget {
     context.go(shell?._returnLocation ?? Routes.chat);
   }
 
+  // A pending chat creation or branch may finish behind settings. Update
+  // where Back leads without taking the user out of settings.
+  static void openConversation(BuildContext context, String id) {
+    final shell = context.findAncestorStateOfType<_HomeShellState>();
+    final location = Routes.conversation(id);
+    if (shell != null && shell.widget.location.startsWith(Routes.settings)) {
+      shell._returnLocation = location;
+    } else {
+      context.go(location);
+    }
+  }
+
   /// Opens the phone drawer or toggles the desktop sidebar.
   static Widget get menuButton => Builder(
     builder: (context) => Row(

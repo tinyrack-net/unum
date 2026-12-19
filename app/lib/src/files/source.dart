@@ -7,10 +7,11 @@ import '../core_client.dart';
 /// A capability, not a URL. No global name-based cache: shared names may be
 /// replaced and identical IDs can belong to different accounts or servers.
 class FileSource {
-  FileSource(this.name, this._read, {this.size, this.mime, this.prefix});
+  FileSource(this.name, this._read, {this.size, this.mime, this.prefix, this.canExport = true});
   factory FileSource.attachment(CoreApi api, ChatAttachment file) => FileSource(
     file.name,
     () => api.attachmentBytes(file.id),
+    canExport: api.config.backend == null,
     size: file.size,
     mime: file.mime,
     prefix: (end) => api.fileRange(attachment: file.id, end: end),
@@ -18,6 +19,7 @@ class FileSource {
   factory FileSource.memory(String name, Uint8List data) =>
       FileSource(name, () async => data, size: data.length);
   final String name;
+  final bool canExport;
   final String? mime;
   final int? size;
   final Future<List<int>> Function() _read;

@@ -6,8 +6,9 @@ import '../core_client.dart';
 import '../l10n/localization.dart';
 
 class ContextMeter extends StatefulWidget {
-  const ContextMeter({required this.usage, required this.compact, super.key});
+  const ContextMeter({required this.usage, required this.compact, this.onReady, super.key});
   final ContextUsage? usage;
+  final ValueChanged<VoidCallback>? onReady;
   final VoidCallback? compact;
   @override
   State<ContextMeter> createState() => _ContextMeterState();
@@ -62,17 +63,13 @@ class _ContextMeterState extends State<ContextMeter> {
             },
       child: Text(l.commandCompact),
     );
-    if (MediaQuery.sizeOf(context).width < TRBreakpoints.compact) {
-      return TRChatUsageMeter(
-        value: u?.fraction,
-        label: label,
-        onPressed: () => showTRDrawer<void>(
-          context: context,
-          builder: (ctx) =>
-              TRDrawer(title: title, content: details, actions: actions(() => Navigator.pop(ctx))),
-        ),
-      );
-    }
+    void drawer() => showTRDrawer<void>(
+      context: context,
+      builder: (ctx) => TRDrawer(title: title, content: details, actions: actions(() => Navigator.pop(ctx))),
+    );
+    final small = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
+    if (u != null) widget.onReady?.call(small ? drawer : controller.toggle);
+    if (small) return TRChatUsageMeter(value: u?.fraction, label: label, onPressed: drawer);
     return TRPopover(
       controller: controller,
       placement: TRLayerPlacement.topEnd,

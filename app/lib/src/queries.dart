@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core_client.dart';
@@ -41,6 +42,7 @@ class SessionQueries {
   late final _reads = FutureProvider.family<Object?, Query<Object?>>((ref, key) => key.load(api));
   final _models = <String, Query<List<String>>>{};
   Query<List<String>> models(String id) => _models.putIfAbsent(id, () => Query((a) => a.providerModels(id)));
+  final providerRevision = ValueNotifier(0);
   bool _closed = false;
 
   T? peek<T>(Query<T> key) {
@@ -76,6 +78,7 @@ class SessionQueries {
       case 'providers':
         invalidate([Queries.providers, ..._models.values]);
         _models.clear();
+        providerRevision.value++;
       case 'sessions':
         invalidate([Queries.sessions]);
       case 'projects':
@@ -110,6 +113,7 @@ class SessionQueries {
   void dispose() {
     if (_closed) return;
     _closed = true;
+    providerRevision.dispose();
     _scope.dispose();
     _models.clear();
   }

@@ -392,7 +392,9 @@ class _FilesState extends State<FilesSettings> {
         menuChildren: [
           TRMenuItem(
             leadingIcon: const Icon(LucideIcons.download),
-            onPressed: () => exportFile(context, FileSource.attachment(api, f)),
+            onPressed: widget.session.isDemo
+                ? null
+                : () => exportFile(context, FileSource.attachment(api, f)),
             child: Text(l.chatDownload),
           ),
           if (t.title != null)

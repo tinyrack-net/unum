@@ -8,6 +8,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'src/demo/demo_panel.dart';
+import 'src/demo/demo_session.dart';
 import 'src/l10n/localization.dart';
 import 'src/device/desktop.dart';
 import 'src/device/window_frame.dart';
@@ -37,18 +39,113 @@ Future<void> main(List<String> args) async {
   usePathUrlStrategy();
   final session = AppSession();
   final locale = LocaleController(await SharedPreferences.getInstance());
-  runApp(
-    LocaleScope(
-      notifier: locale,
-      child: UnumApp(session: session..boot()),
-    ),
-  );
+  runApp(DemoHost(session: session, locale: locale));
   // Started at sign-in: stay in the tray until opened.
   if (args.contains(LaunchAtLoginFeature.hiddenArg)) hideWindowAtStart();
 }
 
+class DemoHost extends StatefulWidget {
+  const DemoHost({required this.session, required this.locale, super.key}) : initial = null;
+  @visibleForTesting
+  const DemoHost.preview({required this.session, required this.locale, required this.initial, super.key});
+  final AppSession session;
+  final LocaleController locale;
+  final Scenario? initial;
+  @override
+  State<DemoHost> createState() => _DemoHostState();
+}
+
+class _DemoHostState extends State<DemoHost> {
+  DemoSession? demo;
+  Scenario? scenario;
+  late final previewLocale = LocaleController.preview(widget.locale.value);
+  ThemeMode theme = ThemeMode.system;
+  bool booted = false;
+  @override
+  void initState() {
+    super.initState();
+    widget.session.toggleDemo = enter;
+    if (widget.initial case final initial?) {
+      select(initial);
+    } else {
+      boot();
+    }
+  }
+
+  void boot() {
+    booted = true;
+    widget.session.boot();
+  }
+
+  void enter() {
+    final live = widget.session;
+    if (demo != null || live.stage != AppStage.ready || !live.developer || live.config?.token == null) {
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    live.device.link.connectTo(null);
+    live.device.computer?.signedOut();
+    select(Scenario.all.first);
+  }
+
+  void select(Scenario? next) {
+    final old = demo;
+    setState(() {
+      scenario = next;
+      demo = next?.create();
+      demo?.launcher = old?.launcher ?? Alignment.centerRight;
+      demo?.toggleDemo = () => select(null);
+      demo?.mobilePreview.value = old?.mobilePreview.value ?? widget.session.mobilePreview.value;
+    });
+    // The previous navigator still has listeners until the end of this frame.
+    if (old != null) WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    if (next == null) {
+      final live = widget.session;
+      live.initialRoute = Routes.chat;
+      if (!booted) {
+        boot();
+      } else if (live.stage == AppStage.ready) {
+        live.device.link.connectTo(live.config);
+        live.device.computer?.signedIn(live.config!);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    demo?.dispose();
+    previewLocale.dispose();
+    widget.session.toggleDemo = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => LocaleScope(
+    notifier: demo == null ? widget.locale : previewLocale,
+    child: UnumApp(
+      key: ObjectKey(demo ?? widget.session),
+      session: demo ?? widget.session,
+      scenario: scenario,
+      select: select,
+      theme: demo == null ? ThemeMode.system : theme,
+      onTheme: (mode) => setState(() => theme = mode),
+    ),
+  );
+}
+
 class UnumApp extends StatefulWidget {
-  const UnumApp({required this.session, super.key});
+  const UnumApp({
+    required this.session,
+    this.select,
+    this.scenario,
+    this.theme = ThemeMode.system,
+    this.onTheme,
+    super.key,
+  });
+  final Scenario? scenario;
+  final ValueChanged<Scenario?>? select;
+  final ThemeMode theme;
+  final ValueChanged<ThemeMode>? onTheme;
 
   final AppSession session;
 
@@ -64,6 +161,7 @@ class _UnumAppState extends State<UnumApp> {
   @override
   void initState() {
     super.initState();
+    if (widget.session.isDemo) return;
     _updates.start(
       () => _router.routerDelegate.navigatorKey.currentState?.overlay?.context,
       widget.session.device,
@@ -86,6 +184,7 @@ class _UnumAppState extends State<UnumApp> {
       supportedLocales: AppLocalizations.supportedLocales,
       localizationsDelegates: appDelegates,
       debugShowCheckedModeBanner: false,
+      themeMode: widget.theme,
       theme: TinyrackTheme.light(),
       darkTheme: TinyrackTheme.dark(),
       routerConfig: _router,
@@ -127,7 +226,22 @@ class _UnumAppState extends State<UnumApp> {
                           controller: _toasts,
                           placement: TRToastPlacement.bottomCenter,
                           semanticLabel: context.l10n.toastNotifications,
-                          child: MediaQuery(data: media, child: child!),
+                          child: MediaQuery(
+                            data: media,
+                            child: widget.scenario == null
+                                ? child!
+                                : Overlay.wrap(
+                                    child: DemoPanel(
+                                      scenario: widget.scenario!,
+                                      session: widget.session as DemoSession,
+                                      backend: (widget.session as DemoSession).backend,
+                                      select: widget.select!,
+                                      exit: () => widget.select!(null),
+                                      theme: widget.onTheme!,
+                                      child: child!,
+                                    ),
+                                  ),
+                          ),
                         ),
                       ),
                     );

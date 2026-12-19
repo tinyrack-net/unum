@@ -17,6 +17,7 @@ Future<void> exportFile(
   bool external = false,
   Uint8List? original,
 }) async {
+  if (!file.canExport) return;
   try {
     final location = external || mobileShare ? null : await getSaveLocation(suggestedName: file.name);
     if (!external && !mobileShare && location == null) return;

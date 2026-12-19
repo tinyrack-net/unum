@@ -1,0 +1,448 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/widgets.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+import '../core_client.dart';
+import '../session.dart';
+import 'fixtures.dart';
+import 'options.dart';
+
+const demoOrigin = 'https://demo.invalid';
+
+/// Replacing this session resets the whole fixture, including query caches.
+class DemoSession extends AppSession {
+  DemoSession(String scenario, String route, AppStage start, [Set<DemoFlag> flags = const {}])
+    : backend = DemoBackend(scenario, flags),
+      super.demo() {
+    initialRoute = route;
+    config = CoreConfig(
+      baseUrl: demoOrigin,
+      token: start == AppStage.ready ? 'demo' : null,
+      backend: backend,
+    );
+    status = ServerStatus.fromJson({...backend.status, 'configured': start != AppStage.setup});
+    developer = true;
+    stage = start;
+    projects = [];
+    conversations = backend.summaries.map(ConversationSummary.fromJson).toList();
+  }
+  final DemoBackend backend;
+  Alignment launcher = Alignment.centerRight;
+  bool _opened = false;
+
+  void _move(AppStage next) {
+    config = config!.withToken(next == AppStage.ready ? 'demo' : null);
+    stage = next;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> boot() async {}
+  @override
+  Future<void> open(CoreConfig c, {ServerStatus? verified}) async => _move(AppStage.login);
+  @override
+  Future<void> connect(String url, bool Function() current) async {
+    if (current()) _move(AppStage.login);
+  }
+
+  @override
+  Future<void> signedIn(String token) async => _move(AppStage.ready);
+  @override
+  Future<void> signOut() async => _move(AppStage.login);
+  @override
+  Future<void> unauthorized() => signOut();
+  @override
+  Future<void> changeServer() async => _move(AppStage.connect);
+  @override
+  Future<void> setDeveloper(bool enabled) async {
+    if (!enabled) toggleDemo?.call();
+  }
+
+  @override
+  void dispose() {
+    backend.gate.dispose();
+    backend.client.close();
+    device.link.dispose();
+    super.dispose();
+  }
+}
+
+/// Run the same action as a tap, once the production page has its data.
+extension DemoActions on AppSession {
+  void onScenario(BuildContext context, String id, VoidCallback action) {
+    final session = this;
+    if (session is! DemoSession || session._opened || session.backend.scenario != id) return;
+    session._opened = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted) action();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+}
+
+typedef _Json = Map<String, dynamic>;
+
+class DemoBackend implements LocalBackend {
+  DemoBackend(this.scenario, this.flags);
+  final String scenario;
+  final Set<DemoFlag> flags;
+  final gate = RequestGate();
+  Map<String, String> get parameters => {
+    'demo': scenario,
+    if (flags.isNotEmpty) 'flags': flags.map((f) => f.name).join(','),
+  };
+  int size(int normal) => scenario.endsWith('.empty')
+      ? 0
+      : flags.contains(DemoFlag.single)
+      ? 1
+      : flags.contains(DemoFlag.many) || scenario == 'env.many'
+      ? 100
+      : normal;
+  late final fixtures = Fixtures(size(4), flags.contains(DemoFlag.longNames));
+  @override
+  late final http.Client client = MockClient(_handle);
+  @override
+  ChatConnection chat(CoreConfig config, void Function()? onReceive) => _DemoChat(config, onReceive, this);
+
+  static const preset = {'id': 'demo', 'name': 'Unum Demo', 'base_url': demoOrigin};
+  static const presets = [
+    preset,
+    {'id': 'custom', 'name': 'Custom', 'base_url': demoOrigin},
+  ];
+  final status = <String, dynamic>{
+    'name': 'Unum Demo',
+    'version': '1.0.0',
+    'configured': true,
+    'auth': {'mode': 'password'},
+    'llm_defaults': {'model': 'demo', 'has_key': true, 'base_url': demoOrigin, 'presets': presets},
+  };
+  Map<String, dynamic> summary(String id, String title) => {
+    'id': id,
+    'title': title,
+    'created_at': 1750000000,
+    'updated_at': 1750000000,
+  };
+  late final summaries = [summary('demo', 'Release review')];
+  int nextId = 0;
+  late final history = <String, List<TranscriptItem>>{
+    'demo': [
+      if (scenario == 'chat.long' || flags.contains(DemoFlag.longChat))
+        for (var i = 1; i <= 50; i++) ...[
+          UserItem('Review #$i'),
+          AssistantItem('**#$i** · ${'Report ' * 30}'),
+        ],
+      UserItem(
+        'Review the release checklist.',
+        attachments: scenario == 'chat.attachments' || flags.contains(DemoFlag.files)
+            ? attachments
+            : const [],
+      ),
+      if (scenario == 'chat.tools' || flags.contains(DemoFlag.tools)) ...toolBatch,
+      if (scenario == 'chat.agents') ...agentBatch(),
+      if (scenario == 'chat.attachments')
+        const AssistantAttachmentItem(
+          ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
+        ),
+      if (scenario == 'chat.approval')
+        const RequestItem(
+          'review',
+          ApprovalRequest(
+            tool: 'read',
+            arguments: {'path': 'README.md'},
+            summary: 'Read README.md',
+            rememberChat: true,
+          ),
+          RequestPending(),
+        )
+      else if (scenario == 'chat.error')
+        const ErrorItem('429 · Too many requests')
+      else if (scenario == 'chat.streaming')
+        const AssistantItem('Checking **release notes**…')
+      else
+        const AssistantItem(
+          '## Release checklist\n\n- **Build** complete\n- Review translations\n\n| Platform | Status |\n| --- | --- |\n| Web | Ready |\n| Mobile | Pending |\n\n```dart\nvoid main() => runApp(const App());\n```',
+        ),
+    ],
+  };
+  late bool running = const {'chat.streaming', 'chat.approval', 'chat.agents'}.contains(scenario);
+  late final envs = <_Json>[
+    for (var i = 1; i <= size(3); i++)
+      {
+        'name': 'sandbox-$i',
+        'provider': 'node',
+        'state': i.isOdd && scenario != 'env.offline' && !flags.contains(DemoFlag.offline)
+            ? 'connected'
+            : 'disconnected',
+        'enabled': i != 3,
+        'hostname': 'studio-$i',
+        'os': 'linux',
+        'home': '/workspace',
+        'display_name': scenario == 'env.many' || flags.contains(DemoFlag.longNames)
+            ? 'Workspace $i ${'Release candidate ' * 6}'
+            : 'Studio $i',
+      },
+  ];
+  late final resources = <String, Object>{
+    '/api/status': status,
+    '/api/envs': envs,
+    '/api/projects': [],
+    '/api/conversations': summaries,
+    '/api/settings/providers': {
+      'default_id': 'demo',
+      'presets': presets,
+      'providers': [
+        {...preset, 'preset': 'demo', 'model': 'demo', 'key_source': 'server', 'header_names': []},
+      ],
+    },
+    '/api/settings/features': <String, dynamic>{
+      'notes': 'read_write',
+      'subagents': {'enabled': true, 'max_concurrent': 3, 'max_steps': 10, 'max_runs_per_turn': 5},
+    },
+    '/api/diagnostics/prompt': {'text': '# Unum Demo'},
+    '/api/schedules/unread': 0,
+    '/api/settings/instructions': const CustomInstructions().toJson(),
+    '/api/settings/policy': ToolPolicy(rules: {}, mode: 'auto').toJson(),
+    '/api/settings/skills': {'access': 'read_write'},
+    '/api/settings/mcp': {'access': 'manage'},
+    '/api/schedules': {
+      'settings': {'enabled': true, 'access': 'manage'},
+      'tasks': fixtures.tasks,
+    },
+    '/api/sessions': fixtures.sessions,
+    '/api/vault/secrets': fixtures.secrets,
+    '/api/skills': fixtures.skills,
+    '/api/mcp': fixtures.servers,
+    '/api/capsules': fixtures.capsules,
+    '/api/settings/providers/demo/models': ['demo', 'demo-fast'],
+  };
+
+  Future<http.Response> _handle(http.Request request) async {
+    final path = request.url.path;
+    final method = request.method;
+    http.Response reply(Object data, [int code = 200]) => http.Response.bytes(
+      utf8.encode(jsonEncode(data)),
+      code,
+      request: request,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
+    if (path != '/api/schedules/unread' && !path.startsWith('/api/attachments/')) {
+      final code = await gate.consume();
+      if (code == 0) throw http.ClientException('Demo · offline');
+      if (code != null) return reply({'error': 'Demo · HTTP $code'}, code);
+    }
+    if (path == listPath(scenario) && (method == 'GET' || path == '/api/notes/search')) {
+      if (flags.contains(DemoFlag.loading)) return Completer<http.Response>().future;
+      if (flags.contains(DemoFlag.error)) return reply({'error': 'Demo · HTTP 503'}, 503);
+    }
+    if (method == 'GET' && path == '/api/files') return reply(fixtures.timeline);
+    if (method == 'GET' && path == '/api/attachments/report') {
+      return http.Response('# Release review', 200, request: request);
+    }
+    if (method == 'GET' &&
+        (path.startsWith('/api/attachments/preview-') ||
+            const {'/api/attachments/cover', '/api/attachments/chart'}.contains(path))) {
+      return http.Response.bytes(previewBytes, 200, request: request, headers: {'content-type': 'image/png'});
+    }
+    if (method == 'GET' && resources.containsKey(path)) {
+      if (path == '/api/envs') {
+        if (scenario == 'env.loading') return Completer<http.Response>().future;
+        if (scenario == 'env.error') return reply({'error': 'Demo · HTTP 503'}, 503);
+      }
+      return reply(resources[path]!);
+    }
+    _Json body() => jsonDecode(request.body) as _Json;
+    if (method == 'POST') {
+      switch (path) {
+        case '/api/auth/login':
+        case '/api/setup':
+          return reply({'token': 'demo'});
+        case '/api/setup/check':
+          return reply({});
+        case '/api/llm/models':
+          return reply(['demo']);
+        case '/api/notes/search':
+          final input = body();
+          final query = (input['query'] as String).toLowerCase();
+          final found = fixtures.notes
+              .where((n) => n['title'].toString().toLowerCase().contains(query))
+              .skip(input['offset'] as int);
+          return reply({'results': found.take(30).toList(), 'has_more': found.length > 30});
+        case '/api/notes':
+          final note = body();
+          fixtures.notes.removeWhere((n) => n['id'] == note['id']);
+          fixtures.notes.insert(0, {
+            ...note,
+            'id': note['id'] ?? 'note-${++nextId}',
+            'revision': (note['revision'] ?? 0) + 1,
+          });
+          return reply({});
+        case '/api/envs':
+          final env = {...body(), 'state': 'disconnected'};
+          if (envs.any((e) => e['name'] == env['name'])) return reply({'error': 'Demo · HTTP 409'}, 409);
+          envs.add(env);
+          return reply({'env': env, 'pairing_token': 'DEMO'});
+      }
+    }
+    if (method == 'PUT' &&
+        const {
+          '/api/settings/instructions',
+          '/api/settings/skills',
+          '/api/settings/mcp',
+          '/api/settings/policy',
+        }.contains(path)) {
+      return reply(resources[path] = body());
+    }
+    if (method == 'PATCH' && path == '/api/settings/features') {
+      final features = resources[path] as _Json;
+      final update = body();
+      if (update['subagents'] case final Map changes) {
+        update['subagents'] = {...features['subagents'] as _Json, ...changes};
+      }
+      return reply(features..addAll(update));
+    }
+    final parts = request.url.pathSegments;
+    if (parts.length >= 3) {
+      final rows = switch (parts[1]) {
+        'skills' => fixtures.skills,
+        'mcp' => fixtures.servers,
+        'sessions' => fixtures.sessions,
+        'notes' => fixtures.notes,
+        'vault' when parts.length == 4 && parts[2] == 'secrets' => fixtures.secrets,
+        _ => null,
+      };
+      if (rows != null) {
+        final row = rows.where((r) => r['id'] == parts[parts[1] == 'vault' ? 3 : 2]).firstOrNull;
+        if (row != null) {
+          if (method == 'DELETE') return reply(rows.remove(row));
+          if (method == 'GET') return reply(row);
+          if (method == 'PUT' && parts.last == 'enabled') {
+            row['enabled'] = body()['enabled'];
+            if (parts[1] == 'mcp') row['status'] = row['enabled'] ? 'connected' : 'disabled';
+            return reply(row);
+          }
+          if (method == 'PUT' && parts[1] == 'vault') return reply({});
+        }
+      }
+      if (parts[1] == 'files') {
+        if (method == 'PUT' && parts.last == 'retention') {
+          fixtures.retention = body()['days'] as int;
+          return reply({});
+        }
+        final transfer = fixtures.files.where((t) => t['file']['id'] == parts.last).firstOrNull;
+        if (transfer != null) {
+          if (method == 'DELETE') return reply(fixtures.files.remove(transfer));
+          if (method == 'PUT') {
+            transfer['kept'] = body()['kept'];
+            return reply({});
+          }
+        }
+      }
+    }
+    if (path.startsWith('/api/envs/')) {
+      final env = envs.where((e) => e['name'] == request.url.pathSegments[2]).firstOrNull;
+      if (env != null) {
+        if (method == 'PUT') return reply(env..addAll(body()));
+        if (method == 'DELETE') return reply(envs.remove(env));
+      }
+    }
+    if (method == 'DELETE' && path.startsWith('/api/conversations/')) {
+      final id = request.url.pathSegments.last;
+      summaries.removeWhere((s) => s['id'] == id);
+      history.remove(id);
+      return reply({});
+    }
+    // No passthrough, including for endpoints added in future releases.
+    return reply({'error': 'Demo · $method $path (501)'}, 501);
+  }
+}
+
+class _DemoChat extends ChatConnection {
+  _DemoChat(super.config, void Function()? received, this.store) : super.transport(onReceive: received);
+  final DemoBackend store;
+  final _stream = StreamController<CoreEvent>.broadcast();
+  String? id;
+  int _turn = 0;
+  @override
+  Stream<CoreEvent> get events => _stream.stream;
+  @override
+  Future<void> connect() async {}
+  @override
+  void ping() => onReceive?.call();
+  @override
+  void usage({ModelSelection? selection}) => _stream.add(
+    ContextUsage.fromJson({
+      'model': 'demo',
+      'window': 128000,
+      'fixed': 3000,
+      'history': 94000,
+      'budget': 125000,
+      'summary': 0,
+      'compact_at': 100000,
+    }),
+  );
+  @override
+  void open(String? id, {String? project}) {
+    _turn++;
+    this.id = id;
+    _stream.add(Opened(id, List.of(store.history[id] ?? []), running: id == 'demo' && store.running));
+  }
+
+  @override
+  void send(String text, {ModelSelection? selection, List<ChatAttachment> attachments = const []}) {
+    if (id == null) {
+      id = 'demo-${++store.nextId}';
+      final summary = store.summary(id!, text);
+      store.summaries.insert(0, summary);
+      _stream.add(Created(ConversationSummary.fromJson(summary)));
+    }
+    final items = store.history[id!] ??= [];
+    items.add(UserItem(text));
+    unawaited(_answer(text, items, ++_turn));
+  }
+
+  Future<void> _answer(String text, List<TranscriptItem> items, int turn) async {
+    final code = await store.gate.consume();
+    if (_stream.isClosed || turn != _turn) return;
+    if (code != null) {
+      final error = code == 0 ? 'Demo · offline' : 'Demo · HTTP $code';
+      items.add(ErrorItem(error));
+      _stream.add(CoreError(error));
+      return;
+    }
+    final answer = '**Demo** · $text';
+    items.add(AssistantItem(answer));
+    _stream
+      ..add(const AssistantStart())
+      ..add(AssistantDelta(answer))
+      ..add(const TurnDone());
+  }
+
+  void _resolve(RequestState state) {
+    _turn++;
+    final items = store.history[id] ?? [];
+    final index = items.indexWhere((item) => item is RequestItem && item.state is RequestPending);
+    if (index >= 0) {
+      final item = items[index] as RequestItem;
+      items[index] = RequestItem(item.id, item.request, state);
+      _stream.add(RequestUpdated(item.id, state));
+    }
+    if (id == 'demo') store.running = false;
+    _stream.add(TurnDone(stopped: state is RequestCancelled));
+  }
+
+  @override
+  void approve(String request, {ApprovalScope scope = ApprovalScope.once}) =>
+      _resolve(const RequestApproved());
+  @override
+  void deny(String request) => _resolve(const RequestDenied());
+  @override
+  void stop() => _resolve(const RequestCancelled());
+  @override
+  void execute(ChatCommand command, String instructions, ModelSelection? selection) =>
+      _stream.add(CommandResult('Demo · ${command.name}'));
+  @override
+  Future<void> close() => _stream.close();
+}

@@ -228,7 +228,7 @@ class _SentAttachmentState extends State<SentAttachment> {
               appearance: TRAppearance.ghost,
               label: mobileShare ? context.l10n.viewerShare : context.l10n.chatDownload,
               icon: const Icon(LucideIcons.download),
-              onPressed: saving ? null : () => download(snapshot.data),
+              onPressed: saving || widget.api.config.backend != null ? null : () => download(snapshot.data),
             ),
           ),
         ),

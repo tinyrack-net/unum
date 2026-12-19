@@ -1,0 +1,550 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+
+import '../l10n/localization.dart';
+import '../pages/settings_page.dart';
+import '../router.dart';
+import '../session.dart';
+import 'demo_session.dart';
+import 'controls.dart';
+import 'options.dart';
+import 'presets.dart';
+
+class Scenario {
+  const Scenario(this.id, this.route, this.label, [this.stage = AppStage.ready, this.flags = const {}]);
+  final Set<DemoFlag> flags;
+  final String id, route;
+  String get group => switch (id.split('.').first) {
+    'chat' => 'chat',
+    'env' => 'env',
+    'auth' => 'auth',
+    _ => 'settings',
+  };
+  final String Function(AppLocalizations) label;
+  final AppStage stage;
+  DemoSession create() => DemoSession(id, route, stage, flags);
+  Scenario withFlags(Set<DemoFlag> flags) => Scenario(id, route, label, stage, Set.unmodifiable(flags));
+  static Scenario? fromUri(Uri uri) {
+    final s = find(uri.queryParameters['demo']);
+    if (s == null) return null;
+    final names = uri.queryParameters['flags']?.split(',') ?? [];
+    final flags = availableFlags(s.id).where((f) => names.contains(f.name)).toSet();
+    if (flags.contains(DemoFlag.single)) flags.remove(DemoFlag.many);
+    if (flags.contains(DemoFlag.loading)) flags.remove(DemoFlag.error);
+    return s.withFlags(flags);
+  }
+
+  static Scenario? find(String? id) => all.where((s) => s.id == id).firstOrNull;
+  static final all = [
+    Scenario('chat.approval', '/c/demo', (l) => l.statusWaiting),
+    Scenario('chat.new', '/', (l) => l.chatNewConversation),
+    Scenario('chat.markdown', '/c/demo', (_) => 'Markdown'),
+    Scenario('chat.long', '/c/demo', (l) => l.demoLong),
+    Scenario('chat.streaming', '/c/demo', (l) => l.demoStream),
+    Scenario('chat.error', '/c/demo', (l) => l.demoError),
+    Scenario('chat.attachments', '/c/demo', (l) => l.demoAttachments),
+    Scenario('chat.tools', '/c/demo', (l) => l.demoTools),
+    Scenario('chat.agents', '/c/demo', (l) => l.settingsSubagents),
+    Scenario('chat.context', '/c/demo', (l) => l.chatContext),
+    Scenario('model.create', '/settings/model', (l) => l.providerAdd),
+    Scenario('model.edit', '/settings/model', (l) => l.providerEdit),
+    Scenario('mcp.create', '/settings/mcp', (l) => l.mcpAddServer),
+    Scenario('vault.delete', '/settings/vault', (l) => '${l.settingsVault} · ${l.commonDelete}'),
+    for (final entry in <String, String Function(AppLocalizations)>{
+      'create': (l) => l.environmentsAdd,
+      'edit': (l) => l.commonEdit,
+      'delete': (l) => l.commonDelete,
+      'default': (l) => l.commonDefault,
+      'empty': (l) => l.demoEmpty,
+      'offline': (l) => l.projectOffline,
+      'many': (l) => l.demoMany,
+      'loading': (l) => l.demoLoading,
+      'error': (l) => l.demoError,
+    }.entries)
+      Scenario(
+        'env.${entry.key}',
+        Routes.settingsCategory(SettingsCategory.environments),
+        (l) => '${l.settingsEnvironments} · ${entry.value(l)}',
+      ),
+    Scenario('auth.connect', Routes.connect, (l) => l.authConnect, AppStage.connect),
+    Scenario('auth.unreachable', Routes.connect, (l) => l.authConnectionFailed, AppStage.unreachable),
+    Scenario('auth.setup', Routes.setup, (l) => l.setupWelcome, AppStage.setup),
+    Scenario('auth.login', Routes.login, (l) => l.authSignIn, AppStage.login),
+    Scenario('auth.loading', Routes.loading, (l) => l.demoLoading, AppStage.loading),
+    for (final category in SettingsCategory.values)
+      if (category != SettingsCategory.environments)
+        Scenario('settings.${category.slug}', Routes.settingsCategory(category), category.label),
+    for (final category in [
+      SettingsCategory.notes,
+      SettingsCategory.vault,
+      SettingsCategory.skills,
+      SettingsCategory.mcp,
+      SettingsCategory.scheduledTasks,
+      SettingsCategory.files,
+      SettingsCategory.capsules,
+    ])
+      Scenario(
+        'settings.${category.slug}.empty',
+        Routes.settingsCategory(category),
+        (l) => '${category.label(l)} · ${l.demoEmpty}',
+      ),
+  ];
+}
+
+class DemoPanel extends StatefulWidget {
+  const DemoPanel({
+    required this.scenario,
+    required this.backend,
+    required this.session,
+    required this.select,
+    required this.exit,
+    required this.theme,
+    required this.child,
+    super.key,
+  });
+  final Scenario scenario;
+  final DemoBackend backend;
+  final DemoSession session;
+  final ValueChanged<Scenario> select;
+  final VoidCallback exit;
+  final ValueChanged<ThemeMode> theme;
+  final Widget child;
+  @override
+  State<DemoPanel> createState() => _DemoPanelState();
+}
+
+enum _View { browse, controls, save, saved }
+
+class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
+  @override
+  Future<bool> didPopRoute() async {
+    if (!open) return false;
+    if (view == _View.browse) {
+      toggle();
+    } else {
+      show(view == _View.save ? _View.saved : _View.browse);
+    }
+    return true;
+  }
+
+  bool ready = false;
+  bool open = false;
+  bool hidden = false;
+  late String group = widget.scenario.group;
+  _View view = _View.browse;
+  final search = TextEditingController();
+  final name = TextEditingController();
+  Map<String, Uri>? saved;
+  bool busy = false, failed = false;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // Do not let web focus traversal visit the router before its first layout.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => ready = true);
+    });
+    DemoPresets.load().then((value) {
+      if (mounted) setState(() => saved = value);
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    search.dispose();
+    name.dispose();
+    super.dispose();
+  }
+
+  void show(_View target) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      view = target;
+      failed = false;
+      search.clear();
+      name.clear();
+    });
+  }
+
+  void toggle() {
+    show(_View.browse);
+    setState(() {
+      open = !open;
+      hidden = false;
+      group = widget.scenario.group;
+    });
+  }
+
+  void select(Scenario s) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    widget.select(s);
+  }
+
+  void step(int delta) {
+    final list = Scenario.all;
+    select(list[(list.indexWhere((s) => s.id == widget.scenario.id) + delta) % list.length]);
+  }
+
+  Future<void> updateSaved(Map<String, Uri> next) async {
+    if (busy) return;
+    setState(() => busy = true);
+    var ok = false;
+    try {
+      ok = await DemoPresets.save(next);
+    } on PlatformException {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      busy = false;
+      failed = !ok;
+      if (ok) saved = next;
+    });
+    if (ok) show(_View.saved);
+  }
+
+  Widget browser(BuildContext context) {
+    final l = context.l10n;
+    final groups = {'chat': l.demoChat, 'env': l.demoEnv, 'settings': l.settingsTitle, 'auth': l.demoAuth};
+    final q = search.text.trim().toLowerCase();
+    final matches = Scenario.all.where(
+      (s) =>
+          q.isEmpty ? s.group == group : '${groups[s.group]} ${s.label(l)} ${s.id}'.toLowerCase().contains(q),
+    );
+    return Column(
+      spacing: TRSpacing.small,
+      children: [
+        TRTextField(controller: search, placeholder: l.commonSearch, onChanged: (_) => setState(() {})),
+        if (q.isEmpty)
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: TRSpacing.extraSmall,
+              runSpacing: TRSpacing.extraSmall,
+              alignment: WrapAlignment.spaceBetween,
+              children: [
+                for (final e in groups.entries)
+                  Semantics(
+                    selected: e.key == group,
+                    child: TRButton(
+                      uiSize: TRUiSize.md,
+                      intent: e.key == group ? TRIntent.primary : TRIntent.neutral,
+                      appearance: e.key == group ? TRAppearance.solid : TRAppearance.ghost,
+                      onPressed: () => setState(() => group = e.key),
+                      child: Text(e.value),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: ListView(
+            key: ValueKey(q.isEmpty ? group : 'search'),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            children: [
+              if (matches.isEmpty)
+                TRText(l.demoNoResults)
+              else
+                TRNavigationGroup(
+                  children: [
+                    for (final s in matches)
+                      TRNavigationRow(
+                        label: Text(s.label(l)),
+                        description: q.isEmpty ? null : Text(groups[s.group]!),
+                        disclosure: false,
+                        selected: s.id == widget.scenario.id,
+                        trailing: s.id == widget.scenario.id ? const Icon(LucideIcons.check) : null,
+                        onPressed: () => select(s),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget presets(BuildContext context) {
+    final l = context.l10n;
+    final key = name.text.trim();
+    final taken = saved?.containsKey(key) ?? false;
+    final entries = <String, Scenario>{
+      for (final e in saved?.entries ?? const <MapEntry<String, Uri>>[]) e.key: ?Scenario.fromUri(e.value),
+    };
+    return ListView(
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: TRSpacing.medium,
+          children: [
+            if (failed) TRText(l.commonSomethingWentWrong),
+            if (view == _View.save) ...[
+              TRTextField(
+                controller: name,
+                autofocus: true,
+                label: l.demoPreset,
+                errorText: taken ? l.demoNameTaken : null,
+                onChanged: (_) => setState(() {}),
+              ),
+              TRButton(
+                intent: TRIntent.primary,
+                onPressed: busy || key.isEmpty || taken || saved == null
+                    ? null
+                    : () => updateSaved({...saved!, key: Uri(queryParameters: widget.backend.parameters)}),
+                child: Text(l.commonSave),
+              ),
+            ] else ...[
+              TRButton(
+                leading: const Icon(LucideIcons.bookmarkPlus),
+                onPressed: () => show(_View.save),
+                child: Text(l.demoSaveCurrent),
+              ),
+              if (entries.isEmpty)
+                TRText(l.demoNoSaved, color: TRTextColor.muted)
+              else
+                TRNavigationGroup(
+                  children: [
+                    for (final e in entries.entries)
+                      TRNavigationRow(
+                        label: Text(e.key, maxLines: 2, overflow: TextOverflow.ellipsis),
+                        description: Text(e.value.label(l)),
+                        disclosure: false,
+                        onPressed: () => select(e.value),
+                        trailing: TRIconButton(
+                          label: l.commonRemove,
+                          icon: const Icon(LucideIcons.trash2),
+                          onPressed: busy ? null : () => updateSaved({...saved!}..remove(e.key)),
+                        ),
+                      ),
+                  ],
+                ),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget panel(BuildContext context) {
+    final l = context.l10n;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final small = MediaQuery.sizeOf(context).width < 600;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final index = Scenario.all.indexWhere((s) => s.id == widget.scenario.id) + 1;
+    final title = switch (view) {
+      _View.browse => l.demoTitle,
+      _View.controls => l.demoControls,
+      _View.saved => l.demoSaved,
+      _View.save => l.demoSaveCurrent,
+    };
+    return Padding(
+      padding: EdgeInsets.only(bottom: keyboard),
+      child: Align(
+        alignment: small ? Alignment.bottomCenter : Alignment.centerRight,
+        child: Material(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          elevation: 6,
+          borderRadius: const BorderRadius.all(TRRadii.large),
+          child: SizedBox(
+            width: small ? double.infinity : 420,
+            height: small ? MediaQuery.sizeOf(context).height * .9 : double.infinity,
+            child: Padding(
+              padding: const EdgeInsets.all(TRSpacing.medium),
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final compact = box.maxHeight < 440;
+                  return Column(
+                    spacing: TRSpacing.small,
+                    children: [
+                      Row(
+                        children: [
+                          if (view != _View.browse)
+                            TRIconButton(
+                              label: l.demoBack,
+                              icon: const Icon(LucideIcons.arrowLeft),
+                              onPressed: () => show(view == _View.save ? _View.saved : _View.browse),
+                            ),
+                          Expanded(
+                            child: Text(
+                              title,
+                              style: Theme.of(context).textTheme.titleMedium,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (view == _View.browse)
+                            TRIconButton(
+                              label: l.demoSaved,
+                              icon: const Icon(LucideIcons.bookmark),
+                              onPressed: () => show(_View.saved),
+                            ),
+                          TRIconButton(
+                            label: l.windowClose,
+                            icon: const Icon(LucideIcons.x),
+                            onPressed: toggle,
+                          ),
+                        ],
+                      ),
+                      if (!compact)
+                        Row(
+                          children: [
+                            TRIconButton(
+                              label: l.demoPrevious,
+                              icon: const Icon(LucideIcons.chevronLeft),
+                              onPressed: () => step(-1),
+                            ),
+                            Expanded(
+                              child: Text(
+                                '$index/${Scenario.all.length} · ${widget.scenario.label(l)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                            TRIconButton(
+                              label: l.demoNext,
+                              icon: const Icon(LucideIcons.chevronRight),
+                              onPressed: () => step(1),
+                            ),
+                          ],
+                        ),
+                      if (!compact && view == _View.browse)
+                        Row(
+                          spacing: TRSpacing.small,
+                          children: [
+                            Expanded(child: LanguagePicker(compact: true)),
+                            TRIconButton(
+                              label: l.demoDark,
+                              icon: Icon(dark ? LucideIcons.sun : LucideIcons.moon),
+                              onPressed: () => widget.theme(dark ? ThemeMode.light : ThemeMode.dark),
+                            ),
+                            TRIconButton(
+                              label: l.instructionsReset,
+                              icon: const Icon(LucideIcons.rotateCcw),
+                              onPressed: () => step(0),
+                            ),
+                          ],
+                        ),
+                      Expanded(
+                        child: switch (view) {
+                          _View.browse => browser(context),
+                          _View.saved || _View.save => presets(context),
+                          _View.controls => DemoControls(
+                            backend: widget.backend,
+                            apply: (flags) {
+                              if (setEquals(flags, widget.scenario.flags)) {
+                                toggle();
+                              } else {
+                                select(widget.scenario.withFlags(flags));
+                              }
+                            },
+                            hide: () => setState(() {
+                              open = false;
+                              hidden = true;
+                            }),
+                          ),
+                        },
+                      ),
+                      if (keyboard == 0)
+                        SizedBox(
+                          width: double.infinity,
+                          child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            runSpacing: TRSpacing.small,
+                            children: [
+                              TRButton(
+                                appearance: TRAppearance.ghost,
+                                onPressed: widget.exit,
+                                child: Text(l.demoExit),
+                              ),
+                              if (view == _View.browse)
+                                TRButton(onPressed: () => show(_View.controls), child: Text(l.demoControls)),
+                            ],
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.keyD, control: true, shift: true): toggle,
+      const SingleActivator(LogicalKeyboardKey.keyD, meta: true, shift: true): toggle,
+      const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () => step(-1),
+      const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): () => step(1),
+      const SingleActivator(LogicalKeyboardKey.keyR, alt: true): () => step(0),
+      if (open) const SingleActivator(LogicalKeyboardKey.escape): toggle,
+    },
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        ExcludeFocus(excluding: open || !ready, child: widget.child),
+        if (open) ModalBarrier(color: Colors.black38, onDismiss: toggle),
+        if (hidden)
+          Align(
+            alignment: Alignment.centerRight,
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onLongPress: toggle,
+              child: const SizedBox(width: 24, height: 96),
+            ),
+          ),
+        if (ready && !hidden)
+          SafeArea(
+            child: open
+                ? panel(context)
+                : Padding(
+                    padding: MediaQuery.viewInsetsOf(context) + const EdgeInsets.all(TRSpacing.small),
+                    child: LayoutBuilder(
+                      builder: (context, box) {
+                        final side = TRControlMetrics.heightOf(TRUiSize.xl);
+                        final pos = widget.session.launcher;
+                        double move(double value, double delta, double extent) =>
+                            extent <= side ? value : (value + 2 * delta / (extent - side)).clamp(-1.0, 1.0);
+                        return Align(
+                          alignment: pos,
+                          child: GestureDetector(
+                            onPanUpdate: (d) {
+                              final current = widget.session.launcher;
+                              setState(
+                                () => widget.session.launcher = Alignment(
+                                  move(current.x, d.delta.dx, box.maxWidth),
+                                  move(current.y, d.delta.dy, box.maxHeight),
+                                ),
+                              );
+                            },
+                            child: Material(
+                              elevation: 6,
+                              borderRadius: const BorderRadius.all(TRRadii.large),
+                              color: Theme.of(context).scaffoldBackgroundColor,
+                              child: TRIconButton(
+                                uiSize: TRUiSize.xl,
+                                intent: TRIntent.primary,
+                                label: context.l10n.demoTitle,
+                                icon: const Icon(LucideIcons.panelsTopLeft),
+                                onPressed: toggle,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+          ),
+      ],
+    ),
+  );
+}

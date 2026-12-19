@@ -26,14 +26,22 @@ enum AppStage { loading, connect, unreachable, setup, login, ready }
 /// The router listens to it, so signing in or out moves to the right route
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
-  AppSession({SettingsStore? store, LocalServer? localServer}) : _store = store ?? SettingsStore() {
+  AppSession({SettingsStore? store, LocalServer? localServer})
+    : _callback = oidc.takeCallback(),
+      _store = store ?? SettingsStore() {
     device = DeviceFeatures.create(localServer: localServer, quit: () => DeviceFeatures.quitApp(device));
   }
+
+  AppSession.demo() : _store = SettingsStore(), device = DeviceFeatures.inert(), _callback = null;
+  bool get isDemo => config?.backend != null;
+  VoidCallback? toggleDemo;
+  String? initialRoute;
 
   final SettingsStore _store;
   bool developer = false;
   final mobilePreview = ValueNotifier(false);
   static const _developerKey = 'developer.server';
+
   Future<void> setDeveloper(bool enabled) async {
     final c = config!;
     await CoreApi(c).diagnostics(enabled);
@@ -89,7 +97,7 @@ class AppSession extends ChangeNotifier {
   String? confirmation;
   bool signedOut = false;
   int _attempt = 0;
-  final Map<String, String>? _callback = oidc.takeCallback();
+  final Map<String, String>? _callback;
   bool _handledCallback = false;
 
   List<ConversationSummary>? conversations;
@@ -135,7 +143,7 @@ class AppSession extends ChangeNotifier {
   static const _groupKey = 'chat.groupTools';
   Future<void> setGroupTools(bool value) async {
     groupTools.value = value;
-    await (await SharedPreferences.getInstance()).setBool(_groupKey, value);
+    if (!isDemo) await (await SharedPreferences.getInstance()).setBool(_groupKey, value);
   }
 
   /// Picks the server (stored, the page origin on the web, or ask) and
@@ -510,7 +518,7 @@ class AppSession extends ChangeNotifier {
   void _set(AppStage s) {
     stage = s;
     // The device connection follows the signed-in session.
-    device.link.connectTo(s == AppStage.ready ? config : null);
+    device.link.connectTo(!isDemo && s == AppStage.ready ? config : null);
     notifyListeners();
   }
 }

@@ -119,7 +119,11 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
         title: Text(context.l10n.settingsSkills),
         contentMaxWidth: pageMaxWidth,
         paneActions: [
-          TRPaneAction(icon: LucideIcons.upload, onPressed: _import, label: context.l10n.skillsImport),
+          TRPaneAction(
+            icon: LucideIcons.upload,
+            onPressed: widget.session.isDemo ? null : _import,
+            label: context.l10n.skillsImport,
+          ),
           TRPaneAction(
             intent: TRIntent.primary,
             icon: LucideIcons.plus,

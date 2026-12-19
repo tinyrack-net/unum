@@ -8,6 +8,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../editor.dart';
 import '../session.dart';
+import '../demo/demo_session.dart';
 import '../loading.dart';
 import '../widgets.dart';
 
@@ -56,6 +57,7 @@ class _VaultSettingsState extends State<VaultSettings> {
         _secrets = s;
         _error = null;
       });
+      if (s.isNotEmpty) widget.session.onScenario(context, 'vault.delete', () => _delete(s.first));
     }
   });
 
