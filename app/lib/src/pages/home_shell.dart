@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../editor.dart';
 import '../router.dart';
 import '../loading.dart';
 import '../widgets.dart';
@@ -161,7 +162,7 @@ class _Sidebar extends StatelessWidget {
   }
 
   Future<void> _newProject(BuildContext context) async {
-    final p = await showTRDialog<Project>(
+    final p = await showTREditor<Project>(
       context: context,
       builder: (_) => NewProjectDialog(session: session),
     );
@@ -170,26 +171,17 @@ class _Sidebar extends StatelessWidget {
 
   Future<void> _renameProject(BuildContext context, Project p) async {
     final name = TextEditingController(text: p.name);
-    final ok = await showTRDialog<bool>(
+    final ok = await showTREditor<bool>(
       context: context,
-      builder: (context) => TRDialog(
+      builder: (context) => AppEditor(
         title: Text(context.l10n.homeRenameProject),
         content: TRTextField(label: context.l10n.commonName, controller: name, autofocus: true),
-        actions: Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          spacing: TRSpacing.small,
-          children: [
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(context.l10n.commonCancel),
-            ),
-            TRButton(
-              intent: TRIntent.primary,
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(context.l10n.homeRename),
-            ),
-          ],
+
+        fields: {name: p.name},
+        primaryAction: TRButton(
+          intent: TRIntent.primary,
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(context.l10n.homeRename),
         ),
       ),
     );

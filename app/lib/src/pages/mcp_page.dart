@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../editor.dart';
 import '../mcp_connect.dart';
 import '../session.dart';
 import '../loading.dart';
@@ -102,7 +103,7 @@ class _McpSettingsState extends State<McpSettings> {
   }
 
   Future<void> _add() async {
-    final added = await showTRDialog<McpServerInfo>(
+    final added = await showTREditor<McpServerInfo>(
       context: context,
       builder: (_) => _AddDialog(api: _api),
     );
@@ -114,7 +115,7 @@ class _McpSettingsState extends State<McpSettings> {
   }
 
   Future<void> _token(McpServerInfo s) async {
-    final ok = await showTRDialog<bool>(
+    final ok = await showTREditor<bool>(
       context: context,
       builder: (_) => _TokenDialog(api: _api, server: s),
     );
@@ -435,7 +436,7 @@ class _AddDialogState extends State<_AddDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return TRDialog(
+    return AppEditor(
       title: Text(context.l10n.mcpAddAnMCPServer),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -467,23 +468,11 @@ class _AddDialogState extends State<_AddDialog> {
           ),
           if (_auth == 'token') ...[
             TRTextField(label: context.l10n.mcpToken, controller: _token, obscureText: true, maxLines: 1),
-            Row(
-              // Top-aligned so the fields line up although only the second
-              // carries helper text.
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: TRSpacing.small,
-              children: [
-                Expanded(
-                  child: TRTextField(label: context.l10n.mcpHeader, controller: _header),
-                ),
-                Expanded(
-                  child: TRTextField(
-                    label: context.l10n.mcpValue,
-                    controller: _scheme,
-                    helperText: context.l10n.mcpTokenReplacement('{token}'),
-                  ),
-                ),
-              ],
+            TRTextField(label: context.l10n.mcpHeader, controller: _header),
+            TRTextField(
+              label: context.l10n.mcpValue,
+              controller: _scheme,
+              helperText: context.l10n.mcpTokenReplacement('{token}'),
             ),
           ],
           if (_auth == 'oauth')
@@ -495,22 +484,15 @@ class _AddDialogState extends State<_AddDialog> {
           if (_error != null) ErrorAlert(_error!),
         ],
       ),
-      actions: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        spacing: TRSpacing.small,
-        children: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.primary,
-            loading: _busy,
-            onPressed: _busy ? null : _submit,
-            child: Text(context.l10n.environmentsAdd),
-          ),
-        ],
+
+      busy: _busy,
+      changed: _auth != 'oauth',
+      fields: {_title: '', _url: '', _token: '', _header: 'Authorization', _scheme: 'Bearer {token}'},
+      primaryAction: TRButton(
+        intent: TRIntent.primary,
+        loading: _busy,
+        onPressed: _busy ? null : _submit,
+        child: Text(context.l10n.environmentsAdd),
       ),
     );
   }
@@ -558,7 +540,7 @@ class _TokenDialogState extends State<_TokenDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => TRDialog(
+  Widget build(BuildContext context) => AppEditor(
     title: Text(context.l10n.mcpTokenFor(widget.server.title.toString())),
     content: Column(
       mainAxisSize: MainAxisSize.min,
@@ -578,22 +560,14 @@ class _TokenDialogState extends State<_TokenDialog> {
         if (_error != null) ErrorAlert(_error!),
       ],
     ),
-    actions: Row(
-      mainAxisAlignment: MainAxisAlignment.end,
-      spacing: TRSpacing.small,
-      children: [
-        TRButton(
-          appearance: TRAppearance.ghost,
-          onPressed: () => Navigator.pop(context, false),
-          child: Text(context.l10n.commonCancel),
-        ),
-        TRButton(
-          intent: TRIntent.primary,
-          loading: _busy,
-          onPressed: _busy ? null : _submit,
-          child: Text(context.l10n.commonSave),
-        ),
-      ],
+
+    busy: _busy,
+    fields: {_token: ''},
+    primaryAction: TRButton(
+      intent: TRIntent.primary,
+      loading: _busy,
+      onPressed: _busy ? null : _submit,
+      child: Text(context.l10n.commonSave),
     ),
   );
 }

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../editor.dart';
 import '../session.dart';
 import '../loading.dart';
 import '../widgets.dart';
@@ -87,7 +88,7 @@ class _VaultSettingsState extends State<VaultSettings> {
   }
 
   Future<void> _replace(SecretInfo s) async {
-    final changed = await showTRDialog<bool>(
+    final changed = await showTREditor<bool>(
       context: context,
       builder: (_) => _ReplaceDialog(api: _api, secret: s),
     );
@@ -271,7 +272,7 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return TRDialog(
+    return AppEditor(
       title: Text(context.l10n.vaultReplace(widget.secret.name.toString())),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -294,22 +295,14 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
           if (_error != null) ErrorAlert(_error!),
         ],
       ),
-      actions: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        spacing: TRSpacing.small,
-        children: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.primary,
-            loading: _busy,
-            onPressed: _busy ? null : _submit,
-            child: Text(context.l10n.filesReplace),
-          ),
-        ],
+
+      busy: _busy,
+      fields: {for (final c in _fields.values) c: ''},
+      primaryAction: TRButton(
+        intent: TRIntent.primary,
+        loading: _busy,
+        onPressed: _busy ? null : _submit,
+        child: Text(context.l10n.filesReplace),
       ),
     );
   }

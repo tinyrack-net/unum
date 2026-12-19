@@ -8,6 +8,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
 import '../core_client.dart';
+import '../editor.dart';
 import '../widgets.dart';
 import '../session.dart';
 import '../loading.dart';
@@ -73,7 +74,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   }
 
   Future<void> _create() async {
-    final result = await showTRDialog<String>(
+    final result = await showTREditor<String>(
       context: context,
       builder: (_) => _CreateDialog(existing: {...?_envs?.map((e) => e.name)}),
     );
@@ -97,7 +98,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   }
 
   Future<void> _edit(EnvInfo env) async {
-    final details = await showTRDialog<(String, String)>(
+    final details = await showTREditor<(String, String)>(
       context: context,
       builder: (_) => _EditEnvironment(env),
     );
@@ -438,14 +439,14 @@ class _EditEnvironmentState extends State<_EditEnvironment> {
     final nameLength = name.trim().runes.length;
     final length = description.trim().runes.length;
     final valid = nameLength > 0 && nameLength <= 80 && length <= 1000;
-    return TRDialog(
+    return AppEditor(
       title: Text(l.environmentEdit),
-      description: Text(l.environmentPurposeHint),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.medium,
         children: [
+          TRText(l.environmentPurposeHint, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
           TRTextField(
             label: '${l.environmentDisplayName} ($nameLength/80)',
             initialValue: widget.env.displayName,
@@ -461,21 +462,12 @@ class _EditEnvironmentState extends State<_EditEnvironment> {
           ),
         ],
       ),
-      actions: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        spacing: TRSpacing.small,
-        children: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context),
-            child: Text(l.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.primary,
-            onPressed: valid ? () => Navigator.pop(context, (name.trim(), description.trim())) : null,
-            child: Text(l.commonSave),
-          ),
-        ],
+
+      changed: name != widget.env.displayName || description != widget.env.description,
+      primaryAction: TRButton(
+        intent: TRIntent.primary,
+        onPressed: valid ? () => Navigator.pop(context, (name.trim(), description.trim())) : null,
+        child: Text(l.commonSave),
       ),
     );
   }
@@ -517,7 +509,7 @@ class _CreateDialogState extends State<_CreateDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return TRDialog(
+    return AppEditor(
       title: Text(context.l10n.environmentsAddEnvironment),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -535,17 +527,11 @@ class _CreateDialogState extends State<_CreateDialog> {
           ),
         ],
       ),
-      actions: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        spacing: TRSpacing.small,
-        children: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(intent: TRIntent.primary, onPressed: _submit, child: const Text('Register')),
-        ],
+      fields: {_name: ''},
+      primaryAction: TRButton(
+        intent: TRIntent.primary,
+        onPressed: _submit,
+        child: Text(context.l10n.environmentsAdd),
       ),
     );
   }

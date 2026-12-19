@@ -8,6 +8,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
 import '../core_client.dart';
+import '../editor.dart';
 import '../loading.dart';
 import '../session.dart';
 
@@ -322,16 +323,14 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   Widget _icon(IconData icon, String label, VoidCallback? action) =>
       TRIconButton(icon: Icon(icon), label: label, appearance: TRAppearance.ghost, onPressed: action);
 
-  Widget _environment(bool phone) {
+  Widget _environment() {
     final l = context.l10n;
     return TRSelect<String>.controlled(
       width: double.infinity,
       leadingIcon: LucideIcons.monitor,
       placeholder: l.projectEnvironment,
       value: _env?.name,
-      presentation: phone
-          ? const TRSelectPresentation.sheet(maxExtent: 0.85)
-          : const TRSelectPresentation.layer(),
+      presentation: TRSelectPresentation.adaptive(context),
       items: [
         for (final e in _envs ?? <EnvInfo>[])
           TRSelectItem(
@@ -653,6 +652,13 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
         Row(
           spacing: TRSpacing.small,
           children: [
+            if (phone)
+              TRIconButton(
+                icon: const BackButtonIcon(),
+                label: l.commonBack,
+                appearance: TRAppearance.ghost,
+                onPressed: () => Navigator.maybePop(context),
+              ),
             Expanded(
               child: TRText(
                 l.homeNewProject,
@@ -661,8 +667,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                 truncate: true,
               ),
             ),
-            if (!phone) Expanded(child: _environment(false)),
-            _icon(LucideIcons.x, l.commonCancel, () => Navigator.pop(context)),
+            if (!phone) Expanded(child: _environment()),
+            if (!phone) _icon(LucideIcons.x, l.commonCancel, () => Navigator.maybePop(context)),
           ],
         ),
         Expanded(
@@ -678,7 +684,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: TRSpacing.small,
                 children: [
-                  if (phone) _environment(true),
+                  if (phone) _environment(),
                   TRTextField(
                     key: const ValueKey('folder-search'),
                     controller: _search,
@@ -759,7 +765,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
             children: [
               TRButton(
                 appearance: TRAppearance.ghost,
-                onPressed: () => Navigator.pop(context),
+                onPressed: () => Navigator.maybePop(context),
                 child: Text(l.commonCancel),
               ),
               action,
@@ -772,40 +778,43 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final phone = constraints.maxWidth < TRBreakpoints.small;
+      final phone = TRAdaptiveWidthClass.fromWidth(constraints.maxWidth) == TRAdaptiveWidthClass.compact;
+      final dirty = _new && _folder.isNotEmpty;
       return PopScope<Project>(
-        canPop: !_busy && (!phone || _history.isEmpty),
-        onPopInvokedWithResult: (popped, result) {
-          if (!popped && !_busy && _history.isNotEmpty) _browse(_history.removeLast(), remember: false);
+        canPop: !_busy && !dirty && (!phone || _history.isEmpty),
+        onPopInvokedWithResult: (popped, result) async {
+          if (popped || _busy) return;
+          if (dirty) {
+            if (await confirmDiscard(context) && context.mounted) Navigator.pop(context);
+          } else if (phone && _history.isNotEmpty) {
+            _browse(_history.removeLast(), remember: false);
+          }
         },
         child: TRSurface.overlay(
           child: Focus(
             onKeyEvent: _keyEvent,
             child: DefaultTextStyle.merge(
               style: TextStyle(color: context.tinyrackTheme.text),
-              child: Padding(
-                padding: MediaQuery.viewInsetsOf(context),
-                child: AbsorbPointer(
-                  absorbing: _busy,
-                  child: phone
-                      ? TRSurface(
-                          child: Padding(padding: const EdgeInsets.all(TRSpacing.large), child: _body(true)),
-                        )
-                      : Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(TRSpacing.large),
-                            child: SizedBox(
-                              width: TRMeasurements.overlayWidthLg,
-                              height: TRMeasurements.overlayWidthLg,
-                              child: TRCard(
-                                padding: TRCardPadding.lg,
-                                semanticContainer: false,
-                                child: _body(false),
-                              ),
+              child: AbsorbPointer(
+                absorbing: _busy,
+                child: phone
+                    ? TRSurface(
+                        child: Padding(padding: const EdgeInsets.all(TRSpacing.large), child: _body(true)),
+                      )
+                    : Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(TRSpacing.large),
+                          child: SizedBox(
+                            width: TRMeasurements.overlayWidthLg,
+                            height: TRMeasurements.overlayWidthLg,
+                            child: TRCard(
+                              padding: TRCardPadding.lg,
+                              semanticContainer: false,
+                              child: _body(false),
                             ),
                           ),
                         ),
-                ),
+                      ),
               ),
             ),
           ),

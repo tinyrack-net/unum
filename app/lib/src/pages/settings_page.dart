@@ -8,6 +8,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/model_picker.dart';
 import '../core_client.dart';
+import '../editor.dart';
 import '../router.dart';
 import '../session.dart';
 import '../loading.dart';
@@ -580,7 +581,7 @@ class AccountSettings extends StatelessWidget {
   final Widget? leading;
 
   Future<void> _changePassword(BuildContext context) async {
-    final changed = await showTRDialog<bool>(
+    final changed = await showTREditor<bool>(
       context: context,
       builder: (_) => _PasswordDialog(api: session.api),
     );
@@ -734,7 +735,7 @@ class _PasswordDialogState extends State<_PasswordDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return TRDialog(
+    return AppEditor(
       title: Text(context.l10n.settingsChangePassword),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -758,22 +759,14 @@ class _PasswordDialogState extends State<_PasswordDialog> {
           if (_error != null) ErrorAlert(_error!),
         ],
       ),
-      actions: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        spacing: TRSpacing.small,
-        children: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.primary,
-            loading: _busy,
-            onPressed: _busy ? null : _submit,
-            child: Text(context.l10n.settingsChange),
-          ),
-        ],
+
+      busy: _busy,
+      fields: {_current: '', _next: ''},
+      primaryAction: TRButton(
+        intent: TRIntent.primary,
+        loading: _busy,
+        onPressed: _busy ? null : _submit,
+        child: Text(context.l10n.settingsChange),
       ),
     );
   }
