@@ -1,9 +1,4 @@
-//! Skills: reusable instructions with attached files.
-//!
-//! A skill is a `SKILL.md` (instructions) plus files such as scripts or
-//! templates. The agent always sees each enabled skill's name and description;
-//! it reads the instructions and files when a task calls for them and copies
-//! files into an environment to run them. core never runs skill files.
+//! Skills are Markdown instructions and supporting text documents.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -31,11 +26,12 @@ pub struct SkillSummary {
     /// Attached file paths.
     pub files: Vec<String>,
     pub updated_at: u64,
+    pub revision: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillFile {
-    /// Relative path, e.g. `scripts/report.py`.
+    /// Relative path, e.g. `references/report.md`.
     pub path: String,
     pub content: String,
 }
@@ -45,6 +41,7 @@ pub struct SkillFile {
 pub struct Skill {
     #[serde(flatten)]
     pub summary: SkillSummary,
+    pub metadata: String,
     /// Instructions (the body of SKILL.md, markdown).
     pub body: String,
     pub files: Vec<SkillFile>,
@@ -53,6 +50,10 @@ pub struct Skill {
 /// `POST /api/skills`, `PUT /api/skills/{id}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PutSkill {
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub metadata: Option<String>,
     pub name: String,
     pub description: String,
     pub body: String,

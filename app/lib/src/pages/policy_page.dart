@@ -97,7 +97,8 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
     ],
     context.l10n.policySkillsConnections: [
       ('skill_write', context.l10n.policyCreateOrUpdateSkills),
-      ('skill_install', context.l10n.policyInstallSkills),
+      ('skill_edit', context.l10n.policyEditSkillText),
+      ('skill_move', context.l10n.policyMoveSkillFile),
       ('skill_delete', context.l10n.policyDeleteSkills),
       ('mcp_add', context.l10n.policyAddAService),
     ],

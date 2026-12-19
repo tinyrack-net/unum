@@ -56,12 +56,11 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'env_list_dir' => (LucideIcons.folderOpen, l.activityCheckFolderContents),
     'env_status' => (LucideIcons.activity, l.activityCheckWorkspaceHealth),
     'mcp_add' => (LucideIcons.plug, l.activityConnectAService),
-    'skill_read' => (
+    'skill_read' || 'skill_list' || 'skill_tree' => (
       LucideIcons.bookOpenText,
       a['name'] == 'capsule-development' ? l.activityCapsuleGuide : l.activityReviewTaskInstructions,
     ),
-    'skill_install' => (LucideIcons.bookOpenText, l.activityInstallASkill),
-    'skill_write' => (LucideIcons.bookOpenText, l.activitySaveASkill),
+    'skill_write' || 'skill_edit' || 'skill_move' => (LucideIcons.bookOpenText, l.activitySaveASkill),
     'skill_delete' => (LucideIcons.bookOpenText, l.activityDeleteASkill),
     'browser_open' => (LucideIcons.globe, l.activityOpenAWebsite),
     'browser_click' => (LucideIcons.mousePointerClick, l.activitySelectAnItemOnThePage),

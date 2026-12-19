@@ -237,10 +237,10 @@ class _ApprovalCard extends StatelessWidget {
         switch (request.tool) {
           'env_exec' => context.l10n.requestRunCommand,
           'env_write_file' => context.l10n.requestWriteFile,
-          'skill_write' => context.l10n.requestSaveSkill,
+          'skill_write' || 'skill_edit' || 'skill_move' => context.l10n.requestSaveSkill,
           'skill_delete' => context.l10n.requestDeleteSkill,
-          'skill_install' => context.l10n.requestInstallSkill,
-          'skill_read' => context.l10n.requestReadSkill,
+
+          'skill_read' || 'skill_tree' || 'skill_list' => context.l10n.requestReadSkill,
           'mcp_add' => context.l10n.activityConnectAService,
           'browser_click' => context.l10n.requestClickOnThePage,
           'browser_type' => context.l10n.requestEnterTextOnThePage,
@@ -314,6 +314,7 @@ class _ApprovalCard extends StatelessWidget {
       description: switch (request.tool) {
         'env_write_file' => context.l10n.requestAnExistingFileAtThisPathWill,
         'env_exec' when env != null => null,
+        'skill_delete' when args is Map && args['file'] is String => context.l10n.skillsRemoveFile,
         'skill_delete' => context.l10n.requestThisRemovesASavedSkill,
         'browser_click' ||
         'browser_press' ||

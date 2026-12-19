@@ -239,6 +239,41 @@ class _SkillEditorState extends State<SkillEditor> {
   final _description = TextEditingController();
   final _body = TextEditingController();
   final _files = <(TextEditingController, TextEditingController)>[];
+  int _selected = 0;
+  String? _revision;
+
+  List<TRTreeNavItem<String>> _documents(String prefix, List<int> indices) {
+    final groups = <String, List<int>>{};
+    final leaves = <TRTreeNavItem<String>>[];
+    for (final index in indices) {
+      final relative = _files[index].$1.text.substring(prefix.length);
+      final slash = relative.indexOf('/');
+      if (slash >= 0 && prefix.split('/').length <= 8) {
+        final folder = relative.substring(0, slash + 1);
+        groups.putIfAbsent(folder, () => []).add(index);
+      } else {
+        leaves.add(
+          TRTreeNavLeaf(
+            value: 'file:$index',
+            label: Text(relative.isEmpty ? context.l10n.skillsPath : relative),
+            leading: const Icon(LucideIcons.fileText),
+          ),
+        );
+      }
+    }
+    return [
+      for (final entry in groups.entries)
+        TRTreeNavGroup(
+          value: 'dir:$prefix${entry.key}',
+          label: Text(entry.key),
+          leading: const Icon(LucideIcons.folder),
+          initiallyExpanded: true,
+          children: _documents(prefix + entry.key, entry.value),
+        ),
+      ...leaves,
+    ];
+  }
+
   bool _system = false;
   bool _enabled = true;
   bool _loading = true, _loadFailed = false;
@@ -289,6 +324,7 @@ class _SkillEditorState extends State<SkillEditor> {
         _name.text = s.summary.name;
         _description.text = s.summary.description;
         _body.text = s.body;
+        _revision = s.summary.revision;
         _system = s.summary.source == 'system';
         _enabled = s.summary.enabled;
         for (final f in s.files) {
@@ -311,6 +347,7 @@ class _SkillEditorState extends State<SkillEditor> {
     });
     await _guard(context, widget.session, _fail, () async {
       final saved = await _api.saveSkill(
+        revision: _revision,
         id: _isNew ? null : widget.id,
         name: _name.text,
         description: _description.text,
@@ -319,6 +356,7 @@ class _SkillEditorState extends State<SkillEditor> {
         files: [for (final (p, c) in _files) SkillFileData(path: p.text, content: c.text)],
       );
       if (!mounted || !ModalRoute.of(context)!.isCurrent) return;
+      _revision = saved.summary.revision;
       snack(context, context.l10n.skillsSaved(saved.summary.name.toString()));
       if (_isNew) context.go(Routes.skill(saved.summary.id));
     });
@@ -474,8 +512,10 @@ class _SkillEditorState extends State<SkillEditor> {
               TRButton(
                 appearance: TRAppearance.outline,
                 leading: const Icon(LucideIcons.filePlus),
-                onPressed: () =>
-                    setState(() => _files.add((TextEditingController(), TextEditingController()))),
+                onPressed: () => setState(() {
+                  _selected = _files.length;
+                  _files.add((TextEditingController(), TextEditingController()));
+                }),
                 child: Text(context.l10n.skillsAddFile),
               ),
             ],
@@ -485,37 +525,52 @@ class _SkillEditorState extends State<SkillEditor> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: TRSpacing.large,
                     children: [
+                      TRTreeNav<String>.controlled(
+                        // Re-open the selected branch when a path is moved or created.
+                        key: ValueKey((_files[_selected].$1.text.split('/')..removeLast()).join('/')),
+                        items: _documents('', List.generate(_files.length, (i) => i)),
+                        value: 'file:$_selected',
+                        onValueChange: (value) {
+                          if (value != null && value.startsWith('file:')) {
+                            setState(() => _selected = int.parse(value.substring(5)));
+                          }
+                        },
+                      ),
                       for (final (i, (path, content)) in _files.indexed)
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          spacing: TRSpacing.small,
-                          children: [
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              spacing: TRSpacing.small,
-                              children: [
-                                Expanded(
-                                  child: TRTextField(
-                                    label: context.l10n.skillsPath,
-                                    controller: path,
-                                    placeholder: 'scripts/run.py',
+                        if (i == _selected)
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            key: ObjectKey(content),
+                            spacing: TRSpacing.small,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                spacing: TRSpacing.small,
+                                children: [
+                                  Expanded(
+                                    child: TRTextField(
+                                      label: context.l10n.skillsPath,
+                                      controller: path,
+                                      onChanged: (_) => setState(() {}),
+                                      placeholder: 'references/guide.md',
+                                    ),
                                   ),
-                                ),
-                                TRIconButton(
-                                  appearance: TRAppearance.ghost,
-                                  label: context.l10n.skillsRemoveFile,
-                                  icon: const Icon(LucideIcons.x),
-                                  onPressed: () => setState(() {
-                                    final (a, b) = _files.removeAt(i);
-                                    a.dispose();
-                                    b.dispose();
-                                  }),
-                                ),
-                              ],
-                            ),
-                            TRTextarea(controller: content, minLines: 6),
-                          ],
-                        ),
+                                  TRIconButton(
+                                    appearance: TRAppearance.ghost,
+                                    label: context.l10n.skillsRemoveFile,
+                                    icon: const Icon(LucideIcons.x),
+                                    onPressed: () => setState(() {
+                                      final (a, b) = _files.removeAt(i);
+                                      _selected = 0;
+                                      a.dispose();
+                                      b.dispose();
+                                    }),
+                                  ),
+                                ],
+                              ),
+                              TRTextarea(controller: content, minLines: 6),
+                            ],
+                          ),
                     ],
                   ),
           ),

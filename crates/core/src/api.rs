@@ -1157,7 +1157,7 @@ async fn delete_skill(
     _: Authed,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    if app.skills.delete(id).await? {
+    if app.skills.delete(id, None).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::new(StatusCode::NOT_FOUND, "no such skill"))
@@ -1167,8 +1167,11 @@ async fn delete_skill(
 /// Body: the zip file itself. An existing skill with the same name is
 /// replaced.
 async fn import_skill(State(app): State<AppState>, _: Authed, body: axum::body::Bytes) -> ApiResult<Skill> {
-    let req = crate::skills::import_zip(&body).map_err(bad_request)?;
-    let existing = app.skills.by_name(&req.name).await?.map(|s| s.summary.id);
+    let mut req = crate::skills::import_zip(&body).map_err(bad_request)?;
+    let existing = app.skills.by_name(&req.name).await?.map(|s| {
+        req.revision = Some(s.summary.revision);
+        s.summary.id
+    });
     Ok(Json(app.skills.put(existing, req, SkillSource::User).await.map_err(bad_request)?))
 }
 

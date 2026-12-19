@@ -77,7 +77,7 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
             kind: "function",
             function: FunctionSpec {
                 name: "mcp_add".into(),
-                description: "Add a remote MCP server (Streamable HTTP URL) so its tools become available. The user is shown a card to sign in or enter a token; you never see the credential. Its tools appear from your next message on.".into(),
+                description: "Add a remote MCP server (Streamable HTTP URL) so its tools become available. The user is shown a card to sign in or enter a token; you never see the credential. Tools appear on the next model request.".into(),
                 parameters: json!({"type": "object", "properties": {
                     "title": {"type": "string", "description": "Name shown to the user, e.g. GitHub"},
                     "url": {"type": "string", "description": "The server's MCP endpoint URL"},
@@ -178,7 +178,7 @@ pub async fn call(
             Some(Answer::Connected) => {
                 let s = mcp.get(server.id).await?.context("server vanished")?;
                 Ok(format!(
-                    "The user connected {}. Its {} tools are available from your next message: {}",
+                    "The user connected {}. Its {} tools are available on the next model request: {}",
                     a.title,
                     s.tools.len(),
                     s.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")
@@ -192,5 +192,20 @@ pub async fn call(
         };
     }
     let (server, tool) = turn.routes.get(name).with_context(|| format!("unknown tool {name}"))?;
-    mcp.call_tool(server, tool, args.clone(), Some(conv)).await
+    let live = mcp.get(server.id).await?.context("Service removed")?;
+    let schemas = mcp.schemas(&live).await;
+    let mut schema = schemas.get(tool).cloned().context("Service tool removed")?;
+    if schema.get("type").is_none() {
+        schema["type"] = json!("object");
+    }
+    if live.status != McpStatus::Connected
+        || live.url != server.url
+        || live.name != server.name
+        || live.secret_id != server.secret_id
+        || live.tools != server.tools
+        || !turn.specs.iter().any(|spec| spec.function.name == name && spec.function.parameters == schema)
+    {
+        bail!("Service changed; use the refreshed tool list");
+    }
+    mcp.call_tool(&live, tool, args.clone(), Some(conv)).await
 }

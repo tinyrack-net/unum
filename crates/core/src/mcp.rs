@@ -108,6 +108,7 @@ pub struct Mcp {
     stream_http: reqwest::Client,
     /// Legacy session ids by server id.
     sessions: Arc<Mutex<HashMap<Uuid, String>>>,
+    discovery: Arc<Mutex<HashMap<Uuid, std::time::Instant>>>,
     /// Public base URL of this server (for OAuth redirects).
     public_url: Arc<std::sync::RwLock<Option<String>>>,
 }
@@ -174,6 +175,7 @@ impl Mcp {
                 .build()
                 .expect("http client"),
             sessions: Arc::default(),
+            discovery: Arc::default(),
             public_url: Arc::default(),
         }
     }
@@ -388,6 +390,8 @@ impl Mcp {
             .execute(&self.db.pool)
             .await?;
         self.sessions.lock().await.remove(&id);
+        self.discovery.lock().await.remove(&id);
+        SCHEMAS.lock().await.remove(&id);
         Ok(true)
     }
 
@@ -689,8 +693,31 @@ impl Mcp {
     // -----------------------------------------------------------------------
     // Tools
 
-    /// Lists the server's tools and stores them. Errors are stored too, so
-    /// Settings can show why a server is not usable.
+    /// Refresh connected catalogs concurrently. Coalesce repeated requests during a tool loop.
+    /// Keep the previous snapshot on transient failures; manual refresh reports errors.
+    pub async fn rediscover(&self, new_turn: bool) {
+        use futures::{StreamExt, stream};
+        let Ok(servers) = self.list().await else { return };
+        stream::iter(
+            servers.into_iter().filter(|s| matches!(s.status, McpStatus::Connected | McpStatus::Error)),
+        )
+        .for_each_concurrent(8, |s| async move {
+            let mut recent = self.discovery.lock().await;
+            if !new_turn && recent.get(&s.id).is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+                return;
+            }
+            recent.insert(s.id, std::time::Instant::now());
+            drop(recent);
+            if let Ok(Ok(tools)) = tokio::time::timeout(Duration::from_secs(3), self.list_tools(&s)).await
+                && (s.status != McpStatus::Connected || s.tools != tools)
+            {
+                self.set_state(s.id, Some(&tools), None, None).await;
+            }
+        })
+        .await;
+    }
+
+    /// Manual discovery also stores errors for Settings.
     pub async fn refresh_tools(&self, id: Uuid) {
         let Ok(Some(s)) = self.get(id).await else { return };
         if !s.enabled {
@@ -752,7 +779,7 @@ impl Mcp {
         if let Some(m) = SCHEMAS.lock().await.get(&s.id) {
             return m.clone();
         }
-        let _ = self.list_tools(s).await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.list_tools(s)).await;
         SCHEMAS.lock().await.get(&s.id).cloned().unwrap_or_default()
     }
 

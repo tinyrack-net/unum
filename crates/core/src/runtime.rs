@@ -97,8 +97,7 @@ pub fn specs() -> Vec<ToolSpec> {
     run["tests"] = string.clone();
     run["tool"] = string.clone();
     run["capsule"] = string.clone();
-    run["skill"] = string.clone();
-    run["script"] = string.clone();
+
     let mut dry = run.clone();
     dry["inputs"] = json!({"type":"object","additionalProperties":string});
     dry["responses"] = json!({"type":"object","additionalProperties":{"type":"object","properties":{"status":{"type":"integer"},"body":string},"required":["status","body"]}});
@@ -115,7 +114,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["url"],
         ),
         (
-            "Run a plain JavaScript async function body (code), saved capsule (capsule), or skill + script. Read runtime skill first.",
+            "Run a plain JavaScript async function body (code) or saved capsule (capsule). Read runtime skill first.",
             run,
             vec![],
         ),
@@ -402,24 +401,10 @@ async fn run(
         let script = snapshot.script(selected.as_deref(), obj.get("args").unwrap_or(&json!({})), false)?;
         Capsule { script, storage: snapshot.storage }
     } else {
-        if let Some(skill) = obj.remove("skill") {
-            let decision = allowed(turn, "skill_read").await?;
-            if dry && decision == Decision::Ask {
-                approve(turn, "skill_read", json!({"name":skill,"file":obj.get("script")})).await?;
-            }
-            // For live runs the approval card includes the resolved script.
-            ask |= decision == Decision::Ask;
-            let s = turn
-                .skills
-                .by_name(skill.as_str().context("skill name")?)
-                .await?
-                .filter(|s| s.summary.enabled)
-                .context("skill unavailable")?;
-            let path = obj.remove("script").context("script path")?;
-            let f = s.files.iter().find(|f| path == f.path).context("script not found")?;
-            ensure!(!obj.contains_key("code"), "choose code or a script");
-            obj.insert("code".into(), json!(f.content));
-        }
+        ensure!(
+            !obj.contains_key("skill") && !obj.contains_key("script"),
+            "use a capsule, not a skill script"
+        );
         Capsule { script: serde_json::from_value(data.clone())?, storage: Default::default() }
     };
     let s = &capsule.script;
