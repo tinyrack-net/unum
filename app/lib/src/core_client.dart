@@ -6,20 +6,29 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+/// A completely local backend must supply both transports together.
+abstract interface class LocalBackend {
+  http.Client get client;
+  ChatConnection chat(CoreConfig config, void Function()? onReceive);
+}
+
 /// A server address plus, once signed in, a session token.
 class CoreConfig {
-  const CoreConfig({required this.baseUrl, this.token, this.local = false});
+  const CoreConfig({required this.baseUrl, this.token, this.local = false, this.backend});
+  final LocalBackend? backend;
   final bool local;
 
   /// e.g. `http://127.0.0.1:7000`
   final String baseUrl;
   final String? token;
 
-  CoreConfig withToken(String? token) => CoreConfig(baseUrl: baseUrl, token: token, local: local);
+  CoreConfig withToken(String? token) =>
+      CoreConfig(baseUrl: baseUrl, token: token, local: local, backend: backend);
 
   Uri http(String path) => Uri.parse('${normalize(baseUrl)}$path');
 
   Uri ws(String path) {
+    if (backend != null) throw StateError('Local sessions cannot open sockets');
     final base = Uri.parse(normalize(baseUrl));
     return base.replace(
       scheme: base.scheme == 'https' ? 'wss' : 'ws',
@@ -333,7 +342,7 @@ class CoreApi {
   final String? setupTicket;
   final void Function(Uri)? onMutation;
   CoreApi(this.config, {http.Client? client, this.setupTicket, this.onMutation})
-    : _http = client ?? http.Client();
+    : _http = config.backend?.client ?? client ?? http.Client();
 
   final CoreConfig config;
   final http.Client _http;
@@ -1737,7 +1746,9 @@ class CoreError extends CoreEvent {
 }
 
 class ChatConnection {
-  ChatConnection(this.config, {this.onReceive});
+  factory ChatConnection(CoreConfig config, {void Function()? onReceive}) =>
+      config.backend?.chat(config, onReceive) ?? ChatConnection.transport(config, onReceive: onReceive);
+  ChatConnection.transport(this.config, {this.onReceive});
   final void Function()? onReceive;
   void ping() => _channel?.sink.add(jsonEncode({'type': 'ping'}));
 

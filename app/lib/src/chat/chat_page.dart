@@ -726,10 +726,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                         child: Text('${c.label} · ${c.description}'),
                       ),
                     DropTarget(
-                      enable: !secureEntry,
+                      enable: !secureEntry && !widget.session.isDemo,
                       onDragDone: (event) => _draft.add(event.files),
                       child: TRChatComposer(
-                        leading: secureEntry ? null : _draft.menu(context),
+                        leading: secureEntry || widget.session.isDemo ? null : _draft.menu(context),
                         attachments: _draft.chips(context),
                         canSendEmpty: _draft.hasFiles && _draft.ready,
                         accessory: ContextMeter(

@@ -11,6 +11,8 @@ import 'package:unum_app/src/widgets.dart';
 
 class _Session implements AppSession {
   @override
+  bool get isDemo => false;
+  @override
   CoreConfig get config => const CoreConfig(baseUrl: 'https://example.test/', token: 'private-token');
   @override
   bool developer = false;

@@ -144,6 +144,16 @@ class _DeveloperPageState extends State<DeveloperPage> {
             onCheckedChange: (_) => disable(),
           ),
         ),
+        if (widget.session.toggleDemo != null)
+          Section(
+            title: l.demoTitle,
+            description: l.demoHint,
+            trailing: TRSwitch(
+              semanticLabel: l.demoTitle,
+              checked: widget.session.isDemo,
+              onCheckedChange: (_) => widget.session.toggleDemo?.call(),
+            ),
+          ),
         if (supportsMobilePreview)
           Section(
             title: l.safeAreaTitle,

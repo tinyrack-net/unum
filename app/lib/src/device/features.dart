@@ -14,6 +14,8 @@ import 'this_computer.dart';
 class DeviceFeatures {
   DeviceFeatures._(this.link, this.computer, this.server);
 
+  factory DeviceFeatures.inert() => DeviceFeatures._(DeviceLink([]), null, null);
+
   final DeviceLink link;
 
   /// Desktop only: this computer as an environment.

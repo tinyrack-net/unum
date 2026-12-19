@@ -113,7 +113,7 @@ class _FilesState extends State<FilesSettings> {
         ),
         TRPaneAction(
           intent: TRIntent.primary,
-          onPressed: busy || names == null ? null : () => refresh(upload),
+          onPressed: widget.session.isDemo || busy || names == null ? null : () => refresh(upload),
           icon: LucideIcons.upload,
           label: context.l10n.filesUpload,
         ),

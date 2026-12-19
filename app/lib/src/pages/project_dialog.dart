@@ -102,9 +102,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     try {
       final envs = (await widget.session.fetchEnvironments()).where((e) => e.enabled).toList();
       if (!mounted) return;
-      _prefs = await SharedPreferences.getInstance();
+      if (!widget.session.isDemo) _prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
-      final last = _prefs!.getString(_key);
+      final last = _prefs?.getString(_key);
       final selected =
           envs.where((e) => e.name == last).firstOrNull ??
           envs.where((e) => e.state == 'connected').firstOrNull ??
@@ -298,8 +298,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           await widget.session.createProject(name: name, env: env, path: _path, createFolder: _new);
       if (!mounted) return;
       final recent = {project.path, ..._recent}.take(5).toList();
-      _prefs!.setString(_key, env);
-      _prefs!.setStringList(_recentKey, recent);
+      _prefs?.setString(_key, env);
+      _prefs?.setStringList(_recentKey, recent);
       Navigator.pop(context, project);
     } on ApiException catch (e) {
       if (mounted) {

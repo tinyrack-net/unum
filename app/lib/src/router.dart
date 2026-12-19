@@ -234,7 +234,8 @@ GoRouter buildRouter(AppSession session) {
 
   return GoRouter(
     refreshListenable: session,
-    initialLocation: Routes.chat,
+    initialLocation: session.initialRoute ?? Routes.chat,
+    overridePlatformDefaultLocation: session.initialRoute != null,
     redirect: (context, state) {
       final uri = state.uri;
       final path = uri.path;
