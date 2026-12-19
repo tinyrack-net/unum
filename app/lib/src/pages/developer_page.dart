@@ -50,10 +50,12 @@ class _VersionButtonState extends State<VersionButton> {
     future: info,
     builder: (context, snapshot) => Column(
       children: [
-        TRButton(
-          appearance: TRAppearance.ghost,
+        TRNavigationRow(
+          leading: const Icon(LucideIcons.tag),
+          label: Text(context.l10n.appVersionLabel),
+          trailing: TRText(snapshot.data?.version ?? '…', color: TRTextColor.muted),
+          disclosure: false,
           onPressed: tap,
-          child: Text('${context.l10n.appVersionLabel} ${snapshot.data?.version ?? ''}'),
         ),
         if (taps == 3 || taps == 4)
           Semantics(liveRegion: true, child: TRText(context.l10n.developerTaps(5 - taps))),

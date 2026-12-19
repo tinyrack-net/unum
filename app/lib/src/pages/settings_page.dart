@@ -14,7 +14,7 @@ import 'environments_page.dart';
 import 'home_shell.dart';
 import 'instructions_page.dart';
 import 'developer_page.dart';
-import '../device/updates.dart';
+import 'about_page.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
 import 'provider_dialog.dart';
@@ -289,23 +289,7 @@ class SettingsCategoryPage extends StatelessWidget {
       SettingsCategory.policy => PolicySettings(session: session, leading: leading),
       SettingsCategory.thisDevice => ThisDeviceSettings(session: session, leading: leading),
       SettingsCategory.devices => DeviceSettings(session: session, leading: leading),
-      SettingsCategory.about => PageBody(
-        header: TRPaneHeader(
-          leading: leading,
-          title: Text(context.l10n.settingsAbout),
-          contentMaxWidth: pageMaxWidth,
-        ),
-        children: [
-          VersionButton(session: session),
-          if (updatesEnabled)
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: () => checkUpdates(context, session.device, manual: true),
-              child: Text(context.l10n.updateCheck),
-            ),
-          if (session.config case final config?) TRText(CoreConfig.normalize(config.baseUrl)),
-        ],
-      ),
+      SettingsCategory.about => AboutPage(session: session, leading: leading),
       SettingsCategory.account => AccountSettings(session: session, leading: leading),
     };
   }
