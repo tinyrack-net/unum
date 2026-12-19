@@ -71,7 +71,10 @@ pub struct Turn<'a> {
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
-    ToolSpec { kind: "function", function: FunctionSpec { name, description, parameters } }
+    ToolSpec {
+        kind: "function",
+        function: FunctionSpec { name: name.into(), description: description.into(), parameters },
+    }
 }
 
 /// Tools that talk to the user instead of an environment.
@@ -146,6 +149,7 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     specs.extend(user_tools());
     if turn.project.is_none() {
         specs.extend(crate::runtime::specs());
+        specs.extend(turn.runtime.capsule_specs().await?);
     }
     specs.extend(skill_tools::specs(turn.skill_access));
     if turn.browsers.configured() {
@@ -196,7 +200,7 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     system.text.push_str(&schedule_hint);
     system.custom(turn.instructions);
     specs.retain(|s| {
-        let name = s.function.name;
+        let name = s.function.name.as_str();
         let key = service_key(&mcp, name);
         crate::policy::decide(&turn.policy, name, key.as_deref(), is_read(&mcp, name), false, &Value::Null)
             != Decision::Deny
@@ -250,7 +254,7 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
     let specs: Vec<_> = parent
         .specs
         .iter()
-        .filter(|s| !matches!(s.function.name, "subagent_run" | "file_send"))
+        .filter(|s| !matches!(s.function.name.as_str(), "subagent_run" | "file_send"))
         .cloned()
         .collect();
     let system = format!(
@@ -356,7 +360,7 @@ impl Runner<'_> {
                                         specs
                                             .iter()
                                             .find(|s| s.function.name == name)
-                                            .map(|s| s.function.name),
+                                            .map(|s| s.function.name.as_str()),
                                     );
                                 } else {
                                     conv.progress(Phase::Reasoning, None);

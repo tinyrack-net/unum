@@ -8,7 +8,7 @@ void main() {
       'type': 'opened',
       'items': [],
       'running': true,
-      'activity': {'phase': 'generating', 'tool': 'capsule_save', 'started_at': 100, 'updated_at': 161},
+      'activity': {'phase': 'generating', 'tool': 'capsule_create', 'started_at': 100, 'updated_at': 161},
     }) as Opened;
     final activity = opened.activity!;
     final now = activity.updatedAt;
@@ -24,7 +24,7 @@ void main() {
     expect(describeAction('mcp__github__list_issues', {}).label, 'Check issues on GitHub');
     expect(describeAction('mcp__shop__internal_method', {}).label, 'Use Shop');
     expect(describeAction('unknown_tool', {}).label, 'Work on your request');
-    for (final name in ['browser_type', 'env_exec', 'capsule_save', 'files_read', 'browser_open']) {
+    for (final name in ['browser_type', 'env_exec', 'capsule_edit', 'files_read', 'browser_open']) {
       expect(
         describeAction(name, {
           'text': 'private',

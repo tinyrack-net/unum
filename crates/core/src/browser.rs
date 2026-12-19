@@ -116,7 +116,10 @@ impl Browsers {
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
-    ToolSpec { kind: "function", function: FunctionSpec { name, description, parameters } }
+    ToolSpec {
+        kind: "function",
+        function: FunctionSpec { name: name.into(), description: description.into(), parameters },
+    }
 }
 
 pub fn specs() -> Vec<ToolSpec> {

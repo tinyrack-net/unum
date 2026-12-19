@@ -8,5 +8,5 @@ publish.workspace = true
 unum-proto.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
-rquickjs = "0.15"
+rquickjs = { version = "0.15", features = ["loader"] }
 base64 = "0.22"

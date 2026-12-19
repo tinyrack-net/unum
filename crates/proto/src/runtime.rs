@@ -13,6 +13,8 @@ fn get() -> String {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Grant {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<String>,
     pub url: String,
     #[serde(default)]
     pub credential: Option<uuid::Uuid>,
@@ -55,6 +57,8 @@ pub struct Execution {
     #[serde(default)]
     pub live: bool,
     pub code: String,
+    #[serde(default)]
+    pub modules: BTreeMap<String, String>,
     #[serde(default)]
     pub tests: String,
     #[serde(default)]

@@ -238,6 +238,23 @@ async def settings_extra(page: Page):
     await shot(page, "12g-settings-developer")
 
 
+async def capsule_project(page):
+    import json
+    tools = {name: dict(entry='lib/math.js', export=name, description=name,
+                        inputSchema={'type': 'object'}) for name in ('double', 'square')}
+    files = {'capsule.json': json.dumps({'tools': tools}, indent=2),
+             'lib/math.js': 'export const double = x => 2*x;\nexport const square = x => x*x;'}
+    async def project(route):
+        await route.fulfill(json={'name':'math', 'stored_keys':0, 'revision':3,
+                                  'manifest':{'tools':tools}, 'files':files})
+    await page.route('**/api/capsules/math', project)
+    await page.goto(BASE + '/settings/capsules/math')
+    await enable_semantics(page)
+    await sem(page).get_by_text('double', exact=True).or_(sem(page).get_by_label('double',exact=True)).first.wait_for(timeout=5000)
+    await shot(page, '12-settings-capsule-project')
+    await page.unroute('**/api/capsules/math', project)
+
+
 async def settings_part(page: Page):
     """Settings, drawer and sign-out screens."""
     await click(page, "Settings", exact=True)
@@ -272,6 +289,8 @@ async def settings_part(page: Page):
     await page.wait_for_timeout(800)
     await click(page, "Capsules")
     await shot(page, "12-settings-capsules")
+    if PART == 'settings':
+        await capsule_project(page)
     await click(page, "Notes")
     await shot(page, "12-settings-notes")
     await click(page, "Scheduled tasks")
@@ -373,7 +392,7 @@ async def main():
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         page = await browser.new_page(viewport={"width": 1280, "height": 800}, color_scheme="dark")
-        page.on("pageerror", lambda e: problems.append(f"pageerror: {e}"))
+        page.on("pageerror", lambda e: problems.append(f"pageerror: {e.stack or e}"))
         # A 401 is expected once: the session check right after signing out.
         page.on(
             "console",
@@ -381,6 +400,21 @@ async def main():
             and "401" not in m.text
             and problems.append(f"console: {m.text[:200]}"),
         )
+        if PART == 'capsules':
+            from urllib.parse import urlsplit
+            responses = {'/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
+                         llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+                         '/api/schedules/unread': 0, '/api/settings/features': {}, '/api/capsules':['math'],
+                         '/api/settings/providers': {'providers': [], 'presets': []}}
+            async def fixture(route):
+                path=urlsplit(route.request.url).path
+                await route.fulfill(json=responses.get(path, []))
+            await page.route('**/api/**', fixture)
+            await page.route_web_socket(re.compile(r'.*'), lambda ws: None)
+            await page.add_init_script("localStorage.setItem('flutter.core.url', JSON.stringify(location.origin));localStorage.setItem('flutter.core.token', JSON.stringify('fixture'));")
+            await capsule_project(page)
+            await browser.close()
+            return report()
         if PART in {"settings", "settings-extra"}:
             import json
             import urllib.request

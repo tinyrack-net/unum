@@ -28,9 +28,20 @@ pub struct Trigger {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Agent { prompt: String, model: Option<String> },
-    Reminder { message: String },
-    Capsule { name: String, args: serde_json::Value, digest: Option<String> },
+    Agent {
+        prompt: String,
+        model: Option<String>,
+    },
+    Reminder {
+        message: String,
+    },
+    Capsule {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
+        args: serde_json::Value,
+        digest: Option<String>,
+    },
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

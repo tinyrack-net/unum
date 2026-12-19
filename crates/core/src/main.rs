@@ -165,7 +165,7 @@ async fn serve() -> Result<()> {
         warn!(dir = %args.web_dir.display(), "web client not found; only the API is served");
     }
     let conversations = chat::Conversations::load(db.clone()).await?;
-    let runtime = Arc::new(runtime::Resources::new(&args.data_dir)?);
+    let runtime = Arc::new(runtime::Resources::new(&args.data_dir, db.clone()).await?);
     let app = Arc::new(App {
         diagnostics: diagnostics::Diagnostics::default(),
         auth,

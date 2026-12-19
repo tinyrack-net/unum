@@ -26,7 +26,18 @@ class _EditorState extends State<_Editor> {
   bool last = false, busy = false;
   String? error;
   List<int> upcoming = [];
-  List<String> capsules = [];
+  List<String> capsules = [], tools = [];
+  String tool = '';
+  Future<void> loadTools(String name) async {
+    if (name.isEmpty) return;
+    try {
+      final names = await api.capsuleTools(name);
+      if (mounted && capsule == name) setState(() => tools = names);
+    } catch (e) {
+      if (mounted && capsule == name) setState(() => error = e.toString());
+    }
+  }
+
   List<Project> projects = [];
   bool get updating => widget.task != null && !widget.duplicate;
   @override
@@ -39,6 +50,7 @@ class _EditorState extends State<_Editor> {
     frequency = r?['frequency'] ?? 'once';
     type = a?['type'] ?? 'agent';
     capsule = a?['name'] ?? '';
+    tool = a?['tool'] ?? '';
     project = d?['project_id'] ?? '';
     notify = d?['notify'] ?? 'always';
     last = r?['last_day'] == true;
@@ -81,6 +93,7 @@ class _EditorState extends State<_Editor> {
       }
       projects = await widget.session.queries.fetch(Queries.projects);
       capsules = await widget.session.queries.fetch(Queries.capsules);
+      if (mounted) await loadTools(capsule);
     } catch (e) {
       error = e.toString();
     }
@@ -123,7 +136,12 @@ class _EditorState extends State<_Editor> {
     'grace_minutes': number('Grace period'),
     'trigger': trigger(),
     'action': switch (type) {
-      'capsule' => {'type': type, 'name': capsule, 'args': jsonDecode(getText('Arguments'))},
+      'capsule' => {
+        'type': type,
+        'name': capsule,
+        if (tool.isNotEmpty) 'tool': tool,
+        'args': jsonDecode(getText('Arguments')),
+      },
       'reminder' => {'type': type, 'message': getText('Message')},
       _ => {
         'type': type,
@@ -222,12 +240,30 @@ class _EditorState extends State<_Editor> {
               if (capsules.isEmpty)
                 Text(context.l10n.scheduleInstallFirst)
               else
-                _select(context.l10n.scheduleInstalledCapsule, capsule, {
-                  '': context.l10n.scheduleSelectCapsule,
-                  if (capsule.isNotEmpty && !capsules.contains(capsule))
-                    capsule: context.l10n.commonUnavailable,
-                  for (final name in capsules) name: name,
-                }, (v) => update(() => capsule = v)),
+                _select(
+                  context.l10n.scheduleInstalledCapsule,
+                  capsule,
+                  {
+                    '': context.l10n.scheduleSelectCapsule,
+                    if (capsule.isNotEmpty && !capsules.contains(capsule))
+                      capsule: context.l10n.commonUnavailable,
+                    for (final name in capsules) name: name,
+                  },
+                  (v) {
+                    update(() {
+                      capsule = v;
+                      tool = '';
+                      tools = [];
+                    });
+                    loadTools(v);
+                  },
+                ),
+              if (tools.isNotEmpty || tool.isNotEmpty)
+                _select(context.l10n.capsuleTool, tool, {
+                  '': context.l10n.requestChoose,
+                  if (tool.isNotEmpty && !tools.contains(tool)) tool: context.l10n.commonUnavailable,
+                  for (final key in tools) key: key,
+                }, (v) => update(() => tool = v)),
               field('Arguments', context.l10n.scheduleJson),
               Text(context.l10n.scheduleApprove),
             ] else ...[
