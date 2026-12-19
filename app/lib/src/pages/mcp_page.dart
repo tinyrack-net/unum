@@ -446,6 +446,7 @@ class _AddDialogState extends State<_AddDialog> {
           TRTextField(
             label: context.l10n.commonName,
             controller: _title,
+            textInputAction: TextInputAction.next,
             placeholder: 'GitHub',
             autofocus: true,
           ),
@@ -468,8 +469,18 @@ class _AddDialogState extends State<_AddDialog> {
             onValueChange: (v) => setState(() => _auth = v ?? _auth),
           ),
           if (_auth == 'token') ...[
-            TRTextField(label: context.l10n.mcpToken, controller: _token, obscureText: true, maxLines: 1),
-            TRTextField(label: context.l10n.mcpHeader, controller: _header),
+            TRTextField(
+              label: context.l10n.mcpToken,
+              controller: _token,
+              textInputAction: TextInputAction.next,
+              obscureText: true,
+              maxLines: 1,
+            ),
+            TRTextField(
+              label: context.l10n.mcpHeader,
+              controller: _header,
+              textInputAction: TextInputAction.next,
+            ),
             TRTextField(
               label: context.l10n.mcpValue,
               controller: _scheme,
@@ -522,12 +533,14 @@ class _TokenDialogState extends State<_TokenDialog> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
       final s = await widget.api.setMcpToken(widget.server.id, _token.text.trim());
+      if (!mounted) return;
       _token.clear();
       if (s.status != 'connected') {
         throw ApiException(0, s.lastError ?? currentMessages.requestTheTokenWasNotAccepted);

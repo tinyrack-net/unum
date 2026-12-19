@@ -718,7 +718,15 @@ class _PasswordDialogState extends State<_PasswordDialog> {
   String? _error;
   bool _busy = false;
 
+  @override
+  void dispose() {
+    _current.dispose();
+    _next.dispose();
+    super.dispose();
+  }
+
   Future<void> _submit() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -727,7 +735,7 @@ class _PasswordDialogState extends State<_PasswordDialog> {
       await widget.api.changePassword(_current.text, _next.text);
       if (mounted) Navigator.pop(context, true);
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -745,6 +753,7 @@ class _PasswordDialogState extends State<_PasswordDialog> {
           TRTextField(
             label: context.l10n.settingsCurrentPassword,
             controller: _current,
+            textInputAction: TextInputAction.next,
             obscureText: true,
             autofocus: true,
           ),

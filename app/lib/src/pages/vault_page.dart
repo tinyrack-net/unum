@@ -288,6 +288,7 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
             TRTextField(
               label: _label(f),
               controller: _fields[f],
+              textInputAction: i == _fields.length - 1 ? TextInputAction.done : TextInputAction.next,
               obscureText: _masked(f),
               maxLines: 1,
               autofocus: i == 0,

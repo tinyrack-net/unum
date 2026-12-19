@@ -16,6 +16,7 @@ import 'pages/setup_page.dart';
 import 'session.dart';
 import 'widgets.dart';
 import 'loading.dart';
+import 'overlay_history_stub.dart' if (dart.library.js_interop) 'overlay_history_web.dart';
 
 // Predictive back paints both routes at once. The shell's background sits
 // behind both, so each page needs its own surface inside the transition.
@@ -231,6 +232,7 @@ GoRouter buildRouter(AppSession session) {
   );
 
   return GoRouter(
+    observers: overlayHistory(),
     refreshListenable: session,
     initialLocation: Routes.chat,
     redirect: (context, state) {

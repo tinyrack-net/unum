@@ -154,7 +154,12 @@ class _ProviderDialogState extends State<ProviderDialog> {
               variant: TRTextVariant.bodySm,
               color: TRTextColor.muted,
             ),
-          TRTextField(label: context.l10n.providerName, controller: name, enabled: !busy),
+          TRTextField(
+            label: context.l10n.providerName,
+            controller: name,
+            textInputAction: TextInputAction.next,
+            enabled: !busy,
+          ),
           if (hasSecrets)
             Row(
               spacing: TRSpacing.small,
@@ -197,6 +202,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
             controller: url,
             enabled: !busy && !keep,
             keyboardType: TextInputType.url,
+            textInputAction: TextInputAction.next,
             onChanged: (_) => setState(() {
               models = [];
               keyField.clear();
@@ -209,6 +215,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
             TRTextField(
               label: context.l10n.modelKey,
               controller: keyField,
+              textInputAction: TextInputAction.next,
               enabled: !busy,
               obscureText: true,
               maxLines: 1,
@@ -225,7 +232,13 @@ class _ProviderDialogState extends State<ProviderDialog> {
             spacing: TRSpacing.small,
             children: [
               Expanded(
-                child: TRTextField(label: context.l10n.modelIdentifier, enabled: !busy, controller: model),
+                child: TRTextField(
+                  label: context.l10n.modelIdentifier,
+                  enabled: !busy,
+                  controller: model,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => save(),
+                ),
               ),
               if (canLoad)
                 TRIconButton(

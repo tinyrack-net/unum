@@ -24,7 +24,7 @@ class AppEditor extends StatelessWidget {
       final dirty = changed || fields.entries.any((e) => e.key.text != e.value);
       return TREditor(
         title: title,
-        content: content,
+        content: AbsorbPointer(absorbing: busy, child: content),
         primaryAction: primaryAction,
         busy: busy,
         cancelLabel: context.l10n.commonCancel,
