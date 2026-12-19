@@ -720,9 +720,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                       : Stack(
                           fit: StackFit.expand,
                           children: [
-                            ValueListenableBuilder<bool>(
-                              valueListenable: widget.session.groupTools,
-                              builder: (_, grouped, _) => _transcript(grouped),
+                            // Evicting a focused SelectionArea must not restore focus to the composer.
+                            FocusScope(
+                              child: ValueListenableBuilder<bool>(
+                                valueListenable: widget.session.groupTools,
+                                builder: (_, grouped, _) => _transcript(grouped),
+                              ),
                             ),
                             Positioned(
                               left: 0,

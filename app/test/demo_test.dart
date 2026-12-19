@@ -20,6 +20,42 @@ class _OfflineSession extends AppSession {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({'core.token': 'live', 'developer.server': 'live'}));
+  testWidgets('scrolling a focused message offscreen does not reopen the composer', (tester) async {
+    final live = _OfflineSession();
+    final locale = LocaleController(await SharedPreferences.getInstance());
+    addTearDown(live.dispose);
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      DemoHost.preview(session: live, locale: locale, initial: Scenario.find('chat.long')!),
+    );
+    await tester.pumpAndSettle();
+    final editor = find.descendant(of: find.byType(TRChatComposer), matching: find.byType(EditableText));
+    final focus = tester.widget<EditableText>(editor).focusNode;
+    await tester.tap(editor);
+    await tester.pumpAndSettle();
+    tester.testTextInput.hide();
+    expect(focus.hasFocus, isTrue);
+
+    // Pause before dragging so the message's selection region takes focus.
+    final message = find.text('Mobile', findRichText: true);
+    final element = tester.element(message);
+    final gesture = await tester.startGesture(tester.getCenter(message));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump();
+    expect(focus.hasFocus, isFalse);
+    await gesture.moveBy(const Offset(0, 40));
+    await tester.pump();
+    await gesture.moveBy(const Offset(0, 1200));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(element.mounted, isFalse);
+    expect(focus.hasFocus, isFalse);
+    expect(tester.testTextInput.isVisible, isFalse);
+    await tester.tap(editor);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   test('demo scenario manifest', () {
     final ids = Scenario.all.map((s) => s.id).toList();
     expect(ids.toSet(), hasLength(ids.length));
