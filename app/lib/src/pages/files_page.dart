@@ -203,6 +203,7 @@ class _FilesState extends State<FilesSettings> {
           title: data == null ? l.filesAll : l.filesTotal(data.count, _bytes(data.bytes)),
           description: l.filesRetentionHelp,
           child: TRSelect<int>.controlled(
+            presentation: TRSelectPresentation.adaptive(context),
             enabled: !busy && data != null,
             label: l.filesRetention,
             value: data?.days ?? 0,
@@ -228,6 +229,7 @@ class _FilesState extends State<FilesSettings> {
           }),
         ),
         TRSelect<_Filter>.controlled(
+          presentation: TRSelectPresentation.adaptive(context),
           value: filter,
           items: [
             TRSelectItem(value: _Filter.all, label: l.filesAll),

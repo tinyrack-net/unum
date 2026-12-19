@@ -14,6 +14,15 @@ export 'source.dart';
 export 'actions.dart';
 
 void viewFile(BuildContext context, FileSource file) {
+  // A compact viewer consumes the root Back action (including browser Back)
+  // before the chat or shared-files page underneath it.
+  if (TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact) {
+    showTRViewer<void>(
+      context: context,
+      builder: (page) => _Viewer(file: file, close: () => Navigator.maybePop(page)),
+    );
+    return;
+  }
   final host = context.findAncestorStateOfType<_FileWorkspaceState>();
   if (host != null) {
     host.open(file);

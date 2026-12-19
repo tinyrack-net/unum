@@ -52,7 +52,23 @@ async def main():
             await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
             host = page.locator('flt-semantics-host')
             try:
-                await host.get_by_label('report.csv', exact=False).or_(host.get_by_text('report.csv', exact=False)).first.click(timeout=6000)
+                report = host.get_by_label('report.csv', exact=False).or_(host.get_by_text('report.csv', exact=False)).first
+                await report.wait_for(timeout=6000)
+                for name, choice in [('All files', 'Received'), ('Unlimited', '1 year')]:
+                    await host.get_by_role('button', name=name, exact=False).first.click(timeout=3000)
+                    option = host.get_by_text(choice, exact=True).or_(host.get_by_label(choice, exact=True)).first
+                    await option.wait_for(timeout=3000)
+                    for scheme in ['dark', 'light']:
+                        await page.emulate_media(color_scheme=scheme)
+                        await page.wait_for_timeout(350)
+                        await page.screenshot(path=OUT / f'{device}-{name}-{scheme}.png')
+                    if device == 'mobile':
+                        await page.go_back()
+                    else:
+                        await page.keyboard.press('Escape')
+                    await option.wait_for(state='hidden', timeout=3000)
+                    assert page.url.endswith('/settings/files')
+                await report.click(timeout=4000)
                 await host.get_by_role('button', name='Source', exact=True).first.wait_for(timeout=4000)
                 for scheme in ['dark', 'light']:
                     await page.emulate_media(color_scheme=scheme)
