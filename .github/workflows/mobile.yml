@@ -34,7 +34,9 @@ jobs:
           flutter-version: ${{ inputs.flutter }}
           architecture: ${{ matrix.arch }}
           channel: stable
-          cache: true
+          # Share the Linux SDK with web/tests; the iOS-only SDK costs ~2 GiB.
+          cache: ${{ matrix.platform == 'android' }}
+          pub-cache: true
       - working-directory: app
         run: flutter pub get --enforce-lockfile
       # Let release builds regenerate plugin registrants without dev-only plugins.

@@ -75,6 +75,8 @@ jobs:
           path: .flutter-sdk
           persist-credentials: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # Prioritize the slowest desktop runners within the repository cache budget.
+        if: runner.os == 'Windows'
         with:
           path: .flutter-sdk/bin/cache
           key: desktop-flutter-${{ matrix.platform }}-${{ inputs.flutter }}
