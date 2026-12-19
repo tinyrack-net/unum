@@ -141,7 +141,7 @@ class _FilesState extends State<FilesSettings> {
                 label: Text(name),
                 leading: const Icon(LucideIcons.download),
                 disclosure: false,
-                onPressed: () => refresh(() => download(name)),
+                onPressed: widget.session.isDemo ? null : () => refresh(() => download(name)),
                 trailing: TRIconButton(
                   label: context.l10n.filesDelete(name.toString()),
                   icon: const Icon(LucideIcons.trash2),

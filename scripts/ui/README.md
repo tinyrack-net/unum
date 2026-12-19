@@ -23,6 +23,29 @@ dark background (invisible text).
 Widget-level behavior (keyboard handling, IME composition) is covered by
 `flutter test` in `app/test`.
 
+## UI demo gallery
+
+Use a local web build from the same checkout as the script. Run `flutter pub get`
+in `app/` first. No server setup or token is needed. The script enables developer
+options in a disposable browser context and fails on API or WebSocket traffic.
+
+```bash
+uv run scripts/ui/demo.py http://localhost:7000 out/demo chat.attachments env.edit chat.context
+uv run scripts/ui/demo.py http://localhost:7000 out/demo --all --quick
+uv run scripts/ui/demo.py http://localhost:7000 out/demo --all --panels
+```
+
+Open `out/demo/index.html` to filter by scenario ID and compare screenshots.
+`--all` uses the Flutter registry, `--quick` captures only desktop light, and
+`--panels` also saves the controller view. The default matrix covers desktop and
+mobile in light and dark. Links to the app require developer options on that origin.
+
+In the app, select **Controls** to combine flags, then **Apply** to recreate the
+scenario. The link includes applied flags, not unsaved edits or one-shot failures.
+The next API call or chat send can be delayed, held, or failed without resetting
+the page. Reopen Controls to resume a held request. To restore hidden controls,
+long-press the middle of the right edge or press Ctrl/Command+Shift+D.
+
 ## In the test loop
 
 `scripts/test.sh` runs `flows.py` (desktop and phone parts), `tour.py`

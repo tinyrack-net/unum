@@ -1,5 +1,10 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/widgets.dart';
+import 'package:unum_app/src/demo/options.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:unum_app/main.dart';
 import 'package:unum_app/src/core_client.dart';
@@ -10,6 +15,63 @@ import 'package:unum_app/src/session.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({'core.token': 'live', 'developer.server': 'live'}));
+  test('demo scenario manifest', () {
+    final ids = Scenario.all.map((s) => s.id).toList();
+    expect(ids.toSet(), hasLength(ids.length));
+    final output = Platform.environment['UNUM_DEMO_MANIFEST'] ?? '';
+    if (output.isNotEmpty) File(output).writeAsStringSync(jsonEncode(ids));
+  });
+  test('scenario links whitelist flags and compose list states', () async {
+    final s = Scenario.fromUri(
+      Uri.parse('/?demo=env.default&flags=single,many,longNames,offline,files,bogus'),
+    )!.create();
+    addTearDown(s.dispose);
+    final row = (await s.api.envs()).single;
+    expect(row.state, 'disconnected');
+    expect(row.displayName.length, greaterThan(70));
+    expect(s.backend.flags, {DemoFlag.single, DemoFlag.longNames, DemoFlag.offline});
+    expect(Scenario.fromUri(Uri.parse(s.initialRoute!))!.flags, s.backend.flags);
+    expect(Scenario.fromUri(Uri.parse('/?demo=unknown')), isNull);
+  });
+  test('one-shot errors, pending requests and chat share the gate', () async {
+    final s = Scenario.find('env.default')!.create();
+    addTearDown(s.dispose);
+    final gate = s.backend.gate;
+    gate.arm(NextResult.serverError);
+    await s.api.unreadSchedules();
+    await expectLater(
+      s.api.deleteEnv('sandbox-1'),
+      throwsA(isA<ApiException>().having((e) => e.status, 'status', 503)),
+    );
+    expect(await s.api.envs(), hasLength(3));
+    gate.arm(NextResult.hold);
+    final pending = s.api.deleteEnv('sandbox-1');
+    await Future<void>.delayed(Duration.zero);
+    expect(gate.waiting, isTrue);
+    expect(await s.api.envs(), hasLength(3));
+    gate.resume();
+    await pending;
+    expect(await s.api.envs(), hasLength(2));
+    final socket = ChatConnection(s.config!);
+    addTearDown(socket.close);
+    socket.open('demo');
+    gate.arm(NextResult.forbidden);
+    final event = socket.events.first;
+    socket.send('Hello');
+    expect(await event, isA<CoreError>());
+    expect(gate.next, NextResult.normal);
+  });
+  test('seeded lists and preview bytes use the production decoders', () async {
+    final s = Scenario.find('settings.notes')!.create();
+    addTearDown(s.dispose);
+    expect((await s.api.searchNotes(null, 'release', 0)).$1, hasLength(4));
+    expect((await s.api.readNote('item-0', null)).revision, 1);
+    expect(await s.api.mcpServers(), hasLength(4));
+    expect(await s.api.secrets(), hasLength(4));
+    expect((await s.api.schedules()).tasks, hasLength(4));
+    expect(await s.api.skills(), hasLength(4));
+    expect((await s.api.attachmentBytes('chart')).take(4), [137, 80, 78, 71]);
+  });
   test('demo auth cannot persist or reconnect to a real address', () async {
     final session = Scenario.find('auth.login')!.create();
     addTearDown(session.dispose);
@@ -78,6 +140,38 @@ void main() {
     expect(tester.widget<UnumApp>(find.byType(UnumApp)).session, same(live));
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('controls combine long names and offline rows without replacing live preferences', (
+    tester,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final live = AppSession();
+    final locale = LocaleController(prefs);
+    addTearDown(live.dispose);
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(DemoHost(session: live, locale: locale, initial: Scenario.find('env.default')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('UI demo mode').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Controls'));
+    await tester.pumpAndSettle();
+    for (final label in ['Long names', 'Disconnected']) {
+      final control = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == label);
+      await tester.ensureVisible(control);
+      await tester.pumpAndSettle();
+      await tester.tap(control);
+      await tester.pumpAndSettle();
+    }
+    await tester.ensureVisible(find.text('Apply'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<DemoPanel>(find.byType(DemoPanel)).scenario.flags, {
+      DemoFlag.longNames,
+      DemoFlag.offline,
+    });
+    expect(prefs.getString('core.token'), 'live');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('every registered scenario mounts without a live session', (tester) async {
     final prefs = await SharedPreferences.getInstance();
     final live = AppSession();
@@ -89,6 +183,7 @@ void main() {
         DemoHost(key: ValueKey(scenario.id), session: live, locale: locale, initial: scenario),
       );
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
       await tester.pump(const Duration(milliseconds: 350));
       expect(tester.takeException(), isNull, reason: scenario.id);
       expect(find.byType(DemoPanel), findsOneWidget);

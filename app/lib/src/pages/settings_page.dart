@@ -10,6 +10,7 @@ import '../chat/model_picker.dart';
 import '../core_client.dart';
 import '../router.dart';
 import '../session.dart';
+import '../demo/demo_session.dart';
 import '../loading.dart';
 import '../widgets.dart';
 import 'environments_page.dart';
@@ -323,6 +324,10 @@ class _ModelSettingsState extends State<ModelSettings> {
       _error = null;
       _connections = connections;
     });
+    widget.session.onScenario(context, 'model.create', () => _edit());
+    if (connections.providers.isNotEmpty) {
+      widget.session.onScenario(context, 'model.edit', () => _edit(connections.providers.first));
+    }
   });
 
   Future<void> _change(Future<LlmProviders> Function() run) async {

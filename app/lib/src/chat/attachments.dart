@@ -221,7 +221,7 @@ class _SentAttachmentState extends State<SentAttachment> {
                     ),
                   ),
             onPressed: preview == null
-                ? download
+                ? (widget.api.config.backend == null ? download : null)
                 : () => showTRDialog<void>(
                     context: context,
                     builder: (_) => TRDialog(
@@ -233,7 +233,7 @@ class _SentAttachmentState extends State<SentAttachment> {
               appearance: TRAppearance.ghost,
               label: context.l10n.chatDownload,
               icon: const Icon(LucideIcons.download),
-              onPressed: saving ? null : download,
+              onPressed: saving || widget.api.config.backend != null ? null : download,
             ),
           ),
         ),

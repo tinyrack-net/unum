@@ -39,7 +39,7 @@ Future<void> main(List<String> args) async {
   usePathUrlStrategy();
   final session = AppSession();
   final locale = LocaleController(await SharedPreferences.getInstance());
-  final requested = kIsWeb ? Scenario.find(Uri.base.queryParameters['demo']) : null;
+  final requested = kIsWeb ? Scenario.fromUri(Uri.base) : null;
   final initial = requested != null && (kDebugMode || await AppSession.allowDemoLink()) ? requested : null;
   runApp(DemoHost(session: session, locale: locale, initial: initial));
   // Started at sign-in: stay in the tray until opened.
@@ -229,6 +229,7 @@ class _UnumAppState extends State<UnumApp> {
                                 : Overlay.wrap(
                                     child: DemoPanel(
                                       scenario: widget.scenario!,
+                                      backend: (widget.session as DemoSession).backend,
                                       select: widget.select!,
                                       exit: () => widget.select!(null),
                                       theme: widget.onTheme!,

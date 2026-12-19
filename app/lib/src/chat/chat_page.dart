@@ -19,6 +19,7 @@ import '../pages/home_shell.dart';
 import '../router.dart';
 import '../pages/settings_page.dart' show SettingsCategory;
 import '../session.dart';
+import '../demo/demo_session.dart';
 import '../widgets.dart' show pageMaxWidth, secondaryActionSize;
 import '../loading.dart';
 import 'activity.dart';
@@ -210,6 +211,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   bool _paste(KeyEvent e) {
+    if (widget.session.isDemo) return false;
     final keyboard = HardwareKeyboard.instance;
     if (_inputFocus.hasFocus &&
         e is KeyDownEvent &&
@@ -734,6 +736,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                         canSendEmpty: _draft.hasFiles && _draft.ready,
                         accessory: ContextMeter(
                           usage: _usage,
+                          onReady: (open) => widget.session.onScenario(context, 'chat.context', open),
                           compact: _running || _loading || _link != _Link.online
                               ? null
                               : () => _send('/compact'),

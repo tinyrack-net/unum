@@ -10,6 +10,7 @@ import '../chat/chat_markdown.dart';
 import '../core_client.dart';
 import '../widgets.dart';
 import '../session.dart';
+import '../demo/demo_session.dart';
 import '../loading.dart';
 
 class EnvironmentsPage extends StatefulWidget {
@@ -49,7 +50,13 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     if (_envs == null && _error != null && mounted) setState(() => _error = null);
     try {
       final envs = await widget.session.fetchEnvironments();
-      if (mounted) setState(() => _envs = envs);
+      if (!mounted) return;
+      setState(() => _envs = envs);
+      widget.session.onScenario(context, 'env.create', _create);
+      if (envs.isNotEmpty) {
+        widget.session.onScenario(context, 'env.edit', () => _edit(envs.first));
+        widget.session.onScenario(context, 'env.delete', () => _delete(envs.first));
+      }
     } on ApiException catch (e) {
       if (e.unauthorized) return widget.onUnauthorized();
       _toast(e.message, error: true);

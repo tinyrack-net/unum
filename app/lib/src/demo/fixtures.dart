@@ -1,0 +1,117 @@
+import 'dart:convert';
+
+import '../core_client.dart';
+
+// A small deterministic bar chart for the real thumbnail decoder.
+final previewBytes = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAKAAAABgCAIAAAAVRe7OAAABPklEQVR4nO3asQ2CUBRAUTEOwQoMYccado5l5yguZmljQUM+3JxTE/KTmxfghWle1gtd19EHYF8CxwkcJ3CcwHECxwkcJ3CcwHECxwkcdxt9AH7u7+eWyz6P1/Z7muA4geMEjhM4TuA4geN8Jv2xx+fKKCY4TuA4geMEjhM4TuA4geMEjjv0oqO0cBjFBMcJHCdw3KGfwWd0tPcGExwncJzAcQLHCRwncJzAcQLHZRcdR1s4jGKC4wSOEzhO4DiB4wSOEzhO4DiB4wSO27SqtPY7LxMcJ3CcwHECxwkcJ3CcwHECxwkct/tPd7ZgY5ngOIHjBI4TOE7gOIHjBI4TOE7gOIHjBI4TOE7gOIHjBI4TOE7gOIHjBI4TOE7gOIHjpnlZR5+BHZngOIHjBI4TOE7gOIHjBI4TOE7gOIHjvg1nFtfuzSTFAAAAAElFTkSuQmCC',
+);
+final attachments = [
+  for (final id in ['cover', 'chart'])
+    ChatAttachment(id, '$id.png', 'image/png', previewBytes.length, 160, 96),
+  const ChatAttachment('report', 'review-2026-12-19.md', 'text/markdown', 3200, null, null),
+];
+
+List<TranscriptItem> agentBatch() => [
+  for (final (i, state) in ['completed', 'failed', 'running'].indexed)
+    SubagentItem(
+      SubagentRun.fromJson({
+        'id': 'agent-$i',
+        'batch': 'release',
+        'model': 'demo',
+        'status': state,
+        'steps': i + 1,
+        'started_at': 1750000000,
+        if (i < 2) 'finished_at': 1750000010,
+        'usage': {'input': 1500, 'output': 320},
+        'activity': [],
+        'task': {
+          'agent': 'reviewer',
+          'title': ['Docs', 'Web', 'Mobile'][i],
+          'task': 'Review the release checklist.',
+        },
+        if (i < 2) 'result': i == 0 ? 'README.md ✓' : 'Build failed · exit 1',
+      }),
+    ),
+];
+
+const toolBatch = [
+  ToolItem('read', 'read', {'path': 'README.md'}, ok: true, output: '# Release checklist'),
+  ToolItem('test', 'shell', {'command': 'flutter test'}, ok: false, output: '1 test failed'),
+  ToolItem('logs', 'read', {'path': 'out/test.log'}, ok: true, output: 'Expected: 3\nActual: 2'),
+];
+
+class Fixtures {
+  Fixtures(this.count, this.longNames);
+  final int count;
+  final bool longNames;
+  String name(String text, int i) => '${longNames ? '$text ' * 12 : text} ${i + 1}';
+  List<Map<String, dynamic>> rows(Map<String, dynamic> Function(int) build) => [
+    for (var i = 0; i < count; i++) {'id': 'item-$i', 'updated_at': 1750000000, ...build(i)},
+  ];
+  late final notes = rows(
+    (i) => {'title': name('Release notes', i), 'content': '## Review\n\n- Web\n- Mobile', 'revision': 1},
+  );
+  late final skills = rows(
+    (i) => {
+      'name': 'review-$i',
+      'description': name('Review release artifacts', i),
+      'enabled': i.isEven,
+      'source': i == 0 ? 'system' : 'user',
+      'files': [],
+      'body': 'Check the release checklist.',
+    },
+  );
+  late final servers = rows(
+    (i) => {
+      'name': 'studio-$i',
+      'title': name('Studio', i),
+      'url': 'https://studio-$i.invalid/mcp',
+      'source': 'user',
+      'enabled': i % 4 != 3,
+      'auth': i % 4 == 1 ? 'oauth' : 'none',
+      'status': ['connected', 'needs_auth', 'error', 'disabled'][i % 4],
+      if (i % 4 == 2) 'last_error': 'HTTP 503',
+      'tools': i % 4 == 0
+          ? [
+              {'name': 'list_documents', 'description': 'List documents', 'read_only': true},
+            ]
+          : [],
+    },
+  );
+  late final secrets = rows(
+    (i) => {
+      'kind': ['login', 'api_token', 'o_auth', 'browser_state'][i % 4],
+      'name': name('Studio', i),
+      'origin': 'https://studio-$i.invalid',
+      'fields': i % 4 == 0 ? ['username', 'password'] : ['token'],
+      if (i.isOdd) 'last_used_at': 1750000100,
+    },
+  );
+  late final tasks = rows(
+    (i) => {
+      'revision': 1,
+      'state': i.isEven ? 'active' : 'paused',
+      'last_state': i.isEven ? 'succeeded' : 'failed',
+      'next_at': 1900000000,
+      'unread': i == 0 ? 1 : 0,
+      'definition': {
+        'name': name('Daily review', i),
+        'trigger': {'frequency': 'daily', 'time': '09:00', 'timezone': 'Asia/Seoul', 'date': '2026-01-01'},
+        'action': {'type': 'prompt', 'prompt': 'Review the daily report.'},
+      },
+    },
+  );
+  late final sessions = rows(
+    (i) => {
+      'name': name(i.isEven ? 'Studio' : 'Phone', i),
+      'current': i == 0,
+      'created_at': 1750000000,
+      'last_seen': 1750000000,
+    },
+  );
+  late final files = [
+    for (var i = 0; i < count; i++) '${name('Report', i)}.${['md', 'png', 'json', 'pdf'][i % 4]}',
+  ];
+  late final capsules = [for (var i = 0; i < count; i++) name('Dashboard', i)];
+}
