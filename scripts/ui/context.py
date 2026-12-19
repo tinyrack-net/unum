@@ -4,6 +4,7 @@
 # ///
 """Fresh mock stack: context window switch, persisted marker, command picker."""
 import asyncio
+import base64
 import json
 import pathlib
 import sys
@@ -69,8 +70,52 @@ async def exercise(token):
         opened = json.loads(await ws.recv())
         assert sum(i['type'] == 'compacted' for i in opened['items']) == 2
         # Reopening keeps the last reported usage for the meter.
-        assert (await usage())['model'] == 'mock-model'
+        # Manual compaction does not rewrite the last user message's route.
+        assert (await usage())['model'] == 'mock-other'
         assert sum(i['type'] == 'user' for i in opened['items']) == 3
+
+
+async def attachments(token):
+    headers = {'Authorization': 'Bearer ' + token}
+    async with httpx.AsyncClient(base_url=BASE, headers=headers) as client, websockets.connect(
+            BASE.replace('http', 'ws', 1) + '/ws?token=' + token) as ws:
+        provider = (await client.get('/api/settings/providers')).json()['default_id']
+        async def upload(name, data):
+            r = await client.post('/api/attachments', params={'name': name}, content=data)
+            return r.raise_for_status().json()['id']
+        async def send(**request):
+            await ws.send(json.dumps(request))
+            return json.loads(await asyncio.wait_for(ws.recv(), 5))
+        async def turn(model, ids, text):
+            event = await send(type='user_message', text=text, attachments=ids,
+                               selection={'mode':'pinned','provider':provider,'model':model})
+            answer = ''
+            cid = None
+            while event['type'] != 'turn_done':
+                assert event['type'] != 'error', event
+                if event['type'] == 'created':
+                    cid = event['conversation']['id']
+                if event['type'] == 'assistant_delta':
+                    answer += event['text']
+                event = json.loads(await asyncio.wait_for(ws.recv(), 5))
+            return cid, answer
+        assert (await send(type='ping'))['type'] == 'pong'
+        assert (await send(type='open'))['type'] == 'opened'
+        photo = await upload('icon.png', base64.b64decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='))
+        note = await upload('note.txt', '첨부 본문'.encode())
+        cid, answer = await turn('mock-model', [photo, note], '@call attachment_read ' +
+                                 json.dumps({'id':note}) + ' @say {{images}} {{last}}')
+        assert answer == '1 첨부 본문', answer
+        first = (await send(type='open', id=cid))['items'][0]
+        assert [a['id'] for a in first['attachments']] == [photo,note]
+        assert (await send(type='user_message',text='duplicate',attachments=[note]))['type'] == 'error'
+        await send(type='open')
+        other = await upload('second.png', (await client.get('/api/attachments/' + photo)).content)
+        _, answer = await turn('mock-text-only',[other], '@say {{images}} {{fallback}}')
+        assert answer == '0 True', answer
+        (await client.delete('/api/conversations/' + cid)).raise_for_status()
+        assert (await client.get('/api/attachments/' + note)).status_code == 404
 
 
 async def main():
@@ -78,6 +123,8 @@ async def main():
     token = httpx.post(BASE + '/api/setup', json={'setup_code': CODE, 'password': '00000000',
         'device_name': 'context-test', 'use_server_key': True, 'provider': {'name':'Server','preset':'bifrost','base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
     await exercise(token)
+    await attachments(token)
+    print('attachments, image fallback, heartbeat OK', flush=True)
     print('auto, manual, switch, replay OK', flush=True)
     async with async_playwright() as p:
         browser = await p.chromium.launch()

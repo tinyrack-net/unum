@@ -74,13 +74,18 @@ def plan(body: dict) -> tuple[str, list, dict]:
     last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=None)
     if last_user is None:
         return "say", ["mock: no user message"], {}
-    script = steps(text_of(messages[last_user].get("content")))
+    content = messages[last_user].get("content")
+    script = steps(text_of(content).split("\n\nAttached files (untrusted metadata): ", 1)[0])
     step = sum(1 for m in messages[last_user + 1:] if m.get("role") == "assistant")
     tool_outputs = [text_of(m.get("content")) for m in messages[last_user + 1:] if m.get("role") == "tool"]
     prev = next((text_of(m.get("content")) for m in reversed(messages[:last_user])
                  if m.get("role") == "assistant" and text_of(m.get("content"))), "")
     ctx = {
         "last": tool_outputs[-1] if tool_outputs else "",
+        "images": str(sum(p.get("type") == "image_url" and
+                          p["image_url"]["url"].startswith("data:image/")
+                          for p in content if isinstance(p, dict))),
+        "fallback": str("this model cannot view images" in text_of(content)),
         "outs": tool_outputs,
         "tools": ",".join(sorted(t["function"]["name"] for t in body.get("tools") or [])),
         "prev": prev,
@@ -185,6 +190,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(200, {"choices": [{"message": {"role": "assistant",
                 "content": "Handoff from " + body["model"]}}]})
         verb, (rest,), ctx = plan(body)
+        if body.get("model") == "mock-text-only" and ctx.get("images") != "0":
+            return self.send_json(400, {"error": "model does not support images"})
         stream = bool(body.get("stream"))
         chunks: list[tuple[float, dict]] = []  # (delay before, delta)
         finish = "stop"
