@@ -99,6 +99,7 @@ async fn run_session(args: &Args, state: &Arc<ops::State>) -> Result<()> {
     let hello = EnvdToHub::Hello(Hello {
         env_name: args.name.clone(),
         write_bytes: true,
+        read_bytes: response.headers().contains_key(unum_proto::envd::READ_BYTES_CAPABILITY),
         create_dir: folders,
         search_dirs: response.headers().contains_key(unum_proto::envd::SEARCH_CAPABILITY),
         home: folders.then(std::env::home_dir).flatten().and_then(|p| p.into_os_string().into_string().ok()),

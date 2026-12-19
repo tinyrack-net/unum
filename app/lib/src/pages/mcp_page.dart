@@ -181,41 +181,33 @@ class _McpSettingsState extends State<McpSettings> {
                   onCheckedChange: (v) => _setAccess(v ? 'manage' : 'use'),
                 ),
         ),
-        Section(
+        Section.list(
           title: context.l10n.mcpServers,
-          child: servers == null
-              ? _error != null
-                    ? const SizedBox.shrink()
-                    : const LoadingRegion(
-                        child: LoadingIdentities(
-                          icon: Icon(LucideIcons.plug),
-                          actions: [loadingSwitch, loadingMenu],
-                        ),
-                      )
-              : servers.isEmpty
-              ? Padding(
-                  padding: EdgeInsets.symmetric(vertical: TRSpacing.medium),
-                  child: TRText(context.l10n.mcpNoServersYet, color: TRTextColor.muted),
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final (i, s) in servers.indexed) ...[
-                      if (i > 0) const TRSeparator(),
-                      _ServerRow(
-                        key: ValueKey(s.id),
-                        session: widget.session,
-                        server: s,
-                        busy: _busy == s.id,
-                        onSignIn: () => _run(s.id, () async => signInMcp(_api, s.id)),
-                        onToken: () => _token(s),
-                        onRefresh: () => _run(s.id, () async => _api.refreshMcp(s.id)),
-                        onToggle: (v) => _run(s.id, () async => _api.setMcpEnabled(s.id, v)),
-                        onDelete: () => _delete(s),
-                      ),
-                    ],
-                  ],
+          children: [
+            if (servers == null) ...[
+              if (_error == null)
+                const LoadingRegion(
+                  child: LoadingIdentities(
+                    icon: Icon(LucideIcons.plug),
+                    actions: [loadingSwitch, loadingMenu],
+                  ),
                 ),
+            ] else if (servers.isEmpty)
+              TRText(context.l10n.mcpNoServersYet, color: TRTextColor.muted)
+            else
+              for (final s in servers)
+                _ServerRow(
+                  key: ValueKey(s.id),
+                  session: widget.session,
+                  server: s,
+                  busy: _busy == s.id,
+                  onSignIn: () => _run(s.id, () async => signInMcp(_api, s.id)),
+                  onToken: () => _token(s),
+                  onRefresh: () => _run(s.id, () async => _api.refreshMcp(s.id)),
+                  onToggle: (v) => _run(s.id, () async => _api.setMcpEnabled(s.id, v)),
+                  onDelete: () => _delete(s),
+                ),
+          ],
         ),
       ],
     );
@@ -265,130 +257,127 @@ class _ServerRowState extends State<_ServerRow> {
       _ => (context.l10n.mcpError, TRStatusVariant.danger),
     };
     final host = Uri.tryParse(s.url)?.host ?? s.url;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.small,
-        children: [
-          Row(
-            spacing: TRSpacing.medium,
-            children: [
-              Icon(LucideIcons.plug, color: context.tinyrackTheme.textMuted),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: TRSpacing.extraSmall,
-                  children: [
-                    Wrap(
-                      spacing: TRSpacing.small,
-                      runSpacing: TRSpacing.extraSmall,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        TRText(s.title),
-                        TRBadge(variant: variant, child: Text(badge)),
-                      ],
-                    ),
-                    TRText(
-                      [host, if (s.source == 'agent') context.l10n.mcpAddedByTheAssistant].join(' · '),
-                      variant: TRTextVariant.bodySm,
-                      color: TRTextColor.muted,
-                      truncate: true,
-                    ),
-                  ],
-                ),
-              ),
-              if (widget.busy) const TRSpinner(),
-              TRSwitch(
-                checked: s.enabled,
-                onCheckedChange: widget.onToggle,
-                semanticLabel: context.l10n.commonUse(s.title.toString()),
-              ),
-              TRMenu.icon(
-                icon: const Icon(LucideIcons.ellipsis),
-                label: context.l10n.commonOptions(s.title.toString()),
-                menuChildren: [
-                  if (s.auth == 'oauth')
-                    TRMenuItem(
-                      leadingIcon: const Icon(LucideIcons.externalLink),
-                      onPressed: widget.onSignIn,
-                      child: Text(
-                        s.status == 'connected' ? context.l10n.mcpSignInAgain : context.l10n.authSignIn,
-                      ),
-                    ),
-                  if (s.auth == 'token')
-                    TRMenuItem(
-                      leadingIcon: const Icon(LucideIcons.keyRound),
-                      onPressed: widget.onToken,
-                      child: Text(context.l10n.mcpReplaceToken),
-                    ),
-                  TRMenuItem(
-                    leadingIcon: const Icon(LucideIcons.refreshCw),
-                    onPressed: widget.onRefresh,
-                    child: Text(context.l10n.mcpReloadTools),
-                  ),
-                  TRMenuItem(
-                    leadingIcon: const Icon(LucideIcons.trash2),
-                    onPressed: widget.onDelete,
-                    child: Text(context.l10n.commonRemove),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          if (s.status == 'needs_auth' && !widget.busy)
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TRButton(
-                appearance: TRAppearance.outline,
-                leading: Icon(s.auth == 'oauth' ? LucideIcons.externalLink : LucideIcons.keyRound),
-                onPressed: s.auth == 'oauth' ? widget.onSignIn : widget.onToken,
-                child: Text(s.auth == 'oauth' ? context.l10n.authSignIn : context.l10n.mcpEnterToken),
-              ),
-            ),
-          if (s.status == 'error' && s.lastError != null)
-            TRText(s.lastError!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
-          TRCollapsible(
-            open: _showPermissions,
-            onOpenChange: (v) => setState(() => _showPermissions = v),
-            trigger: Text(context.l10n.settingsPolicy),
-            content: _showPermissions
-                ? ServicePermissions(key: ValueKey(s.id), session: widget.session, server: s)
-                : const SizedBox.shrink(),
-          ),
-          if (s.tools.isNotEmpty)
-            TRCollapsible(
-              open: _showTools,
-              onOpenChange: (v) => setState(() => _showTools = v),
-              trigger: TRText(
-                context.l10n.mcpToolsHeading(s.tools.length.toString()),
-                variant: TRTextVariant.bodySm,
-                color: TRTextColor.muted,
-              ),
-              content: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: TRSpacing.small,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: TRSpacing.small,
+      children: [
+        Row(
+          spacing: TRSpacing.medium,
+          children: [
+            Icon(LucideIcons.plug, color: context.tinyrackTheme.textMuted),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: TRSpacing.extraSmall,
                 children: [
-                  for (final t in s.tools)
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          spacing: TRSpacing.small,
-                          children: [
-                            TRText(t.name, variant: TRTextVariant.code),
-                            if (t.readOnly) const TRBadge(child: Text('read-only')),
-                          ],
-                        ),
-                        if (t.description.isNotEmpty)
-                          TRText(t.description, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-                      ],
-                    ),
+                  Wrap(
+                    spacing: TRSpacing.small,
+                    runSpacing: TRSpacing.extraSmall,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      TRText(s.title),
+                      TRBadge(variant: variant, child: Text(badge)),
+                    ],
+                  ),
+                  TRText(
+                    [host, if (s.source == 'agent') context.l10n.mcpAddedByTheAssistant].join(' · '),
+                    variant: TRTextVariant.bodySm,
+                    color: TRTextColor.muted,
+                    truncate: true,
+                  ),
                 ],
               ),
             ),
-        ],
-      ),
+            if (widget.busy) const TRSpinner(),
+            TRSwitch(
+              checked: s.enabled,
+              onCheckedChange: widget.onToggle,
+              semanticLabel: context.l10n.commonUse(s.title.toString()),
+            ),
+            TRMenu.icon(
+              icon: const Icon(LucideIcons.ellipsis),
+              label: context.l10n.commonOptions(s.title.toString()),
+              menuChildren: [
+                if (s.auth == 'oauth')
+                  TRMenuItem(
+                    leadingIcon: const Icon(LucideIcons.externalLink),
+                    onPressed: widget.onSignIn,
+                    child: Text(
+                      s.status == 'connected' ? context.l10n.mcpSignInAgain : context.l10n.authSignIn,
+                    ),
+                  ),
+                if (s.auth == 'token')
+                  TRMenuItem(
+                    leadingIcon: const Icon(LucideIcons.keyRound),
+                    onPressed: widget.onToken,
+                    child: Text(context.l10n.mcpReplaceToken),
+                  ),
+                TRMenuItem(
+                  leadingIcon: const Icon(LucideIcons.refreshCw),
+                  onPressed: widget.onRefresh,
+                  child: Text(context.l10n.mcpReloadTools),
+                ),
+                TRMenuItem(
+                  leadingIcon: const Icon(LucideIcons.trash2),
+                  onPressed: widget.onDelete,
+                  child: Text(context.l10n.commonRemove),
+                ),
+              ],
+            ),
+          ],
+        ),
+        if (s.status == 'needs_auth' && !widget.busy)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TRButton(
+              appearance: TRAppearance.outline,
+              leading: Icon(s.auth == 'oauth' ? LucideIcons.externalLink : LucideIcons.keyRound),
+              onPressed: s.auth == 'oauth' ? widget.onSignIn : widget.onToken,
+              child: Text(s.auth == 'oauth' ? context.l10n.authSignIn : context.l10n.mcpEnterToken),
+            ),
+          ),
+        if (s.status == 'error' && s.lastError != null)
+          TRText(s.lastError!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
+        TRCollapsible(
+          open: _showPermissions,
+          onOpenChange: (v) => setState(() => _showPermissions = v),
+          trigger: Text(context.l10n.settingsPolicy),
+          content: _showPermissions
+              ? ServicePermissions(key: ValueKey(s.id), session: widget.session, server: s)
+              : const SizedBox.shrink(),
+        ),
+        if (s.tools.isNotEmpty)
+          TRCollapsible(
+            open: _showTools,
+            onOpenChange: (v) => setState(() => _showTools = v),
+            trigger: TRText(
+              context.l10n.mcpToolsHeading(s.tools.length.toString()),
+              variant: TRTextVariant.bodySm,
+              color: TRTextColor.muted,
+            ),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: TRSpacing.small,
+              children: [
+                for (final t in s.tools)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        spacing: TRSpacing.small,
+                        children: [
+                          TRText(t.name, variant: TRTextVariant.code),
+                          if (t.readOnly) const TRBadge(child: Text('read-only')),
+                        ],
+                      ),
+                      if (t.description.isNotEmpty)
+                        TRText(t.description, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

@@ -275,6 +275,30 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(root in out.split("||")[0], f"commands run in the project folder by default ({out[:100]!r})")
     check("deep" in out.split("||")[1] and "SUB-RULE-22" in out.split("||")[1],
           "reading below a folder with AGENTS.md shows that file")
+    _, ev = await chat(token, script(
+        call("attachment_send", {"path": "sub/deep/file.txt", "name": "result.txt"}),
+        call("attachment_send", {"path": "sub/deep/file.txt", "env": "other-env"}),
+        "@say done"), cid)
+    files = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
+    assert len(files) == 1, outputs(ev)
+    sent = files[0]
+    check(sent["name"] == "result.txt" and "works only in environment" in outputs(ev),
+          "delivery honors project scope and display name")
+    async with Chat(token) as ch:
+        transcript = (await ch.open(cid))["items"]
+        check({"type": "assistant_attachment", "file": sent} in transcript,
+              "delivered file survives reopening the conversation")
+    turn = sum(item['type'] == 'user' for item in transcript) - 1
+    branch = (await c.post(f"{BASE}/api/conversations/{cid}/branch", headers=h,
+                          json={"turn": turn, "regenerate": False})).raise_for_status().json()
+    async with Chat(token) as ch:
+        copied = next(i['file'] for i in (await ch.open(branch['id']))['items'] if i['type'] == 'assistant_attachment')
+    check(copied['id'] != sent['id'] and (await c.get(f"{BASE}/api/attachments/{copied['id']}", headers=h)).content == b"deep\n",
+          "branch has an independent copy of a delivered file")
+    (await c.delete(f"{BASE}/api/conversations/{branch['id']}", headers=h)).raise_for_status()
+    url = f"{BASE}/api/attachments/{sent['id']}"
+    check((await c.get(url, headers=h)).content == b"deep\n" and (await c.get(url)).status_code == 401,
+          "delivered file downloads only when signed in")
     details = {"display_name": "개발 PC", "description": "Run test builds"}
     saved = await c.put(f"{BASE}/api/envs/{ENV}", headers=h, json=details)
     check(saved.is_success and saved.json()["name"] == ENV, "editing details preserves the pairing ID")
@@ -883,6 +907,24 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
         check(kinds == ["user", "assistant", "user", "assistant"], f"reopen replays the transcript ({kinds})")
         check(not opened["running"], "reopened conversation is idle")
 
+    branch_url = f"{BASE}/api/conversations/{cid}/branch"
+    for regenerate in [False, True]:
+        response = await c.post(branch_url, headers=h, json={"turn": 0, "regenerate": regenerate})
+        response.raise_for_status()
+        branch = response.json()["id"]
+        async with Chat(token) as ch:
+            snapshot = await ch.open(branch)
+            if snapshot["running"]:
+                while (await ch.recv(timeout=5))["type"] != "turn_done":
+                    pass
+                snapshot = await ch.open(branch)
+            check(branch != cid and snapshot["items"] == opened["items"][:2],
+                  f"branch preserves exactly the selected turn (regenerate={regenerate})")
+        async with Chat(token) as ch:
+            check((await ch.open(cid))["items"] == opened["items"], "original remains unchanged")
+    check((await c.post(branch_url, headers=h, json={"turn": 99, "regenerate": False})).is_error,
+          "invalid branch point rejected")
+
     async with Chat(token) as ch:
         await ch.open()
         await ch.ws.send(json.dumps({"type": "user_message", "text": '@progress app_list {} @say done'}))
@@ -910,6 +952,13 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
               "idle on reopen; private reasoning never reaches the client")
         check([i["text"] for i in replay["items"] if i["type"] == "summary"] == ["Check the workspace first."],
               "public summary deltas replay as one summary")
+
+    mixed, events = await chat(token, "@interleave test")
+    async with Chat(token) as ch:
+        replay = await ch.open(mixed)
+        check([(i['type'], i['text']) for i in replay['items'][1:]] == [
+            ('assistant', 'First'), ('summary', 'Public'), ('assistant', 'Second')],
+            "public summary between answer fragments survives replay")
 
     # Stop keeps the streamed text; the conversation continues.
     async with Chat(token) as ch:

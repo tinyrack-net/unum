@@ -80,7 +80,7 @@ pub struct Args {
 }
 
 pub struct App {
-    diagnostics: diagnostics::Cache,
+    diagnostics: diagnostics::Diagnostics,
     auth: api::oidc::Auth,
     pub args: Args,
     /// Context windows and image support learned per model.
@@ -166,7 +166,7 @@ async fn serve() -> Result<()> {
     let conversations = chat::Conversations::load(db.clone()).await?;
     let runtime = Arc::new(runtime::Resources::new(&args.data_dir)?);
     let app = Arc::new(App {
-        diagnostics: diagnostics::Cache::default(),
+        diagnostics: diagnostics::Diagnostics::default(),
         auth,
         models: llm::catalog::Catalog::load(db.clone()).await?,
         hub,
@@ -192,7 +192,6 @@ async fn serve() -> Result<()> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            cleanup.diagnostics.expire();
             if let Err(e) = cleanup.attachments.expire().await {
                 tracing::warn!("attachment cleanup: {e}");
             }

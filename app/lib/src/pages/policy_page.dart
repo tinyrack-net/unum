@@ -134,7 +134,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
       if (e.unauthorized) {
         await session.unauthorized();
       } else if (mounted) {
-        snack(context, context.l10n.policySaveFailed(e.message.toString()));
+        snack(context, context.l10n.policySaveFailed(e.message.toString()), error: true);
       }
     } finally {
       if (mounted) setState(() => saving = false);
@@ -187,26 +187,23 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
     );
   }
 
-  Widget _ruleLayout(Widget text, Widget control) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: TRSpacing.small),
-    child: LayoutBuilder(
-      builder: (context, c) {
-        if (c.maxWidth < 480) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.small,
-            children: [text, control],
-          );
-        }
-        return Row(
-          spacing: TRSpacing.medium,
-          children: [
-            Expanded(child: text),
-            SizedBox(width: TRMeasurements.measureMd, child: control),
-          ],
+  Widget _ruleLayout(Widget text, Widget control) => LayoutBuilder(
+    builder: (context, c) {
+      if (c.maxWidth < 480) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: TRSpacing.small,
+          children: [text, control],
         );
-      },
-    ),
+      }
+      return Row(
+        spacing: TRSpacing.medium,
+        children: [
+          Expanded(child: text),
+          SizedBox(width: TRMeasurements.measureMd, child: control),
+        ],
+      );
+    },
   );
 }
 
@@ -329,29 +326,20 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
                       color: TRTextColor.muted,
                     ),
                     for (final group in _groups.entries)
-                      Section(
+                      Section.list(
                         title: group.key,
-                        child: Column(
-                          children: [
-                            for (final (i, (key, label)) in group.value.indexed) ...[
-                              if (i > 0) const TRSeparator(),
-                              rule(key, label),
-                            ],
-                          ],
-                        ),
+                        children: [for (final (key, label) in group.value) rule(key, label)],
                       ),
                     if (others.isNotEmpty)
-                      Section(
+                      Section.list(
                         title: context.l10n.policyPreviousExceptions,
-                        child: Column(
-                          children: [
-                            for (final key in others)
-                              rule(
-                                key,
-                                key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
-                              ),
-                          ],
-                        ),
+                        children: [
+                          for (final key in others)
+                            rule(
+                              key,
+                              key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
+                            ),
+                        ],
                       ),
                     Align(
                       alignment: AlignmentDirectional.centerStart,
@@ -393,7 +381,7 @@ class _ServicePermissionsState extends State<ServicePermissions> with _PolicyEdi
     final s = widget.server;
     if (policy == null) {
       return loading(
-        Column(
+        TRDividedRows(
           children: [
             for (final name in [
               context.l10n.policyServicePermission,
@@ -411,8 +399,7 @@ class _ServicePermissionsState extends State<ServicePermissions> with _PolicyEdi
       );
     }
     final prefix = 'service:${s.id}:';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return TRDividedRows(
       children: [
         rule(
           '$prefix*',

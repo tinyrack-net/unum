@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use object_store::{ObjectStore, path::Path};
 use sqlx::Row;
 use std::sync::Arc;
-use unum_proto::client::{Attachment, MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_IMAGE_BYTES};
+use unum_proto::client::{Attachment, AttachmentMetadata, MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_IMAGE_BYTES};
 use uuid::Uuid;
 
 /// Longest image edge sent to a model. Larger images cost tokens without
@@ -102,14 +102,12 @@ fn prepare_image(data: &[u8]) -> Result<(Vec<u8>, &'static str, u32, u32)> {
 }
 
 fn row_to(r: &sqlx::any::AnyRow) -> Result<Attachment> {
-    let dim = |c: &str| r.get::<Option<i64>, _>(c).and_then(|n| u32::try_from(n).ok());
     Ok(Attachment {
         id: r.get::<String, _>("id").parse()?,
         name: r.get("name"),
         mime: r.get("mime"),
         size: r.get::<i64, _>("size") as u64,
-        width: dim("width"),
-        height: dim("height"),
+        metadata: serde_json::from_str(r.try_get("metadata")?)?,
     })
 }
 
@@ -132,29 +130,72 @@ impl Attachments {
             ensure!(data.len() <= MAX_FILE_BYTES, "Files can be at most {} MB.", MAX_FILE_BYTES >> 20);
             (data, None, None)
         };
-        let a = Attachment {
-            id: Uuid::new_v4(),
-            name,
-            mime: mime.into(),
-            size: bytes.len() as u64,
-            width,
-            height,
-        };
+        self.store_file(None, name, mime, bytes, AttachmentMetadata { width, height }).await
+    }
+
+    /// Deliver a snapshot, never the resized model input used for user uploads.
+    pub async fn deliver(&self, conversation: Uuid, name: &str, data: Vec<u8>) -> Result<Attachment> {
+        ensure!(data.len() <= MAX_FILE_BYTES, "File exceeds attachment limit");
+        let name = clean_name(name);
+        let mime = sniff(&name, &data);
+        let mut metadata = AttachmentMetadata::default();
+        if mime.starts_with("image/")
+            && let Ok((w, h)) =
+                image::ImageReader::new(std::io::Cursor::new(&data)).with_guessed_format()?.into_dimensions()
+            && u64::from(w) * u64::from(h) <= 48_000_000
+        {
+            metadata.width = Some(w);
+            metadata.height = Some(h);
+        }
+        self.store_file(Some(conversation), name, mime, data, metadata).await
+    }
+
+    async fn store_file(
+        &self,
+        conversation: Option<Uuid>,
+        name: String,
+        mime: &str,
+        bytes: Vec<u8>,
+        metadata: AttachmentMetadata,
+    ) -> Result<Attachment> {
+        let a =
+            Attachment { id: Uuid::new_v4(), name, mime: mime.into(), size: bytes.len() as u64, metadata };
         self.store.put(&key(a.id), bytes.into()).await.context("could not store the file")?;
-        sqlx::query(
-            "INSERT INTO attachments (id, conversation_id, name, mime, size, width, height, created_at) \
-             VALUES ($1, NULL, $2, $3, $4, $5, $6, $7)",
+        let result = sqlx::query(
+            "INSERT INTO attachments (id, name, mime, size, metadata, origin, created_at, conversation_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(a.id.to_string())
         .bind(&a.name)
         .bind(&a.mime)
         .bind(a.size as i64)
-        .bind(a.width.map(i64::from))
-        .bind(a.height.map(i64::from))
+        .bind(serde_json::to_string(&a.metadata)?)
+        .bind(if conversation.is_some() { "assistant" } else { "user" })
         .bind(crate::chat::now() as i64)
+        .bind(conversation.map(|id| id.to_string()))
         .execute(&self.db.pool)
-        .await?;
+        .await;
+        if let Err(err) = result {
+            let _ = self.store.delete(&key(a.id)).await;
+            return Err(err.into());
+        }
         Ok(a)
+    }
+
+    /// Independent object and ownership so deleting either chat is safe.
+    pub async fn duplicate(&self, source: Uuid, target: Uuid, id: Uuid) -> Result<Attachment> {
+        let mut file = self.get(source, id).await?;
+        file.id = Uuid::new_v4();
+        self.store.copy(&key(id), &key(file.id)).await?;
+        let result = sqlx::query("INSERT INTO attachments (id,conversation_id,name,mime,size,metadata,origin,created_at) \
+            SELECT $1,$2,name,mime,size,metadata,origin,$3 FROM attachments WHERE id = $4 AND conversation_id = $5 RETURNING id")
+            .bind(file.id.to_string()).bind(target.to_string()).bind(crate::chat::now() as i64)
+            .bind(id.to_string()).bind(source.to_string()).fetch_one(&self.db.pool).await;
+        if let Err(error) = result {
+            let _ = self.store.delete(&key(file.id)).await;
+            return Err(error.into());
+        }
+        Ok(file)
     }
 
     /// Binds pending uploads to `conversation`, in the order given. Fails
@@ -328,13 +369,25 @@ mod tests {
     async fn images_are_bounded_and_files_kept() -> Result<()> {
         let (a, dir) = store().await?;
         let big = a.upload("../photo.png", png(4096, 1024, false)).await?;
-        assert_eq!((big.width, big.height, big.mime.as_str()), (Some(2048), Some(512), "image/jpeg"));
+        assert_eq!(
+            (big.metadata.width, big.metadata.height, big.mime.as_str()),
+            (Some(2048), Some(512), "image/jpeg")
+        );
         assert_eq!(big.name, "photo.png");
+        let original = png(4096, 32, false);
+        let owner = Uuid::new_v4();
+        let sent = a.deliver(owner, "original.png", original.clone()).await?;
+        assert_eq!(sent.metadata.width, Some(4096));
+        assert_eq!(a.get(owner, sent.id).await?, sent);
+        assert_eq!(a.bytes(sent.id).await?, original);
+        assert!(a.claim(Uuid::new_v4(), &[sent.id]).await.is_err());
+        a.delete_conversation(owner).await?;
+        assert!(a.bytes(sent.id).await.is_err());
         let clear = a.upload("icon.png", png(16, 16, true)).await?;
         assert_eq!(clear.mime, "image/png");
         assert!(a.upload("fake.png", b"\x89PNG\r\n\x1a\nnot really".to_vec()).await.is_err());
         let text = a.upload("notes.md", "# 제목\n".repeat(10_000).into_bytes()).await?;
-        assert_eq!((text.mime.as_str(), text.width), ("text/markdown", None));
+        assert_eq!((text.mime.as_str(), text.metadata.width), ("text/markdown", None));
 
         let conv = Uuid::new_v4();
         assert!(a.claim(conv, &[big.id, big.id]).await.is_err());
@@ -363,7 +416,13 @@ mod tests {
 
         assert!(a.discard(clear.id).await?);
         assert!(!a.discard(big.id).await?);
+        let branch = Uuid::new_v4();
+        let copy = a.duplicate(conv, branch, text.id).await?;
+        assert_ne!(copy.id, text.id);
+        assert!(a.get(conv, copy.id).await.is_err());
         a.delete_conversation(conv).await?;
+        assert_eq!(a.read_text(branch, copy.id, 0).await?, first);
+        a.delete_conversation(branch).await?;
         assert!(a.find(big.id).await?.is_none());
         assert!(a.bytes(big.id).await.is_err());
         let _ = std::fs::remove_dir_all(dir);

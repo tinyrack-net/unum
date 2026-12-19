@@ -124,8 +124,7 @@ class _FilesState extends State<FilesSettings> {
       Section(
         title: context.l10n.filesSharedFiles,
         description: context.l10n.filesAvailableToTheAssistantWithYourApproval,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: TRNavigationGroup(
           children: [
             if (busy && names == null)
               const LoadingRegion(

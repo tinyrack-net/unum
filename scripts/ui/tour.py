@@ -167,6 +167,16 @@ async def settings_extra(page: Page):
                         ("Files", "files"), ("This device", "this-device"), ("About", "about")]:
         await click(page, label, exact=True)
         await shot(page, f"11c-settings-{slug}")
+        if slug == "this-device":
+            toggle = sem(page).get_by_role("switch", name="Group tool calls", exact=True)
+            await toggle.wait_for(timeout=3000)
+            assert await toggle.get_attribute("aria-checked") == "true"
+            await toggle.click(timeout=3000)
+            await page.reload()
+            await enable_semantics(page)
+            await toggle.wait_for(timeout=5000)
+            assert await toggle.get_attribute("aria-checked") == "false"
+            await toggle.click(timeout=3000)
         if slug == "skills":
             await click(page, "New skill", exact=True)
             await shot(page, "11c-skill-editor")
@@ -413,12 +423,14 @@ async def main():
             ).first.wait_for(timeout=3000)
             await page.screenshot(path=OUT / "07b-summary-open.png")
             await summary.click(timeout=3000)
-            await sem(page).get_by_role("button", name="Workspace, · 2 actions, Done", exact=True).wait_for(timeout=5000)
+            await sem(page).get_by_role("button", name="2 actions · Run a workspace command, Done", exact=True).wait_for(timeout=5000)
             # Check pointer states before resizing. Flutter web keeps a stale
             # semantics scroll offset when a list stops scrolling after a
             # resize, so hit targets drift from the painted rows.
-            group = sem(page).get_by_role("button", name="Workspace, · 2 actions, Done", exact=True)
+            group = sem(page).get_by_role("button", name="2 actions · Run a workspace command, Done", exact=True)
             await group.wait_for(timeout=3000)
+            await sem(page).get_by_role('button', name='Branch from here').wait_for(timeout=3000)
+            await sem(page).get_by_role('button', name='Regenerate answer').wait_for(timeout=3000)
             await pointer_states(page, group)
             await shot(page, "08-chat-done")
             # Grouped details must be independently accessible, even after
@@ -426,7 +438,7 @@ async def main():
             await group.wait_for(timeout=3000)
             await group.click(timeout=3000)
             await shot(page, "08b-chat-steps")
-            tool = sem(page).get_by_role("button", name="Run a workspace command").first
+            tool = sem(page).get_by_role("button", name=re.compile("^Run a workspace command")).first
             await tool.click(timeout=3000)
             await shot(page, "09-chat-tool-open")
             await group.click(timeout=3000)

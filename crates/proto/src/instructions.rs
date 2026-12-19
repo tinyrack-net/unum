@@ -19,18 +19,6 @@ pub struct Diagnostics {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Section {
-    pub name: String,
-    pub text: String,
-}
-
-/// Concatenating section texts without separators yields the exact system message.
-#[derive(Clone, Serialize, Deserialize)]
 pub struct Prompt {
-    pub sections: Vec<Section>,
-    pub timestamp: u64,
-    pub model: String,
-    pub project: Option<String>,
-    pub characters: usize,
-    pub tokens: usize,
+    pub text: String,
 }

@@ -116,6 +116,15 @@ async def attachments(token):
         assert answer == '0 True', answer
         (await client.delete('/api/conversations/' + cid)).raise_for_status()
         assert (await client.get('/api/attachments/' + note)).status_code == 404
+        assert (await send(type='open'))['type'] == 'opened'
+        cid, _ = await turn('mock-model', [], '@call attachment_send ' + json.dumps({
+            'env': 'sandbox-1', 'path': '/etc/os-release', 'name': 'system.txt'}) + ' @say File attached.')
+        items = (await send(type='open', id=cid))['items']
+        files = [i['file'] for i in items if i['type'] == 'assistant_attachment']
+        assert len(files) == 1, items
+        sent = files[0]
+        data = (await client.get('/api/attachments/' + sent['id'])).raise_for_status().content
+        return cid, data
 
 
 async def main():
@@ -123,7 +132,7 @@ async def main():
     token = httpx.post(BASE + '/api/setup', json={'setup_code': CODE, 'password': '00000000',
         'device_name': 'context-test', 'use_server_key': True, 'provider': {'name':'Server','preset':'bifrost','base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
     await exercise(token)
-    await attachments(token)
+    cid, data = await attachments(token)
     print('attachments, image fallback, heartbeat OK', flush=True)
     print('auto, manual, switch, replay OK', flush=True)
     async with async_playwright() as p:
@@ -150,6 +159,21 @@ async def main():
         await host.get_by_role('button', name='/help').first.click()
         await host.get_by_text('list commands', exact=False).or_(host.get_by_label('list commands', exact=False)).first.wait_for()
         print('command picker OK')
+        await page.goto(BASE + '/c/' + cid)
+        await page.locator('flt-semantics-placeholder').evaluate('(e) => e.click()')
+        download = host.get_by_role('button', name='Download', exact=True).first
+        await download.wait_for()
+        for size, w, h in [('desktop', 1280, 800), ('mobile', 390, 844)]:
+            await page.set_viewport_size({'width': w, 'height': h})
+            for scheme in ('dark', 'light'):
+                await page.emulate_media(color_scheme=scheme)
+                await page.wait_for_timeout(250)
+                await page.screenshot(path=pathlib.Path(OUT) / f'attachment-{size}-{scheme}.png')
+        async with page.expect_download(timeout=5000) as pending:
+            await download.click()
+        saved = await pending.value
+        assert saved.suggested_filename == 'system.txt' and (await saved.path()).read_bytes() == data
+        print('attachment download OK')
         await browser.close()
 
 

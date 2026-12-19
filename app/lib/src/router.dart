@@ -221,6 +221,14 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
 GoRouter buildRouter(AppSession session) {
   final shellKey = GlobalKey<NavigatorState>(debugLabel: 'shell');
   final settingsKey = GlobalKey<NavigatorState>(debugLabel: 'settings');
+  // go_router already dispatches Back to the active navigator. Also keep
+  // each shell's parent route aware of its child's pop capability, so a
+  // root modal closing cannot tell Android the entire app is at its root.
+  Widget shellNavigator(GlobalKey<NavigatorState> key, Widget child) => NavigatorPopHandler<Object?>(
+    onPopWithResult: (result) => key.currentState?.maybePop(result),
+    child: child,
+  );
+
   return GoRouter(
     refreshListenable: session,
     initialLocation: Routes.chat,
@@ -333,7 +341,11 @@ GoRouter buildRouter(AppSession session) {
         navigatorKey: shellKey,
         // The main sidebar stays put; only the content changes.
         pageBuilder: (context, state, child) => NoTransitionPage(
-          child: HomeShell(session: session, location: state.uri.path, child: child),
+          child: HomeShell(
+            session: session,
+            location: state.uri.path,
+            child: shellNavigator(shellKey, child),
+          ),
         ),
         routes: [
           GoRoute(
@@ -367,7 +379,11 @@ GoRouter buildRouter(AppSession session) {
             navigatorKey: settingsKey,
             pageBuilder: (context, state, child) => NoTransitionPage(
               key: const ValueKey('settings'),
-              child: SettingsShell(session: session, location: state.uri.path, child: child),
+              child: SettingsShell(
+                session: session,
+                location: state.uri.path,
+                child: shellNavigator(settingsKey, child),
+              ),
             ),
             routes: [
               GoRoute(

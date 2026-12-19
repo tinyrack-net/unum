@@ -290,16 +290,21 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
               ]),
               if (!data.enabled) TRText(context.l10n.schedulesDisabled),
               if (visible.isEmpty) TRText(context.l10n.schedulesEmpty, color: TRTextColor.muted),
-              for (final row in visible)
-                TRNavigationRow(
-                  leading: Icon(row.unread > 0 ? LucideIcons.bell : LucideIcons.calendarClock),
-                  label: Text(
-                    '${row.name}${row.unread > 0 ? context.l10n.schedulesUnread((row.unread).toString()) : ''}',
-                  ),
-                  description: Text(
-                    '${scheduleDescription(row.trigger)}\n${row.state == 'active' ? context.l10n.schedulesNext((_local(row.next)).toString()) : _state(row.state)}${row.last == null ? '' : ' · ${_state(row.last!)}'}',
-                  ),
-                  onPressed: () => context.go(Routes.schedule(row.id)),
+              if (visible.isNotEmpty)
+                TRNavigationGroup(
+                  children: [
+                    for (final row in visible)
+                      TRNavigationRow(
+                        leading: Icon(row.unread > 0 ? LucideIcons.bell : LucideIcons.calendarClock),
+                        label: Text(
+                          '${row.name}${row.unread > 0 ? context.l10n.schedulesUnread((row.unread).toString()) : ''}',
+                        ),
+                        description: Text(
+                          '${scheduleDescription(row.trigger)}\n${row.state == 'active' ? context.l10n.schedulesNext((_local(row.next)).toString()) : _state(row.state)}${row.last == null ? '' : ' · ${_state(row.last!)}'}',
+                        ),
+                        onPressed: () => context.go(Routes.schedule(row.id)),
+                      ),
+                  ],
                 ),
             ]),
           ),

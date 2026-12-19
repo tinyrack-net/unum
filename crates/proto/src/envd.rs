@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub const ENVD_PATH: &str = "/envd/connect";
 /// Older hubs reject unknown Hello fields. Opt in during the WebSocket upgrade.
 pub const SEARCH_CAPABILITY: &str = "x-unum-folder-search";
+pub const READ_BYTES_CAPABILITY: &str = "x-unum-read-bytes";
 pub const FOLDER_CAPABILITY: &str = "x-unum-project-folders";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +22,8 @@ pub struct Hello {
     pub envd_version: String,
     #[serde(default)]
     pub write_bytes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_bytes: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create_dir: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -48,6 +51,7 @@ pub enum HubToEnvd {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     Exec(ExecRequest),
+    ReadBytes { path: String },
     WriteBytes { path: String, data: String },
     ReadFile { path: String, max_bytes: Option<u64> },
     WriteFile { path: String, content: String },
@@ -89,6 +93,7 @@ pub enum OpResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OpValue {
+    Bytes { data: String },
     Exec(ExecResult),
     File { content: String, truncated: bool },
     Dir { entries: Vec<DirEntry> },

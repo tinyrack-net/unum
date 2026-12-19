@@ -60,6 +60,7 @@ pub fn decide(
                 | "env_list"
                 | "env_status"
                 | "attachment_read"
+                | "attachment_send"
                 | "env_read_file"
                 | "env_list_dir"
                 | "notes_search"

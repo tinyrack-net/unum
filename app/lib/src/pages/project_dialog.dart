@@ -570,7 +570,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       );
     }
     final prefix = recent.isEmpty ? 0 : recent.length + 2;
-    return ListView.builder(
+    return ListView.separated(
+      separatorBuilder: (_, _) => const SizedBox(height: TRSpacing.extraSmall),
       controller: _searching ? _scroll : null,
       key: ValueKey((_env!.name, _path, _query)),
       padding: EdgeInsets.zero,
@@ -629,6 +630,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       child: Text(label),
     );
     final target = _new ? _join(_path, _folder) : _path;
+    final status = _searching
+        ? _searchError ?? (_limited ? l.projectLimited : _home)
+        : issue ?? (target.isEmpty ? l.projectFolder : target);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: TRSpacing.medium,
@@ -708,28 +712,29 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           ),
         ),
         const TRSeparator(),
-        if (_searching)
-          TRNavigationRow.staticContent(
-            leading: Icon(_searchError != null ? LucideIcons.circleAlert : LucideIcons.search),
-            label: Text(
-              _searchError ?? (_limited ? l.projectLimited : _home),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+        // The fixed status region is separate from the scrolling folder list.
+        Semantics(
+          container: true,
+          liveRegion: issue != null || _searchError != null,
+          child: TRNavigationRow.staticContent(
+            leading: Icon(
+              (_searching ? _searchError : issue) != null
+                  ? LucideIcons.circleAlert
+                  : _searching
+                  ? LucideIcons.search
+                  : LucideIcons.folderOpen,
             ),
-          )
-        else
-          TRNavigationRow.staticContent(
-            leading: Icon(issue == null ? LucideIcons.folderOpen : LucideIcons.circleAlert),
             label: Tooltip(
-              message: issue ?? target,
+              message: status,
               child: TRText(
-                issue ?? (target.isEmpty ? l.projectFolder : target),
+                status,
                 variant: TRTextVariant.bodySm,
-                color: issue == null ? TRTextColor.muted : TRTextColor.danger,
+                color: (_searching ? _searchError : issue) == null ? TRTextColor.muted : TRTextColor.danger,
                 truncate: true,
               ),
             ),
           ),
+        ),
         if (phone)
           action
         else

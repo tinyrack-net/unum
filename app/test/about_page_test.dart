@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -6,6 +7,7 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/about_page.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/widgets.dart';
 
 class _Session implements AppSession {
   @override
@@ -31,6 +33,8 @@ void main() {
       buildSignature: '',
     );
     final session = _Session();
+    final controller = TRToastController();
+    addTearDown(controller.dispose);
     tester.view.physicalSize = const Size(360, 720);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -39,18 +43,53 @@ void main() {
       MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
-        home: Scaffold(body: AboutPage(session: session)),
+        home: AppToasts(
+          controller: controller,
+          child: TRToastRegion(
+            controller: controller,
+            child: Scaffold(body: AboutPage(session: session)),
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('Unum'), findsOneWidget);
     expect(find.text('https://example.test'), findsOneWidget);
     expect(find.textContaining('private-token'), findsNothing);
+    final list = find.byType(TRListCard);
+    final inner = tester.getRect(list).deflate(TRControlMetrics.borderWidth);
+    final rows = find.descendant(of: list, matching: find.byType(TRNavigationRow));
+    final lines = find.descendant(of: list, matching: find.byType(TRSeparator));
+    final inset = tester.getRect(rows.first).top - inner.top;
+    expect(inset, greaterThan(0));
+    expect(inner.bottom - tester.getRect(rows.last).bottom, closeTo(inset, .01));
+    expect(lines, findsNWidgets(rows.evaluate().length - 1));
+    for (var i = 0; i < lines.evaluate().length; i++) {
+      final line = tester.getRect(lines.at(i));
+      expect(line.top - tester.getRect(rows.at(i)).bottom, closeTo(inset, .01));
+      expect(tester.getRect(rows.at(i + 1)).top - line.bottom, closeTo(inset, .01));
+    }
+    final position = tester.getTopLeft(find.text('Server address'));
     for (var i = 0; i < 5; i++) {
       expect(session.developer, isFalse);
       await tester.tap(find.text('App version'));
       await tester.pump();
+      expect(tester.getTopLeft(find.text('Server address')), position);
+      expect(controller.toasts.length, i < 2 ? 0 : 1);
     }
     expect(session.developer, isTrue);
+    expect((controller.toasts.single.title as Text).data, 'Developer options enabled.');
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'] as String;
+      return null;
+    });
+    await tester.tap(find.text('Server address'));
+    await tester.pumpAndSettle();
+    expect(copied, 'https://example.test');
+    await tester.pump();
+    expect((controller.toasts.last.title as Text).data, 'Server address copied.');
+    await tester.pump(const Duration(seconds: 4));
+    expect(controller.toasts, isEmpty);
   });
 }

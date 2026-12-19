@@ -45,34 +45,26 @@ class AboutPage extends StatelessWidget {
                     const TRText('Unum', variant: TRTextVariant.headingLg),
                   ],
                 ),
-                TRCard(
-                  padding: TRCardPadding.sm,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      VersionButton(session: session),
-                      if (updatesEnabled) ...[
-                        const TRSeparator(),
-                        TRNavigationRow(
-                          leading: const Icon(LucideIcons.refreshCw),
-                          label: Text(l.updateCheck),
-                          onPressed: () => checkUpdates(context, session.device, manual: true),
-                        ),
-                      ],
-                      const TRSeparator(),
-                      TRNavigationRow(
-                        leading: const Icon(LucideIcons.server),
-                        label: Text(l.authAddress),
-                        description: Text(address),
-                        trailing: TRTooltip(message: l.commonCopy, child: const Icon(LucideIcons.copy)),
-                        disclosure: false,
-                        onPressed: () async {
+                TRListCard(
+                  children: [
+                    VersionButton(session: session),
+                    if (updatesEnabled) UpdateRow(device: session.device),
+                    TRNavigationRow(
+                      leading: const Icon(LucideIcons.server),
+                      label: Text(l.authAddress),
+                      description: Text(address),
+                      trailing: TRTooltip(message: l.commonCopy, child: const Icon(LucideIcons.copy)),
+                      disclosure: false,
+                      onPressed: () async {
+                        try {
                           await Clipboard.setData(ClipboardData(text: address));
-                          if (context.mounted) snack(context, l.chatCopied);
-                        },
-                      ),
-                    ],
-                  ),
+                          if (context.mounted) snack(context, l.addressCopied);
+                        } on PlatformException {
+                          if (context.mounted) snack(context, l.copyFailed, error: true);
+                        }
+                      },
+                    ),
+                  ],
                 ),
               ],
             ),

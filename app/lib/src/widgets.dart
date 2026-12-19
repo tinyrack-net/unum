@@ -270,10 +270,16 @@ class PageBody extends StatelessWidget {
   }
 }
 
-/// Titled settings section: heading and description outside, content in a
-/// card.
+/// Titled settings card. Use Section.list when the body consists of divided rows.
 class Section extends StatelessWidget {
-  const Section({required this.title, this.description, this.child, this.trailing, this.footer, super.key});
+  const Section({required this.title, this.description, this.child, this.trailing, this.footer, super.key})
+    : rows = null;
+  const Section.list({required this.title, this.description, required List<Widget> children, super.key})
+    : rows = children,
+      child = null,
+      trailing = null,
+      footer = null;
+  final List<Widget>? rows;
 
   final String title;
   final String? description;
@@ -284,28 +290,30 @@ class Section extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final footer = this.footer;
+    final header = Row(
+      spacing: TRSpacing.medium,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: TRSpacing.extraSmall,
+            children: [
+              TRText(title, variant: TRTextVariant.headingSm),
+              if (description != null)
+                TRText(description!, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+            ],
+          ),
+        ),
+        if (trailing != null) Semantics(container: true, child: trailing),
+      ],
+    );
+    if (rows case final items?) return TRListCard(header: header, children: items);
     return TRCard(
       padding: TRCardPadding.lg,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            spacing: TRSpacing.medium,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: TRSpacing.extraSmall,
-                  children: [
-                    TRText(title, variant: TRTextVariant.headingSm),
-                    if (description != null)
-                      TRText(description!, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-                  ],
-                ),
-              ),
-              if (trailing != null) Semantics(container: true, child: trailing),
-            ],
-          ),
+          header,
           if (child != null) ...[const SizedBox(height: TRSpacing.large), child!],
           if (footer != null) ...[
             const SizedBox(height: TRSpacing.large),
@@ -317,6 +325,23 @@ class Section extends StatelessWidget {
   }
 }
 
-/// Shows a short confirmation at the bottom of the screen.
-void snack(BuildContext context, String message) =>
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+/// One region above the navigator, shared by routes, dialogs and background checks.
+class AppToasts extends InheritedWidget {
+  const AppToasts({required this.controller, required super.child, super.key});
+  final TRToastController controller;
+
+  @override
+  bool updateShouldNotify(AppToasts oldWidget) => oldWidget.controller != controller;
+}
+
+void snack(BuildContext context, String message, {String? id, bool error = false, Widget? action}) {
+  context.getInheritedWidgetOfExactType<AppToasts>()?.controller.show(
+    TRToastData(
+      id: id ?? message,
+      title: Text(message),
+      action: action,
+      variant: error ? TRStatusVariant.danger : TRStatusVariant.neutral,
+      duration: Duration(seconds: error ? 5 : 3),
+    ),
+  );
+}

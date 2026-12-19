@@ -59,6 +59,18 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
         ),
         children: [
           const LanguagePicker(),
+          ValueListenableBuilder<bool>(
+            valueListenable: widget.session.groupTools,
+            builder: (context, checked, _) => Section(
+              title: context.l10n.chatGroupTools,
+              description: context.l10n.chatGroupHint,
+              trailing: TRSwitch(
+                semanticLabel: context.l10n.chatGroupTools,
+                checked: checked,
+                onCheckedChange: widget.session.setGroupTools,
+              ),
+            ),
+          ),
           if (widget.session.config?.local == true) LocalServerSettings(session: widget.session),
           TRText(
             device.isEmpty
@@ -68,29 +80,22 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
           ),
           if (_error != null) ErrorAlert(_error!),
           if (!device.isEmpty)
-            Section(
+            Section.list(
               title: defaultDeviceName(context.l10n),
               description: link.online
                   ? context.l10n.thisConnectedToTheServer
                   : context.l10n.thisNotConnectedToTheServer,
-              child: Column(
-                children: [
-                  for (final (i, f) in link.features.indexed) ...[
-                    if (i > 0) const TRSeparator(),
-                    _FeatureRow(
-                      feature: f,
-                      enabled: link.enabled(f),
-                      supported: link.supported(f),
-                      busy: _busy.contains(f.id),
-                      onChanged: (v) => _toggle(f, v),
-                    ),
-                  ],
-                  if (device.computer case final computer?) ...[
-                    if (link.features.isNotEmpty) const TRSeparator(),
-                    _ComputerSwitch(computer: computer),
-                  ],
-                ],
-              ),
+              children: [
+                for (final f in link.features)
+                  _FeatureRow(
+                    feature: f,
+                    enabled: link.enabled(f),
+                    supported: link.supported(f),
+                    busy: _busy.contains(f.id),
+                    onChanged: (v) => _toggle(f, v),
+                  ),
+                if (device.computer case final computer?) _ComputerSwitch(computer: computer),
+              ],
             ),
         ],
       ),
@@ -132,39 +137,36 @@ class _FeatureRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.tinyrackTheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
-      child: Row(
-        spacing: TRSpacing.medium,
-        children: [
-          Icon(feature.icon, color: colors.textMuted),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: TRSpacing.extraSmall,
-              children: [
-                TRText(feature.title),
-                TRText(
-                  supported
-                      ? feature.description
-                      : (feature.unsupportedReason ?? context.l10n.thisNotAvailableOnThisDevice),
-                  variant: TRTextVariant.bodySm,
-                  color: TRTextColor.muted,
-                ),
-              ],
-            ),
+    return Row(
+      spacing: TRSpacing.medium,
+      children: [
+        Icon(feature.icon, color: colors.textMuted),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: TRSpacing.extraSmall,
+            children: [
+              TRText(feature.title),
+              TRText(
+                supported
+                    ? feature.description
+                    : (feature.unsupportedReason ?? context.l10n.thisNotAvailableOnThisDevice),
+                variant: TRTextVariant.bodySm,
+                color: TRTextColor.muted,
+              ),
+            ],
           ),
-          if (busy)
-            const TRSpinner()
-          else
-            TRSwitch(
-              checked: enabled,
-              disabled: !supported,
-              onCheckedChange: onChanged,
-              semanticLabel: feature.title,
-            ),
-        ],
-      ),
+        ),
+        if (busy)
+          const TRSpinner()
+        else
+          TRSwitch(
+            checked: enabled,
+            disabled: !supported,
+            onCheckedChange: onChanged,
+            semanticLabel: feature.title,
+          ),
+      ],
     );
   }
 }
@@ -208,35 +210,32 @@ class _ComputerSwitchState extends State<_ComputerSwitch> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
-          child: Row(
-            spacing: TRSpacing.medium,
-            children: [
-              Icon(LucideIcons.monitor, color: context.tinyrackTheme.textMuted),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: TRSpacing.extraSmall,
-                  children: [
-                    TRText(l.thisUseThisComputer),
-                    TRText(
-                      ThisComputer.bundled ? l.computerFullAccess : l.thisThisBuildOfUnumDoesNotInclude,
-                      variant: TRTextVariant.bodySm,
-                      color: TRTextColor.muted,
-                    ),
-                    if (c.enabled) TRText('${c.name} · $status', variant: TRTextVariant.bodySm),
-                  ],
-                ),
+        Row(
+          spacing: TRSpacing.medium,
+          children: [
+            Icon(LucideIcons.monitor, color: context.tinyrackTheme.textMuted),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: TRSpacing.extraSmall,
+                children: [
+                  TRText(l.thisUseThisComputer),
+                  TRText(
+                    ThisComputer.bundled ? l.computerFullAccess : l.thisThisBuildOfUnumDoesNotInclude,
+                    variant: TRTextVariant.bodySm,
+                    color: TRTextColor.muted,
+                  ),
+                  if (c.enabled) TRText('${c.name} · $status', variant: TRTextVariant.bodySm),
+                ],
               ),
-              TRSwitch(
-                checked: c.enabled,
-                disabled: !ThisComputer.bundled || _busy,
-                onCheckedChange: _toggle,
-                semanticLabel: l.thisUseThisComputer,
-              ),
-            ],
-          ),
+            ),
+            TRSwitch(
+              checked: c.enabled,
+              disabled: !ThisComputer.bundled || _busy,
+              onCheckedChange: _toggle,
+              semanticLabel: l.thisUseThisComputer,
+            ),
+          ],
         ),
         if ((_error ?? c.error) case final message?) ErrorAlert(message),
       ],
