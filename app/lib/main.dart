@@ -12,6 +12,7 @@ import 'src/device/desktop.dart';
 import 'src/device/window_frame.dart';
 import 'src/router.dart';
 import 'src/session.dart';
+import 'src/device/updates.dart';
 
 Future<void> main(List<String> args) async {
   // Debug builds can be driven by tools over the VM service (Marionette);
@@ -54,9 +55,20 @@ class UnumApp extends StatefulWidget {
 
 class _UnumAppState extends State<UnumApp> {
   late final GoRouter _router = buildRouter(widget.session);
+  final _updates = UpdateMonitor();
+
+  @override
+  void initState() {
+    super.initState();
+    _updates.start(
+      () => _router.routerDelegate.navigatorKey.currentState?.overlay?.context,
+      widget.session.device,
+    );
+  }
 
   @override
   void dispose() {
+    _updates.dispose();
     _router.dispose();
     super.dispose();
   }

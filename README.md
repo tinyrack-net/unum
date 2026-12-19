@@ -15,6 +15,26 @@ It checks the source run, commit and checksums, then creates a draft for
 review. It does not publish a release or update `latest`. For the next release,
 bump the version in both `Cargo.toml` and `app/pubspec.yaml`.
 
+### Desktop installation and updates
+
+- Apple Silicon macOS: `brew install --cask tinyrack-net/tap/unum`
+- Linux x86_64 or ARM64 with GTK 3: `brew install --formula tinyrack-net/tap/unum`
+
+Use `brew upgrade --cask unum` or `brew upgrade --formula unum` for these installations.
+The tap workflow consumes the latest stable release, not a separate build. Debian installations
+are also externally managed. Only GitHub release builds opt in with `--dart-define=UNUM_DISTRIBUTION=github`.
+Direct AppImage, macOS app, Windows setup/portable and GitHub Android builds query GitHub's
+latest stable release at startup and every 12 hours while active. Settings → About allows a
+manual check. Only after approval does the app download and verify the exact asset size and
+GitHub SHA-256 digest. These checks trust GitHub and its release publishers, not an independent
+signature. Desktop updates stop the local server and envd. Back up portable directories before
+updating; keep personal files outside the application bundle.
+
+Android uses `--flavor github` for the direct APK. The system requires installation consent;
+if prompted to allow this source, return to About and check again. Use `--flavor play` without
+the distribution define for store builds: no APK installer code, file provider or install permission.
+Web, iOS, debug, default and store builds do not check GitHub. Versions before 0.1.1 require a manual upgrade.
+
 ### Mobile downloads
 
 - Android: `unum-<version>-android-universal.apk` is signed for direct installation

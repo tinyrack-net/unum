@@ -39,9 +39,9 @@ git checkout -q --detach $Commit 2>&1 | Out-Null
 if ((git rev-parse HEAD) -ne $Commit) { "FAIL windows checkout is not at $Commit (push first)"; exit 1 }
 Set-Location app
 flutter pub get 2>&1 | Out-Null
-cmd /c "flutter build apk --debug --target-platform android-x64 -t integration_test/android_test.dart --dart-define=UNUM_TEST_BASE=http://10.0.2.2:$Port 2>&1" | Select -Last 1 | Out-Null
+cmd /c "flutter build apk --flavor play --debug --target-platform android-x64 -t integration_test/android_test.dart --dart-define=UNUM_TEST_BASE=http://10.0.2.2:$Port 2>&1" | Select -Last 1 | Out-Null
 Need 'apk build'
-& $adb install -r -g build\app\outputs\flutter-apk\app-debug.apk | Out-Null; Need 'install'
+& $adb install -r -g build\app\outputs\flutter-apk\app-play-debug.apk | Out-Null; Need 'install'
 & $adb logcat -c
 & $adb shell am force-stop net.tinyrack.unum | Out-Null
 & $adb shell am start -n net.tinyrack.unum/.MainActivity | Out-Null

@@ -17,5 +17,11 @@ WizardStyle=modern
 [Files]
 Source: "{#GetEnv('BUNDLE')}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[INI]
+Filename: "{app}\distribution.ini"; Section: "Unum"; Key: "Installer"; String: "github"
+
+[UninstallDelete]
+Type: files; Name: "{app}\distribution.ini"
+
 [Icons]
 Name: "{autoprograms}\Unum"; Filename: "{app}\unum.exe"

@@ -13,7 +13,9 @@ $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
 $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/$cpu/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
 if (!$crt) { throw "Visual C++ runtime not found for $cpu" }
 Copy-Item "$($crt.FullName)/*.dll" $env:BUNDLE -Force
+Set-Content -Path "$env:BUNDLE/portable.txt" -Value 'GitHub portable distribution'
 Compress-Archive -Path "$env:BUNDLE/*" -DestinationPath "$env:DIST/$env:BASENAME.zip" -Force
+Remove-Item "$env:BUNDLE/portable.txt"
 $compiler = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
 if (!(Test-Path $compiler)) { choco install innosetup --yes --no-progress }
 & $compiler /Qp "$PSScriptRoot/windows.iss"

@@ -13,6 +13,7 @@ import 'environments_page.dart';
 import 'home_shell.dart';
 import 'instructions_page.dart';
 import 'developer_page.dart';
+import '../device/updates.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
 import 'provider_dialog.dart';
@@ -183,7 +184,18 @@ class SettingsCategoryList extends StatelessWidget {
           ),
         TRNavigationSection(
           label: Semantics(header: true, child: Text(context.l10n.settingsAbout)),
-          child: VersionButton(session: session),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              VersionButton(session: session),
+              if (updatesEnabled)
+                TRButton(
+                  appearance: TRAppearance.ghost,
+                  onPressed: () => checkUpdates(context, session.device, manual: true),
+                  child: Text(context.l10n.updateCheck),
+                ),
+            ],
+          ),
         ),
       ],
     ),

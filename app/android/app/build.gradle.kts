@@ -28,6 +28,12 @@ android {
         versionName = flutter.versionName
     }
 
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") { dimension = "distribution" }
+        create("play") { dimension = "distribution" }
+    }
+
     // CI signs the aligned APK separately; never ship the development key.
     buildTypes {
         release {

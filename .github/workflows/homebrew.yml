@@ -1,0 +1,55 @@
+name: Publish Homebrew desktop
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency: unum-homebrew
+jobs:
+  tap:
+    if: github.repository == 'tinyrack-net/unum' && ((github.event_name == 'release' && !github.event.release.prerelease) || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Use only the latest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/tinyrack-net/unum/releases/latest > latest.json
+          tag=$(jq -er .tag_name latest.json)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$tag" --pattern release.json
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          manifest = pathlib.Path('release.json').read_bytes()
+          assets = {a['name']: a['digest'] for a in json.load(open('latest.json'))['assets']}
+          if assets['release.json'] != 'sha256:' + hashlib.sha256(manifest).hexdigest():
+              raise SystemExit('Invalid release manifest digest')
+          for name, digest in json.loads(manifest)['sha256'].items():
+              if assets.get(name) != 'sha256:' + digest:
+                  raise SystemExit(f'Asset digest mismatch: {name}')
+          PY
+          jq -e --arg tag "$tag" '"v" + .version == $tag' release.json
+          python3 scripts/release/homebrew.py release.json .
+          ruby -c Casks/unum.rb
+          ruby -c Formula/unum.rb
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: tinyrack-net/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - run: |
+          cp Casks/unum.rb tap/Casks/unum.rb
+          cp Formula/unum.rb tap/Formula/unum.rb
+          cd tap
+          git add Casks/unum.rb Formula/unum.rb
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update Unum desktop to $(jq -r .version ../release.json)"
+          git push origin HEAD:main

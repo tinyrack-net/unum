@@ -1,0 +1,78 @@
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:unum_app/src/device/update_release.dart';
+import 'package:unum_app/src/device/updates.dart';
+
+void main() {
+  const suffix = 'linux-amd64.AppImage';
+  const name = 'unum-0.10.0-$suffix';
+  const url = 'https://github.com/tinyrack-net/unum/releases/download/v0.10.0/$name';
+  final asset = {
+    'name': name,
+    'browser_download_url': url,
+    'digest': 'sha256:${sha256.convert([1, 2])}',
+    'size': 2,
+  };
+  final release = {
+    'draft': false,
+    'prerelease': false,
+    'tag_name': 'v0.10.0',
+    'assets': [asset],
+  };
+  test('default builds never poll', () => expect(updatesEnabled, isFalse));
+  test('stable upgrades only, numerical comparison, ignore build number', () {
+    expect(UpdateRelease.parse(release, '0.9.9+2', suffix)?.version, '0.10.0');
+    for (final version in ['0.10.0', '0.10.1', '1.0.0']) {
+      expect(UpdateRelease.parse(release, version, suffix), isNull);
+    }
+    for (final flag in ['draft', 'prerelease']) {
+      expect(UpdateRelease.parse({...release, flag: true}, '0.1.0', suffix), isNull);
+    }
+    expect(UpdateRelease.parse({...release, 'tag_name': 'v0.11.0-beta'}, '0.1.0', suffix), isNull);
+  });
+  test('reject wrong platform, release host, absent digest and invalid size', () {
+    for (final change in [
+      {'name': 'other'},
+      {'browser_download_url': 'https://example.org/$name'},
+      {'digest': ''},
+      {'size': -1},
+    ]) {
+      expect(
+        () => UpdateRelease.parse(
+          {
+            ...release,
+            'assets': [
+              {...asset, ...change},
+            ],
+          },
+          '0.1.0',
+          suffix,
+        ),
+        throwsA(anyOf(isA<StateError>(), isA<FormatException>())),
+      );
+    }
+  });
+  test('verify exact file length and SHA-256', () async {
+    final next = UpdateRelease.parse(release, '0.1.0', suffix)!;
+    await next.verify(
+      Stream.fromIterable([
+        [1],
+        [2],
+      ]),
+    );
+    for (final bytes in [
+      [1],
+      [2, 1],
+      [1, 2, 3],
+    ]) {
+      await expectLater(next.verify(Stream.value(bytes)), throwsFormatException);
+    }
+  });
+  test('choose the matching desktop bundle or universal APK', () {
+    expect(updateSuffix(UpdateTarget.android, ''), 'android-universal.apk');
+    expect(updateSuffix(UpdateTarget.mac, 'arm64'), 'darwin-arm64.dmg');
+    expect(updateSuffix(UpdateTarget.windowsSetup, 'amd64'), 'windows-amd64-setup.exe');
+    expect(updateSuffix(UpdateTarget.windowsPortable, 'arm64'), 'windows-arm64.zip');
+    expect(updateSuffix(UpdateTarget.appImage, 'arm64'), 'linux-arm64.AppImage');
+  });
+}
