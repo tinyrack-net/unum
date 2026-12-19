@@ -354,6 +354,9 @@ pub enum CoreToClient {
         id: Uuid,
         request: RequestKind,
     },
+    AssistantAttachment {
+        file: Attachment,
+    },
     /// An image for the user (a browser screenshot).
     Image {
         mime: String,
@@ -439,6 +442,9 @@ pub enum TranscriptItem {
         request: RequestKind,
         state: RequestState,
     },
+    AssistantAttachment {
+        file: Attachment,
+    },
     Image {
         mime: String,
         data: String,
@@ -470,7 +476,13 @@ pub struct Attachment {
     /// Media type the server detected (`image/png`, `application/pdf`, ...).
     pub mime: String,
     pub size: u64,
-    /// Image size in pixels after the server prepared it for the model.
+    // Keep the existing wire format and previously persisted transcripts readable.
+    #[serde(flatten)]
+    pub metadata: AttachmentMetadata,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -479,7 +491,7 @@ pub struct Attachment {
 
 impl Attachment {
     pub fn is_image(&self) -> bool {
-        self.width.is_some()
+        self.metadata.width.is_some()
     }
 }
 

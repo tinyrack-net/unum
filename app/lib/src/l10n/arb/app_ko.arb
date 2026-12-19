@@ -296,6 +296,7 @@
   "chatAttach": "첨부",
   "chatPhoto": "사진",
   "chatCamera": "카메라",
+  "chatDownload": "다운로드",
   "chatLimit": "최대 10개, 이미지당 20MiB, 파일당 32MiB까지 첨부할 수 있습니다.",
   "chatContext": "컨텍스트",
   "chatMeasured": "제공자 사용량",

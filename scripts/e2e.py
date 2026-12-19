@@ -275,6 +275,21 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(root in out.split("||")[0], f"commands run in the project folder by default ({out[:100]!r})")
     check("deep" in out.split("||")[1] and "SUB-RULE-22" in out.split("||")[1],
           "reading below a folder with AGENTS.md shows that file")
+    _, ev = await chat(token, script(
+        call("attachment_send", {"path": "sub/deep/file.txt", "name": "result.txt"}),
+        call("attachment_send", {"path": "sub/deep/file.txt", "env": "other-env"}),
+        "@say done"), cid)
+    files = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
+    assert len(files) == 1, outputs(ev)
+    sent = files[0]
+    check(sent["name"] == "result.txt" and "works only in environment" in outputs(ev),
+          "delivery honors project scope and display name")
+    async with Chat(token) as ch:
+        check({"type": "assistant_attachment", "file": sent} in (await ch.open(cid))["items"],
+              "delivered file survives reopening the conversation")
+    url = f"{BASE}/api/attachments/{sent['id']}"
+    check((await c.get(url, headers=h)).content == b"deep\n" and (await c.get(url)).status_code == 401,
+          "delivered file downloads only when signed in")
     details = {"display_name": "개발 PC", "description": "Run test builds"}
     saved = await c.put(f"{BASE}/api/envs/{ENV}", headers=h, json=details)
     check(saved.is_success and saved.json()["name"] == ENV, "editing details preserves the pairing ID")

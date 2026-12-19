@@ -613,6 +613,14 @@ impl Conversation {
         });
     }
 
+    pub(crate) async fn show_attachment(&self, file: unum_proto::client::Attachment) {
+        self.with(|st| {
+            st.stored.items.push(TranscriptItem::AssistantAttachment { file: file.clone() });
+            self.emit_locked(st, CoreToClient::AssistantAttachment { file });
+        });
+        self.persist_logged().await;
+    }
+
     /// Shows an image in the transcript (not sent to the model).
     pub(crate) async fn show_image(&self, mime: &str, data: &str) {
         self.with(|st| {
@@ -949,8 +957,8 @@ pub async fn prepare_turn(
                         Some(crate::llm::ImagePart {
                             attachment: a.id,
                             mime: a.mime.clone(),
-                            width: a.width?,
-                            height: a.height?,
+                            width: a.metadata.width?,
+                            height: a.metadata.height?,
                             data: None,
                         })
                     })

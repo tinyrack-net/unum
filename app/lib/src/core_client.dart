@@ -1136,6 +1136,9 @@ sealed class TranscriptItem {
       AgentRequest.fromJson(j['request'] as Map<String, dynamic>),
       RequestState.fromJson(j['state'] as Map<String, dynamic>),
     ),
+    'assistant_attachment' => AssistantAttachmentItem(
+      ChatAttachment.fromJson(j['file'] as Map<String, dynamic>),
+    ),
     'image' => ImageItem(j['mime'] as String, j['data'] as String),
     _ => ErrorItem(j['message'] as String? ?? currentMessages.errorUnknownItem(j['type'].toString())),
   };
@@ -1201,6 +1204,11 @@ class SummaryItem extends TranscriptItem {
   const SummaryItem(this.id, this.text);
   final String id;
   final String text;
+}
+
+class AssistantAttachmentItem extends TranscriptItem {
+  const AssistantAttachmentItem(this.file);
+  final ChatAttachment file;
 }
 
 class AssistantItem extends TranscriptItem {
@@ -1588,10 +1596,18 @@ sealed class CoreEvent {
       j['id'] as String,
       RequestState.fromJson(j['state'] as Map<String, dynamic>),
     ),
+    'assistant_attachment' => AssistantAttachmentEvent(
+      ChatAttachment.fromJson(j['file'] as Map<String, dynamic>),
+    ),
     'image' => ImageEvent(j['mime'] as String, j['data'] as String),
     'turn_done' => TurnDone(stopped: j['stopped'] as bool? ?? false),
     _ => CoreError(j['message'] as String? ?? currentMessages.errorUnknownEvent(j['type'].toString())),
   };
+}
+
+class AssistantAttachmentEvent extends CoreEvent {
+  const AssistantAttachmentEvent(this.file);
+  final ChatAttachment file;
 }
 
 class ImageEvent extends CoreEvent {

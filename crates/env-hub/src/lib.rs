@@ -166,6 +166,9 @@ impl Environments {
         if !current.enabled || current.token != rec.token {
             return Err(disabled().into());
         }
+        if matches!(op, Op::ReadBytes { .. }) && !conn.hello.read_bytes {
+            bail!("Update envd to send attachments");
+        }
         if matches!(op, Op::WriteBytes { .. }) && !conn.hello.write_bytes {
             bail!("Update envd to copy binary attachments");
         }
@@ -225,12 +228,13 @@ async fn envd_connect(
     if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
         return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid environment token".into()));
     }
-    let mut response = ws.on_upgrade(move |socket| async move {
+    let mut response = ws.max_frame_size(48 * 1024 * 1024).on_upgrade(move |socket| async move {
         if let Err(e) = envd_session(app, rec, socket).await {
             warn!("envd session ended: {e:#}");
         }
     });
     response.headers_mut().insert(unum_proto::envd::FOLDER_CAPABILITY, "1".parse().unwrap());
+    response.headers_mut().insert(unum_proto::envd::READ_BYTES_CAPABILITY, "1".parse().unwrap());
     Ok(response)
 }
 

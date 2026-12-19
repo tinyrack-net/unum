@@ -197,6 +197,8 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     if !turn.conv.unattended() && delegation.enabled {
         specs.push(crate::subagents::spec(delegation));
     }
+    let required = if turn.project.is_some() { vec!["path"] } else { vec!["env", "path"] };
+    specs.push(spec("attachment_send", "Send a file from the environment to the user as a downloadable snapshot in this chat (up to 32 MiB). Project paths may be relative. Optional name overrides the displayed filename.", json!({"type":"object","properties":{"env":{"type":"string"},"path":{"type":"string"},"name":{"type":"string"}},"required":required})));
     specs.push(spec("attachment_read", "Read text from an attached file by id. Offset is in characters.", json!({"type":"object","properties":{"id":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["id"]})));
     if turn.project.is_some() {
         specs.push(spec("attachment_copy", "Write an attached file to a path in this project's environment. Relative paths start in the project folder.",json!({"type":"object","properties":{"id":{"type":"string"},"path":{"type":"string"}},"required":["id","path"]})));
@@ -273,7 +275,12 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
     let settings = turn.store.features().await?;
     let features = parent.features;
     let mcp = parent.mcp;
-    let specs: Vec<_> = parent.specs.iter().filter(|s| s.function.name != "subagent_run").cloned().collect();
+    let specs: Vec<_> = parent
+        .specs
+        .iter()
+        .filter(|s| !matches!(s.function.name, "subagent_run" | "attachment_send"))
+        .cloned()
+        .collect();
     let system = format!(
         "{}\nYou are a delegated assistant. Work only on the supplied task. Do not delegate. Return a concise report with evidence. If blocked, start with BLOCKED:.",
         &parent.system[..parent.inherited_prompt_len]
@@ -528,7 +535,7 @@ async fn authorize(
     let env = args["env"].as_str().or_else(|| turn.project.map(|p| p.env.as_str()));
     let local_write = matches!(name, "attachment_copy" | "env_exec" | "env_write_file" | "skill_install");
     if let Some(project) = turn.project
-        && local_write
+        && (local_write || name == "attachment_send")
         && env != Some(project.env.as_str())
     {
         bail!(
@@ -617,6 +624,32 @@ async fn dispatch(
                     args["offset"].as_u64().unwrap_or_default() as usize,
                 )
                 .await
+        }
+        "attachment_send" => {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            use unum_proto::envd::{Op, OpResult, OpValue};
+            let env = turn
+                .project
+                .map(|p| p.env.as_str())
+                .or_else(|| args["env"].as_str())
+                .context("missing environment")?;
+            let path = args["path"].as_str().filter(|p| !p.is_empty()).context("missing file path")?;
+            let name = args["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(path);
+            let path = match turn.project {
+                Some(p) if !path.starts_with('/') && path.as_bytes().get(1) != Some(&b':') => {
+                    crate::projects::join(&p.path, path)
+                }
+                _ => path.to_owned(),
+            };
+            let bytes = match turn.hub.op(env, &Op::ReadBytes { path }).await? {
+                OpResult::Ok { value: OpValue::Bytes { data } } => STANDARD.decode(data)?,
+                OpResult::Err { message } => bail!("{message}"),
+                _ => bail!("Unexpected response from envd"),
+            };
+            let file = turn.server.attachments.deliver(turn.conv.id, name, bytes).await?;
+            let result = serde_json::to_string(&file)?;
+            turn.conv.show_attachment(file).await;
+            Ok(result)
         }
         "attachment_copy" => {
             use base64::{Engine, engine::general_purpose::STANDARD};
