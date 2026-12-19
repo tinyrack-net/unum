@@ -381,22 +381,22 @@ class _Sidebar extends StatelessWidget {
                   children: [
                     _SectionLabel(
                       context.l10n.homeProjects,
-                      action: mobile || projects.isEmpty
+                      action: !mobile && projects.isEmpty
                           ? null
                           : TRIconButton(
                               icon: const Icon(LucideIcons.folderPlus),
                               label: context.l10n.homeNewProject,
                               appearance: TRAppearance.ghost,
-                              uiSize: secondaryActionSize(context),
+                              uiSize: mobile ? TRUiSize.xl : TRUiSize.sm,
                               onPressed: () => _newProject(context),
                             ),
                     ),
                     TRNavigationGroup(
                       children: [
-                        if (mobile || projects.isEmpty)
+                        if (!mobile && projects.isEmpty)
                           TRNavigationRow(
                             compact: true,
-                            uiSize: mobile ? TRUiSize.xl : TRUiSize.md,
+                            uiSize: TRUiSize.md,
                             leading: const Icon(LucideIcons.folderPlus),
                             label: Text(context.l10n.homeNewProject),
                             disclosure: false,
@@ -521,7 +521,6 @@ class SidebarLoading extends StatelessWidget {
           _SectionLabel(context.l10n.homeProjects),
           TRNavigationGroup(
             children: [
-              if (mobile) row(.42),
               TRNavigationRow(
                 compact: true,
                 uiSize: mobile ? TRUiSize.xl : TRUiSize.lg,
@@ -556,9 +555,13 @@ class _SectionLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(TRSpacing.medium, TRSpacing.large, 0, TRSpacing.small),
+    padding: _mobile(context)
+        ? const EdgeInsetsDirectional.only(start: TRSpacing.medium, top: TRSpacing.small)
+        : const EdgeInsetsDirectional.fromSTEB(TRSpacing.medium, TRSpacing.large, 0, TRSpacing.small),
     child: ConstrainedBox(
-      constraints: BoxConstraints(minHeight: TRControlMetrics.heightOf(TRUiSize.sm)),
+      constraints: BoxConstraints(
+        minHeight: TRControlMetrics.heightOf(_mobile(context) ? TRUiSize.xl : TRUiSize.sm),
+      ),
       child: Row(
         children: [
           Expanded(

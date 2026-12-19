@@ -156,6 +156,11 @@ void main() {
     expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Settings'), findsOneWidget);
     expect(t.getSize(find.byType(TRAppShellSidebar)).width, 390);
     expect(find.byType(TRMenu), findsNothing);
+    final add = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Add project');
+    expect(add, findsOneWidget);
+    expect(find.text('Add project'), findsNothing);
+    expect(t.getCenter(add).dy, closeTo(t.getCenter(find.text('Projects')).dy, 1));
+    expect(t.getCenter(add).dx, greaterThan(t.getCenter(find.text('Projects')).dx));
     await t.longPress(find.text('Workspace'));
     await t.pumpAndSettle();
     expect(find.byType(TRDrawer), findsOneWidget);
