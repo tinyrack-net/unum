@@ -188,6 +188,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                     TRTextField(
                       label: context.l10n.projectFolder,
                       controller: _path,
+                      onEditingComplete: _path.clearComposing,
                       onSubmitted: (v) => _browse(v.trim()),
                       helperText: context.l10n.projectTypeAPathAndPressEnterOr,
                     ),

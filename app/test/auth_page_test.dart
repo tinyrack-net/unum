@@ -1,9 +1,11 @@
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/pages/login_page.dart';
+import 'package:unum_app/src/pages/connect_page.dart';
 import 'package:unum_app/src/pages/setup_page.dart';
 import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/pages/llm_fields.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -78,6 +80,68 @@ void main() {
     expect(find.text('Continue with Example ID'), findsOneWidget);
   });
 
+  test('server defaults are ready without loading models or toggling presets', () {
+    final defaults = LlmDefaults.fromJson({
+      'base_url': 'https://example.test/v1',
+      'model': 'mock',
+      'has_key': true,
+      'presets': [
+        {'id': 'custom', 'name': 'Custom', 'base_url': ''},
+      ],
+    });
+    final draft = LlmFieldsController(baseUrl: defaults.baseUrl, model: defaults.model, serverHasKey: true);
+    addTearDown(draft.dispose);
+    final initial = draft.provider.toJson();
+    expect(draft.useServerKey, isTrue);
+    expect(draft.manual, isTrue);
+    expect(draft.error, isNull);
+    draft.select(defaults.presets.single, defaults);
+    expect(draft.useServerKey, isFalse);
+    draft.apiKey.text = 'mock-only';
+    draft.select(null, defaults);
+    expect(draft.provider.toJson(), initial);
+    expect(draft.useServerKey, isTrue);
+    expect(draft.manual, isTrue);
+  });
+
+  testWidgets('failed server submission retains focus and input with keyboard open', (t) async {
+    await t.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    addTearDown(t.view.resetViewInsets);
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: ConnectPage(
+          onConnect: (_, current) async {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            if (current()) throw const ApiException(0, 'offline');
+          },
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final field = find.byType(EditableText);
+    final node = t.widget<EditableText>(field).focusNode;
+    final top = t.getTopLeft(field);
+    expect(t.widget<TRTextField>(find.byType(TRTextField)).errorText, isNull);
+    t.view.viewInsets = FakeViewPadding(bottom: 300 * t.view.devicePixelRatio);
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(field), top);
+    await t.enterText(field, 'https://example.test');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pump();
+    expect(node.hasFocus, isTrue);
+    await t.pump(const Duration(milliseconds: 110));
+    await t.pumpAndSettle();
+    expect(node.hasFocus, isTrue);
+    expect(t.testTextInput.isVisible, isTrue);
+    expect(t.widget<EditableText>(field).controller.text, 'https://example.test');
+    expect(find.textContaining('Could not reach Unum'), findsOneWidget);
+    await t.enterText(field, 'https://example.org');
+    await t.pumpAndSettle();
+    expect(find.textContaining('Could not reach Unum'), findsNothing);
+  });
   for (final mode in ['mixed', 'oidc']) {
     testWidgets('login controls respect $mode', (tester) async {
       var started = false;

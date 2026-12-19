@@ -63,6 +63,7 @@ class _LoginPageState extends State<LoginPage> {
       _busy = true;
       _error = null;
     });
+    final password = _password.text;
     try {
       final token = await CoreApi(widget.config).login(
         password: _password.text,
@@ -70,7 +71,9 @@ class _LoginPageState extends State<LoginPage> {
       );
       if (mounted) widget.onSignedIn(token);
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.unauthorized ? context.l10n.authWrongPassword : e.message);
+      if (mounted && password == _password.text) {
+        setState(() => _error = e.unauthorized ? context.l10n.authWrongPassword : e.message);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -103,7 +106,7 @@ class _LoginPageState extends State<LoginPage> {
           TRTextField(
             label: context.l10n.authPassword,
             controller: _password,
-            readOnly: _busy,
+            onEditingComplete: _password.clearComposing,
             helperText: context.l10n.authPasswordHint,
             errorText: _error,
             onChanged: (_) => setState(() => _error = null),
@@ -114,7 +117,7 @@ class _LoginPageState extends State<LoginPage> {
           TRTextField(
             label: context.l10n.authDevice,
             helperText: context.l10n.authDeviceHint,
-            readOnly: _busy,
+            onEditingComplete: _device.clearComposing,
             onSubmitted: (_) => _submit(),
             controller: _device,
           ),

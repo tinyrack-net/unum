@@ -46,7 +46,7 @@ void main() {
             onLocal: () async {
               start = true;
             },
-            onConnect: (_) async {
+            onConnect: (_, _) async {
               fail('unexpected remote connection');
             },
           ),

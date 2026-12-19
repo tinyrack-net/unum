@@ -23,7 +23,7 @@ use unum_proto::{
     client::{
         AuthResponse, ChangePasswordRequest, ClientToCore, ConversationSummary, CoreToClient, LlmDefaults,
         LlmModelsRequest, LoginRequest, ModelSelection, Project, PutLlmProvider, PutProject, ServerStatus,
-        SessionView, SetupRequest, TurnModel,
+        SessionView, SetupCheck, SetupRequest, TurnModel,
     },
     hub::CreateEnvRequest,
     mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
@@ -51,6 +51,7 @@ pub fn router(app: AppState) -> Router {
     let api = Router::new()
         .route("/status", get(status))
         .route("/setup", post(setup))
+        .route("/setup/check", post(check_setup))
         .route("/llm/models", post(llm_models))
         .route("/auth/login", post(login))
         .route("/auth/oidc/start", post(oidc::start))
@@ -270,17 +271,30 @@ async fn stop_subagent(State(app): State<AppState>, _: Authed, Path(id): Path<Uu
     Ok(Json(app.store.subagents.cancel(id)))
 }
 
+async fn check_setup(State(app): State<AppState>, Json(req): Json<SetupCheck>) -> ApiResult<bool> {
+    if app.store.is_configured().await {
+        return Err(ApiError::new(StatusCode::CONFLICT, "this server is already set up"));
+    }
+    check_setup_code(&app, &req.setup_code)?;
+    app.auth.check_setup(req.setup_ticket.as_deref())?;
+    Ok(Json(true))
+}
+
 async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> ApiResult<AuthResponse> {
     if app.store.is_configured().await {
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is already set up"));
     }
     check_setup_code(&app, &req.setup_code)?;
     app.auth.check_setup(req.setup_ticket.as_deref())?;
-    let (mut p, secret) = setup_provider(&app, req.provider, req.use_server_key)?;
-    if let Some(secret) = secret {
-        p.credential = Some(app.vault.create(&secret).await?.id);
-    }
-    let connections = crate::store::Connections { default_id: p.id, providers: vec![p] };
+    let connections = if let Some(provider) = req.provider {
+        let (mut p, secret) = setup_provider(&app, provider, req.use_server_key)?;
+        if let Some(secret) = secret {
+            p.credential = Some(app.vault.create(&secret).await?.id);
+        }
+        crate::store::Connections { default_id: Some(p.id), providers: vec![p] }
+    } else {
+        crate::store::Connections { default_id: None, providers: vec![] }
+    };
     if let Err(e) = app
         .store
         .setup(app.auth.password().then_some(req.password.as_str()), &connections, req.permission_mode)
@@ -598,7 +612,13 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                 let selection = selection
                     .unwrap_or_else(|| current.as_ref().map_or(ModelSelection::Default, |c| c.selection()));
                 let (provider, requested, override_window) = match selection {
-                    ModelSelection::Default => (settings.default_id, None, None),
+                    ModelSelection::Default => {
+                        let Some(id) = settings.default_id else {
+                            send_error("Configure a default model".into()).await;
+                            continue;
+                        };
+                        (id, None, None)
+                    }
                     ModelSelection::Pinned { provider, model, context_window } => {
                         let model = model.trim();
                         if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {

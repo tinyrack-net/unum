@@ -33,15 +33,15 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
         );
     }
     let settings = app.store.llm().await?;
+    let provider = settings.selected().context("Configure a default model")?;
     let conv = app.conversations.create_run(&d.name, d.project_id, true).await?;
-    let mut llm =
-        LlmClient::provider(settings.selected().context("Configure a default model")?, &app.vault, conv.id);
+    let mut llm = LlmClient::provider(provider, &app.vault, conv.id);
     if let Some(m) = &model {
         llm.model = m.clone()
     }
     let window = app.detected_windows.lock().unwrap().get(&llm.window_key(&llm.model)).copied();
     let route = TurnModel {
-        provider: settings.default_id,
+        provider: provider.id,
         model: llm.model.clone(),
         pinned: model.is_some(),
         context_window: None,

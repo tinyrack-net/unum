@@ -169,63 +169,10 @@ class _FeatureRow extends StatelessWidget {
   }
 }
 
-class ComputerOnboarding extends StatefulWidget {
-  const ComputerOnboarding({required this.session, super.key});
-  final AppSession session;
-  @override
-  State<ComputerOnboarding> createState() => _ComputerOnboardingState();
-}
-
-class _ComputerOnboardingState extends State<ComputerOnboarding> {
-  bool _enabled = false;
-  bool _busy = false;
-  String? _error;
-
-  Future<void> _submit() async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.session.chooseComputer(_enabled);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _error = '$e';
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => AuthScaffold(
-    title: context.l10n.computerOnboarding,
-    description: widget.session.config?.baseUrl ?? '',
-    fields: [
-      _ComputerSwitch(
-        computer: widget.session.device.computer!,
-        choice: _enabled,
-        disabled: _busy,
-        onChanged: (value) => setState(() => _enabled = value),
-      ),
-      if (_error != null) ErrorAlert(_error!),
-    ],
-    actions: [
-      TRButton(
-        intent: TRIntent.primary,
-        onPressed: _busy ? null : _submit,
-        child: Text(context.l10n.commonContinue),
-      ),
-    ],
-  );
-}
-
 class _ComputerSwitch extends StatefulWidget {
-  const _ComputerSwitch({required this.computer, this.choice, this.disabled = false, this.onChanged});
+  const _ComputerSwitch({required this.computer});
   final ThisComputer computer;
-  final bool? choice;
-  final bool disabled;
-  final ValueChanged<bool>? onChanged;
+
   @override
   State<_ComputerSwitch> createState() => _ComputerSwitchState();
 }
@@ -278,15 +225,14 @@ class _ComputerSwitchState extends State<_ComputerSwitch> {
                       variant: TRTextVariant.bodySm,
                       color: TRTextColor.muted,
                     ),
-                    if (widget.choice == null && c.enabled)
-                      TRText('${c.name} · $status', variant: TRTextVariant.bodySm),
+                    if (c.enabled) TRText('${c.name} · $status', variant: TRTextVariant.bodySm),
                   ],
                 ),
               ),
               TRSwitch(
-                checked: widget.choice ?? c.enabled,
-                disabled: !ThisComputer.bundled || widget.disabled || _busy,
-                onCheckedChange: widget.onChanged ?? _toggle,
+                checked: c.enabled,
+                disabled: !ThisComputer.bundled || _busy,
+                onCheckedChange: _toggle,
                 semanticLabel: l.thisUseThisComputer,
               ),
             ],

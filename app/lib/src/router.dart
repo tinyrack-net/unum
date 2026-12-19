@@ -10,7 +10,6 @@ import 'pages/home_shell.dart';
 import 'pages/login_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/setup_page.dart';
-import 'pages/this_device_page.dart';
 import 'session.dart';
 import 'widgets.dart';
 import 'loading.dart';
@@ -117,7 +116,6 @@ abstract final class Routes {
   static const connect = '/connect';
   static const setup = '/setup';
   static const login = '/login';
-  static const computer = '/computer';
   static const loading = '/loading';
 }
 
@@ -130,13 +128,12 @@ GoRouter buildRouter(AppSession session) {
     redirect: (context, state) {
       final uri = state.uri;
       final path = uri.path;
-      const boot = {Routes.loading, Routes.connect, Routes.setup, Routes.login, Routes.computer};
+      const boot = {Routes.loading, Routes.connect, Routes.setup, Routes.login};
       final target = switch (session.stage) {
         AppStage.loading => Routes.loading,
         AppStage.connect || AppStage.unreachable => Routes.connect,
         AppStage.setup => Routes.setup,
         AppStage.login => Routes.login,
-        AppStage.computer => Routes.computer,
         AppStage.ready => null,
       };
       if (target != null) {
@@ -174,10 +171,6 @@ GoRouter buildRouter(AppSession session) {
           : Routes.chat;
     },
     routes: [
-      GoRoute(
-        path: Routes.computer,
-        pageBuilder: (context, state) => NoTransitionPage(child: ComputerOnboarding(session: session)),
-      ),
       GoRoute(
         path: Routes.loading,
         pageBuilder: (context, state) => NoTransitionPage(

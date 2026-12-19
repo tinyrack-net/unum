@@ -3,13 +3,14 @@ import '../l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../core_client.dart';
 import '../widgets.dart';
 
 /// First screen of the native apps: where is your Unum server?
 class ConnectPage extends StatefulWidget {
   const ConnectPage({required this.onConnect, this.onLocal, this.initialUrl, this.error, super.key});
 
-  final Future<void> Function(String url) onConnect;
+  final Future<void> Function(String url, bool Function() current) onConnect;
   final Future<void> Function()? onLocal;
   final String? initialUrl;
   final String? error;
@@ -22,11 +23,40 @@ class _ConnectPageState extends State<ConnectPage> {
   late final _url = TextEditingController(text: widget.initialUrl ?? '');
   bool _busy = false;
 
+  late String? _error = widget.error;
+  int _revision = 0;
+
+  @override
+  void dispose() {
+    _url.dispose();
+    super.dispose();
+  }
+
   Future<void> _submit() async {
-    if (_url.text.trim().isEmpty) return;
-    setState(() => _busy = true);
+    if (_busy) return;
+    final url = _url.text.trim();
+    final uri = Uri.tryParse(CoreConfig.normalize(url));
+    if (url.isEmpty ||
+        uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        RegExp(r'\s').hasMatch(url)) {
+      setState(() => _error = context.l10n.authInvalidAddress);
+      return;
+    }
+    final revision = _revision;
+    bool current() => mounted && revision == _revision;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
-      await widget.onConnect(_url.text);
+      await widget.onConnect(url, current);
+    } catch (_) {
+      if (current()) setState(() => _error = context.l10n.authRetryAddress);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -52,9 +82,14 @@ class _ConnectPageState extends State<ConnectPage> {
           controller: _url,
           keyboardType: TextInputType.url,
           autofocus: widget.onLocal == null,
+          onChanged: (_) {
+            _revision++;
+            if (_error != null) setState(() => _error = null);
+          },
+          errorText: _error,
+          onEditingComplete: _url.clearComposing,
           onSubmitted: (_) => _submit(),
         ),
-        if (widget.error != null) ErrorAlert(widget.error!, title: context.l10n.authConnectionFailed),
       ],
       actions: [
         TRButton(

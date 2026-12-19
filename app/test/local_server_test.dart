@@ -21,6 +21,50 @@ void main() {
     }
   });
   final exe = Platform.environment['UNUM_TEST_SERVER'];
+  test('setup check needs no provider; skip survives restart and first provider becomes default', () async {
+    SharedPreferences.setMockInitialValues({});
+    final tmp = await Directory.systemTemp.createTemp('unum-skip-');
+    addTearDown(() => tmp.delete(recursive: true));
+    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final server = LocalServer(executable: exe, directory: tmp, port: socket.port);
+    await socket.close();
+    addTearDown(server.stop);
+    await server.start();
+    final code = server.setupCode!;
+    Future<http.Response> post(String path, Map<String, dynamic> body, [String? token]) => http.post(
+      Uri.parse('${server.url}/api/$path'),
+      headers: {'content-type': 'application/json', if (token != null) 'authorization': 'Bearer $token'},
+      body: jsonEncode(body),
+    );
+    expect((await post('setup/check', {'setup_code': 'bad'})).statusCode, 403);
+    expect((await post('setup/check', {'setup_code': code})).statusCode, 200);
+    final setup = await post('setup', {
+      'setup_code': code,
+      'password': 'test-only-password',
+      'device_name': 'test',
+    });
+    expect(setup.statusCode, 200);
+    final token = jsonDecode(setup.body)['token'] as String;
+    await server.stop();
+    await server.start();
+    expect(server.setupCode, isNull);
+    final empty = await http.get(
+      Uri.parse('${server.url}/api/settings/providers'),
+      headers: {'authorization': 'Bearer $token'},
+    );
+    expect(jsonDecode(empty.body)['providers'], isEmpty);
+    expect(jsonDecode(empty.body)['default_id'], isNull);
+    final saved = await post('settings/providers', {
+      'name': 'Mock',
+      'preset': 'custom',
+      'model': 'test',
+      'base_url': 'http://127.0.0.1:1/v1',
+    }, token);
+    expect(saved.statusCode, 200);
+    final data = jsonDecode(saved.body);
+    expect(data['default_id'], data['providers'].single['id']);
+  }, skip: exe == null);
+
   test('desktop child owns its port, storage and setup; EOF stops it', () async {
     SharedPreferences.setMockInitialValues({});
     final tmp = await Directory.systemTemp.createTemp('unum-child-');

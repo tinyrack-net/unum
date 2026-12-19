@@ -99,7 +99,7 @@ def path(page: Page) -> str:
 async def setup(page: Page):
     await page.goto(f"{BASE}/?setup_code={CODE}&password={PASSWORD}")
     await ready(page)
-    for name in ["Continue", "Continue", "Continue", "Finish setup"]:
+    for name in ["Continue", "Continue", "Finish setup"]:
         await button(page, name)
     await page.wait_for_timeout(2000)
     check(path(page) == "/", f"setup lands on the chat ({path(page)})")

@@ -44,7 +44,7 @@ async def main():
             for i in range(2):
                 await sem.get_by_role("textbox").nth(i).click()
                 await page.keyboard.type("frames-password-1")
-            for name in ("Continue", "Continue", "Finish setup"):
+            for name in ("Continue", "Finish setup"):
                 await sem.get_by_role("button", name=name).click()
                 await page.wait_for_timeout(1200)
             await page.wait_for_timeout(1500)

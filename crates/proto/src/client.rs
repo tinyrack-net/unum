@@ -569,7 +569,14 @@ pub struct LlmProviderView {
 pub struct LlmProviders {
     pub presets: Vec<LlmPreset>,
     pub providers: Vec<LlmProviderView>,
-    pub default_id: Uuid,
+    pub default_id: Option<Uuid>,
+}
+
+/// Check the setup code without contacting any model provider.
+#[derive(Serialize, Deserialize)]
+pub struct SetupCheck {
+    pub setup_ticket: Option<String>,
+    pub setup_code: String,
 }
 
 /// `POST /api/setup` (public, requires the setup code from the server logs).
@@ -579,7 +586,7 @@ pub struct SetupRequest {
     pub setup_ticket: Option<String>,
     pub setup_code: String,
     pub password: String,
-    pub provider: PutLlmProvider,
+    pub provider: Option<PutLlmProvider>,
     #[serde(default)]
     pub use_server_key: bool,
     pub device_name: String,
