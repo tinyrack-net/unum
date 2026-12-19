@@ -218,6 +218,27 @@ async def phone(page: Page):
     await page.goto(f"{BASE}/settings")
     await ready(page)
     check(await phone_list(page), "phone /settings is the category list")
+    # Root editor routes consume browser Back before the nested settings shell.
+    await button(page, "Language model")
+    await button(page, "Add provider")
+    await sem(page).get_by_role("textbox").first.click(timeout=3000)
+    await page.wait_for_timeout(200)
+    await page.keyboard.type("Draft")
+    await page.go_back()
+    await button(page, "Cancel")
+    check(path(page) == "/settings/model" and await has(page, "Model ID", exact=False),
+          "cancelling Back keeps the provider editor over its category")
+    await page.go_back()
+    await button(page, "Discard")
+    check(path(page) == "/settings/model" and await has(page, "Back to settings"),
+          "discard returns to the category, not the settings index")
+    await button(page, "Add provider")
+    await page.go_back()
+    check(await wait_text(page, "Back to settings", 3) and path(page) == "/settings/model",
+          "clean editor closes without prompting")
+    await page.go_back()
+    await page.wait_for_timeout(600)
+    check(path(page) == "/settings" and await phone_list(page), "no stale editor history entry")
     # Scroll the security section into Flutter's semantics tree before selecting it.
     await page.mouse.move(195, 650)
     await page.mouse.wheel(0, 600)

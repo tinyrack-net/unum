@@ -244,7 +244,11 @@ async def settings_part(page: Page):
     await page.wait_for_timeout(1500)
     await shot(page, "10-settings-model")
     await click(page, "Add provider", exact=True)
-    await shot(page, "10c-provider-add")
+    # Opening width determines the route; resizing a live form preserves it.
+    for scheme in ("dark", "light"):
+        await page.emulate_media(color_scheme=scheme)
+        await page.wait_for_timeout(350)
+        await page.screenshot(path=OUT / f"10c-provider-add-desktop-{scheme}.png")
     await click(page, "Cancel", exact=True)
     await click(page, "Options for Server")
     await click(page, "Edit provider")
@@ -310,6 +314,14 @@ async def settings_part(page: Page):
         await page.wait_for_timeout(300)
         await page.screenshot(path=OUT / f"12c-settings-list-mobile-{scheme}.png")
     await click(page, "Language model")
+    await click(page, "Add provider", exact=True)
+    back = sem(page).get_by_role("button", name="Back", exact=True).first
+    assert await back.is_visible()
+    for scheme in ("dark", "light"):
+        await page.emulate_media(color_scheme=scheme)
+        await page.wait_for_timeout(350)
+        await page.screenshot(path=OUT / f"10c-provider-add-mobile-{scheme}.png")
+    await click(page, "Back", exact=True)
     for scheme in ("light", "dark"):
         await page.emulate_media(color_scheme=scheme)
         await page.wait_for_timeout(350)
