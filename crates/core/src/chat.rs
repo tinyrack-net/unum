@@ -1123,14 +1123,14 @@ pub async fn execute_turn(
     conv: Arc<Conversation>,
     deps: TurnDeps,
     command: Option<unum_proto::client::ChatCommand>,
-    capsule: Option<(String, serde_json::Value, String)>,
+    capsule: Option<(String, Option<String>, serde_json::Value, String)>,
 ) -> Result<bool> {
     let turn = deps.turn(&conv);
 
-    let outcome = if let Some((name, args, digest)) = capsule {
+    let outcome = if let Some((name, tool, args, digest)) = capsule {
         let mut stop = conv.stop_signal();
         tokio::select! {
-          r=crate::runtime::scheduled(&turn,&name,args,&digest)=>match r{Ok(output)=>{conv.on_text(&output);conv.commit_partial().await;Ok(false)},Err(e)=>Err(e)},
+          r=crate::runtime::scheduled(&turn,&name,tool,args,&digest)=>match r{Ok(output)=>{conv.on_text(&output);conv.commit_partial().await;Ok(false)},Err(e)=>Err(e)},
           _=crate::agent::stopped(&mut stop)=>Ok(true),
         }
     } else {

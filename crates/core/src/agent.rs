@@ -149,6 +149,7 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     specs.extend(user_tools());
     if turn.project.is_none() {
         specs.extend(crate::runtime::specs());
+        specs.extend(turn.runtime.capsule_specs().await?);
     }
     specs.extend(skill_tools::specs(turn.skill_access));
     if turn.browsers.configured() {

@@ -500,18 +500,26 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     async def invoke(tool, args):
         _, events = await chat(token, script(call(tool, args), "@say done"), cid, on_request=lambda e: {"type": "approve"})
         return outputs(events)
-    check('unknown field' in await invoke('capsule_save', {'name':'legacy','code':'return 1','browser':{}}),
-          'removed browser grants are rejected, not silently downgraded')
-    capsule = {"name": "count", "read": [fid], "write": ["sample.txt"],
-           "code": "const n=(await storage.get('n')??0)+1; await storage.set('n',n); "
-                   "await files.writeText('sample.txt', (await files.readText('" + fid + "'))+n); return n;",
-           "tests": "test('count',()=>assert(result===1))"}
-    check("installed" in await invoke("capsule_save", capsule), "save capsule with tests")
-    dry = await invoke("dry_run", {"capsule":"count", "inputs":{fid:"mock"}})
+    check('revision' in await invoke('capsule_create', {'capsule':'count'}), 'create capsule')
+    async def write(path, content):
+        check('revision' in await invoke('capsule_write',dict(capsule='count',path=path,content=content)),path)
+    await write('lib.js', 'export const inc = x => x + 1;')
+    await write('tools/count.js', "import {inc} from '../lib.js'; export default async function(_, {storage,files}) {"
+        "const n=inc(await storage.get('n')??0); await storage.set('n',n); "
+        "await files.writeText('sample.txt', (await files.readText('"+fid+"'))+n);return n;} "
+        "export async function current(_, {storage}) {return storage.get('n')}")
+    await write('tests.js', "test('count',()=>assert(result===1))")
+    base=dict(entry='./tools/count.js',description='count',inputSchema={'type':'object'})
+    await write('capsule.json',json.dumps(dict(tools={'inc':dict(base,read=[fid],write=['sample.txt'],tests='tests.js'),
+        'current':{**base,'export':'current'}, 'denied':base})))
+    check('"ok":true' in await invoke('capsule_validate',{'capsule':'count'}),'validate modules')
+    dry = await invoke('dry_run', {'capsule':'count','tool':'inc','inputs':{fid:'mock'}})
     check('"ok":true' in dry and 'mock1' in dry, f"preview output and tests: {dry[:350]}")
     check((await c.get(file, headers=h)).text == "original", "dry run cannot commit files")
-    check('"result":1' in await invoke("runtime_run", {"capsule":"count"}), "dry run cannot commit capsule state")
-    check('"result":2' in await invoke("runtime_run", {"capsule":"count"}), "live capsule persists its state")
+    check('"result":1' in await invoke('capsule__count__inc', {}), 'dry run cannot commit capsule state')
+    check('"result":2' in await invoke('runtime_run', {'capsule':'count','tool':'inc'}), 'live capsule persists its state')
+    check('"result":2' in await invoke('capsule__count__current', {}), 'tools share state')
+    check('Missing file grant' in await invoke('capsule__count__denied', {}), 'tools do not share grants')
     history = (await c.get(f'{BASE}/api/files',headers=h)).json()['transfers']
     ids = [x['file']['id'] for x in history if x['conversation']==cid]
     check({(await c.get(f'{BASE}/api/attachments/{i}',headers=h)).text for i in ids} == {'original','original1','original2'}, 'outputs are distinct snapshots')
@@ -529,7 +537,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
         check([e["request"]["tool"] for e in events if e["type"]=="request"]==["runtime_run","fetch"] and "not approved" in outputs(events),"separate approval before "+method)
     capsule_url=f"{BASE}/api/capsules/count"
     info=(await c.get(capsule_url,headers=h)).json()
-    check(info["stored_keys"]==1 and "storage" not in info and info["script"]["tests"]==capsule["tests"],"capsule inspection excludes state")
+    check(info["stored_keys"]==1 and "storage" not in info and "tests.js" in info["files"],"capsule inspection excludes state")
     check((await c.post(capsule_url+"/reset",headers=h)).is_success and (await c.get(capsule_url,headers=h)).json()["stored_keys"]==0,"reset capsule data")
     check((await c.delete(capsule_url,headers=h)).is_success and "count" not in (await c.get(BASE+"/api/capsules",headers=h)).json(),"uninstall capsule")
     payload=bytes(range(256))*35000
@@ -1187,13 +1195,20 @@ async def schedule_checks(c, token, h):
     policy_url = BASE + '/api/settings/policy'
     policy = (await c.get(policy_url, headers=h)).json()
     async def install(value):
-        capsule = dict(name='scheduled-test', code=f'return {value};', tests='', args={}, read=[], write=[], fetch=[])
-        _, events = await chat(token, script(call('capsule_save', capsule), '@say done'), on_request=lambda _: {'type':'approve'})
-        check('installed' in outputs(events), 'install scheduled capsule')
+        name='scheduled-test'
+        commands=[]
+        if value == 42:
+            commands.append(call('capsule_create',dict(capsule=name)))
+            manifest=dict(tools=dict(run=dict(entry='main.js',description='run',inputSchema={'type':'object'})))
+            for path,content in [('capsule.json',json.dumps(manifest)),('main.js',"export {default} from './shared.js'")]:
+                commands.append(call('capsule_write',dict(capsule=name,path=path,content=content)))
+        commands.append(call('capsule_write',dict(capsule=name,path='shared.js',content=f'export default () => {value};')))
+        _, events = await chat(token, script(*commands, '@say done'), on_request=lambda _: {'type':'approve'})
+        check('revision' in outputs(events), 'write scheduled capsule')
     await install(42)
-    definition['action'] = dict(type='capsule', name='scheduled-test', args={})
+    definition['action'] = dict(type='capsule', name='scheduled-test', tool='run', args={})
     await change('edit', 4, definition=definition)
-    saved = await c.put(policy_url, headers=h, json={**policy, 'rules':{**policy['rules'], 'runtime_run':'auto'}})
+    saved = await c.put(policy_url, headers=h, json={**policy, 'rules':{**policy['rules'], 'runtime_run':'auto', 'capsule__scheduled-test__run':'auto'}})
     saved.raise_for_status()
     try:
         await change('run', 5)

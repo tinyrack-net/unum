@@ -13,7 +13,12 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
   final a = args is Map ? args : const {};
   final (icon, label) = switch (name) {
     'capsule_list' => (LucideIcons.layers, l.activityInstalledCapsules),
-    'capsule_save' => (LucideIcons.layers, l.activitySaveCapsule),
+    'capsule_read' || 'capsule_info' || 'capsule_validate' => (LucideIcons.layers, l.commonCapsule),
+    'capsule_create' ||
+    'capsule_write' ||
+    'capsule_edit' ||
+    'capsule_delete_file' => (LucideIcons.layers, l.activityEditCapsule),
+    _ when name.startsWith('capsule__') => (LucideIcons.play, l.activityRunCapsule),
     'dry_run' => (
       LucideIcons.circleCheck,
       a['capsule'] != null || a['tests'] != null ? l.activityTestCapsule : l.activityTryATestRun,
@@ -126,7 +131,7 @@ String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? me
     TurnPhase.preparing => l.activityReviewingYourRequest,
     TurnPhase.reasoning => l.chatThinking,
     TurnPhase.generating => switch (activity.tool) {
-      'capsule_save' => l.activityPreparingCapsule,
+      'capsule_create' || 'capsule_edit' || 'capsule_write' => l.activityPreparingCapsule,
       'dry_run' => l.activityPreparingATestRun,
       'runtime_run' => l.activityPreparingTheTask,
       'env_write_file' || 'file_send' => l.activityPreparingFileContents,

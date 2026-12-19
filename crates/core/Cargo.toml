@@ -42,3 +42,4 @@ chrono = "0.4.46"
 chrono-tz = "0.10.4"
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
 serde_yaml_ng = "0.10"
+jsonschema = { version = "0.37", default-features = false }

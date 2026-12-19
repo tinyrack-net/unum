@@ -751,6 +751,12 @@ class CoreApi {
       config.http('/api/capsules/${Uri.encodeComponent(name)}$suffix');
   Future<Map<String, dynamic>> capsuleInfo(String name) async =>
       await _json(_http.get(_capsule(name), headers: _headers)) as Map<String, dynamic>;
+  Future<List<String>> capsuleTools(String name) async {
+    final manifest = (await capsuleInfo(name))['manifest'];
+    final tools = manifest is Map ? manifest['tools'] : null;
+    return tools is Map ? tools.keys.cast<String>().toList() : [];
+  }
+
   Future<void> resetCapsule(String name) => _json(_http.post(_capsule(name, '/reset'), headers: _headers));
   Future<void> uninstallCapsule(String name) => _json(_http.delete(_capsule(name), headers: _headers));
 

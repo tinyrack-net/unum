@@ -13,13 +13,14 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
     let (text, model, script) = match &d.action {
         Action::Reminder { message } => return Ok(("succeeded", message.clone())),
         Action::Agent { prompt, model } => (prompt.clone(), model.clone(), None),
-        Action::Capsule { name, args, digest } => {
+        Action::Capsule { name, tool, args, digest } => {
             ensure!(project.is_none(), "Capsules are not available in projects");
             (
                 format!("Run capsule: {name}"),
                 None,
                 Some((
                     name.clone(),
+                    tool.clone(),
                     args.clone(),
                     digest.clone().context("Review the capsule before running")?,
                 )),

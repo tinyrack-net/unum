@@ -16,12 +16,14 @@ use unum_proto::{
     runtime::{Execution, Fetch, Frame, Grant, Output, WorkerMessage},
 };
 
+mod database;
+mod project;
 mod worker;
 use worker::Worker;
 
 pub struct Resources {
     pub(crate) store: Arc<dyn ObjectStore>,
-    capsules: tokio::sync::Mutex<()>,
+    pool: sqlx::AnyPool,
 }
 fn key(area: &str, name: &str) -> Result<Path> {
     ensure!(
@@ -36,7 +38,7 @@ fn key(area: &str, name: &str) -> Result<Path> {
     Ok(Path::from(format!("unum/{area}/{}", hex::encode(name))))
 }
 impl Resources {
-    pub fn new(data: &std::path::Path) -> Result<Self> {
+    pub async fn new(data: &std::path::Path, db: crate::db::Db) -> Result<Self> {
         let store: Arc<dyn ObjectStore> = if let Ok(bucket) = std::env::var("CORE_FILES_S3_BUCKET") {
             Arc::new(AmazonS3Builder::from_env().with_bucket_name(bucket).build()?)
         } else {
@@ -44,7 +46,9 @@ impl Resources {
             std::fs::create_dir_all(&root)?;
             Arc::new(LocalFileSystem::new_with_prefix(root)?)
         };
-        Ok(Self { store, capsules: Default::default() })
+        let r = Self { store, pool: db.pool };
+        r.import_capsules().await?;
+        Ok(r)
     }
     pub async fn list(&self, area: &str) -> Result<Vec<String>> {
         let mut stream = self.store.list(Some(&Path::from(format!("unum/{area}"))));
@@ -67,31 +71,23 @@ impl Resources {
         ensure!(result.meta.size <= 1024 * 1024, "object too large");
         Ok(result.bytes().await?.to_vec())
     }
-    pub async fn write(&self, area: &str, name: &str, data: Vec<u8>) -> Result<()> {
-        ensure!(data.len() <= 1024 * 1024, "object too large");
-        self.store.put(&key(area, name)?, data.into()).await?;
-        Ok(())
-    }
-    pub async fn capsule_info(&self, name: &str) -> Result<Value> {
-        let capsule: Capsule = serde_json::from_slice(&self.read("capsules", name).await?)?;
-        Ok(json!({"name":name,"script":capsule.script,"stored_keys":capsule.storage.len()}))
-    }
-    pub async fn remove_capsule(&self, name: &str, reset: bool) -> Result<()> {
-        let _guard = self.capsules.lock().await;
-        if reset {
-            let mut capsule: Capsule = serde_json::from_slice(&self.read("capsules", name).await?)?;
-            capsule.storage.clear();
-            self.write("capsules", name, serde_json::to_vec(&capsule)?).await?;
-        } else {
-            self.store.delete(&key("capsules", name)?).await?;
-        }
-        Ok(())
-    }
 }
 
-const TOOLS: [&str; 5] = ["dry_run", "fetch", "runtime_run", "capsule_save", "capsule_list"];
+const TOOLS: [&str; 11] = [
+    "dry_run",
+    "fetch",
+    "runtime_run",
+    "capsule_list",
+    "capsule_create",
+    "capsule_info",
+    "capsule_read",
+    "capsule_write",
+    "capsule_edit",
+    "capsule_delete_file",
+    "capsule_validate",
+];
 pub fn is_tool(name: &str) -> bool {
-    TOOLS.contains(&name)
+    TOOLS.contains(&name) || name.starts_with("capsule__")
 }
 pub fn specs() -> Vec<ToolSpec> {
     let string = json!({"type":"string"});
@@ -99,8 +95,7 @@ pub fn specs() -> Vec<ToolSpec> {
     let request = json!({"type":"object","properties":{"url":string,"credential":string},"required":["url"],"additionalProperties":false});
     let mut run = json!({"code":string,"read":names,"write":names,"fetch":{"type":"array","items":request},"args":{"type":"object"}});
     run["tests"] = string.clone();
-    let mut save = run.clone();
-    save["name"] = string.clone();
+    run["tool"] = string.clone();
     run["capsule"] = string.clone();
 
     let mut dry = run.clone();
@@ -123,14 +118,36 @@ pub fn specs() -> Vec<ToolSpec> {
             run,
             vec![],
         ),
+        ("List capsules", json!({}), vec![]),
         (
-            "Install or replace a JavaScript capsule with fixed grants. Resets private storage.",
-            save,
-            vec!["name", "code"],
+            "Create an empty capsule. Read capsule-development first.",
+            json!({"capsule":string}),
+            vec!["capsule"],
         ),
-        ("List installed capsules", json!({}), vec![]),
+        ("Inspect capsule manifest, revision and file paths", json!({"capsule":string}), vec!["capsule"]),
+        ("Read capsule source", json!({"capsule":string,"path":string}), vec!["capsule", "path"]),
+        (
+            "Create or replace a file immediately",
+            json!({"capsule":string,"path":string,"content":string,"revision":{"type":"integer"}}),
+            vec!["capsule", "path", "content"],
+        ),
+        (
+            "Replace one unique substring immediately",
+            json!({"capsule":string,"path":string,"oldText":string,"newText":string,"revision":{"type":"integer"}}),
+            vec!["capsule", "path", "oldText", "newText"],
+        ),
+        (
+            "Remove a capsule source file",
+            json!({"capsule":string,"path":string,"revision":{"type":"integer"}}),
+            vec!["capsule", "path"],
+        ),
+        (
+            "Check manifest, imports and exports without live access",
+            json!({"capsule":string}),
+            vec!["capsule"],
+        ),
     ];
-    TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|ToolSpec{kind:"function",function:FunctionSpec { name:name.into(),description:description.into(),parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}}).collect()
+    TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|ToolSpec{kind:"function",function:FunctionSpec{name:name.into(),description:description.into(),parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}}).collect()
 }
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -168,9 +185,7 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<()> {
             arguments["url"].as_str().unwrap_or_default(),
             if arguments["credential"].is_string() { " with Vault authentication" } else { "" }
         ),
-        "capsule_save" => {
-            "Install or replace this capsule? Replacement clears its private storage.".to_string()
-        }
+
         _ => format!("{name}: review this one-time request and its data access"),
     };
     ensure!(
@@ -196,6 +211,10 @@ fn field<'a>(args: &'a Value, k: &str) -> Result<&'a str> {
     args[k].as_str().context("missing string argument")
 }
 pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
+    if let Some((capsule, tool)) = name.strip_prefix("capsule__").and_then(|s| s.split_once("__")) {
+        let ask = allowed(turn, "runtime_run").await? == Decision::Ask;
+        return run(turn, "runtime_run", json!({"capsule":capsule,"tool":tool,"args":args}), ask, None).await;
+    }
     let mut ask = allowed(turn, name).await? == Decision::Ask;
     let r = turn.runtime;
     if matches!(name, "runtime_run" | "dry_run") {
@@ -209,7 +228,7 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
         approve(turn, name, args.clone()).await?;
     }
     let out = match name {
-        "capsule_list" => json!(r.list("capsules").await?),
+        "capsule_list" => json!(r.capsule_names().await?),
         "fetch" => {
             let mut data = args.clone();
             let save = data.as_object_mut().context("request")?.remove("save_to");
@@ -226,20 +245,7 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
                 json!(turn.vault.fetch(&req).await?)
             }
         }
-        "capsule_save" => {
-            let mut data = args.clone();
-            data.as_object_mut().context("capsule")?.remove("name");
-            let script: Script = serde_json::from_value(data)?;
-            ensure!(!script.code.is_empty(), "missing code");
-            let _guard = r.capsules.lock().await;
-            r.write(
-                "capsules",
-                field(args, "name")?,
-                serde_json::to_vec(&Capsule { script, storage: Default::default() })?,
-            )
-            .await?;
-            json!("installed")
-        }
+        n if n.starts_with("capsule_") => r.manage(n, args).await?,
         _ => bail!("unknown tool"),
     };
     Ok(out.to_string())
@@ -293,7 +299,9 @@ async fn exchange(turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output>
                 let decision = allowed(turn, "fetch").await?;
                 let url = reqwest::Url::parse(&f.url)?;
                 let mut grants = s.fetch.iter().filter(|g| {
-                    in_scope(g, &url) && (f.credential.is_none() || g.credential == f.credential)
+                    in_scope(g, &url)
+                        && (g.methods.is_empty() || g.methods.contains(&f.method))
+                        && (f.credential.is_none() || g.credential == f.credential)
                 });
                 let grant = grants.next().context("outside approved URL scope")?;
                 ensure!(grants.all(|g| g.credential == grant.credential), "ambiguous credential scope");
@@ -317,7 +325,7 @@ async fn exchange(turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output>
 
 #[test]
 fn scopes_are_segment_and_origin_bound() {
-    let g = Grant { url: "https://example.org/v1/".into(), credential: None };
+    let g = Grant { methods: vec![], url: "https://example.org/v1/".into(), credential: None };
     for (url, ok) in [
         ("https://example.org/v1/a?page=2", true),
         ("https://example.org/v10/a", false),
@@ -332,9 +340,15 @@ pub fn script_digest(script: &Value) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(script.to_string()))
 }
-pub async fn scheduled(turn: &Turn<'_>, name: &str, args: Value, digest: &str) -> Result<String> {
+pub async fn scheduled(
+    turn: &Turn<'_>,
+    name: &str,
+    tool: Option<String>,
+    args: Value,
+    digest: &str,
+) -> Result<String> {
     let ask = allowed(turn, "runtime_run").await? == Decision::Ask;
-    run(turn, "runtime_run", json!({"capsule":name,"args":args}), ask, Some(digest)).await
+    run(turn, "runtime_run", json!({"capsule":name,"tool":tool,"args":args}), ask, Some(digest)).await
 }
 async fn run(
     turn: &Turn<'_>,
@@ -363,18 +377,29 @@ async fn run(
     };
     let capsule_name = obj.remove("capsule");
     let mut original = None;
+    let mut modules = BTreeMap::new();
+    let mut selected = None;
     let mut capsule = if let Some(name) = &capsule_name {
-        let bytes = r.read("capsules", name.as_str().context("capsule name")?).await?;
-        let installed = serde_json::from_slice::<Capsule>(&bytes)?;
+        let snapshot = r.snapshot(name.as_str().context("capsule name")?).await?;
+        selected =
+            obj.remove("tool").filter(|v| !v.is_null()).map(serde_json::from_value::<String>).transpose()?;
+        if let Some(tool) = &selected {
+            if !dry {
+                ask |= allowed(turn, &format!("capsule__{}__{tool}", name.as_str().context("name")?)).await?
+                    == Decision::Ask;
+            }
+            modules = snapshot.modules();
+        }
         if let Some(expected) = digest {
             ensure!(
-                script_digest(&json!(installed.script)) == expected,
+                snapshot.digest(selected.as_deref())? == expected,
                 "Capsule changed. Review and save the task again."
             );
         }
-        original = Some(bytes);
+        original = Some(snapshot.generation.clone());
         ensure!(obj.keys().all(|k| k == "args"), "cannot change installed grants");
-        installed
+        let script = snapshot.script(selected.as_deref(), obj.get("args").unwrap_or(&json!({})), false)?;
+        Capsule { script, storage: snapshot.storage }
     } else {
         ensure!(
             !obj.contains_key("skill") && !obj.contains_key("script"),
@@ -392,6 +417,7 @@ async fn run(
         "invalid script or too many grants"
     );
     if let Some(mut req) = mock {
+        req.modules = modules;
         req.code = s.code.clone();
         if req.tests.is_empty() {
             req.tests = s.tests.clone();
@@ -423,9 +449,15 @@ async fn run(
     }
     let args = data.get("args").unwrap_or(&s.args);
     if ask {
-        approve(turn, "runtime_run", json!({"capsule":capsule_name,"script":s,"args":args})).await?;
+        approve(
+            turn,
+            "runtime_run",
+            json!({"capsule":capsule_name,"tool":selected,"script":s,"modules":modules,"args":args}),
+        )
+        .await?;
     }
     let mut req = Execution {
+        modules,
         live: true,
         tests: String::new(),
         code: s.code.clone(),
@@ -461,11 +493,7 @@ async fn run(
         out.binary_files.iter().map(|(k, v)| Ok((k, STANDARD.decode(v)?))).collect::<Result<Vec<_>>>()?;
     if let Some(name) = capsule_name {
         let name = name.as_str().context("capsule name")?;
-        let _guard = r.capsules.lock().await;
-        ensure!(Some(r.read("capsules", name).await?) == original, "capsule changed during execution");
-        capsule.storage = out.storage;
-        let bytes = serde_json::to_vec(&capsule)?;
-        r.write("capsules", name, bytes).await?;
+        r.commit_storage(name, original.as_deref().context("missing snapshot")?, &out.storage).await?;
     }
     for (name, bytes) in binary
         .into_iter()

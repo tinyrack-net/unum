@@ -125,13 +125,12 @@ pub async fn validate(app: &App, d: &mut Definition) -> Result<i64> {
             prompt
         }
         Action::Reminder { message } => message,
-        Action::Capsule { name, args, digest } => {
+        Action::Capsule { name, tool, args, digest } => {
             ensure!(
                 d.project_id.is_none() && args.is_object() && args.to_string().len() <= 32768,
                 "Capsules require global scope and JSON object arguments"
             );
-            let script = &app.runtime.capsule_info(name).await?["script"];
-            *digest = Some(crate::runtime::script_digest(script));
+            *digest = Some(app.runtime.schedule_digest(name, tool.as_deref(), args).await?);
             name
         }
     };

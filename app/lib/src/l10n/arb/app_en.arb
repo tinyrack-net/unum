@@ -1324,7 +1324,10 @@
   },
   "routerCannotReachTheServer": "Cannot reach the server",
   "routerRetry": "Retry",
-  "approvalCapsuleInstall": "Install or replace this capsule? Replacement clears its private storage.",
+  "capsuleTool": "Capsule tool",
+  "capsuleTools": "Tools",
+  "capsuleInvalid": "Check capsule.json for errors.",
+  "approvalCapsuleEdit": "Changes apply immediately and keep existing data.",
   "approvalRuntime": "Read: {read} · Write: {write} · HTTPS scopes: {fetch}. GET/HEAD may run within scope. Other methods may require separate approval.",
   "@approvalRuntime": {
     "placeholders": {
@@ -1397,7 +1400,7 @@
   "capsulesNoRuns": "No runs yet.",
   "capsulesCompleted": "Completed",
   "activityInstalledCapsules": "Check installed capsules",
-  "activitySaveCapsule": "Save the capsule",
+  "activityEditCapsule": "Edit capsule",
   "activityTestCapsule": "Test the capsule",
   "activityRunCapsule": "Run the capsule",
   "activityCheckSchedules": "Check scheduled tasks",

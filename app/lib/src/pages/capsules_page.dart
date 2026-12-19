@@ -32,7 +32,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
   void reload() => load(name: widget.name);
   CoreApi get api => widget.session.api;
   List<String>? names;
-  String? opening;
+  String? opening, source;
   Map<String, dynamic>? selected;
   String? error;
   bool busy = false;
@@ -110,6 +110,10 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
   Widget build(BuildContext context) {
     final name = selected?['name'] as String?;
     final script = selected?['script'] as Map<String, dynamic>?;
+    final files = (selected?['files'] as Map?)?.cast<String, String>() ?? {};
+    final manifest = selected?['manifest'];
+    final tools = manifest is Map ? manifest['tools'] : null;
+    final path = files.containsKey(source) ? source : files.keys.firstOrNull;
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
@@ -179,7 +183,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
               ),
             ),
           ),
-        ] else if (script != null && name != null) ...[
+        ] else if (name != null) ...[
           Section(
             title: name,
             description: context.l10n.capsulesPrivateStorage(selected!['stored_keys'].toString()),
@@ -199,21 +203,57 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
               ],
             ),
           ),
-          Section(
-            title: context.l10n.capsulesRequestedAccess,
-            child: TRText.selectable(
-              const JsonEncoder.withIndent('  ').convert({
-                for (final k in ['read', 'write', 'fetch']) k: script[k],
-              }),
+          if (script == null) ...[
+            if (tools is! Map || tools.isEmpty)
+              Section(
+                title: context.l10n.capsuleTools,
+                child: Text(tools is Map ? context.l10n.mcpToolCount('0') : context.l10n.capsuleInvalid),
+              )
+            else
+              Section.list(
+                title: context.l10n.capsuleTools,
+                children: [
+                  for (final entry in tools.entries)
+                    TRCollapsible(
+                      trigger: Text(entry.key.toString()),
+                      content: TRText.selectable(const JsonEncoder.withIndent('  ').convert(entry.value)),
+                    ),
+                ],
+              ),
+            if (path != null)
+              Section(
+                title: context.l10n.settingsFiles,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: TRSpacing.medium,
+                  children: [
+                    TRSelect<String>.controlled(
+                      presentation: TRSelectPresentation.adaptive(context),
+                      value: path,
+                      items: [for (final p in files.keys) TRSelectItem(value: p, label: p)],
+                      onValueChange: (v) => setState(() => source = v),
+                    ),
+                    TRText.selectable(files[path]!),
+                  ],
+                ),
+              ),
+          ] else ...[
+            Section(
+              title: context.l10n.capsulesRequestedAccess,
+              child: TRText.selectable(
+                const JsonEncoder.withIndent('  ').convert({
+                  for (final k in ['read', 'write', 'fetch']) k: script[k],
+                }),
+              ),
             ),
-          ),
-          Section(title: 'JavaScript', child: TRText.selectable(script['code'] as String)),
-          Section(
-            title: context.l10n.capsulesTests,
-            child: TRText.selectable(
-              script['tests'] == '' ? context.l10n.capsulesNoTestsSaved : script['tests'] as String,
+            Section(title: 'JavaScript', child: TRText.selectable(script['code'] as String)),
+            Section(
+              title: context.l10n.capsulesTests,
+              child: TRText.selectable(
+                script['tests'] == '' ? context.l10n.capsulesNoTestsSaved : script['tests'] as String,
+              ),
             ),
-          ),
+          ],
         ],
       ],
     );

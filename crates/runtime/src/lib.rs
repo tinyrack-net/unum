@@ -6,6 +6,34 @@ use std::{
     time::{Duration, Instant},
 };
 use unum_proto::runtime::{Execution, Frame, Output, WorkerMessage};
+struct Relative;
+impl rquickjs::loader::Resolver for Relative {
+    fn resolve<'js>(
+        &mut self,
+        _: &rquickjs::Ctx<'js>,
+        base: &str,
+        name: &str,
+        _: Option<rquickjs::loader::ImportAttributes<'js>>,
+    ) -> rquickjs::Result<String> {
+        let reject = || rquickjs::Error::new_resolving(base, name);
+        if !(name.starts_with("./") || name.starts_with("../")) || !name.ends_with(".js") {
+            return Err(reject());
+        }
+        let mut parts: Vec<_> = base.split('/').collect();
+        parts.pop();
+        for part in name.split('/') {
+            match part {
+                "." => {}
+                ".." => {
+                    parts.pop().ok_or_else(reject)?;
+                }
+                "" => return Err(reject()),
+                s => parts.push(s),
+            }
+        }
+        Ok(parts.join("/"))
+    }
+}
 const LIMIT: u64 = 2 * 1024 * 1024;
 
 fn read_line() -> Result<String> {
@@ -30,11 +58,18 @@ pub fn worker() -> Result<()> {
     send(WorkerMessage::Done(Box::new(out)))
 }
 
-fn execute(req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> Result<Output> {
+fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> Result<Output> {
     let (prefix, rest) = include_str!("bootstrap.js").split_once("/*SCRIPT*/").unwrap();
     let (middle, suffix) = rest.split_once("/*TESTS*/").unwrap();
     let js = format!("{prefix}{}{middle}{}{suffix}", req.code, req.tests);
     let engine = Runtime::new()?;
+    if !req.modules.is_empty() {
+        let mut loader = rquickjs::loader::BuiltinLoader::default();
+        for (path, source) in std::mem::take(&mut req.modules) {
+            loader.add_module(path, source);
+        }
+        engine.set_loader(Relative, loader);
+    }
     engine.set_memory_limit(32 * 1024 * 1024);
     engine.set_max_stack_size(512 * 1024);
     let start = Instant::now();
