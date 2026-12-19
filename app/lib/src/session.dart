@@ -16,7 +16,7 @@ import 'device/local_server.dart';
 import 'settings.dart';
 
 /// Where the boot flow stands. The router redirects on it.
-enum AppStage { loading, connect, unreachable, setup, login, computer, ready }
+enum AppStage { loading, connect, unreachable, setup, login, ready }
 
 /// App-wide state: server, sign-in and the conversation list.
 ///
@@ -135,7 +135,7 @@ class AppSession extends ChangeNotifier {
     await open(c);
   }
 
-  Future<void> open(CoreConfig c) async {
+  Future<void> open(CoreConfig c, {ServerStatus? verified}) async {
     if (c.local && device.server?.running != true) return _serverStopped();
     final opening = ++_attempt;
     await device.computer?.signedOut();
@@ -147,9 +147,9 @@ class AppSession extends ChangeNotifier {
     projects = null;
     conversationError = null;
     error = null;
-    _set(AppStage.loading);
+    if (verified == null) _set(AppStage.loading);
     try {
-      final s = await CoreApi(c).status();
+      final s = verified ?? await CoreApi(c).status();
       if (opening != _attempt) return;
       status = s;
       if (_callback != null && !_handledCallback) {
@@ -272,11 +272,13 @@ class AppSession extends ChangeNotifier {
     _set(AppStage.login);
   }
 
-  Future<void> connect(String url) async {
-    await device.server?.stop();
+  Future<void> connect(String url, bool Function() current) async {
     final c = CoreConfig(baseUrl: CoreConfig.normalize(url));
+    final verified = await CoreApi(c).status().timeout(const Duration(seconds: 12));
+    if (!current()) return;
+    await device.server?.stop();
     await _store.save(c);
-    await open(c);
+    await open(c, verified: verified);
   }
 
   Future<void> signedIn(String token) async {
@@ -296,12 +298,7 @@ class AppSession extends ChangeNotifier {
 
   void _enter(CoreConfig c) {
     device.computer?.signedIn(c);
-    _set(device.computer?.needsConsent == true ? AppStage.computer : AppStage.ready);
-  }
-
-  Future<void> chooseComputer(bool enabled) async {
-    await device.computer!.setEnabled(enabled);
-    if (stage == AppStage.computer) _set(AppStage.ready);
+    _set(AppStage.ready);
   }
 
   Future<void> signOut() async {

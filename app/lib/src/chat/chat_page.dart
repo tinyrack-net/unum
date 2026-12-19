@@ -14,6 +14,7 @@ import 'package:go_router/go_router.dart';
 import '../core_client.dart';
 import '../pages/home_shell.dart';
 import '../router.dart';
+import '../pages/settings_page.dart' show SettingsCategory;
 import '../session.dart';
 import '../widgets.dart' show pageMaxWidth;
 import '../loading.dart';
@@ -199,14 +200,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   ModelSelection _selection = const ModelSelection.server();
   ModelSelection? _pendingModel;
   String? _defaultModel;
+  bool _needsModel = false;
 
   Future<void> _loadDefaultModel() async {
     try {
       final data = await widget.session.api.providers();
       if (mounted) {
-        setState(
-          () => _defaultModel = data.providers.where((p) => p.id == data.defaultId).firstOrNull?.model,
-        );
+        setState(() {
+          _needsModel = data.providers.isEmpty;
+          _defaultModel = data.providers.where((p) => p.id == data.defaultId).firstOrNull?.model;
+        });
       }
     } on ApiException catch (e) {
       if (mounted && e.unauthorized) await widget.session.unauthorized();
@@ -616,83 +619,101 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               : _loading
               ? const TranscriptLoading()
               : empty
-              ? _EmptyState(onPick: _pickSuggestion, project: project)
+              ? _needsModel
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: TRSpacing.medium,
+                          children: [
+                            TRText(context.l10n.setupChatHint),
+                            TRButton(
+                              intent: TRIntent.primary,
+                              onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.model)),
+                              child: Text(context.l10n.setupModel),
+                            ),
+                          ],
+                        ),
+                      )
+                    : _EmptyState(onPick: _pickSuggestion, project: project)
               : _transcript(),
         ),
-        _centered(
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              TRSpacing.large,
-              TRSpacing.small,
-              TRSpacing.large,
-              TRSpacing.large,
-            ),
-            child: Focus(
-              canRequestFocus: false,
-              onKeyEvent: _commandKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final (i, c) in _choices.indexed)
-                    TRButton(
-                      appearance: i == _selected ? TRAppearance.outline : TRAppearance.ghost,
-                      onPressed: () {
-                        _input.clear();
-                        _send(c.label);
-                        _inputFocus.requestFocus();
-                      },
-                      child: Text('${c.label} · ${c.description}'),
-                    ),
-                  TRChatComposer(
-                    sendLabel: context.l10n.requestSend,
-                    stopLabel: context.l10n.chatStop,
-                    controller: _input,
-                    focusNode: _inputFocus,
-                    enabled: !secureEntry,
-                    running: _running,
-                    onStop: _stop,
-                    // The draft stays editable while the socket reconnects.
-                    sendEnabled: _link == _Link.online && !_loading,
-                    placeholder: secureEntry
-                        ? (_items.whereType<_RequestItem>().any(
-                                (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
-                              )
-                              ? context.l10n.chatOpenTheBrowserAbove
-                              : context.l10n.chatUseTheSecureFormAbove)
-                        : context.l10n.chatMessageUnum,
-                    toolbar: TRButton(
-                      appearance: TRAppearance.ghost,
-                      uiSize: TRUiSize.sm,
-                      leading: const Icon(LucideIcons.cpu),
-                      onPressed: _running || _loading || secureEntry ? null : _chooseModel,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: TRSpacing.extraSmall,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              _selection.model ?? _defaultModel ?? context.l10n.modelChat,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const Icon(LucideIcons.chevronDown),
-                        ],
+        if (!_needsModel)
+          _centered(
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                TRSpacing.large,
+                TRSpacing.small,
+                TRSpacing.large,
+                TRSpacing.large,
+              ),
+              child: Focus(
+                canRequestFocus: false,
+                onKeyEvent: _commandKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final (i, c) in _choices.indexed)
+                      TRButton(
+                        appearance: i == _selected ? TRAppearance.outline : TRAppearance.ghost,
+                        onPressed: () {
+                          _input.clear();
+                          _send(c.label);
+                          _inputFocus.requestFocus();
+                        },
+                        child: Text('${c.label} · ${c.description}'),
                       ),
+                    TRChatComposer(
+                      sendLabel: context.l10n.requestSend,
+                      stopLabel: context.l10n.chatStop,
+                      controller: _input,
+                      focusNode: _inputFocus,
+                      enabled: !secureEntry,
+                      running: _running,
+                      onStop: _stop,
+                      // The draft stays editable while the socket reconnects.
+                      sendEnabled: _link == _Link.online && !_loading,
+                      placeholder: secureEntry
+                          ? (_items.whereType<_RequestItem>().any(
+                                  (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
+                                )
+                                ? context.l10n.chatOpenTheBrowserAbove
+                                : context.l10n.chatUseTheSecureFormAbove)
+                          : context.l10n.chatMessageUnum,
+                      toolbar: TRButton(
+                        appearance: TRAppearance.ghost,
+                        uiSize: TRUiSize.sm,
+                        leading: const Icon(LucideIcons.cpu),
+                        onPressed: _running || _loading || secureEntry ? null : _chooseModel,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: TRSpacing.extraSmall,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                _selection.model ?? _defaultModel ?? context.l10n.modelChat,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const Icon(LucideIcons.chevronDown),
+                          ],
+                        ),
+                      ),
+                      scope: project == null ? null : '${project.name} · ${project.env}:${project.path}',
+                      scopeIcon: project == null ? null : LucideIcons.folder,
+                      onSend: (text) {
+                        final matches = suggestions(text);
+                        _send(
+                          matches.isEmpty || _dismissed ? text : matches[_selected % matches.length].label,
+                        );
+                      },
                     ),
-                    scope: project == null ? null : '${project.name} · ${project.env}:${project.path}',
-                    scopeIcon: project == null ? null : LucideIcons.folder,
-                    onSend: (text) {
-                      final matches = suggestions(text);
-                      _send(matches.isEmpty || _dismissed ? text : matches[_selected % matches.length].label);
-                    },
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
-        ),
       ],
     );
   }

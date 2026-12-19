@@ -8,7 +8,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 /// Shared desktop limit for the workspace, excluding its horizontal insets.
 const double pageMaxWidth = 1024;
 
-/// Centered card used by the connect, setup and login screens.
+/// Keep the form anchored while the keyboard changes the available height.
 class AuthScaffold extends StatelessWidget {
   const AuthScaffold({
     required this.title,
@@ -17,7 +17,7 @@ class AuthScaffold extends StatelessWidget {
     required this.fields,
     required this.actions,
     this.step,
-    this.maxWidth = 600,
+    this.maxWidth = 500,
     super.key,
   });
 
@@ -42,58 +42,69 @@ class AuthScaffold extends StatelessWidget {
               horizontal: TRSpacing.large,
               vertical: TRSpacing.twoExtraLarge,
             ),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: constraints.maxHeight - TRSpacing.twoExtraLarge * 2),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: maxWidth),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const Center(child: Brand()),
-                      const LanguagePicker(),
-                      const SizedBox(height: TRSpacing.twoExtraLarge),
-                      if (step != null) ...[
-                        Row(
-                          spacing: TRSpacing.medium,
-                          children: [
-                            ExcludeSemantics(
-                              child: TRText(
-                                context.l10n.setupStep(step.$1 + 1, step.$2),
-                                variant: TRTextVariant.bodySm,
-                                color: TRTextColor.muted,
-                              ),
-                            ),
-                            Expanded(
-                              child: StepDots(current: step.$1, total: step.$2),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: TRSpacing.large),
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: TRSpacing.small,
+                      runSpacing: TRSpacing.small,
+                      children: [
+                        Brand(),
+                        SizedBox(width: 168, child: LanguagePicker(compact: true)),
                       ],
-                      if (loading)
-                        const LoadingLine(.42)
-                      else
-                        TRText(title, variant: TRTextVariant.headingLg),
-                      const SizedBox(height: TRSpacing.small),
-                      if (loading) const LoadingLine(.78) else TRText(description, color: TRTextColor.muted),
-                      const SizedBox(height: TRSpacing.extraLarge),
-                      ...[
-                        for (final (i, f) in fields.indexed) ...[
-                          if (i > 0) const SizedBox(height: TRSpacing.large),
-                          f,
+                    ),
+                    const SizedBox(height: TRSpacing.twoExtraLarge),
+                    if (step != null) ...[
+                      Row(
+                        spacing: TRSpacing.medium,
+                        children: [
+                          ExcludeSemantics(
+                            child: TRText(
+                              context.l10n.setupStep(step.$1 + 1, step.$2),
+                              variant: TRTextVariant.bodySm,
+                              color: TRTextColor.muted,
+                            ),
+                          ),
+                          Expanded(
+                            child: StepDots(current: step.$1, total: step.$2),
+                          ),
                         ],
-                      ],
-                      const SizedBox(height: TRSpacing.extraLarge),
-                      Wrap(
-                        alignment: WrapAlignment.end,
-                        runSpacing: TRSpacing.small,
-                        spacing: TRSpacing.small,
-                        children: actions,
                       ),
+                      const SizedBox(height: TRSpacing.large),
                     ],
-                  ),
+                    if (loading) const LoadingLine(.42) else TRText(title, variant: TRTextVariant.headingLg),
+                    const SizedBox(height: TRSpacing.small),
+                    if (loading) const LoadingLine(.78) else TRText(description, color: TRTextColor.muted),
+                    const SizedBox(height: TRSpacing.extraLarge),
+                    ...[
+                      for (final (i, f) in fields.indexed) ...[
+                        if (i > 0) const SizedBox(height: TRSpacing.large),
+                        f,
+                      ],
+                    ],
+                    const SizedBox(height: TRSpacing.extraLarge),
+                    TextFieldTapRegion(
+                      child: constraints.maxWidth < 600
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              spacing: TRSpacing.small,
+                              children: actions.reversed.toList(),
+                            )
+                          : Wrap(
+                              alignment: WrapAlignment.end,
+                              runSpacing: TRSpacing.small,
+                              spacing: TRSpacing.small,
+                              children: actions,
+                            ),
+                    ),
+                  ],
                 ),
               ),
             ),

@@ -64,7 +64,7 @@ With Flutter and Rust installed, run `scripts/desktop-build.sh` on Linux or
 The bundle includes unum-server,
 its web client and envd, not Docker or Chromium. Choose **Run a server on
 this computer** or connect to a remote URL. First-run setup receives the
-one-time code directly from the child. Set an admin password and model.
+one-time code directly from the child. Set an admin password. You can add a model later.
 The app stores server data in the application support directory under
 `server`. Back up that directory while the app is stopped, including the Vault key.
 
@@ -193,8 +193,9 @@ To build from source instead:
    ```
 
 2. Open `http://<host>:7000` in a browser. core serves the Flutter web
-   client. The setup wizard asks for the setup code from the logs, an admin
-   password and the LLM connection.
+   client. Enter the setup code from the logs and create an admin password.
+   Connect a model now or choose **Set up later**. To start chatting, add
+   your first provider under **Settings → Language model**. It becomes the default.
 
 3. Install the mobile or desktop app (the same Flutter app), enter the same
    server address on first launch and sign in with the admin password. Each

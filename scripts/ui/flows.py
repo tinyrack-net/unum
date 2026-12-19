@@ -99,10 +99,17 @@ def path(page: Page) -> str:
 async def setup(page: Page):
     await page.goto(f"{BASE}/?setup_code={CODE}&password={PASSWORD}")
     await ready(page)
-    for name in ["Continue", "Continue", "Continue", "Finish setup"]:
-        await button(page, name)
+    discovery = []
+    page.on("request", lambda req: discovery.append(req.url) if req.url.endswith("/api/llm/models") else None)
+    await button(page, "Continue")
+    await button(page, "Continue")
+    check(not discovery, "setup code verification does not query a model provider")
+    await button(page, "Set up later" if PART == "phone" else "Finish setup")
     await page.wait_for_timeout(2000)
     check(path(page) == "/", f"setup lands on the chat ({path(page)})")
+    if PART == "phone":
+        await button(page, "Connect an AI model")
+        check(await has(page, "Add provider"), "skipping offers a direct route to the first provider")
 
 
 async def desktop(page: Page):
@@ -243,6 +250,8 @@ async def main():
         page = await ctx.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
+        if PART == "phone":
+            await page.set_viewport_size({"width": 390, "height": 844})
         await setup(page)
         if PART in ("all", "desktop"):
             await desktop(page)

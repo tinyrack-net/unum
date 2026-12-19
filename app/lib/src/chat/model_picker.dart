@@ -86,7 +86,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
     });
     if (p == null) return;
     try {
-      final options = await widget.session.api.providerModels(effective);
+      final options = await widget.session.api.providerModels(p.id);
       if (mounted && request == generation) setState(() => models = options.toSet().toList());
     } on ApiException catch (e) {
       if (e.unauthorized) {
@@ -183,7 +183,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                   onValueChange: (v) {
                     if (v == null) return;
                     setState(() {
-                      if (provider == follow) provider = data.defaultId;
+                      if (provider == follow && active != null) provider = active.id;
                       model.text = v;
                     });
                   },

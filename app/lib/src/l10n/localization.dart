@@ -150,7 +150,8 @@ class LocaleScope extends InheritedNotifier<LocaleController> {
 }
 
 class LanguagePicker extends StatelessWidget {
-  const LanguagePicker({super.key});
+  const LanguagePicker({this.compact = false, super.key});
+  final bool compact;
 
   static const names = {'en': 'English', 'ja': '日本語', 'ko': '한국어'};
 
@@ -161,11 +162,16 @@ class LanguagePicker extends StatelessWidget {
     const supported = AppLocalizations.supportedLocales;
     final system = basicLocaleListResolution(WidgetsBinding.instance.platformDispatcher.locales, supported);
     return TRSelect<String>.controlled(
-      label: context.l10n.settingsLanguage,
+      label: compact ? null : context.l10n.settingsLanguage,
       width: double.infinity,
       value: controller.value?.toLanguageTag() ?? 'system',
       items: [
-        TRSelectItem(value: 'system', label: context.l10n.settingsSystem(names[system.toLanguageTag()]!)),
+        TRSelectItem(
+          value: 'system',
+          label: compact
+              ? context.l10n.authSystemLanguage
+              : context.l10n.settingsSystem(names[system.toLanguageTag()]!),
+        ),
         for (final locale in supported)
           TRSelectItem(value: locale.toLanguageTag(), label: names[locale.toLanguageTag()]!),
       ],

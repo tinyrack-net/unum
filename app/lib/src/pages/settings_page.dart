@@ -746,6 +746,7 @@ class _PasswordDialogState extends State<_PasswordDialog> {
             helperText: context.l10n.setupLength,
             controller: _next,
             obscureText: true,
+            onEditingComplete: _next.clearComposing,
             onSubmitted: (_) => _submit(),
           ),
           if (_error != null) ErrorAlert(_error!),

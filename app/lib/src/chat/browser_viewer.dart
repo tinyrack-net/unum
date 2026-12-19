@@ -202,6 +202,7 @@ class _BrowserViewerState extends State<BrowserViewer> {
                       obscureText: true,
                       enabled: ready,
                       placeholder: context.l10n.browserSelectAFieldAboveThenTypeHere,
+                      onEditingComplete: _text.clearComposing,
                       onSubmitted: (_) => _insert(),
                     ),
                   ),
