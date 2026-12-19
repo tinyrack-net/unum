@@ -897,6 +897,7 @@
   "schedulesRun": "今すぐ実行",
   "commonPause": "一時停止",
   "commonResume": "再開",
+  "commonPreview": "プレビュー",
   "commonEdit": "編集",
   "commonDuplicate": "複製",
   "schedulesHistory": "実行履歴",

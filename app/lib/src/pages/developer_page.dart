@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../chat/chat_markdown.dart';
 import '../core_client.dart';
 import '../device/mobile_preview.dart';
 import '../l10n/localization.dart';
@@ -181,8 +182,7 @@ class _DeveloperPageState extends State<DeveloperPage> {
             children: [
               if (error != null) ErrorAlert(error!),
               if (busy) const Center(child: TRSpinner()),
-              if (prompt case final text?)
-                SelectableText(text, style: const TextStyle(fontFamily: 'monospace')),
+              if (prompt case final text?) SelectionArea(child: ChatMarkdown(text)),
             ],
           ),
         ),

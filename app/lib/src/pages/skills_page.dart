@@ -5,7 +5,9 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../chat/chat_markdown.dart';
 import '../core_client.dart';
+import 'markdown_draft.dart';
 import '../queries.dart';
 import '../router.dart';
 import '../session.dart';
@@ -354,7 +356,7 @@ class _SkillEditorState extends State<SkillEditor> {
           Section(
             title: context.l10n.skillsSystemSkillReadOnly,
             description: _description.text,
-            child: SelectableText(_body.text),
+            child: SelectionArea(child: ChatMarkdown(_body.text)),
           ),
         ],
       );
@@ -453,7 +455,12 @@ class _SkillEditorState extends State<SkillEditor> {
           Section(
             title: context.l10n.skillsInstructions,
             description: context.l10n.skillsMarkdownHint,
-            child: TRTextarea(controller: _body, minLines: 10, placeholder: context.l10n.skillsSteps),
+            child: MarkdownDraft(
+              controller: _body,
+              initiallyPreview: !_isNew,
+              minLines: 10,
+              placeholder: context.l10n.skillsSteps,
+            ),
           ),
           Section(
             title: context.l10n.settingsFiles,

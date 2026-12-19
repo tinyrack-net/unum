@@ -1615,6 +1615,7 @@
   "schedulesRun": "Run now",
   "commonPause": "Pause",
   "commonResume": "Resume",
+  "commonPreview": "Preview",
   "commonEdit": "Edit",
   "commonDuplicate": "Duplicate",
   "schedulesHistory": "Run history",

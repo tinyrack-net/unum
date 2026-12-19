@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import 'markdown_draft.dart';
 
 import 'package:go_router/go_router.dart';
 
@@ -188,7 +189,12 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
               spacing: TRSpacing.large,
               children: [
                 TRTextField(label: context.l10n.notesName, controller: title),
-                TRTextarea(controller: body, minLines: 8, placeholder: context.l10n.notesPlaceholder),
+                MarkdownDraft(
+                  controller: body,
+                  initiallyPreview: current != null,
+                  minLines: 8,
+                  placeholder: context.l10n.notesPlaceholder,
+                ),
                 Wrap(
                   spacing: TRSpacing.small,
                   runSpacing: TRSpacing.small,
