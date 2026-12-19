@@ -28,7 +28,7 @@ MaterialPage<void> settingsPage(
   key: key,
   child: ColoredBox(
     color: Theme.of(context).scaffoldBackgroundColor,
-    // The settings navigator replaces the chat branch, so its first route
+    // Settings has its own navigator, so its first route
     // has nothing to pop. Leave detail routes to the native back gesture.
     child: isIndex
         ? PopScope<void>(
@@ -220,15 +220,17 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
 }
 
 GoRouter buildRouter(AppSession session) {
-  final shellKey = GlobalKey<NavigatorState>(debugLabel: 'shell');
+  final chatKey = GlobalKey<NavigatorState>(debugLabel: 'chat');
   final settingsKey = GlobalKey<NavigatorState>(debugLabel: 'settings');
   // go_router already dispatches Back to the active navigator. Also keep
   // each shell's parent route aware of its child's pop capability, so a
   // root modal closing cannot tell Android the entire app is at its root.
-  Widget shellNavigator(GlobalKey<NavigatorState> key, Widget child) => NavigatorPopHandler<Object?>(
-    onPopWithResult: (result) => key.currentState?.maybePop(result),
-    child: child,
-  );
+  Widget shellNavigator(GlobalKey<NavigatorState> key, Widget child, {bool enabled = true}) =>
+      NavigatorPopHandler<Object?>(
+        enabled: enabled,
+        onPopWithResult: (result) => key.currentState?.maybePop(result),
+        child: child,
+      );
 
   return GoRouter(
     refreshListenable: session,
@@ -338,54 +340,71 @@ GoRouter buildRouter(AppSession session) {
           ),
         ),
       ),
-      ShellRoute(
-        navigatorKey: shellKey,
-        // The main sidebar stays put; only the content changes.
-        pageBuilder: (context, state, child) => NoTransitionPage(
-          child: HomeShell(
-            session: session,
-            location: state.uri.path,
-            child: shellNavigator(shellKey, child),
-          ),
+      StatefulShellRoute(
+        pageBuilder: (context, state, shell) => NoTransitionPage(
+          child: HomeShell(session: session, location: state.uri.path, child: shell),
         ),
-        routes: [
-          GoRoute(
-            path: Routes.chat,
-            pageBuilder: (context, state) => NoTransitionPage(
-              key: const ValueKey('chat'),
-              child: ChatPage(session: session, conversationId: null),
-            ),
-          ),
-          GoRoute(
-            path: '/p/:project',
-            pageBuilder: (context, state) => NoTransitionPage(
-              key: const ValueKey('chat'),
-              child: ChatPage(
-                session: session,
-                conversationId: null,
-                projectId: state.pathParameters['project'],
+        // Keep only the current chat mounted. Settings still closes completely
+        // on exit, including any editors and their back handlers.
+        navigatorContainerBuilder: (context, shell, children) {
+          final inSettings = shell.currentIndex == 1;
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Offstage(
+                offstage: inSettings,
+                child: ExcludeFocus(
+                  excluding: inSettings,
+                  child: TickerMode(
+                    enabled: !inSettings,
+                    child: shellNavigator(chatKey, children.first, enabled: !inSettings),
+                  ),
+                ),
               ),
-            ),
+              if (inSettings)
+                SettingsShell(
+                  session: session,
+                  location: GoRouterState.of(context).uri.path,
+                  child: shellNavigator(settingsKey, children.last),
+                ),
+            ],
+          );
+        },
+        branches: [
+          StatefulShellBranch(
+            navigatorKey: chatKey,
+            routes: [
+              GoRoute(
+                path: Routes.chat,
+                pageBuilder: (context, state) => NoTransitionPage(
+                  key: const ValueKey('chat'),
+                  child: ChatPage(session: session, conversationId: null),
+                ),
+              ),
+              GoRoute(
+                path: '/p/:project',
+                pageBuilder: (context, state) => NoTransitionPage(
+                  key: const ValueKey('chat'),
+                  child: ChatPage(
+                    session: session,
+                    conversationId: null,
+                    projectId: state.pathParameters['project'],
+                  ),
+                ),
+              ),
+              GoRoute(
+                path: '/c/:id',
+                pageBuilder: (context, state) => NoTransitionPage(
+                  // One chat page for every conversation: switching reuses the
+                  // socket and keeps the composer draft.
+                  key: const ValueKey('chat'),
+                  child: ChatPage(session: session, conversationId: state.pathParameters['id']),
+                ),
+              ),
+            ],
           ),
-          GoRoute(
-            path: '/c/:id',
-            pageBuilder: (context, state) => NoTransitionPage(
-              // One chat page for every conversation: switching reuses the
-              // socket and keeps the composer draft.
-              key: const ValueKey('chat'),
-              child: ChatPage(session: session, conversationId: state.pathParameters['id']),
-            ),
-          ),
-          ShellRoute(
+          StatefulShellBranch(
             navigatorKey: settingsKey,
-            pageBuilder: (context, state, child) => NoTransitionPage(
-              key: const ValueKey('settings'),
-              child: SettingsShell(
-                session: session,
-                location: state.uri.path,
-                child: shellNavigator(settingsKey, child),
-              ),
-            ),
             routes: [
               GoRoute(
                 path: Routes.settings,

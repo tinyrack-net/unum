@@ -257,6 +257,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   /// No provider is configured yet: the chat offers model setup instead of
   /// the composer.
   bool _needsModel = false;
+  // Settings no longer remounts the chat when a provider changes.
+  late final _providerRevision = widget.session.queries.providerRevision;
 
   Future<void> _checkProviders() async {
     try {
@@ -296,6 +298,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void initState() {
     super.initState();
     HardwareKeyboard.instance.addHandler(_paste);
+    _providerRevision.addListener(_checkProviders);
     _checkProviders();
     _input.addListener(() {
       if (_input.text.startsWith('/') || _lastSlash) {
@@ -327,6 +330,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   @override
   void dispose() {
+    _providerRevision.removeListener(_checkProviders);
     HardwareKeyboard.instance.removeHandler(_paste);
     _draft.dispose();
     _monitor.dispose();
@@ -459,7 +463,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           widget.session.addConversation(conversation);
           // Give the new chat its address without rebuilding the page.
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && widget.conversationId == null) context.go(Routes.conversation(conversation.id));
+            if (mounted && widget.conversationId == null) {
+              HomeShell.openConversation(context, conversation.id);
+            }
           });
         case TurnActivity():
           if (!_running || _activity == null) _pendingModel = null;
@@ -749,6 +755,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                   : context.l10n.chatUseTheSecureFormAbove)
                             : context.l10n.chatMessageUnum,
                         toolbar: ModelSelect(
+                          key: ValueKey(_providerRevision.value),
                           session: widget.session,
                           compact: true,
                           value: switch (_selection) {
@@ -939,7 +946,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       final chat = await widget.session.api.branch(id, turn, regenerate: regenerate);
       if (!mounted) return;
       widget.session.addConversation(chat);
-      if (id == _open) context.go(Routes.conversation(chat.id));
+      if (id == _open) HomeShell.openConversation(context, chat.id);
     } on ApiException catch (e) {
       if (mounted && id == _open) setState(() => _items.add(_ErrorItem(e.message)));
     } finally {
