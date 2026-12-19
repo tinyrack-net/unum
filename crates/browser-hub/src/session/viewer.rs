@@ -1,5 +1,5 @@
 //! Single-tab handoff. The same lock covers agent operations, frames, input and return.
-use super::{Session, origin_of};
+use super::Session;
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crypto_box::{
@@ -25,14 +25,9 @@ impl Session {
         Ok(lock)
     }
 
-    async fn viewer_origin(&self) -> Result<String> {
-        let tree = self.shared.cdp.call("Page.getFrameTree", json!({})).await?;
-        tree["frameTree"]["frame"]["url"].as_str().and_then(origin_of).context("open a website first")
-    }
-
     pub async fn handoff(&self) -> Result<Handoff> {
         let _busy = self.agent_lock().await?;
-        let origin = self.viewer_origin().await?;
+        let origin = self.origin().await?;
         self.verification.lock().unwrap().take();
         let key = SecretKey::generate(&mut OsRng);
         let public_key = *key.public_key().as_bytes();
@@ -71,7 +66,7 @@ impl Session {
         lease.owner = Some((device, packet.public_key, seq, Instant::now()));
         self.touch();
         let cdp = &self.shared.cdp;
-        let origin = self.viewer_origin().await?;
+        let origin = self.origin().await?;
         if !matches!(command.action, ViewerAction::Frame) {
             ensure!(origin == command.origin, "site changed; refresh before continuing");
         }
@@ -109,6 +104,7 @@ impl Session {
             ViewerAction::Text { text } => {
                 ensure!(!text.is_empty() && text.len() <= 2048, "invalid text length");
                 // Keep typed strings out of agent-visible page text, including echoes.
+                self.mark_private().await?;
                 self.secrets.lock().unwrap().push(text.clone());
                 let focused=cdp.eval(r#"(() => {const el=document.activeElement; if(!el || !el.matches('input,textarea,[contenteditable=true]'))return false;el.setAttribute('data-unum-filled','');return true;})()"#).await?;
                 ensure!(focused == true, "select a field first");
@@ -122,7 +118,7 @@ impl Session {
                 json!({"format":"jpeg","quality":72,"captureBeyondViewport":false}),
             )
             .await?;
-        ensure!(origin == self.viewer_origin().await?, "site changed; refresh before continuing");
+        ensure!(origin == self.origin().await?, "site changed; refresh before continuing");
         let jpeg = shot["data"].as_str().context("no frame")?.to_owned();
         let focus_input = check_focus && cdp.eval(r#"(() => {
             const el = document.activeElement;

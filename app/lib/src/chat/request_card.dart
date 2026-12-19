@@ -243,7 +243,7 @@ class _ApprovalCard extends StatelessWidget {
           'browser_click' => context.l10n.requestClickOnThePage,
           'browser_type' => context.l10n.requestEnterTextOnThePage,
           'browser_press' => context.l10n.requestSendAKeystroke,
-          'browser_login' => context.l10n.authSignIn,
+          'browser_fill_secret' => context.l10n.activitySignInToTheWebsite,
           'env_read_file' => context.l10n.requestReadFile,
           'env_list_dir' => context.l10n.requestListFiles,
           'env_list' => context.l10n.requestListWorkspaces,
@@ -377,10 +377,10 @@ class _ApprovalCard extends StatelessWidget {
 }
 
 /// The host of an origin, for the one line naming where a form goes.
-String _host(String origin) => Uri.tryParse(origin)?.host.nonEmpty ?? origin;
-
-extension on String {
-  String? get nonEmpty => isEmpty ? null : this;
+String _host(String origin) {
+  final uri = Uri.tryParse(origin);
+  if (uri == null || uri.host.isEmpty || uri.scheme != 'https') return origin;
+  return uri.authority;
 }
 
 String _resolved(AppLocalizations l, RequestState state, {bool approvals = false}) => switch (state) {
@@ -594,7 +594,7 @@ class _CredentialCardState extends State<_CredentialCard> {
       icon: LucideIcons.keyRound,
       title: title,
       // A name defaulted to the host would only repeat it.
-      description: r.name.contains(_host(r.origin)) ? null : _host(r.origin),
+      description: r.name == _host(r.origin) ? null : _host(r.origin),
       resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
       resolvedIcon: widget.state is RequestStored ? LucideIcons.lockKeyhole : null,
       body: AutofillGroup(

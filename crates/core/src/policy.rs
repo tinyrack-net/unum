@@ -82,7 +82,11 @@ pub fn decide(
         "browser_click" | "browser_type" | "browser_press" => Auto,
         "env_exec" if sandbox && inspection(args) => Auto,
         "env_write_file" | "skill_install" if sandbox => Auto,
-        "notes_write" | "skill_write" | "mcp_add" | "browser_login" | "browser_enter_code"
+        "notes_write"
+        | "skill_write"
+        | "mcp_add"
+        | "browser_fill_secret"
+        | "browser_enter_code"
         | "device_location" => Auto,
         _ => Ask,
     }

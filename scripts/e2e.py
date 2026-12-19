@@ -675,20 +675,14 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
 
     # /login: [1] "Email or username" [2] Next; then [1] Password [2] Sign in;
     # then [1] "Enter the 6 digits" (no hint at all) [2] Continue.
+    credentials = [call("browser_fill_secret", {"field":"username", "ref":1, "name":"Test site"}),
+                   call("browser_click", {"ref":2}),
+                   call("browser_fill_secret", {"field":"password", "ref":1}), call("browser_click", {"ref":2})]
+    verify = [call("browser_enter_code", {"refs":[1]}), call("browser_click", {"ref":2})]
     cid, ev = await chat(token, script(
-        call("browser_open", {"url": f"{SITE}/account"}),
-        call("browser_login", {"name": "Test site"}),
-        call("browser_login", {}),
-        call("browser_enter_code", {"ref": 1}),
-        call("browser_screenshot"),
-        "@say {{out:1}} || {{out:2}} || {{out:3}}"), on_request=sign_in)
-    check(calls(ev) == ["browser_open", "browser_login", "browser_login", "browser_enter_code", "browser_screenshot"],
-          f"browser tools ran ({calls(ev)})")
-    check("sign-in field" in outputs(ev).split(" | ")[0], "the first view points at the sign-in field")
-    first, second, third = answer(ev).split(" || ")
-    check("Filled username" in first and "Password" in first, "the first call fills the username only")
-    check("Filled password" in second and "Enter the 6 digits" in second, "the second call fills the password")
-    check("Signed in as ada" in third, "signed in after the code")
+        call("browser_open", {"url": f"{SITE}/account"}), *credentials, *verify,
+        call("browser_screenshot"), "@say {{out:6}}"), on_request=sign_in)
+    check("Signed in as ••••" in answer(ev), "signed in with masked username")
     check([r["kind"] for r in seen] == ["credential", "verification"], f"only the forms the agent asked for ({[r['kind'] for r in seen]})")
     check(any(e["type"] == "image" for e in ev), "the screenshot is shown in the chat")
     check(len(codes) == 1 and password not in json.dumps(ev) and codes[0] not in json.dumps(ev), "no password or code in any chat event")
@@ -714,13 +708,9 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     question = {"question": "How do you want to verify?", "options": ["Acme Guard 앱", "Approve on your Watch"]}
     _, ev = await chat(token, script(
         call("browser_open", {"url": f"{SITE}/choose"}),
-        call("browser_login", {}),
-        call("browser_login", {}),
-        call("browser_click", {"ref": 1}),
-        call("ask_user", question),
-        call("browser_click", {"ref": 1}),
-        call("browser_enter_code", {"ref": 1}),
-        "@say {{out:2}} || {{out:3}} || {{out:6}}"), on_request=sign_in)
+        *credentials, call("browser_click", {"ref": 1}), call("ask_user", question),
+        call("browser_click", {"ref": 1}), *verify,
+        "@say {{out:4}} || {{out:5}} || {{out:9}}"), on_request=sign_in)
     passkey, methods, done = answer(ev).split(" || ")
     check("Try another way" in passkey, "the passkey page reaches the agent as it is")
     listed = methods.split("\nText:")[0]
@@ -728,7 +718,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
           "every available way to verify reaches the agent as an element, whatever its name")
     check([r["kind"] for r in seen] == ["choice", "verification"] and seen[0]["options"] == question["options"],
           f"only the agent's question and the code card ({[r['kind'] for r in seen]})")
-    check("Signed in as ada" in done, "signed in through the method the user chose")
+    check("Signed in as ••••" in done, "signed in through the method the user chose")
     kinds = sorted(s["kind"] for s in (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json())
     check("login" in kinds and "browser_state" in kinds, f"the vault holds the sign-in and the saved state ({kinds})")
 

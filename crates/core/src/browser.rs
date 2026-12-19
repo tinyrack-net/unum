@@ -13,10 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use unum_proto::{
-    browser::{
-        Action, CodeChallenge, EnterCode, LoginFields, LoginForm, PageView, Screenshot, ViewerPacket,
-        ViewerReply,
-    },
+    browser::{Action, LoginField, PageView, Screenshot, ViewerPacket, ViewerReply},
     client::{CredentialField, RequestKind},
     vault::SecretKind,
 };
@@ -85,18 +82,6 @@ impl Browsers {
     pub async fn screenshot(&self, conv: Uuid) -> Result<Screenshot> {
         self.session(conv).await?.0.screenshot().await
     }
-    async fn login_form(&self, conv: Uuid, fields: LoginFields) -> Result<LoginForm> {
-        self.session(conv).await?.0.login_form(fields).await
-    }
-    async fn login(&self, conv: Uuid, secret: Uuid, fields: LoginFields) -> Result<PageView> {
-        self.session(conv).await?.0.login(secret, fields).await
-    }
-    async fn code_challenge(&self, conv: Uuid, r: u32) -> Result<CodeChallenge> {
-        self.existing(conv).await.context("open a website first")?.code_challenge(r).await
-    }
-    async fn enter_code(&self, conv: Uuid, req: EnterCode) -> Result<PageView> {
-        self.existing(conv).await.context("open a website first")?.enter_code(req).await
-    }
     pub async fn viewer(&self, conv: Uuid, device: Uuid, packet: ViewerPacket) -> Result<ViewerReply> {
         self.existing(conv).await?.viewer(device, packet).await
     }
@@ -149,7 +134,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "browser_type",
-            "Type text into a field (replacing its content), optionally pressing Enter. Not for passwords: use browser_login.",
+            "Type text into a field (replacing its content), optionally pressing Enter. Never type secrets. Use browser_fill_secret or browser_enter_code.",
             json!({"type": "object", "properties": {
                 "ref": r, "text": {"type": "string"}, "submit": {"type": "boolean"}
             }, "required": ["ref", "text"]}),
@@ -172,18 +157,14 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({"type": "object", "properties": {}}),
         ),
         spec(
-            "browser_login",
-            "Fill the username and/or password shown on the current page from a vault sign-in and submit that step. One step per call: for a site that asks for the username and the password on separate pages, call it on each. Without `secret`, a stored sign-in for this site is used, or the user enters one in a secure form. Fields are found from the page's markup; name them by element number when they are not. You never see the values.",
-            json!({"type": "object", "properties": {
-                "secret": {"type": "string", "description": "Vault secret id, if you have one"},
-                "name": {"type": "string", "description": "Service name shown to the user, e.g. GitHub"},
-                "username_ref": r, "password_ref": r
-            }}),
+            "browser_fill_secret",
+            "Fill one selected field from a saved sign-in without submitting. Omit secret to select or save a login for this origin. Reuse the returned ID on the next field. Passwords require a password input.",
+            json!({"type":"object","properties":{"ref":r,"field":{"type":"string","enum":["username","password"]},"secret":{"type":"string"},"name":{"type":"string","description":"Short service name"}},"required":["ref","field"]}),
         ),
         spec(
             "browser_enter_code",
-            "Ask the user for a one-time code (from an authenticator app, a text message, an email, a backup code...) in a secure form, and type it into the field `ref` of the current page. You never see the code. Submits the form unless `submit` is false.",
-            json!({"type": "object", "properties": {"ref": r, "submit": {"type": "boolean"}}, "required": ["ref"]}),
+            "Request a one-time code privately, then fill without submitting. List the field number or each separate digit box in order. Never pass the code itself.",
+            json!({"type":"object","properties":{"refs":{"type":"array","items":r,"minItems":1,"maxItems":12,"uniqueItems":true}},"required":["refs"]}),
         ),
         spec(
             "browser_request_help",
@@ -204,11 +185,9 @@ pub fn is_browser_tool(name: &str) -> bool {
 
 pub const PROMPT: &str = "\n\nBrowser: browser_open shows a page as text and numbered elements; act with \
 browser_click/browser_type by number and read the returned view. Sign in step by step from what the page shows: \
-browser_login fills a username or password, browser_enter_code takes a one-time code. When a site offers several ways to verify, \
-let the user choose with ask_user from the options the page lists, then click it. Steps you cannot do (a passkey or security key on \
-their device, a CAPTCHA) or direct control go through browser_request_help. Before each request, tell the user briefly in the chat what is \
-needed; the forms themselves carry no explanation. Never ask for codes, passwords or setup keys in chat. If declined, stop. Verify \
-the page before claiming success. Values shown as •••• are hidden from you on purpose.";
+browser_fill_secret and browser_enter_code fill only the fields you select. Read the result before clicking submit; some sites advance automatically. \
+Look for available alternatives before handing off. Ask the user with ask_user to choose among methods actually offered, then follow their choice. \
+Use browser_request_help for manual steps or on request. Never request secrets in chat. Stop if declined and verify success from the page.";
 
 /// Text for the model.
 fn render(v: &PageView, reopened: bool) -> String {
@@ -217,15 +196,9 @@ fn render(v: &PageView, reopened: bool) -> String {
         out.push_str("(The previous browser had closed; this is a new one. Saved sign-ins are kept.)\n");
     }
     out.push_str(&format!("URL: {}\nTitle: {}\n", v.url, v.title));
-    if v.login_form {
-        out.push_str("This page has a sign-in field: use browser_login.\n");
-    }
     out.push_str("\nElements:\n");
     for e in &v.elements {
         out.push_str(&format!("[{}] {} \"{}\"", e.r#ref, e.role, e.name));
-        if let Some(val) = &e.value {
-            out.push_str(&format!(" = \"{val}\""));
-        }
         out.push('\n');
     }
     out.push_str("\nText:\n");
@@ -243,7 +216,7 @@ pub async fn call(
     if !browsers.configured() {
         bail!("no browser service is configured on this server");
     }
-    let r = || args.get("ref").and_then(Value::as_u64).map(|r| r as u32).context("ref is required");
+    let r = || serde_json::from_value::<u32>(args["ref"].clone()).context("ref is required");
     let action = match name {
         "browser_open" => Action::Navigate {
             url: args.get("url").and_then(Value::as_str).context("url is required")?.to_string(),
@@ -272,57 +245,62 @@ pub async fn call(
             return Ok("Closed the browser.".into());
         }
         "browser_request_help" => return browsers.help(conv).await,
-        "browser_login" => return login(browsers, vault, conv, args).await,
-        "browser_enter_code" => return enter_code(browsers, conv, r()?, args).await,
+        "browser_fill_secret" => return fill_secret(browsers, vault, conv, args).await,
+        "browser_enter_code" => {
+            let refs: Vec<u32> = serde_json::from_value(args["refs"].clone())?;
+            let session = browsers.existing(conv.id).await?;
+            let challenge = session.code_challenge(&refs).await?;
+            let request =
+                RequestKind::Verification { origin: challenge.origin, public_key: challenge.public_key };
+            let answer = tokio::time::timeout(Duration::from_secs(180), conv.ask(request)).await;
+            let code = match answer {
+                Ok(Some(Answer::Verification(code))) => code,
+                Err(_) => {
+                    conv.cancel_requests();
+                    bail!("code request expired")
+                }
+                _ => return Ok("Code declined. Stop signing in.".into()),
+            };
+            return Ok(render(&session.enter_code(&code).await?, false));
+        }
         other => bail!("unknown tool {other}"),
     };
     let (view, reopened) = browsers.act(conv.id, &action).await?;
     Ok(render(&view, reopened))
 }
 
-fn element(args: &Value, key: &str) -> Result<Option<u32>> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => {
-            v.as_u64().map(|r| Some(r as u32)).with_context(|| format!("{key} must be an element number"))
-        }
-    }
-}
-
-async fn login(browsers: &Browsers, vault: &Vault, conv: &Conversation, args: &Value) -> Result<String> {
+async fn fill_secret(
+    browsers: &Browsers,
+    vault: &Vault,
+    conv: &Conversation,
+    args: &Value,
+) -> Result<String> {
     #[derive(Deserialize)]
     struct A {
-        #[serde(default)]
-        secret: Option<String>,
-        #[serde(default)]
+        secret: Option<Uuid>,
         name: Option<String>,
+        r#ref: u32,
+        field: LoginField,
     }
     let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
-    let fields =
-        LoginFields { username: element(args, "username_ref")?, password: element(args, "password_ref")? };
-    let form = browsers.login_form(conv.id, fields).await?;
-    if form.origin.is_empty() || !form.present {
-        bail!(
-            "no username or password field found on this page; open the sign-in page or name the fields by element number"
-        );
-    }
-    let secret = match a.secret.as_deref().map(str::parse::<Uuid>) {
-        Some(Ok(id)) => id,
-        Some(Err(_)) => bail!("secret must be a vault secret id"),
+    let session = browsers.existing(conv.id).await?;
+    let origin = session.origin().await?;
+    let secret = match a.secret {
+        Some(id) => id,
         None => {
             let stored: Vec<_> = vault
                 .list()
                 .await?
                 .into_iter()
-                .filter(|s| s.kind == SecretKind::Login && s.origin == form.origin)
+                .filter(|s| s.kind == SecretKind::Login && s.origin == origin)
                 .collect();
             match stored.as_slice() {
                 [one] => one.id,
                 [] => {
-                    let host = form.origin.split("://").nth(1).unwrap_or(&form.origin).to_string();
+                    let host = origin.strip_prefix("https://").unwrap_or(&origin).to_string();
                     let request = RequestKind::Credential {
-                        name: a.name.clone().unwrap_or_else(|| host.clone()),
-                        origin: form.origin.clone(),
+                        name: a.name.unwrap_or(host),
+                        origin: origin.clone(),
                         fields: vec![
                             CredentialField {
                                 name: "username".into(),
@@ -348,7 +326,7 @@ async fn login(browsers: &Browsers, vault: &Vault, conv: &Conversation, args: &V
                 }
                 many => {
                     let q = RequestKind::AccountChoice {
-                        origin: form.origin.clone(),
+                        origin: origin.clone(),
                         accounts: many.iter().map(|s| s.name.clone()).collect(),
                     };
                     match conv.ask(q).await {
@@ -360,33 +338,8 @@ async fn login(browsers: &Browsers, vault: &Vault, conv: &Conversation, args: &V
             }
         }
     };
-    let view = browsers.login(conv.id, secret, fields).await?;
-    let mut out =
-        format!("Filled {} from the vault (secret {secret}) and submitted.\n", view.filled.join(" and "));
-    out.push_str(
-        "Read the page below and continue: another sign-in step (browser_login), a way to verify (ask the user \
-         which one with ask_user if there are several), a code (browser_enter_code), or something only the user \
-         can do (browser_request_help). Never assume success from submission alone.\n\n",
-    );
-    out.push_str(&render(&view, false));
-    Ok(out)
-}
-
-async fn enter_code(browsers: &Browsers, conv: &Conversation, r: u32, args: &Value) -> Result<String> {
-    let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(true);
-    let challenge = browsers.code_challenge(conv.id, r).await?;
-    let request = RequestKind::Verification { origin: challenge.origin, public_key: challenge.public_key };
-    let sealed_code = match conv.ask(request).await {
-        Some(Answer::Verification(code)) => code,
-        Some(_) => return Ok("The user declined to enter a code. Stop signing in.".into()),
-        None => bail!("cancelled"),
-    };
-    let view = browsers.enter_code(conv.id, EnterCode { sealed_code, submit }).await?;
-    Ok(format!(
-        "The user's code was entered{}. Check the page: if it rejected the code, tell the user and ask again.\n\n{}",
-        if submit { " and submitted" } else { "" },
-        render(&view, false)
-    ))
+    let view = session.fill_secret(a.r#ref, secret, a.field).await?;
+    Ok(format!("Filled from secret {secret}.\n{}", render(&view, false)))
 }
 
 #[cfg(test)]
@@ -395,21 +348,18 @@ mod tests {
     use unum_proto::browser::Element;
 
     #[test]
-    fn renders_elements_and_values() {
+    fn renders_elements() {
         let v = PageView {
             url: "https://x.com/".into(),
             title: "X".into(),
             text: "Hello".into(),
             elements: vec![
-                Element { r#ref: 1, role: "textbox".into(), name: "Email".into(), value: Some("a@b".into()) },
-                Element { r#ref: 2, role: "button".into(), name: "Go".into(), value: None },
+                Element { r#ref: 1, role: "textbox".into(), name: "Email".into() },
+                Element { r#ref: 2, role: "button".into(), name: "Go".into() },
             ],
-            login_form: true,
-            filled: vec![],
         };
         let s = render(&v, false);
-        assert!(s.contains("[1] textbox \"Email\" = \"a@b\""));
+        assert!(s.contains("[1] textbox \"Email\""));
         assert!(s.contains("[2] button \"Go\"\n"));
-        assert!(s.contains("browser_login"));
     }
 }
