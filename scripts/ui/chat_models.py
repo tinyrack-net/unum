@@ -25,6 +25,68 @@ def provider(key, name, model):
                 key_source='none', header_names=[])
 
 
+async def check_multiline(page, host, size, trigger):
+    """The editor grows to eight lines, then scrolls above a fixed toolbar."""
+    field = host.get_by_role('textbox').last
+    toolbar = await trigger.bounding_box()
+    lines = [f'{i:02} 현재 입력 중' for i in range(1, 25)]
+
+    async def fill(count):
+        await page.keyboard.press('Control+a')
+        await page.keyboard.insert_text('\n'.join(lines[:count]))
+        await page.wait_for_timeout(250)
+        assert await trigger.bounding_box() == toolbar, 'toolbar moved with the editor'
+        return await field.bounding_box()
+
+    one = await fill(1)
+    seven = await fill(7)
+    eight = await fill(8)
+    assert one['height'] < seven['height'] < eight['height']
+    # Compare only the line numbers, not the blinking caret or scrollbar.
+    clip = dict(x=eight['x'] + 6, y=eight['y'] + 8, width=32, height=eight['height'] - 24)
+    first = await page.screenshot(clip=clip)
+    assert await fill(24) == eight, 'composer grew beyond eight lines'
+    last = await page.screenshot(clip=clip)
+    assert last != first, 'editor did not follow the caret'
+    await page.screenshot(path=Path(OUT) / f'{size}-multiline.png')
+    x, y = eight['x'] + eight['width'] / 2, eight['y'] + eight['height'] / 2
+    if size == 'mobile':
+        cdp = await page.context.new_cdp_session(page)
+        # Deliver the drag to Flutter, not the semantics overlay.
+        await host.evaluate('el => el.inert = true')
+    for direction, expected in [(-1, first), (1, last)]:
+        if size == 'mobile':
+            for _ in range(3):
+                for i in range(9):
+                    point = dict(x=x, y=y + direction * (4 - i) * 14)
+                    await cdp.send('Input.dispatchTouchEvent', dict(
+                        type='touchStart' if i == 0 else 'touchMove', touchPoints=[point]))
+                    await page.wait_for_timeout(12)
+                await cdp.send('Input.dispatchTouchEvent', dict(type='touchEnd', touchPoints=[]))
+                await page.wait_for_timeout(250)
+        else:
+            await page.mouse.move(x, y)
+            await page.mouse.wheel(0, direction * 1600)
+        await page.wait_for_timeout(350)
+        actual = await page.screenshot(clip=clip)
+        # Caret reveal and manual scroll can round the final offset a pixel apart.
+        reference = Image.open(BytesIO(expected)).convert('L')
+        observed = Image.open(BytesIO(actual)).convert('L')
+        def mismatch(dy):
+            shifted = ImageChops.offset(observed, 0, dy)
+            diff = ImageChops.difference(reference, shifted)
+            return sum(diff.crop((0, 2, diff.width, diff.height - 2)).histogram()[80:])
+        assert min(map(mismatch, [-1, 0, 1])) < 20, f'cannot scroll to the editor boundary: {direction}'
+    if size == 'mobile':
+        await host.evaluate('el => el.inert = false')
+        await field.click()
+    await page.keyboard.press('Control+a')
+    await page.keyboard.press('Backspace')
+    await page.wait_for_timeout(250)
+    assert await field.bounding_box() == one, 'editor did not shrink back to one line'
+    print('ok:', size, 'eight-line cap and internal scrolling', flush=True)
+
+
 async def exercise(browser, size, width, height):
     page = await browser.new_page(viewport=dict(width=width, height=height), has_touch=size == 'mobile')
     page.set_default_timeout(5000)
@@ -111,6 +173,7 @@ async def exercise(browser, size, width, height):
         # Pick first, then type and press Enter, as a person would.
         await host.get_by_role('textbox', name='Message Unum').click()
         await page.wait_for_timeout(250)
+        await check_multiline(page, host, size, host.get_by_role('button', name=TARGET).last)
         await page.keyboard.type('test')
         await page.keyboard.press('Enter')
         assert await asyncio.wait_for(sent, 3) == dict(mode='pinned', provider='b', model=TARGET)
