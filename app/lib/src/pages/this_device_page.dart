@@ -29,6 +29,12 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
   final Set<String> _busy = {};
   String? _error;
 
+  @override
+  void initState() {
+    super.initState();
+    widget.session.device.computer?.refreshWsl();
+  }
+
   Future<void> _toggle(PlatformFeature f, bool on) async {
     setState(() {
       _busy.add(f.id);
@@ -97,6 +103,72 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
                 if (device.computer case final computer?) _ComputerSwitch(computer: computer),
               ],
             ),
+          if (device.computer case final c? when c.enabled) ...[
+            if (c.discoveryError case final error?) ErrorAlert(error),
+            if (c.distributions.isNotEmpty)
+              Section.list(
+                title: 'Windows Subsystem for Linux',
+                description: context.l10n.wslOnDemand,
+                children: [
+                  for (final d in c.distributions)
+                    Builder(
+                      builder: (context) {
+                        final status = switch (c.wslState(d.id)) {
+                          EnvdState.running => context.l10n.requestConnected,
+                          EnvdState.starting => context.l10n.chatConnecting,
+                          EnvdState.failed => context.l10n.thisNotRunning,
+                          EnvdState.off =>
+                            c.wslEnabled(d.id) ? context.l10n.chatConnecting : context.l10n.mcpOff,
+                        };
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              spacing: TRSpacing.medium,
+                              children: [
+                                Icon(LucideIcons.terminal, color: context.tinyrackTheme.textMuted),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    spacing: TRSpacing.extraSmall,
+                                    children: [
+                                      TRText(d.name),
+                                      TRText(
+                                        'WSL ${d.version} · $status',
+                                        variant: TRTextVariant.bodySm,
+                                        color: TRTextColor.muted,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                TRSwitch(
+                                  semanticLabel: d.name,
+                                  checked: c.wslEnabled(d.id),
+                                  disabled: _busy.contains(d.id),
+                                  onCheckedChange: (on) async {
+                                    setState(() {
+                                      _busy.add(d.id);
+                                      _error = null;
+                                    });
+                                    try {
+                                      await c.setWslEnabled(d, on);
+                                    } catch (e) {
+                                      if (mounted) setState(() => _error = '$e');
+                                    } finally {
+                                      if (mounted) setState(() => _busy.remove(d.id));
+                                    }
+                                  },
+                                ),
+                              ],
+                            ),
+                            if (c.wslError(d.id) case final message?) ErrorAlert(message),
+                          ],
+                        );
+                      },
+                    ),
+                ],
+              ),
+          ],
         ],
       ),
     );

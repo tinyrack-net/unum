@@ -59,6 +59,7 @@ pub enum Op {
     SearchDirs { root: String, query: String, hidden: bool, cursor: Option<Uuid> },
     Stat { path: String },
     CreateDir { path: String },
+    Home,
     Status,
 }
 
@@ -99,6 +100,7 @@ pub enum OpValue {
     Dir { entries: Vec<DirEntry> },
     Search(DirectoryPage),
     Stat(DirEntry),
+    Home { path: String },
     Status(EnvdStatus),
     Done,
 }

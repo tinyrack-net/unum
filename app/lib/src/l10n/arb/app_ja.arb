@@ -417,6 +417,7 @@
   "locationLocationPermissionIsBlockedAllowItFor": "位置情報の権限がブロックされています。システム設定で Unum に許可してください。",
   "thisTheServerDidNotReturnAPairing": "サーバーからペアリングトークンが返されませんでした。",
   "deviceEnvdStopped": "envd が停止しました（終了コード {code}）",
+  "wslOnDemand": "ファイルの参照やコマンドの実行時にのみ起動します。新しいディストリビューションは自動的に接続されます。",
   "thisUseThisComputer": "このコンピューターを使用",
   "computerOnboarding": "このコンピューターでの作業を許可しますか？",
   "computerFullAccess": "Unum の実行中、現在のアカウントでアクセスできるすべてのフォルダーでファイルを読み取り、変更、削除し、コマンドを実行できます。設定 → このデバイスでいつでもオフにできます。",

@@ -4,6 +4,7 @@
 
 mod ops;
 mod search;
+mod wsl;
 
 use std::{sync::Arc, time::Duration};
 
@@ -32,6 +33,9 @@ struct Args {
     /// is killed (no orphan keeps the computer open to the assistant).
     #[arg(long)]
     exit_with_stdin: bool,
+    /// Windows WSL registration GUID. Connecting does not boot the distribution.
+    #[arg(long)]
+    wsl: Option<uuid::Uuid>,
 }
 
 #[tokio::main]
@@ -63,7 +67,8 @@ async fn main() -> Result<()> {
             std::process::exit(0);
         });
     }
-    let state = Arc::new(ops::State::new());
+    anyhow::ensure!(args.wsl.is_none() || cfg!(windows), "--wsl requires Windows");
+    let state = Arc::new(ops::State::new(args.wsl));
     let mut backoff = Duration::from_millis(500);
     loop {
         match run_session(&args, &state).await {
@@ -102,9 +107,12 @@ async fn run_session(args: &Args, state: &Arc<ops::State>) -> Result<()> {
         read_bytes: response.headers().contains_key(unum_proto::envd::READ_BYTES_CAPABILITY),
         create_dir: folders,
         search_dirs: response.headers().contains_key(unum_proto::envd::SEARCH_CAPABILITY),
-        home: folders.then(std::env::home_dir).flatten().and_then(|p| p.into_os_string().into_string().ok()),
+        home: (folders && args.wsl.is_none())
+            .then(std::env::home_dir)
+            .flatten()
+            .and_then(|p| p.into_os_string().into_string().ok()),
         envd_version: env!("CARGO_PKG_VERSION").into(),
-        os: std::env::consts::OS.into(),
+        os: if args.wsl.is_some() { "linux" } else { std::env::consts::OS }.into(),
         hostname: hostname(),
     });
     sink.send(Message::text(serde_json::to_string(&hello)?)).await?;

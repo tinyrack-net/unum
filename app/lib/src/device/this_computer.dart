@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core_client.dart';
 import 'feature.dart';
+import 'wsl_discovery.dart';
 
 enum EnvdState { off, starting, running, failed }
 
@@ -31,13 +32,24 @@ class ThisComputer extends ChangeNotifier {
   bool get enabled => _choice == true;
   String? name;
   String? _token;
-  EnvdState state = EnvdState.off;
-  String? error;
-  final List<String> log = [];
-  Process? _proc;
-  int _generation = 0;
-  int _restarts = 0;
-  Timer? _retry;
+  _Envd? _native;
+  EnvdState get state => _native?.state ?? EnvdState.off;
+  String? get error => _native?.error;
+  List<String> get log => _native?.log ?? const [];
+
+  final _guests = <String, _Envd>{};
+  List<WslDistribution> distributions = const [];
+  String? discoveryError;
+  final _errors = <String, String>{};
+  Timer? _scan;
+  int _epoch = 0;
+  Future<void>? _refreshing;
+  String _guestKey(String id) => '$_key.wsl.$id';
+  Map<String, dynamic> _saved(String id) =>
+      jsonDecode(_prefs.getString(_guestKey(id)) ?? '{}') as Map<String, dynamic>;
+  bool wslEnabled(String id) => _saved(id)['enabled'] != false;
+  EnvdState wslState(String id) => _guests[id]?.state ?? EnvdState.off;
+  String? wslError(String id) => _errors[id] ?? _guests[id]?.error;
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
@@ -49,7 +61,7 @@ class ThisComputer extends ChangeNotifier {
     name = saved['env'] as String?;
     _token = saved['token'] as String?;
     _choice = saved['enabled'] as bool?;
-    if (enabled && bundled && _token != null && name != null) unawaited(_start());
+    if (enabled && bundled && _token != null && name != null) _launch();
   }
 
   Future<void> signedOut() async {
@@ -98,26 +110,166 @@ class ThisComputer extends ChangeNotifier {
     if (_config != config) return;
     _choice = on;
     if (on) {
-      _restarts = 0;
-      await _start();
+      _launch();
     }
     notifyListeners();
   }
 
-  Future<void> _start() async {
-    if (!enabled || _proc != null || _config == null) return;
+  void _launch() {
+    _native ??= _Envd(_config!, name!, _token!, notifyListeners);
+    unawaited(_native!.start());
+    if (!Platform.isWindows) return;
+    _scan?.cancel();
+    _scan = Timer.periodic(const Duration(seconds: 45), (_) => unawaited(refreshWsl()));
+    unawaited(refreshWsl());
+  }
+
+  Future<void> refreshWsl() {
+    if (_native == null || !Platform.isWindows) return Future.value();
+    return _refreshing ??= _discover(_epoch);
+  }
+
+  Future<void> _discover(int epoch) async {
+    try {
+      final found = await WslDistribution.discover();
+      if (_epoch != epoch) return;
+      distributions = found;
+      discoveryError = null;
+      for (final id in _guests.keys.toList()) {
+        if (!found.any((d) => d.id == id)) await _guests.remove(id)!.stop();
+        if (_epoch != epoch) return;
+      }
+      for (final d in found) {
+        if (_epoch != epoch) return;
+        if (wslEnabled(d.id) && !_guests.containsKey(d.id)) await _connect(d, epoch);
+      }
+    } catch (e) {
+      if (epoch == _epoch) discoveryError = '$e';
+    } finally {
+      if (epoch == _epoch) {
+        _refreshing = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  final _pairing = <String>{};
+  Future<void> _connect(WslDistribution d, int epoch) async {
+    if (!_pairing.add(d.id)) return;
+    final config = _config!;
+    final key = _guestKey(d.id);
+    final parent = name!;
+    try {
+      _errors.remove(d.id);
+      final saved = _saved(d.id);
+      if (saved['token'] == null || saved['parent'] != parent) {
+        final api = CoreApi(config);
+        final envs = await api.envs();
+        if (epoch != _epoch || !wslEnabled(d.id)) return;
+        final candidate = environmentName('$parent-wsl-${d.name}', envs.map((e) => e.name).toSet());
+        final created = await api.createEnv(
+          name: candidate,
+          provider: 'node',
+          wsl: WslOrigin(parent, d.name, d.version),
+        );
+        if (created.pairingToken == null) {
+          throw FeatureException(currentMessages.thisTheServerDidNotReturnAPairing);
+        }
+        final current = jsonDecode(_prefs.getString(key) ?? '{}') as Map;
+        await _prefs.setString(
+          key,
+          jsonEncode({...current, 'env': candidate, 'parent': parent, 'token': created.pairingToken}),
+        );
+      }
+      if (epoch != _epoch || !wslEnabled(d.id) || !distributions.any((item) => item.id == d.id)) return;
+      final prefs = _saved(d.id);
+      final guest = _Envd(
+        config,
+        prefs['env'] as String,
+        prefs['token'] as String,
+        notifyListeners,
+        distribution: d,
+      );
+      _guests[d.id] = guest;
+      await guest.start();
+    } catch (e) {
+      if (epoch == _epoch) _errors[d.id] = '$e';
+    } finally {
+      if (epoch == _epoch) {
+        _pairing.remove(d.id);
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> setWslEnabled(WslDistribution d, bool on) async {
+    if (_native == null || !distributions.any((item) => item.id == d.id)) return;
+    final epoch = _epoch;
+    await _prefs.setString(_guestKey(d.id), jsonEncode({..._saved(d.id), 'enabled': on}));
+    if (epoch != _epoch) return;
+    _errors.remove(d.id);
+    if (on) {
+      if (!_guests.containsKey(d.id)) await _connect(d, epoch);
+    } else {
+      await _guests.remove(d.id)?.stop();
+    }
+    notifyListeners();
+  }
+
+  Future<void> stop() async {
+    _epoch++;
+    _refreshing = null;
+    _scan?.cancel();
+    _pairing.clear();
+    _errors.clear();
+    discoveryError = null;
+    distributions = const [];
+    final processes = [?_native, ..._guests.values];
+    _native = null;
+    _guests.clear();
+    await Future.wait(processes.map((p) => p.stop()));
+    notifyListeners();
+  }
+}
+
+/// One independent Windows-side connection, including its own retry budget.
+class _Envd {
+  _Envd(this.config, this.name, this.token, this.changed, {this.distribution});
+  final CoreConfig config;
+  final String name;
+  final String token;
+  final VoidCallback changed;
+  final WslDistribution? distribution;
+  bool active = true;
+  EnvdState state = EnvdState.off;
+  String? error;
+  final List<String> log = [];
+  Process? _proc;
+  int _generation = 0;
+  int _restarts = 0;
+  Timer? _retry;
+
+  Future<void> start() async {
+    if (_proc != null || !active || state == EnvdState.starting) return;
     final generation = ++_generation;
     state = EnvdState.starting;
     error = null;
     log.clear();
-    notifyListeners();
-    final base = Uri.parse(CoreConfig.normalize(_config!.baseUrl));
+    changed();
+    final base = Uri.parse(CoreConfig.normalize(config.baseUrl));
     final ws = base.replace(scheme: base.scheme == 'https' ? 'wss' : 'ws').toString();
     try {
       final proc = await Process.start(
-        envdPath,
-        ['--hub-url', ws, '--name', name!, '--exit-with-stdin'],
-        environment: {'ENVD_TOKEN': _token!},
+        ThisComputer.envdPath,
+        [
+          '--hub-url',
+          ws,
+          '--name',
+          name,
+          '--exit-with-stdin',
+          if (distribution != null) ...['--wsl', distribution!.id],
+        ],
+        environment: {'ENVD_TOKEN': token},
       );
       if (generation != _generation) {
         proc.kill();
@@ -136,7 +288,7 @@ class ThisComputer extends ChangeNotifier {
           error = null;
           _restarts = 0;
         }
-        notifyListeners();
+        changed();
       }
 
       Future<void> drain(Stream<List<int>> stream) => stream
@@ -153,19 +305,20 @@ class ThisComputer extends ChangeNotifier {
           error =
               log.where((l) => !l.startsWith('note:')).lastOrNull ??
               currentMessages.deviceEnvdStopped(code.toString());
-          if (_restarts < 5) _retry = Timer(Duration(seconds: 2 << _restarts++), _start);
-          notifyListeners();
+          if (_restarts < 5) _retry = Timer(Duration(seconds: 2 << _restarts++), start);
+          changed();
         }),
       );
     } on ProcessException catch (e) {
       if (generation != _generation) return;
       state = EnvdState.failed;
       error = e.message;
-      notifyListeners();
+      changed();
     }
   }
 
   Future<void> stop() async {
+    active = false;
     _generation++;
     _retry?.cancel();
     final proc = _proc;
@@ -182,6 +335,6 @@ class ThisComputer extends ChangeNotifier {
         },
       );
     }
-    notifyListeners();
+    changed();
   }
 }

@@ -11,7 +11,16 @@ pub enum ProviderKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WslOrigin {
+    pub parent_env: String,
+    pub distribution: String,
+    pub version: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateEnvRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl: Option<WslOrigin>,
     pub name: String,
     pub provider: ProviderKind,
 }
@@ -45,6 +54,8 @@ pub struct EnvDetails {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl: Option<WslOrigin>,
     pub display_name: String,
     pub description: String,
     pub enabled: bool,

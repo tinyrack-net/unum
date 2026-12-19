@@ -77,6 +77,15 @@ default on Linux and Windows. On macOS closing the last window quits the app.
 Quitting stops both children. Sign-out stops local shell
 access, not hosting. Change server to stop hosting and select a remote URL.
 
+On Windows, **Use this computer** also offers registered WSL distributions
+as separate Linux environments. New distributions default on. Turn individual
+ones off in **Settings → This device**. This controls direct connections, not
+OS isolation: the Windows shell can still invoke WSL. Discovery and pairing do
+not start a distribution. Browsing a folder or running an operation can start
+it as its default user. Windows hosts each relay; nothing is installed in the
+guest and Unum never shuts down the distribution. Requires a recent WSL with
+`--distribution-id` support, /bin/sh, find, stat and standard Linux utilities.
+
 ### Standalone envd and desktop reuse
 
 The release contains `envd-<version>-<os>-<arch>` for Linux and Windows

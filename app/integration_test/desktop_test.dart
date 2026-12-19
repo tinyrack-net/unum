@@ -134,7 +134,57 @@ void main() {
     final env = envs.cast<Map>().firstWhere((e) => e['name'] == name);
     expect(env['state'], 'connected');
     expect(env.containsKey('mode') || env.containsKey('roots'), isFalse);
+    String? runningGuest;
     if (Platform.isWindows) {
+      // Only exercise commands in a guest that is already running.
+      final result = await Process.run('wsl.exe', ['--list', '--running', '--quiet'], stdoutEncoding: null);
+      final bytes = result.stdout as List<int>;
+      final running = const LineSplitter().convert(
+        String.fromCharCodes([for (var i = 0; i + 1 < bytes.length; i += 2) bytes[i] | bytes[i + 1] << 8]),
+      );
+      // Discovery and pairing alone must not need any guest operations.
+      await computer.refreshWsl();
+      await _until(
+        t,
+        () => computer.distributions.every((d) => computer.wslState(d.id) == EnvdState.running),
+      );
+      expect(computer.discoveryError, isNull);
+      for (final d in computer.distributions) {
+        expect(computer.wslEnabled(d.id), isTrue);
+        final guest = (await session.api.envs()).singleWhere(
+          (e) => e.wsl?.parentEnv == name && e.wsl?.distribution == d.name,
+        );
+        expect(guest.os, 'linux');
+        expect(guest.home, isNull);
+        expect(guest.displayName, contains('WSL: ${d.name}'));
+        final switchFinder = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == d.name);
+        await t.pumpAndSettle();
+        await t.ensureVisible(switchFinder);
+        await t.pumpAndSettle();
+        await t.tap(switchFinder);
+        await _until(t, () => computer.wslState(d.id) == EnvdState.off);
+        expect(computer.wslState(d.id), EnvdState.off);
+        expect(computer.state, EnvdState.running);
+        await t.pumpAndSettle();
+        await t.tap(switchFinder);
+        await _until(t, () => computer.wslState(d.id) == EnvdState.running);
+        expect(computer.wslState(d.id), EnvdState.running);
+        expect(
+          (await session.api.envs())
+              .singleWhere((e) => e.wsl?.parentEnv == name && e.wsl?.distribution == d.name)
+              .name,
+          guest.name,
+        );
+        stdout.writeln('ok   WSL ${d.name}: paired and toggled');
+        if (running.contains(d.name) && runningGuest == null) {
+          final home = await session.api.envHome(guest.name);
+          expect(home, startsWith('/'));
+          await session.api.envDirs(guest.name, home);
+          expect(await session.api.envDirs(guest.name, '/'), contains('etc'));
+          runningGuest = guest.name;
+          stdout.writeln('ok   WSL ${d.name}: home and folder browsing');
+        }
+      }
       final drives = await session.api.envDirs(name, '');
       expect(drives, contains(Directory(root).absolute.path.substring(0, 3)));
       expect(
@@ -146,13 +196,16 @@ void main() {
     // The agent reads the file through the mock LLM.
     final ws = await WebSocket.connect('${base.replaceFirst('http', 'ws')}/ws?token=$token');
     ws.add(jsonEncode({'type': 'open', 'id': null}));
+    final shellCall = runningGuest == null
+        ? ''
+        : '@call env_exec ${jsonEncode({'env': runningGuest, 'cmd': 'uname -s'})} ';
     ws.add(
       jsonEncode({
         'type': 'user_message',
         // jsonEncode: Windows paths have backslashes.
         'text':
             '@call env_read_file ${jsonEncode({'env': name, 'path': '$root${Platform.pathSeparator}note.txt'})} '
-            '@say {{last}}',
+            '$shellCall@say {{out:0}} ${runningGuest == null ? '' : '{{out:1}}'}',
       }),
     );
     final text = StringBuffer();
@@ -160,12 +213,29 @@ void main() {
     await for (final m in ws) {
       final ev = jsonDecode(m as String) as Map<String, dynamic>;
       events.add(ev['type'] as String);
+      if (ev['type'] == 'request') {
+        final request = ev['request'] as Map;
+        expect(request['tool'], 'env_exec');
+        expect(request['arguments']['env'], runningGuest);
+        expect(request['arguments']['cmd'], 'uname -s');
+        ws.add(
+          jsonEncode({
+            'type': 'respond',
+            'request': ev['id'],
+            'response': {'type': 'approve'},
+          }),
+        );
+      }
       if (ev['type'] == 'assistant_delta') text.write(ev['text']);
       if (ev['type'] == 'error') text.write('error: ${ev['message']}');
       if (ev['type'] == 'turn_done') break;
     }
     await ws.close();
     expect(text.toString(), contains('desktop-marker-42'), reason: 'events: $events');
+    if (runningGuest != null) {
+      expect(text.toString(), contains('Linux'));
+      stdout.writeln('ok   WSL agent shell: Linux');
+    }
 
     await computer.setEnabled(false);
     expect(computer.state, EnvdState.off);

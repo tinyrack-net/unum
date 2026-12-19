@@ -43,7 +43,15 @@ struct App {
 type AppState = Arc<App>;
 
 impl App {
-    fn info(&self, rec: &EnvRecord) -> EnvInfo {
+    async fn info_with_parent(&self, rec: &EnvRecord) -> Result<EnvInfo> {
+        let parent = match &rec.wsl {
+            Some(wsl) => self.registry.get(&wsl.parent_env).await?,
+            None => None,
+        };
+        Ok(self.info(rec, parent.as_ref()))
+    }
+
+    fn info(&self, rec: &EnvRecord, parent: Option<&EnvRecord>) -> EnvInfo {
         let conn = self.conns.get(&rec.name);
         let state = if conn.is_some() {
             EnvState::Connected
@@ -53,8 +61,19 @@ impl App {
             EnvState::Starting
         };
         EnvInfo {
+            wsl: rec.wsl.clone(),
             enabled: rec.enabled,
-            display_name: rec.details.as_ref().map_or_else(|| rec.name.clone(), |d| d.display_name.clone()),
+            display_name: match (&rec.details, &rec.wsl) {
+                (Some(details), _) => details.display_name.clone(),
+                (None, Some(wsl)) => {
+                    let label = parent
+                        .and_then(|p| p.details.as_ref())
+                        .map(|d| &d.display_name)
+                        .unwrap_or(&wsl.parent_env);
+                    format!("{label} · WSL: {}", wsl.distribution)
+                }
+                _ => rec.name.clone(),
+            },
             description: rec.details.as_ref().map(|d| d.description.clone()).unwrap_or_default(),
             name: rec.name.clone(),
             provider: rec.provider,
@@ -93,12 +112,19 @@ impl Environments {
         Ok(self.all().await?.into_iter().filter(|e| e.enabled).collect())
     }
     pub async fn all(&self) -> Result<Vec<EnvInfo>> {
-        Ok(self.0.registry.list().await?.iter().map(|r| self.0.info(r)).collect())
+        let records = self.0.registry.list().await?;
+        Ok(records
+            .iter()
+            .map(|rec| {
+                let parent = rec.wsl.as_ref().and_then(|w| records.iter().find(|p| p.name == w.parent_env));
+                self.0.info(rec, parent)
+            })
+            .collect())
     }
     pub async fn get(&self, name: &str) -> Result<EnvInfo> {
         let rec = self.0.record(name).await?;
         anyhow::ensure!(rec.enabled, "environment is disabled");
-        Ok(self.0.info(&rec))
+        self.0.info_with_parent(&rec).await
     }
     pub async fn create(&self, req: &CreateEnvRequest) -> Result<CreateEnvResponse> {
         let app = &self.0;
@@ -108,7 +134,20 @@ impl Environments {
         if req.provider != ProviderKind::Node {
             return Err(ApiError::bad_request("only external envd pairing is supported").into());
         }
+        if let Some(wsl) = &req.wsl {
+            let parent = app.record(&wsl.parent_env).await?;
+            if parent.provider != ProviderKind::Node
+                || parent.wsl.is_some()
+                || wsl.distribution.is_empty()
+                || wsl.distribution.len() > 256
+                || wsl.distribution.chars().any(char::is_control)
+                || !matches!(wsl.version, 1 | 2)
+            {
+                return Err(ApiError::bad_request("invalid WSL origin").into());
+            }
+        }
         let rec = EnvRecord {
+            wsl: req.wsl.clone(),
             enabled: true,
             details: None,
             name: req.name.clone(),
@@ -116,7 +155,7 @@ impl Environments {
             token: token.clone(),
         };
         app.registry.insert(rec.clone()).await.map_err(ApiError::bad_request)?;
-        Ok(CreateEnvResponse { env: app.info(&rec), pairing_token: Some(token) })
+        Ok(CreateEnvResponse { env: app.info_with_parent(&rec).await?, pairing_token: Some(token) })
     }
     pub async fn set_details(&self, name: &str, details: unum_proto::hub::EnvDetails) -> Result<EnvInfo> {
         let app = &self.0;
@@ -124,7 +163,7 @@ impl Environments {
         let mut rec = app.record(name).await?;
         rec.details = Some(details);
         app.registry.update(&rec).await?;
-        Ok(app.info(&rec))
+        app.info_with_parent(&rec).await
     }
     pub async fn set_enabled(&self, name: &str, body: &unum_proto::hub::EnvEnabled) -> Result<EnvInfo> {
         let app = &self.0;
@@ -133,7 +172,7 @@ impl Environments {
         let mut rec = app.record(name).await?;
         rec.enabled = body.enabled;
         app.registry.update(&rec).await?;
-        Ok(app.info(&rec))
+        app.info_with_parent(&rec).await
     }
     pub async fn delete(&self, name: &str) -> Result<()> {
         let app = &self.0;

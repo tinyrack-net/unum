@@ -36,6 +36,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   SharedPreferences? _prefs;
   List<EnvInfo>? _envs;
   EnvInfo? _env;
+  final _homes = <String, String>{};
   List<String>? _dirs;
   final _hiddenNames = <String>{};
   String _path = '';
@@ -49,7 +50,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   String get _recentKey => '$_key.recent.${_env!.name}';
   bool get _windows => _env?.os == 'windows';
   String get _sep => _windows ? '\\' : '/';
-  String get _home => _env?.provider == 'sandbox' ? '/workspace' : _env?.home ?? (_windows ? '' : '/');
+  String get _home =>
+      _env?.provider == 'sandbox' ? '/workspace' : _homes[_env?.name] ?? _env?.home ?? (_windows ? '' : '/');
   String get _query => _search.text.trim();
   String get _folder => _name.text.trim();
   bool get _absolute =>
@@ -117,7 +119,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   }
 
   void _pick(EnvInfo env) {
-    if (_env != null) _locations[_env!.name] = _path;
+    if (_env != null && _dirs != null) _locations[_env!.name] = _path;
     _env = env;
     _history.clear();
     _browse(_locations[env.name] ?? _home, remember: false);
@@ -139,6 +141,12 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     });
     if (env.state != 'connected') return;
     try {
+      if (env.wsl != null && !_homes.containsKey(env.name)) {
+        final home = await widget.session.api.envHome(env.name);
+        if (!mounted || request != _request) return;
+        _homes[env.name] = home;
+        setState(() => _path = path = home);
+      }
       final hiddenNames = <String>{};
       final dirs = await widget.session.api.envDirs(env.name, path, hiddenNames: hiddenNames);
       if (mounted && request == _request) {
@@ -328,7 +336,11 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
         for (final e in _envs ?? <EnvInfo>[])
           TRSelectItem(
             value: e.name,
-            label: e.displayName == e.name ? e.name : '${e.displayName} (${e.name})',
+            label: e.wsl != null
+                ? e.displayName
+                : e.displayName == e.name
+                ? e.name
+                : '${e.displayName} (${e.name})',
             description: e.state == 'connected' ? e.os : l.projectOffline,
             enabled: e.state == 'connected',
           ),
@@ -347,7 +359,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     final chain = parents.reversed.toList();
     String title(String p) => p.isEmpty
         ? l.projectDrives
-        : p == _home && _env?.provider != 'sandbox' && _env?.home != null
+        : p == _home && _env?.provider != 'sandbox' && (_env?.home != null || _env?.wsl != null)
         ? l.projectHome
         : _base(p);
     final atHome = chain.first == _home;

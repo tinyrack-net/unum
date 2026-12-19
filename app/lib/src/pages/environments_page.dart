@@ -301,7 +301,10 @@ class _EnvCard extends StatelessWidget {
     final meta = <String>[
       if (!env.enabled) context.l10n.agentsDisabled,
       if (env.displayName != env.name) env.name,
-      isNode ? 'Computer' : 'Sandbox',
+      if (env.wsl case final wsl?)
+        'WSL ${wsl.version} · ${wsl.parentEnv}'
+      else
+        isNode ? 'Computer' : 'Sandbox',
       if (env.hostname != null && isNode) env.hostname!,
     ];
     final phone = TRUiDensityScope.of(context) == TRUiDensity.comfortable;
