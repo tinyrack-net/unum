@@ -176,7 +176,7 @@
       }
     }
   },
-  "setupWelcome": "Welcome to Unum",
+  "setupWelcome": "Set up your server",
   "setupPassword": "Create a password",
   "setupReview": "Review setup",
   "setupNoCode": "Enter your setup code.",

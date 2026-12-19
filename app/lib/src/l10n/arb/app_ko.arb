@@ -150,7 +150,7 @@
   "authDevice": "기기 이름",
   "authDeviceHint": "설정에서 이 기기를 알아볼 수 있는 이름이에요. 비워 두면 기본 이름을 사용해요.",
   "setupStep": "{total}단계 중 {current}단계",
-  "setupWelcome": "Unum에 오신 것을 환영합니다",
+  "setupWelcome": "서버 설정 시작",
   "setupPassword": "비밀번호 만들기",
   "setupReview": "설정 확인",
   "setupNoCode": "설정 코드를 입력하세요.",

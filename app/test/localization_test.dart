@@ -74,19 +74,19 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    expect(find.text('Unum へようこそ'), findsOneWidget);
+    expect(find.text('サーバーを設定'), findsOneWidget);
     await t.enterText(find.byType(EditableText), 'example');
     await controller.select('ko');
     await t.pumpAndSettle();
-    expect(find.text('Unum에 오신 것을 환영합니다'), findsOneWidget);
+    expect(find.text('서버 설정 시작'), findsOneWidget);
     expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, 'example');
     expect(LocaleController(prefs).value, const Locale('ko'));
     await controller.select('system');
     await t.pumpAndSettle();
     expect(LocaleController(prefs).value, isNull);
-    expect(find.text('Unum へようこそ'), findsOneWidget);
+    expect(find.text('サーバーを設定'), findsOneWidget);
     t.platformDispatcher.localesTestValue = const [Locale('fr')];
     await t.pumpAndSettle();
-    expect(find.text('Welcome to Unum'), findsOneWidget);
+    expect(find.text('Set up your server'), findsOneWidget);
   });
 }

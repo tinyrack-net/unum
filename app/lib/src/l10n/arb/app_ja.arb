@@ -150,7 +150,7 @@
   "authDevice": "デバイス名",
   "authDeviceHint": "設定でこの端末を見分けるための名前です。空欄でも構いません。",
   "setupStep": "ステップ {current}/{total}",
-  "setupWelcome": "Unum へようこそ",
+  "setupWelcome": "サーバーを設定",
   "setupPassword": "パスワードを作成",
   "setupReview": "設定を確認",
   "setupNoCode": "セットアップコードを入力してください。",
