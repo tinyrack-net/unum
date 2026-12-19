@@ -234,8 +234,8 @@ async def settings_extra(page: Page):
             await shot(page, "11c-skill-editor")
             await page.mouse.move(850, 650)
             await page.mouse.wheel(0, 1600)
+            await click(page, "File actions", exact=True)
             await click(page, "Add file", exact=True)
-            await page.mouse.wheel(0, 1000)
             await page.wait_for_timeout(300)
             field = sem(page).get_by_role("textbox").last
             await field.click(timeout=3500)
@@ -244,8 +244,10 @@ async def settings_extra(page: Page):
             await page.mouse.wheel(0, 1000)
             await page.wait_for_timeout(400)
             tree = await sem(page).aria_snapshot()
-            assert all(part in tree for part in ("references/", "examples/", "guide.md")), tree
+            assert all(part in tree for part in ("references", "examples", "guide.md")), tree
             await shot(page, "11d-skill-tree")
+            await click(page, "Back to skills", exact=True)
+            await click(page, "Discard", exact=True)
     for _ in range(5):
         await click(page, "Unum version")
     await click(page, "Developer options", exact=True)
@@ -299,8 +301,6 @@ async def settings_part(page: Page):
     await shot(page, "11b-env-add")
     await page.keyboard.press("Escape")
     await page.wait_for_timeout(500)
-    await click(page, "Signed-in devices")
-    await page.wait_for_timeout(800)
     await click(page, "Capsules")
     await shot(page, "12-settings-capsules")
     if PART == 'settings':
@@ -349,11 +349,9 @@ async def settings_part(page: Page):
         await click(page, "Advanced permissions")
     await page.set_viewport_size({"width":1280,"height":800})
     await page.emulate_media(color_scheme='dark')
-    await click(page, "Signed-in devices")
-    await page.wait_for_timeout(1200)
-    await shot(page, "12-settings-devices")
     await click(page, "Account")
-    await page.wait_for_timeout(800)
+    await sem(page).get_by_role("button", name="Sign out", exact=True).wait_for(timeout=3500)
+    assert "Signed-in devices" in await sem(page).aria_snapshot()
     await shot(page, "12b-settings-account")
 
     # Phone: settings list, then a category pushed over it.

@@ -731,8 +731,6 @@
   "settingsOpenAICompatibleProvider": "OpenAI 互換プロバイダー",
   "settingsSaveChanges": "変更を保存",
   "settingsSignedOutDevice": "{name} からログアウトしました。",
-  "settingsActiveSessions": "有効なセッション",
-  "settingsSignOutAnyAppOrBrowserYou": "使用していないアプリやブラウザからログアウトしてください。",
   "settingsPasswordChanged": "パスワードを変更しました。",
   "settingsOnePasswordProtectsThisServerEveryApp": "1つのパスワードでサーバーを保護します。すべてのアプリとブラウザでこのパスワードを使います。",
   "settingsChangePassword": "パスワードを変更",

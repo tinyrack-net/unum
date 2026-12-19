@@ -412,6 +412,10 @@ GoRouter buildRouter(AppSession session) {
                 routes: [
                   for (final c in SettingsCategory.values) _categoryRoute(session, c),
                   GoRoute(
+                    path: 'devices',
+                    redirect: (_, _) => Routes.settingsCategory(SettingsCategory.account),
+                  ),
+                  GoRoute(
                     path: 'features',
                     redirect: (_, _) => Routes.settingsCategory(SettingsCategory.notes),
                   ),

@@ -731,8 +731,6 @@
   "settingsOpenAICompatibleProvider": "OpenAI 호환 제공업체",
   "settingsSaveChanges": "변경 사항 저장",
   "settingsSignedOutDevice": "{name}에서 로그아웃했습니다.",
-  "settingsActiveSessions": "활성 세션",
-  "settingsSignOutAnyAppOrBrowserYou": "더 이상 사용하지 않는 앱이나 브라우저에서 로그아웃하세요.",
   "settingsPasswordChanged": "비밀번호가 변경되었습니다.",
   "settingsOnePasswordProtectsThisServerEveryApp": "하나의 비밀번호로 서버를 보호합니다. 모든 앱과 브라우저에서 이 비밀번호로 로그인합니다.",
   "settingsChangePassword": "비밀번호 변경",

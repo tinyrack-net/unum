@@ -1143,8 +1143,6 @@
       }
     }
   },
-  "settingsActiveSessions": "Active sessions",
-  "settingsSignOutAnyAppOrBrowserYou": "Sign out any app or browser you no longer use.",
   "settingsPasswordChanged": "Password changed.",
   "settingsOnePasswordProtectsThisServerEveryApp": "One password protects this server. Every app and browser signs in with it.",
   "settingsChangePassword": "Change password",

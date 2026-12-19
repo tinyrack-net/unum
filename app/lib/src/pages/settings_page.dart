@@ -60,7 +60,6 @@ enum SettingsCategory {
   files(_SettingsGroup.workspace, LucideIcons.folder),
   policy(_SettingsGroup.security, LucideIcons.shieldCheck),
   vault(_SettingsGroup.security, LucideIcons.lockKeyhole),
-  devices(_SettingsGroup.security, LucideIcons.monitorSmartphone),
   account(_SettingsGroup.security, LucideIcons.userRound),
   thisDevice(_SettingsGroup.app, LucideIcons.smartphone),
   about(_SettingsGroup.app, LucideIcons.info),
@@ -84,7 +83,6 @@ enum SettingsCategory {
     SettingsCategory.environments => l.settingsEnvironments,
     SettingsCategory.thisDevice => l.settingsThisDevice,
     SettingsCategory.policy => l.settingsPolicy,
-    SettingsCategory.devices => l.settingsDevices,
     SettingsCategory.account => l.settingsAccount,
     SettingsCategory.about => l.settingsAbout,
   };
@@ -268,7 +266,6 @@ class SettingsCategoryPage extends StatelessWidget {
       SettingsCategory.vault => VaultSettings(session: session, leading: leading),
       SettingsCategory.policy => PolicySettings(session: session, leading: leading),
       SettingsCategory.thisDevice => ThisDeviceSettings(session: session, leading: leading),
-      SettingsCategory.devices => DeviceSettings(session: session, leading: leading),
       SettingsCategory.about => AboutPage(session: session, leading: leading),
       SettingsCategory.account => AccountSettings(session: session, leading: leading),
     };
@@ -487,17 +484,17 @@ class _ModelSettingsState extends State<ModelSettings> {
 }
 
 /// Signed-in Unum clients and browsers.
-class DeviceSettings extends StatefulWidget {
-  const DeviceSettings({required this.session, this.leading, super.key});
+class AccountSettings extends StatefulWidget {
+  const AccountSettings({required this.session, this.leading, super.key});
 
   final AppSession session;
   final Widget? leading;
 
   @override
-  State<DeviceSettings> createState() => _DeviceSettingsState();
+  State<AccountSettings> createState() => _AccountSettingsState();
 }
 
-class _DeviceSettingsState extends State<DeviceSettings> {
+class _AccountSettingsState extends State<AccountSettings> {
   late final CoreApi _api = widget.session.api;
   List<SessionInfo>? _sessions;
   String? _error;
@@ -509,108 +506,82 @@ class _DeviceSettingsState extends State<DeviceSettings> {
     _load();
   }
 
-  Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
-    if (_error != null) setState(() => _error = null);
-    final sessions = await widget.session.queries.fetch(Queries.sessions);
-    if (mounted) setState(() => _sessions = sessions);
-  });
+  Future<void> _load() => _guard(
+    widget.session,
+    (e) {
+      if (mounted) setState(() => _error = e);
+    },
+    () async {
+      if (_error != null) setState(() => _error = null);
+      final sessions = await widget.session.queries.fetch(Queries.sessions);
+      if (mounted) setState(() => _sessions = sessions);
+    },
+  );
 
-  Future<void> _revoke(SessionInfo s) => _guard(widget.session, (e) => setState(() => _error = e), () async {
-    await _api.revokeSession(s.id);
-    if (s.current) {
-      await widget.session.signOut();
-      return;
-    }
-    await _load();
-    if (mounted) snack(context, context.l10n.settingsSignedOutDevice(s.name.toString()));
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final sessions = _sessions;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.settingsDevices),
-        contentMaxWidth: pageMaxWidth,
-      ),
-      children: [
-        if (_error != null) ErrorAlert(_error!),
-        Section.list(
-          title: context.l10n.settingsActiveSessions,
-          description: context.l10n.settingsSignOutAnyAppOrBrowserYou,
-          children: [
-            if (sessions == null)
-              _error != null
-                  ? TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
-                  : LoadingRegion(
-                      child: LoadingIdentities(
-                        icon: const Icon(LucideIcons.monitor, size: TRControlMetrics.inlineIcon),
-                        actions: [
-                          LoadingSlot(TRButton(onPressed: null, child: Text(context.l10n.settingsRevoke))),
-                        ],
-                      ),
-                    )
-            else
-              for (final s in sessions) _DeviceRow(session: s, onRevoke: () => _revoke(s)),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-/// Password and sign out.
-class AccountSettings extends StatelessWidget {
-  const AccountSettings({required this.session, this.leading, super.key});
-
-  final AppSession session;
-  final Widget? leading;
+  Future<void> _revoke(SessionInfo s) => _guard(
+    widget.session,
+    (e) {
+      if (mounted) setState(() => _error = e);
+    },
+    () async {
+      await _api.revokeSession(s.id);
+      if (!mounted) return;
+      await _load();
+      if (mounted) snack(context, context.l10n.settingsSignedOutDevice(s.name));
+    },
+  );
 
   Future<void> _changePassword(BuildContext context) async {
     final changed = await showTREditor<bool>(
       context: context,
-      builder: (_) => _PasswordDialog(api: session.api),
+      builder: (_) => _PasswordDialog(api: _api),
     );
     if (changed == true && context.mounted) snack(context, context.l10n.settingsPasswordChanged);
   }
 
   @override
   Widget build(BuildContext context) {
+    final l = context.l10n;
+    final sessions = _sessions;
     return PageBody(
       header: TRPaneHeader(
-        leading: leading,
-        title: Text(context.l10n.settingsAccount),
+        leading: widget.leading,
+        title: Text(l.settingsAccount),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        TRListCard(
-          navigation: true,
+        TRNavigationGroup(
           children: [
-            if (session.status?.oidcOnly != true)
+            if (widget.session.status?.oidcOnly != true)
               TRNavigationRow(
                 leading: const Icon(LucideIcons.keyRound),
-                label: Text(context.l10n.settingsChangePassword),
+                label: Text(l.settingsChangePassword),
                 onPressed: () => _changePassword(context),
               ),
             TRNavigationRow(
-              leading: const Icon(LucideIcons.monitorSmartphone),
-              label: Text(context.l10n.settingsDevices),
-              onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.devices)),
-            ),
-          ],
-        ),
-        TRListCard(
-          navigation: true,
-          children: [
-            TRNavigationRow(
               leading: const Icon(LucideIcons.logOut),
-              label: TRText(context.l10n.settingsSignOut, color: TRTextColor.danger),
+              label: TRText(l.settingsSignOut, color: TRTextColor.danger),
               disclosure: false,
-              onPressed: session.signOut,
+              onPressed: widget.session.signOut,
             ),
           ],
         ),
+        if (_error != null) ...[ErrorAlert(_error!), TRButton(onPressed: _load, child: Text(l.routerRetry))],
+        if (sessions != null || _error == null)
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(l.settingsDevices)),
+            child: sessions == null
+                ? const LoadingRegion(
+                    child: LoadingRows(leading: Icon(LucideIcons.monitor), description: true, widths: [.5]),
+                  )
+                : TRNavigationGroup(
+                    children: [
+                      for (final s in sessions.where((s) => s.current)) _DeviceRow(session: s),
+                      for (final s in sessions.where((s) => !s.current))
+                        _DeviceRow(session: s, onRevoke: () => _revoke(s)),
+                    ],
+                  ),
+          ),
       ],
     );
   }
@@ -629,41 +600,30 @@ Future<void> _guard(AppSession session, void Function(String) onError, Future<vo
 }
 
 class _DeviceRow extends StatelessWidget {
-  const _DeviceRow({required this.session, required this.onRevoke});
+  const _DeviceRow({required this.session, this.onRevoke});
 
   final SessionInfo session;
-  final VoidCallback onRevoke;
+  final VoidCallback? onRevoke;
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.tinyrackTheme;
+    final l = context.l10n;
     final s = session;
-    return Row(
-      spacing: TRSpacing.medium,
-      children: [
-        Icon(_icon(s.name), size: TRControlMetrics.inlineIcon, color: colors.textMuted),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: TRSpacing.extraSmall,
-            children: [
-              if (s.current) TRText(context.l10n.settingsThisDevice, variant: TRTextVariant.caption),
-              TRText(s.name),
-              TRText(
-                "${s.authMethod == 'oidc' ? 'OIDC' : context.l10n.authPassword} · ${context.l10n.settingsSessionActivity(context.l10n.relativeTime(s.lastSeen), context.l10n.relativeTime(s.createdAt))}",
-                variant: TRTextVariant.bodySm,
-                color: TRTextColor.muted,
-              ),
-            ],
-          ),
-        ),
-        TRButton(
-          appearance: TRAppearance.ghost,
-          intent: TRIntent.danger,
-          onPressed: onRevoke,
-          child: Text(s.current ? context.l10n.settingsSignOut : context.l10n.settingsRevoke),
-        ),
-      ],
+    return TRNavigationRow.staticContent(
+      leading: Icon(_icon(s.name)),
+      label: Text(s.current ? '${s.name} · ${l.settingsThisDevice}' : s.name),
+      description: Text(
+        "${s.authMethod == 'oidc' ? 'OIDC' : l.authPassword} · ${l.settingsSessionActivity(l.relativeTime(s.lastSeen), l.relativeTime(s.createdAt))}",
+        maxLines: 4,
+      ),
+      trailing: s.current
+          ? null
+          : TRButton(
+              appearance: TRAppearance.ghost,
+              intent: TRIntent.danger,
+              onPressed: onRevoke,
+              child: Text(l.settingsRevoke),
+            ),
     );
   }
 

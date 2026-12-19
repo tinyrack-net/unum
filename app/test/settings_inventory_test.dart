@@ -4,6 +4,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/queries.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/router.dart';
 
@@ -21,14 +22,39 @@ const _destinations = {
   SettingsCategory.files: 'files',
   SettingsCategory.policy: 'policy',
   SettingsCategory.vault: 'vault',
-  SettingsCategory.devices: 'devices',
   SettingsCategory.account: 'account',
   SettingsCategory.thisDevice: 'this-device',
   SettingsCategory.about: 'about',
   SettingsCategory.developer: 'developer',
 };
 
+class _Api implements CoreApi {
+  @override
+  Future<List<SessionInfo>> sessions() async => [
+    for (final current in [false, true])
+      SessionInfo.fromJson({
+        'name': current ? 'Browser' : 'Phone',
+        'id': '$current',
+        'created_at': 1,
+        'last_seen': 2,
+        'current': current,
+      }),
+  ];
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
+}
+
 class _Session extends ChangeNotifier implements AppSession {
+  @override
+  final api = _Api();
+  @override
+  late final queries = SessionQueries(api);
+  @override
+  void dispose() {
+    queries.dispose();
+    super.dispose();
+  }
+
   @override
   bool developer = false;
   @override
@@ -95,20 +121,43 @@ void main() {
         'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
       });
       await tester.pumpWidget(_app(AccountSettings(session: session)));
-      expect(find.byType(TRListCard), findsNWidgets(2));
+      await tester.pumpAndSettle();
+      expect(find.byType(TRListCard), findsNothing);
       expect(find.text('Change password'), mode == 'oidc' ? findsNothing : findsOneWidget);
       expect(find.text('Signed-in devices'), findsOneWidget);
       expect(find.text('Sign out'), findsOneWidget);
-      final rows = find.byType(TRNavigationRow);
-      final reference = tester.getRect(rows.first);
-      for (final row in tester.widgetList<TRNavigationRow>(rows)) {
-        final bounds = tester.getRect(find.byWidget(row));
-        expect(bounds.left, closeTo(reference.left, 1));
-        expect(bounds.right, closeTo(reference.right, 1));
-        expect(bounds.height, closeTo(reference.height, 1));
-        expect(tester.getCenter(find.byWidget(row.leading!)).dy, closeTo(bounds.center.dy, 1));
-      }
+      expect(find.text('Revoke'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.textContaining('Browser ·')).dy,
+        lessThan(tester.getTopLeft(find.text('Phone')).dy),
+      );
     }
+  });
+
+  testWidgets('phone account action pitch stays compact without shrinking touch targets', (tester) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      _app(
+        TRUiDensityScope(
+          density: TRUiDensity.comfortable,
+          child: AccountSettings(session: session),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final rows = find.byType(TRNavigationRow);
+    final first = tester.getRect(rows.first);
+    final second = tester.getRect(rows.at(1));
+    expect(first.height, greaterThanOrEqualTo(48));
+    expect(second.height, closeTo(first.height, 1));
+    expect(second.center.dy - first.center.dy, lessThanOrEqualTo(56));
+    expect(first.left, second.left);
+    expect(first.right, second.right);
   });
 
   test('every settings destination has a unique, stable deep link', () {
