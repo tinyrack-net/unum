@@ -127,8 +127,8 @@ pub async fn validate(app: &App, d: &mut Definition) -> Result<i64> {
         Action::Reminder { message } => message,
         Action::Capsule { name, tool, args, digest } => {
             ensure!(
-                d.project_id.is_none() && args.is_object() && args.to_string().len() <= 32768,
-                "Capsules require global scope and JSON object arguments"
+                args.is_object() && args.to_string().len() <= 32768,
+                "Capsules require JSON object arguments"
             );
             *digest = Some(app.runtime.schedule_digest(name, tool.as_deref(), args).await?);
             name

@@ -122,11 +122,14 @@ impl Devices {
     }
 
     /// One `device_<tool>` spec per capability, with the devices offering it.
-    pub fn prepare(&self) -> DeviceTurn {
+    pub fn prepare(&self, available: impl Fn(&str) -> bool) -> DeviceTurn {
         let conns = self.conns.lock().unwrap();
         let mut by_tool: BTreeMap<String, (DeviceTool, Vec<String>)> = BTreeMap::new();
         for c in conns.values() {
             for t in &c.tools {
+                if !available(&format!("device_{}", t.name)) {
+                    continue;
+                }
                 by_tool
                     .entry(t.name.clone())
                     .or_insert_with(|| (t.clone(), Vec::new()))
@@ -167,7 +170,12 @@ impl Devices {
                 "\n\nThe user's devices online now (device_* tools run on them, only while they are online):\n",
             );
             for c in conns.values() {
-                let tools: Vec<&str> = c.tools.iter().map(|t| t.name.as_str()).collect();
+                let tools: Vec<&str> = c
+                    .tools
+                    .iter()
+                    .filter(|t| available(&format!("device_{}", t.name)))
+                    .map(|t| t.name.as_str())
+                    .collect();
                 s += &format!(
                     "- {} ({}): {}\n",
                     c.name,
@@ -263,7 +271,9 @@ mod tests {
         d.connect(Uuid::new_v4(), "pixel", "android", vec![tool("location")], tx2);
         let names: Vec<String> = d.online().into_iter().map(|o| o.name).collect();
         assert!(names.contains(&"Pixel".into()) && names.contains(&"pixel 2".into()));
-        let turn = d.prepare();
+        let denied = d.prepare(|_| false);
+        assert!(denied.specs.is_empty() && !denied.prompt.contains("location"));
+        let turn = d.prepare(|_| true);
         assert_eq!(turn.specs.len(), 1, "invalid names are dropped, same tools merge");
         assert_eq!(turn.specs[0].function.name, "device_location");
         assert_eq!(turn.specs[0].function.parameters["required"][0], "device");

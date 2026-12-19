@@ -72,6 +72,14 @@ def call(tool: str, args: dict | None = None) -> str:
     return f"@call {tool} {json.dumps(args or {})}"
 
 
+def execute(name, args=None):
+    return call('tool_execute', {'name':name, 'arguments':args or {}})
+
+
+def discover(**filters):
+    return script(call('tool_search', filters), '@say {{last}}')
+
+
 class Chat:
     """One chat socket. `turn` sends a message and answers requests with
     `on_request(event) -> response` until the turn ends."""
@@ -251,6 +259,11 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     r = await c.post(f"{BASE}/api/projects", headers=h, json={"name": "Pirates", "env": ENV, "path": root + "/"})
     check(r.status_code == 200, f"project created ({r.status_code} {r.text[:120]})")
     proj = r.json()
+    _, catalog = await chat(token, script(call('tool_search', {'namespace':'capsule'}),
+        execute('capsule_list'), call('skill_read', {'name':'runtime'}), '@say done'),
+        project=proj['id'], on_request=lambda _: {'type':'approve'})
+    check('capsule_create' in outputs(catalog) and calls(catalog)==['tool_search','capsule_list','skill_read']
+          and all(e['ok'] for e in catalog if e['type']=='tool_result'), 'project can discover capsules and use global tools')
     check(proj["path"] == root, "the path is normalized")
     dup = await c.post(f"{BASE}/api/projects", headers=h, json={"name": "Again", "env": ENV, "path": root})
     check(dup.status_code == 400 and "already" in dup.text, "a folder is one project")
@@ -580,7 +593,7 @@ async def skill_checks(c: httpx.AsyncClient, token: str, h: dict):
     check((await c.get(f"{BASE}/api/settings/skills", headers=h)).json()["access"] == "read_write",
           "skill writing is available by default")
     await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read"})
-    _, ev = await chat(token, "@say {{tools}}")
+    _, ev = await chat(token, discover(namespace='skills'))
     check("skill_write" not in answer(ev), "read-only: no skill_write tool")
     await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read_write"})
     _, ev = await chat(token, script(
@@ -606,10 +619,18 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(bool(modern) and modern[-1]["headers"].get("mcp-protocol-version") == "2026-07-28"
           and "mcp-session-id" not in modern[-1]["headers"], "modern requests carry the version header and no session")
     cid, ev = await chat(token, "@say {{tools}}")
+    exposed = answer(ev).split(',')
+    check({'tool_search','tool_execute','skill_read','ask_user','env_exec'} <= set(exposed)
+          and not any(n.startswith(('mcp__','capsule_', 'notes_', 'browser_')) for n in exposed), 'only core tools offered directly')
+    _, ev = await chat(token, discover(namespace='mcp.open', detail='summary'), cid)
     check("mcp__open__late" not in answer(ev), "new tool not advertised before registration")
     (await c.post(f"{MCP_LOCAL}/debug/enable-tool")).raise_for_status()
-    _, ev = await chat(token, "@say {{tools}}", cid)
+    _, ev = await chat(token, discover(namespace='mcp.open', detail='summary'), cid)
     check("mcp__open__late" in answer(ev), "same chat discovers remote tool without manual refresh")
+    _, ev = await chat(token, script(execute('mcp__open__add', {'a':4}),
+        execute('mcp__open__add', {'a':4,'b':8}), '@say {{last}}'), on_request=lambda _: {'type':'approve'})
+    check('INVALID_ARGUMENTS' in outputs(ev) and '12' in answer(ev) and calls(ev)[-1]=='mcp__open__add',
+          'unsearched call recovers from bad schema and emits actual tool')
     lg = await add({"title": "Legacy", "url": f"{MCP_URL}/legacy/mcp", "auth": "none"})
     check(lg["status"] == "connected" and len(lg["tools"]) >= 4, "legacy server falls back to initialize")
 
@@ -678,10 +699,10 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
     await asyncio.gather(elicit("open"), elicit("legacy"))
 
     # mcp_add needs permission, then shows a connect card.
-    _, ev = await chat(token, "@say {{tools}}")
+    _, ev = await chat(token, discover(namespace='mcp'))
     check("mcp_add" in answer(ev), "service management is available by default")
     await c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "use"})
-    _, ev = await chat(token, "@say {{tools}}")
+    _, ev = await chat(token, discover(namespace='mcp'))
     check("mcp_add" not in answer(ev), "explicit use-only access hides service management")
     await c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "manage"})
 
@@ -801,7 +822,7 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
     url = BASE.replace("http", "ws", 1) + f"/devices/ws?token={phone}"
     loc = {"name": "location", "description": "Current location of the device",
            "parameters": {"type": "object", "properties": {"accuracy": {"type": "string"}}}}
-    _, ev = await chat(token, "@say {{tools}}")
+    _, ev = await chat(token, discover(namespace='devices'))
     check("device_location" not in answer(ev), "no device tool while no device is online")
     async with websockets.connect(url) as dev:
         await dev.send(json.dumps({"type": "hello", "platform": "android", "app_version": "e2e", "tools": [loc]}))
@@ -831,7 +852,7 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
         # The user turns it off on the device.
         await dev.send(json.dumps({"type": "tools", "tools": []}))
         await asyncio.sleep(0.2)
-        _, ev = await chat(token, "@say {{tools}}")
+        _, ev = await chat(token, discover(namespace='devices'))
         check("device_location" not in answer(ev), "a capability turned off disappears")
         _, ev = await chat(token, script(call("device_location", {"device": "Test Phone"}), "@say {{last}}"))
         check("turned it off" in answer(ev) or "unknown" in answer(ev).lower() or "not" in answer(ev),
@@ -851,7 +872,7 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
         check(closed, "revoking the session closes the device socket")
     await asyncio.sleep(0.2)
     check((await c.get(f"{BASE}/api/devices", headers=h)).json() == [], "an offline device is gone")
-    _, ev = await chat(token, "@say {{tools}}")
+    _, ev = await chat(token, discover(namespace='devices'))
     check("device_location" not in answer(ev), "an offline device's tools are gone")
     try:
         async with websockets.connect(url) as dev:
@@ -912,11 +933,11 @@ for line in sys.stdin:
         project = (await c.post(f'{BASE}/api/projects', headers=h,
                                 json={'name':'Cross MCP','env':ENV,'path':'/workspace'})).raise_for_status().json()
         tool = 'envmcp__e2e-pc__fixture__echo'
-        msg = script(call(tool, {'text':'roundtrip'}), '@say {{last}}')
+        msg = script(execute(tool, {'text':'roundtrip'}), '@say {{last}}')
         try:
             for pid in (None, project['id']):
-                _, ev = await chat(token, '@say {{tools}}', project=pid)
-                check(tool in answer(ev), 'local MCP exposed directly across project boundaries')
+                _, ev = await chat(token, discover(names=[tool]), project=pid)
+                check(tool in answer(ev), 'local MCP discoverable across project boundaries')
                 _, ev = await chat(token, msg, project=pid, on_request=lambda _: {'type':'deny'})
                 check('denied' in answer(ev) and 'pc-result' not in answer(ev), 'local MCP denial enforced')
                 _, ev = await chat(token, msg, project=pid, on_request=lambda _: {'type':'approve'})
@@ -1115,7 +1136,7 @@ async def subagent_checks(c, token, h):
         skill = (await c.post(BASE+'/api/skills', headers=h, json={'name':'delegate-note','description':'Delegation test','body':'allowed-marker','files':[]})).raise_for_status().json()
         server = (await c.post(BASE+'/api/mcp', headers=h, json={'title':'Delegated','url':MCP_URL+'/open/mcp','auth':'none'})).raise_for_status().json()
         try:
-            tasks = [script(call('skill_read', {'name':'delegate-note'}),'@say ok'),script(call('mcp__delegated__echo',{'text':'test-allowed'}),'@say ok')]
+            tasks = [script(call('skill_read', {'name':'delegate-note'}),'@say ok'),script(execute('mcp__delegated__echo',{'text':'test-allowed'}),'@say ok')]
             _, ev = await chat(token, script(delegate(*tasks), '@say done'), on_request=approve)
             runs = [e['run'] for e in ev if e['type']=='subagent' and e['run']['status']=='completed']
             logs = str([r['activity'][0]['output'] for r in runs])
@@ -1128,7 +1149,7 @@ async def subagent_checks(c, token, h):
         _, ev = await chat(token, script(delegate(call('notes_search')), '@say done'), on_request=approve)
         check('limit_reached' in outputs(ev), 'child stops at step cap')
         await configure(max_steps=20)
-        cid, ev = await chat(token, script(delegate(script(call('subagent_run'), '@say safe'), script(call('notes_write', {'title':'Inherited','content':'child write'}), '@say safe')), '@say done'), on_request=approve)
+        cid, ev = await chat(token, script(delegate(script(execute('subagent_run'), '@say safe'), script(execute('notes_write', {'title':'Inherited','content':'child write'}), '@say safe')), '@say done'), on_request=approve)
         runs = [e['run'] for e in ev if e['type'] == 'subagent' and e['run']['status'] == 'completed']
         check(len(runs) == 2 and [r['activity'][0]['ok'] for r in sorted(runs, key=lambda r:r['task']['title'])] == [False, True] and calls(ev) == ['subagent_run'], 'recursion blocked and write inherited')
         async with Chat(token) as ch:
@@ -1261,7 +1282,7 @@ async def note_checks(c, token, h):
     async def access(level):
         (await c.patch(settings, headers=h, json={'notes':level})).raise_for_status()
     async def prompt():
-        return answer((await chat(token, '@say {{tools}} {{system}}'))[1])
+        return answer((await chat(token, script(call('tool_search', {'namespace':'notes'}), '@say {{last}} {{system}}')))[1])
     url = BASE + '/api/notes'
     text = await prompt()
     check(all(name in text for name in ('notes_search', 'notes_read', 'notes_write', 'Persistent notes')),
@@ -1279,8 +1300,8 @@ async def note_checks(c, token, h):
     await access('off')
     text = await prompt()
     check('notes_' not in text and 'Persistent notes' not in text, 'explicit off removes tools and instructions')
-    _, events = await chat(token, script(call('notes_read', {'id':note}), '@say {{last}}'))
-    check('marker-345' not in outputs(events), 'disabled route rejects direct call')
+    _, events = await chat(token, script(execute('notes_read', {'id':note}), '@say {{last}}'))
+    check('TOOL_NOT_FOUND' in outputs(events) and 'marker-345' not in outputs(events), 'disabled route rejects wrapped call')
     update = {'title':'Changed','id':note,'content':'New text','revision':1}
     check((await c.post(url, headers=h, json=update)).status_code==200, 'owner edits while disabled')
     check((await c.post(url, headers=h, json=update)).status_code==409, 'stale update rejected')
