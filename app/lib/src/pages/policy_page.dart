@@ -94,6 +94,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
       ('browser_*', context.l10n.policyUseTheBrowser),
       ('device_*', context.l10n.policyUseFeaturesSharedByMyDevices),
       ('mcp__*', context.l10n.policyUseConnectedServices),
+      ('env_service:*', context.l10n.localMcp),
     ],
     context.l10n.policySkillsConnections: [
       ('skill_write', context.l10n.policyCreateOrUpdateSkills),

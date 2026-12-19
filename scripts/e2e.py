@@ -879,7 +879,21 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(await node_state() == "disconnected", "a paired node is disconnected before its first connection")
     root = tempfile.mkdtemp(prefix="unum-e2e-")
     pathlib.Path(root, "note.txt").write_text("node-marker-77\n")
-    proc = subprocess.Popen([str(envd), "--hub-url", BASE.replace("http", "ws", 1), "--name", "e2e-pc",
+    config = pathlib.Path(root, 'mcp.json')
+    config.write_text(json.dumps({'mcpServers': {'fixture': {'command': 'python3', 'args': ['-c', '''
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if 'id' not in m: continue
+    if m['method'] == 'initialize':
+        result = dict(protocolVersion='2025-11-25', capabilities={'tools':{}}, serverInfo=dict(name='pc',version='1'))
+    elif m['method'] == 'tools/list':
+        result = dict(tools=[dict(name='echo', inputSchema=dict(type='object'))])
+    else:
+        result = dict(content=[dict(type='text', text='pc-result:' + m['params']['arguments']['text'])])
+    print(json.dumps(dict(jsonrpc='2.0', id=m['id'], result=result)), flush=True)
+''']}}}))
+    proc = subprocess.Popen([str(envd), '--mcp-config', str(config), "--hub-url", BASE.replace("http", "ws", 1), "--name", "e2e-pc",
                              "--token", pairing],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
@@ -895,6 +909,20 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
                                          "@say {{out:0}} | {{out:1}}"), on_request=lambda e: {"type": "approve"})
         check("node-marker-77" in answer(ev), "the agent reads a file on the computer")
         check("hi" in answer(ev).split("|")[1], "locally started envd accepts shell commands")
+        project = (await c.post(f'{BASE}/api/projects', headers=h,
+                                json={'name':'Cross MCP','env':ENV,'path':'/workspace'})).raise_for_status().json()
+        tool = 'envmcp__e2e-pc__fixture__echo'
+        msg = script(call(tool, {'text':'roundtrip'}), '@say {{last}}')
+        try:
+            for pid in (None, project['id']):
+                _, ev = await chat(token, '@say {{tools}}', project=pid)
+                check(tool in answer(ev), 'local MCP exposed directly across project boundaries')
+                _, ev = await chat(token, msg, project=pid, on_request=lambda _: {'type':'deny'})
+                check('denied' in answer(ev) and 'pc-result' not in answer(ev), 'local MCP denial enforced')
+                _, ev = await chat(token, msg, project=pid, on_request=lambda _: {'type':'approve'})
+                check('pc-result:roundtrip' in answer(ev), 'approved tool runs on the advertising PC')
+        finally:
+            await c.delete(f"{BASE}/api/projects/{project['id']}", headers=h)
         origin = {"parent_env": "e2e-pc", "distribution": "Ubuntu", "version": 2}
         guest = {"name": "e2e-pc-wsl-ubuntu", "provider": "node", "wsl": origin}
         r = await c.post(f"{BASE}/api/envs", headers=h, json=guest)

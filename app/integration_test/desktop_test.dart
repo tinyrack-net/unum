@@ -136,6 +136,43 @@ void main() {
     final env = envs.cast<Map>().firstWhere((e) => e['name'] == name);
     expect(env['state'], 'connected');
     expect(env.containsKey('mode') || env.containsKey('roots'), isFalse);
+    if (Platform.isLinux) {
+      final add = find.text('Add server');
+      await t.pumpAndSettle();
+      await t.ensureVisible(add);
+      await t.pumpAndSettle();
+      await t.tap(add.hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('Command'), findsOneWidget);
+      final fields = find.byType(EditableText);
+      await t.enterText(fields.at(0), 'desktop-fixture');
+      await t.enterText(fields.at(1), 'python3');
+      await t.enterText(
+        fields.at(2),
+        jsonEncode([
+          '-c',
+          '''
+import sys, json
+for line in sys.stdin:
+    req=json.loads(line)
+    if 'id' not in req: continue
+    if req['method']=='initialize': result=dict(protocolVersion='2025-11-25',capabilities={'tools':{}},serverInfo=dict(name='fixture',version='1'))
+    else: result=dict(tools=[dict(name='demo_tool',inputSchema=dict(type='object'))])
+    print(json.dumps(dict(jsonrpc='2.0',id=req['id'],result=result)),flush=True)
+''',
+        ]),
+      );
+      await t.tap(find.text('Test and save'));
+      await _until(
+        t,
+        () => find.text('desktop-fixture').evaluate().isNotEmpty && computer.state == EnvdState.running,
+        seconds: 6,
+      );
+      await t.pumpAndSettle();
+      expect(find.textContaining('demo_tool'), findsOneWidget);
+      await computer.saveMcp(null, {});
+      await _until(t, () => computer.state == EnvdState.running, seconds: 6);
+    }
     String? runningGuest;
     if (Platform.isWindows) {
       // Only exercise commands in a guest that is already running.

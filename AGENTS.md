@@ -28,9 +28,12 @@ Read `README.md` for the architecture. Keep these invariants:
 * Wire types live only in `crates/proto`. When they change, update the Dart
   mirrors in `app/lib/src/core_client.dart`.
 * Conversations are global or belong to a project (a folder in one
-  environment). A project conversation must not use other environments;
-  its folder's AGENTS.md and skills are read from the environment every turn
-  and never copied into Unum.
+  environment). Read the project folder's AGENTS.md and skills from its
+  environment every turn and never copy them into Unum.
+* All enabled MCP servers are global. Their tools are available in both
+  global and project conversations, regardless of which environment hosts
+  them. Identify the execution environment to the agent; do not use it to
+  restrict MCP visibility or calls.
 * Device capabilities are offered by the device itself (Settings → This
   device); nothing remote turns one on. "This computer" runs the bundled
   envd only with local consent for the current server (`--exit-with-stdin`).

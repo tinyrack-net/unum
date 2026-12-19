@@ -16,25 +16,42 @@ use uuid::Uuid;
 
 pub struct Conn {
     pub generation: u64,
+    pub mcp_session: Mutex<Uuid>,
     pub hello: Hello,
     tx: mpsc::Sender<HubToEnvd>,
     pending: Mutex<HashMap<Uuid, oneshot::Sender<OpResult>>>,
+}
+
+// Dropping the caller (including chat cancellation) must release its pending slot.
+struct Pending<'a> {
+    conn: &'a Conn,
+    id: Uuid,
+    cancel_mcp: bool,
+}
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if self.conn.pending.lock().unwrap().remove(&self.id).is_some() && self.cancel_mcp {
+            let _ = self.conn.tx.try_send(HubToEnvd::CancelMcp { id: self.id });
+        }
+    }
 }
 
 impl Conn {
     pub async fn call(&self, op: Op, timeout: Duration) -> Result<OpResult> {
         let id = Uuid::new_v4();
         let (tx, rx) = oneshot::channel();
+        let mut pending = Pending { conn: self, id, cancel_mcp: false };
+        let mcp = matches!(op, Op::McpCall { .. });
         self.pending.lock().unwrap().insert(id, tx);
         if self.tx.send(HubToEnvd::Request { id, op }).await.is_err() {
             self.pending.lock().unwrap().remove(&id);
             bail!("environment disconnected");
         }
+        pending.cancel_mcp = mcp;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => Ok(result),
             Ok(Err(_)) => bail!("environment disconnected while running the operation"),
             Err(_) => {
-                self.pending.lock().unwrap().remove(&id);
                 bail!("no response from the environment within {}s", timeout.as_secs())
             }
         }
@@ -60,6 +77,7 @@ impl Conns {
 
     pub fn register(&self, name: &str, hello: Hello, tx: mpsc::Sender<HubToEnvd>) -> Arc<Conn> {
         let conn = Arc::new(Conn {
+            mcp_session: Mutex::new(Uuid::new_v4()),
             generation: self.next_generation.fetch_add(1, Ordering::Relaxed),
             hello,
             tx,

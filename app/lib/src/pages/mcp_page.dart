@@ -29,6 +29,7 @@ class McpSettings extends StatefulWidget {
 class _McpSettingsState extends State<McpSettings> {
   late final CoreApi _api = widget.session.api;
   List<McpServerInfo>? _servers;
+  List<EnvInfo> _envs = const [];
   String? _access;
   bool _changingAccess = false;
   String? _error;
@@ -38,6 +39,7 @@ class _McpSettingsState extends State<McpSettings> {
   @override
   void initState() {
     super.initState();
+    _envs = widget.session.queries.peek(Queries.envs) ?? const [];
     _servers = widget.session.queries.peek(Queries.mcpServers);
     _access = widget.session.queries.peek(Queries.mcpAccess);
 
@@ -74,6 +76,10 @@ class _McpSettingsState extends State<McpSettings> {
   Future<void> _load() async {
     if (_error != null) setState(() => _error = null);
     await Future.wait([
+      _guard(() async {
+        final envs = await widget.session.queries.fetch(Queries.envs);
+        if (mounted) setState(() => _envs = envs);
+      }),
       _guard(() async {
         final rows = await widget.session.queries.fetch(Queries.mcpServers);
         if (mounted) {
@@ -214,6 +220,14 @@ class _McpSettingsState extends State<McpSettings> {
                 ),
           ],
         ),
+        for (final env in _envs)
+          if (env.mcpTools.isNotEmpty)
+            Section.list(
+              title: '${context.l10n.localMcp} · ${env.name}',
+              children: [
+                for (final entry in env.mcpTools.entries) TRText('${entry.key} · ${entry.value.join(', ')}'),
+              ],
+            ),
       ],
     );
   }

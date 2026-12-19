@@ -366,7 +366,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   Future<void> _connect() async {
     unawaited(_sub?.cancel());
     unawaited(_conn?.close());
-    final conn = ChatConnection(widget.session.config!, onReceive: _monitor.received);
+    // A retry can fire after changeServer clears the session but before disposal.
+    final config = widget.session.config;
+    if (config == null) return;
+    final conn = ChatConnection(config, onReceive: _monitor.received);
     _conn = conn;
     _sub = conn.events.listen(_onEvent);
     try {

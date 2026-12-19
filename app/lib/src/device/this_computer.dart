@@ -7,6 +7,10 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import 'mcp_store.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core_client.dart';
@@ -53,6 +57,9 @@ class ThisComputer extends ChangeNotifier {
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
+    if (bundled) {
+      _store = McpStore(Directory(p.join((await getApplicationSupportDirectory()).path, 'mcp')));
+    }
   }
 
   void signedIn(CoreConfig config) {
@@ -101,6 +108,8 @@ class ThisComputer extends ChangeNotifier {
         if (created.pairingToken == null) {
           throw FeatureException(currentMessages.thisTheServerDidNotReturnAPairing);
         }
+        await _prefs.remove('$key.mcp.native');
+        if (_config != config) return;
         name = candidate;
         _token = created.pairingToken;
       }
@@ -115,8 +124,108 @@ class ThisComputer extends ChangeNotifier {
     notifyListeners();
   }
 
+  late McpStore _store;
+  final _saving = <String>{};
+  _Envd? _target(String? id) => id == null ? _native : _guests[id];
+  String? _load(String token, String? id) {
+    try {
+      // Only the pre-release editor used preferences. Migrate on explicit save.
+      return _store.read(token) ?? _prefs.getString("$_key.mcp.${id ?? 'native'}");
+    } catch (_) {
+      // A broken local file must not take down shell or the other environments.
+      return null;
+    }
+  }
+
+  Map<String, dynamic> localServers(String? id) =>
+      Map<String, dynamic>.from(jsonDecode(_target(id)?.mcp ?? '{}')['mcpServers'] ?? {});
+  List mcpTools(String? id) => jsonDecode(_target(id)?.mcp ?? '{}')['cachedTools'] ?? [];
+
+  Future<void> saveMcp(String? id, Map<String, dynamic> servers, {String? refresh}) async {
+    final epoch = _epoch;
+    final current = _target(id);
+    if (current == null || !enabled || !current.active || !_saving.add(current.token)) {
+      throw StateError('offline or busy');
+    }
+    final legacy = "$_key.mcp.${id ?? 'native'}";
+    try {
+      if (servers.length > 64) throw const FormatException();
+      final previous = localServers(id);
+      final changed = <String, dynamic>{};
+      for (final entry in servers.entries) {
+        final name = entry.key;
+        final spec = entry.value;
+        if (name.trim().isEmpty ||
+            utf8.encode(name).length > 128 ||
+            name.contains(RegExp(r'[\x00-\x1f\x7f]')) ||
+            spec is! Map ||
+            spec.keys.any(
+              (key) => !const {'type', 'command', 'args', 'cwd', 'env', 'url', 'enabled'}.contains(key),
+            ) ||
+            spec['enabled'] is! bool? ||
+            spec['cwd'] is! String? ||
+            spec['command'] is! String? ||
+            spec['url'] is! String? ||
+            spec['type'] is! String? ||
+            (spec['args'] ?? []).any((v) => v is! String) ||
+            (spec['env'] ?? {}).values.any((v) => v is! String)) {
+          throw const FormatException();
+        }
+        if (entry.value['enabled'] != false &&
+            (refresh == name || refresh == null || jsonEncode(previous[name]) != jsonEncode(entry.value))) {
+          changed[name] = entry.value;
+        }
+      }
+      final tools = mcpTools(id)
+          .where(
+            (t) =>
+                servers.containsKey(t['server']) &&
+                servers[t['server']]['enabled'] != false &&
+                !changed.containsKey(t['server']),
+          )
+          .toList();
+      if (changed.isNotEmpty) tools.addAll(await _probe(id, changed));
+      if (tools.length > 2048 || utf8.encode(jsonEncode(tools)).length > 4 << 20) {
+        throw const FormatException();
+      }
+      if (_epoch != epoch || !current.active) throw StateError('offline');
+      await _store.save(current.token, servers, tools);
+      await _prefs.remove(legacy);
+      if (_epoch != epoch || !current.active) return;
+      await current.stop();
+      if (_epoch != epoch || current != _target(id)) return;
+      current.mcp = jsonEncode({'mcpServers': servers, 'cachedTools': tools});
+      current.active = true;
+      await current.start();
+    } finally {
+      _saving.remove(current.token);
+    }
+  }
+
+  Future<List> _probe(String? id, Map servers) async {
+    final probe = await Process.start(envdPath, [
+      '--mcp-probe',
+      '--mcp-config',
+      '-',
+      if (id != null) ...['--wsl', id],
+    ]);
+    final output = probe.stdout.transform(utf8.decoder).join();
+    final errors = probe.stderr.drain<void>();
+    try {
+      probe.stdin.writeln(jsonEncode({'mcpServers': servers}));
+      await probe.stdin.close();
+      final code = await probe.exitCode.timeout(const Duration(seconds: 60));
+      await errors;
+      final tools = jsonDecode(await output);
+      if (code != 0 || tools is! List) throw const FormatException();
+      return tools;
+    } finally {
+      probe.kill();
+    }
+  }
+
   void _launch() {
-    _native ??= _Envd(_config!, name!, _token!, notifyListeners);
+    _native ??= _Envd(_config!, name!, _token!, notifyListeners, mcp: _load(_token!, null));
     unawaited(_native!.start());
     if (!Platform.isWindows) return;
     _scan?.cancel();
@@ -175,6 +284,8 @@ class ThisComputer extends ChangeNotifier {
         if (created.pairingToken == null) {
           throw FeatureException(currentMessages.thisTheServerDidNotReturnAPairing);
         }
+        if (epoch != _epoch) return;
+        await _prefs.remove('$_key.mcp.${d.id}');
         final current = jsonDecode(_prefs.getString(key) ?? '{}') as Map;
         await _prefs.setString(
           key,
@@ -189,6 +300,7 @@ class ThisComputer extends ChangeNotifier {
         prefs['token'] as String,
         notifyListeners,
         distribution: d,
+        mcp: _load(prefs['token'] as String, d.id),
       );
       _guests[d.id] = guest;
       await guest.start();
@@ -234,7 +346,8 @@ class ThisComputer extends ChangeNotifier {
 
 /// One independent Windows-side connection, including its own retry budget.
 class _Envd {
-  _Envd(this.config, this.name, this.token, this.changed, {this.distribution});
+  _Envd(this.config, this.name, this.token, this.changed, {this.distribution, this.mcp});
+  String? mcp;
   final CoreConfig config;
   final String name;
   final String token;
@@ -267,15 +380,17 @@ class _Envd {
           '--name',
           name,
           '--exit-with-stdin',
+          if (mcp != null) ...['--mcp-config', '-'],
           if (distribution != null) ...['--wsl', distribution!.id],
         ],
-        environment: {'ENVD_TOKEN': token},
+        environment: {'ENVD_TOKEN': token, 'ENVD_MCP_CONFIG': mcp == null ? '' : '-'},
       );
       if (generation != _generation) {
         proc.kill();
         return;
       }
       _proc = proc;
+      if (mcp != null) proc.stdin.writeln(mcp);
       void onLine(String line) {
         if (generation != _generation || line.trim().isEmpty) return;
         log.add(line);
@@ -326,7 +441,7 @@ class _Envd {
     state = EnvdState.off;
     error = null;
     if (proc != null) {
-      proc.kill();
+      unawaited(proc.stdin.close().catchError((_) {}));
       await proc.exitCode.timeout(
         const Duration(seconds: 5),
         onTimeout: () {

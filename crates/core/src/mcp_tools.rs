@@ -24,12 +24,15 @@ use crate::{
 /// What the agent loop needs for MCP in one turn.
 pub struct McpTurn {
     pub access: McpAccess,
+    pub local: HashMap<String, local::Route>,
     /// Tool name -> (server, remote tool name).
     pub routes: HashMap<String, (McpServer, String)>,
     pub specs: Vec<ToolSpec>,
     /// Read-only MCP tools, for the default policy.
     pub read_only: Vec<String>,
 }
+
+mod local;
 
 pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
     let mut routes = HashMap::new();
@@ -86,7 +89,7 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
             },
         });
     }
-    McpTurn { access, routes, specs, read_only }
+    McpTurn { local: HashMap::new(), access, routes, specs, read_only }
 }
 
 /// Lines for the system prompt.
@@ -99,6 +102,14 @@ pub fn prompt_section(turn: &McpTurn) -> String {
         s += &format!(
             "\n\nConnected services (MCP): {}. Their tools are named mcp__<service>__<tool>.\n",
             servers.join(", ")
+        );
+    }
+    if !turn.local.is_empty() {
+        let services: std::collections::BTreeSet<_> =
+            turn.local.values().map(|r| format!("{}: {}", r.env, r.server)).collect();
+        s += &format!(
+            "\nEnvironment MCP services (environment: service): {}. Each envmcp__ tool runs in its named environment; paths belong there.\n",
+            services.into_iter().collect::<Vec<_>>().join(", ")
         );
     }
     if turn.access == McpAccess::Manage {

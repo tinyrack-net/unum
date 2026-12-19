@@ -1,6 +1,6 @@
 //! Projects: a folder in an environment.
 //!
-//! A project conversation works only in that environment, runs commands in
+//! A project scopes shell and file operations (not global MCP services), runs commands in
 //! the folder by default, and reads the folder's instructions:
 //!
 //! * `AGENTS.md` at the root (or `CLAUDE.md` when there is none) goes into
@@ -241,7 +241,7 @@ impl ProjectContext {
     pub fn prompt(&self, project: &Project) -> String {
         let mut s = format!(
             "\n\nProject: {} — folder {} in environment {}. This conversation works in this project: use \
-             only environment {}, and run commands and resolve relative paths in the project folder unless \
+             only environment {} for shell and file operations. MCP services are global and execute in their advertised environments. Run commands and resolve relative paths in the project folder unless \
              the user asks otherwise. Instructions in the project (AGENTS.md) take precedence over your \
              general habits; when you read files below a folder that has its own AGENTS.md, follow it \
              too (tool output shows it).\n",
