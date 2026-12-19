@@ -232,6 +232,20 @@ async def settings_extra(page: Page):
         if slug == "skills":
             await click(page, "New skill", exact=True)
             await shot(page, "11c-skill-editor")
+            await page.mouse.move(850, 650)
+            await page.mouse.wheel(0, 1600)
+            await click(page, "Add file", exact=True)
+            await page.mouse.wheel(0, 1000)
+            await page.wait_for_timeout(300)
+            field = sem(page).get_by_role("textbox").nth(-2)
+            await field.click(timeout=3500)
+            await page.keyboard.insert_text("references/examples/guide.md")
+            await page.keyboard.press("Tab")
+            await page.mouse.wheel(0, 1000)
+            await page.wait_for_timeout(400)
+            tree = await sem(page).aria_snapshot()
+            assert all(part in tree for part in ("references/", "examples/", "guide.md")), tree
+            await shot(page, "11d-skill-tree")
     for _ in range(5):
         await click(page, "Unum version")
     await click(page, "Developer options", exact=True)

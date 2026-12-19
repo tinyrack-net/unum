@@ -249,6 +249,7 @@ class SkillSummary {
       description = j['description'] as String,
       enabled = j['enabled'] as bool,
       source = j['source'] as String,
+      revision = j['revision'] as String?,
       files = [
         for (final f in j['files'] as List) f is String ? f : (f as Map<String, dynamic>)['path'] as String,
       ],
@@ -262,6 +263,7 @@ class SkillSummary {
   /// `user`, `agent` or immutable `system`.
   final String source;
   final List<String> files;
+  final String? revision;
   final DateTime updatedAt;
 }
 
@@ -278,10 +280,12 @@ class SkillFileData {
 class SkillDetail {
   SkillDetail.fromJson(Map<String, dynamic> j)
     : summary = SkillSummary.fromJson(j),
+      metadata = j['metadata'] as String? ?? '',
       body = j['body'] as String,
       files = [for (final f in j['files'] as List) SkillFileData.fromJson(f as Map<String, dynamic>)];
 
   final SkillSummary summary;
+  final String metadata;
   final String body;
   final List<SkillFileData> files;
 }
@@ -796,6 +800,8 @@ class CoreApi {
   );
 
   Future<SkillDetail> saveSkill({
+    String? revision,
+    String? metadata,
     String? id,
     required String name,
     required String description,
@@ -809,6 +815,8 @@ class CoreApi {
       'body': body,
       'enabled': enabled,
       'files': [for (final f in files) f.toJson()],
+      'revision': ?revision,
+      'metadata': ?metadata,
     });
     final req = id == null
         ? _http.post(config.http('/api/skills'), headers: _headers, body: payload)

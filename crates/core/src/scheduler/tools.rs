@@ -162,7 +162,10 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
         };
         let parameters = json!({"type":"object", "properties":properties,
             "required":required, "additionalProperties":false});
-        specs.push(ToolSpec { kind: "function", function: FunctionSpec { name, description, parameters } });
+        specs.push(ToolSpec {
+            kind: "function",
+            function: FunctionSpec { name: name.into(), description: description.into(), parameters },
+        });
     }
     Ok(if specs.len() > before {
         format!(

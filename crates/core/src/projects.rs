@@ -166,6 +166,7 @@ impl Projects {
 /// A project skill found in the folder.
 #[derive(Debug, Clone)]
 pub struct FolderSkill {
+    revision: String,
     pub name: String,
     pub description: String,
     /// Folder of the skill (absolute, in the environment).
@@ -198,21 +199,11 @@ async fn dirs(hub: &Environments, env: &str, path: &str) -> Vec<String> {
 
 /// Front matter `name:` and `description:` of a SKILL.md.
 pub fn front_matter(md: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let mut lines = md.lines();
-    if lines.next().map(str::trim) != Some("---") {
-        return out;
-    }
-    for line in lines {
-        if line.trim() == "---" {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            let v = v.trim().trim_matches(['"', '\'']).to_string();
-            out.insert(k.trim().to_string(), v);
-        }
-    }
-    out
+    crate::skills::parse_skill_md(md)
+        .map(|(name, description, _, _)| {
+            BTreeMap::from([("name".into(), name), ("description".into(), description)])
+        })
+        .unwrap_or_default()
 }
 
 impl ProjectContext {
@@ -235,6 +226,8 @@ impl ProjectContext {
                 let Some(md) = read(hub, &project.env, &join(&dir, "SKILL.md")).await else { continue };
                 let fm = front_matter(&md);
                 ctx.skills.push(FolderSkill {
+                    revision: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(md.as_bytes()))[..16]
+                        .to_owned(),
                     name: fm.get("name").cloned().unwrap_or(name),
                     description: fm.get("description").cloned().unwrap_or_default(),
                     dir,
@@ -266,9 +259,15 @@ impl ProjectContext {
         }
         if !self.skills.is_empty() {
             s += "\nProject skills (in the folder; read SKILL.md with env_read_file before following one, \
-                  and run its files where they are):\n";
+                  resolve text references relative to its directory; re-read on revision changes; do not run skill files):\n";
             for k in &self.skills {
-                s += &format!("- {}: {} ({})\n", k.name, k.description, join(&k.dir, "SKILL.md"));
+                s += &format!(
+                    "- {}: {} [revision {}] ({})\n",
+                    k.name,
+                    k.description,
+                    k.revision,
+                    join(&k.dir, "SKILL.md")
+                );
             }
         }
         s

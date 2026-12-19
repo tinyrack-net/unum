@@ -64,7 +64,7 @@ async def main():
         assert normalized(e2e.answer(reply)) == baseline
         await c.post('auth/logout', headers=second)
         assert (await c.get(path, headers=second)).status_code == 401
-        # Pause between two main generations. A settings change cannot affect the second one.
+        # Replacing instructions while waiting for a tool affects the next model request.
         await c.put(key, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
         async with e2e.Chat(token) as chat:
             await chat.open(cid)
@@ -81,7 +81,8 @@ async def main():
                                                   'response': {'type': 'choose', 'option': 0}}))
                 if event['type'] == 'turn_done':
                     break
-            assert e2e.answer(events) == 'present'
+            assert any(event['type'] == 'request' for event in events)
+            assert e2e.answer(events) == 'absent'
             assert e2e.answer(await chat.turn('@say CHECK_INSTRUCTIONS')) == 'absent'
         await c.put('diagnostics', json={'enabled': False})
         print('API, isolation, limits and byte parity OK', flush=True)

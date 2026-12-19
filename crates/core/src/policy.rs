@@ -67,6 +67,8 @@ pub fn decide(
                 | "notes_search"
                 | "notes_read"
                 | "skill_read"
+                | "skill_list"
+                | "skill_tree"
                 | "browser_request_help"
                 | "browser_snapshot"
                 | "browser_screenshot"
@@ -84,7 +86,7 @@ pub fn decide(
     match name {
         "browser_click" | "browser_type" | "browser_press" => Auto,
         "env_exec" if sandbox && inspection(args) => Auto,
-        "file_copy" | "env_write_file" | "skill_install" if sandbox => Auto,
+        "file_copy" | "env_write_file" if sandbox => Auto,
         "notes_write"
         | "skill_write"
         | "mcp_add"

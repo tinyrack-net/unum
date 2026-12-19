@@ -261,6 +261,15 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     cid, ev = await chat(token, "@say {{system}}", project=proj["id"])
     await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
     check('TEST-INSTRUCTION-842' in answer(ev), 'project receives custom instructions')
+    def change_instructions(_):
+        httpx.put(instructions, headers=h, json={'enabled': True, 'content': 'UPDATED-WHILE-WAITING'}).raise_for_status()
+        return {'type': 'dismiss'}
+    try:
+        _, updated = await chat(token, script(call('ask_user', {'question': 'Continue?', 'options': ['Yes', 'No']}),
+                                              '@say {{system}}'), cid, on_request=change_instructions)
+        check('UPDATED-WHILE-WAITING' in answer(updated), 'custom instructions reload after a tool in the same turn')
+    finally:
+        await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
     sys_prompt = answer(ev)
     check("ROOT-RULE-11" in sys_prompt, "the project's AGENTS.md is in the system prompt")
     check("greet: Greets in the project way" in sys_prompt and "other: Claude style skill" in sys_prompt,
@@ -533,8 +542,8 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
 async def skill_checks(c: httpx.AsyncClient, token: str, h: dict):
     marker = "SKILL-MARKER-4417"
     body = {"name": "e2e-greeting", "description": "Use when the user asks for the e2e greeting.",
-            "body": "Run scripts/greet.sh in the sandbox and reply with its output.\n",
-            "files": [{"path": "scripts/greet.sh", "content": f"#!/bin/sh\necho {marker}\n"}]}
+            "body": "Read references/examples/greet.md.",
+            "files": [{"path": "references/examples/greet.md", "content": marker}]}
     r = await c.post(f"{BASE}/api/skills", headers=h, json=body)
     check(r.status_code == 200, f"skill created ({r.status_code} {r.text[:120]})")
     sid = r.json()["id"]
@@ -543,23 +552,22 @@ async def skill_checks(c: httpx.AsyncClient, token: str, h: dict):
         check((await c.post(f"{BASE}/api/skills", headers=h, json=bad)).status_code == 400,
               f"invalid skill rejected ({bad['name']})")
     listed = (await c.get(f"{BASE}/api/skills", headers=h)).json()
-    check(any(s["name"] == "e2e-greeting" and s["files"] == ["scripts/greet.sh"] for s in listed), "skill listed with files")
+    check(any(s["name"] == "e2e-greeting" and s["files"] == ["references/examples/greet.md"] for s in listed), "skill listed with files")
     z = await c.get(f"{BASE}/api/skills/{sid}/export", headers=h)
     names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
     check(z.status_code == 200 and "e2e-greeting/SKILL.md" in names, f"export is a skill zip ({names})")
     await c.delete(f"{BASE}/api/skills/{sid}", headers=h)
     r = await c.post(f"{BASE}/api/skills/import", headers={**h, "content-type": "application/zip"}, content=z.content)
-    check(r.status_code == 200 and r.json()["files"][0]["path"] == "scripts/greet.sh", "import restores the skill")
+    check(r.status_code == 200 and r.json()["files"][0]["path"] == "references/examples/greet.md", "import restores the skill")
 
     _, ev = await chat(token, "@say {{system}}")
     check("e2e-greeting" in answer(ev), "the system prompt lists the skill")
     _, ev = await chat(token, script(
         call("skill_read", {"name": "e2e-greeting"}),
-        call("skill_install", {"name": "e2e-greeting", "env": ENV}),
-        call("env_exec", {"env": ENV, "cmd": "sh /workspace/.skills/e2e-greeting/scripts/greet.sh"}),
+        call("skill_read", {"name": "e2e-greeting", "file": "references/examples/greet.md"}),
         "@say {{out:0}}\n{{last}}"), on_request=lambda e: {"type": "approve"})
-    check("scripts/greet.sh" in answer(ev), "skill_read returns the instructions and files")
-    check(marker in answer(ev), "the installed script runs in the sandbox")
+    check("references/examples/greet.md" in answer(ev), "skill_read returns the instructions and files")
+    check(marker in answer(ev), "nested references load on demand")
 
     check((await c.get(f"{BASE}/api/settings/skills", headers=h)).json()["access"] == "read_write",
           "skill writing is available by default")
@@ -568,7 +576,8 @@ async def skill_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("skill_write" not in answer(ev), "read-only: no skill_write tool")
     await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read_write"})
     _, ev = await chat(token, script(
-        call("skill_write", {"name": "e2e-made", "description": "e2e test", "body": "hello"}), "@say {{last}}"))
+        call("skill_write", {"name": "e2e-made", "description": "e2e test", "body": "hello"}), "@say {{system}}"))
+    check("e2e-made: e2e test" in answer(ev), "new skill appears during the same turn")
     made = [s for s in (await c.get(f"{BASE}/api/skills", headers=h)).json() if s["name"] == "e2e-made"]
     check(bool(made) and made[0]["source"] == "agent", "read-write: the agent saved a skill")
     await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read"})
@@ -588,6 +597,11 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
     modern = [e for e in seen if e["path"] == "/open/mcp"]
     check(bool(modern) and modern[-1]["headers"].get("mcp-protocol-version") == "2026-07-28"
           and "mcp-session-id" not in modern[-1]["headers"], "modern requests carry the version header and no session")
+    cid, ev = await chat(token, "@say {{tools}}")
+    check("mcp__open__late" not in answer(ev), "new tool not advertised before registration")
+    (await c.post(f"{MCP_LOCAL}/debug/enable-tool")).raise_for_status()
+    _, ev = await chat(token, "@say {{tools}}", cid)
+    check("mcp__open__late" in answer(ev), "same chat discovers remote tool without manual refresh")
     lg = await add({"title": "Legacy", "url": f"{MCP_URL}/legacy/mcp", "auth": "none"})
     check(lg["status"] == "connected" and len(lg["tools"]) >= 4, "legacy server falls back to initialize")
 

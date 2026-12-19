@@ -41,3 +41,4 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 chrono = "0.4.46"
 chrono-tz = "0.10.4"
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
+serde_yaml_ng = "0.10"

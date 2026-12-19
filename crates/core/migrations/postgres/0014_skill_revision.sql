@@ -1,0 +1,3 @@
+ALTER TABLE skills ADD COLUMN revision TEXT NOT NULL DEFAULT '';
+UPDATE skills SET revision = id;
+ALTER TABLE skills ADD COLUMN metadata TEXT NOT NULL DEFAULT '';

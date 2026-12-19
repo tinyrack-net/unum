@@ -71,7 +71,10 @@ pub struct Turn<'a> {
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
-    ToolSpec { kind: "function", function: FunctionSpec { name, description, parameters } }
+    ToolSpec {
+        kind: "function",
+        function: FunctionSpec { name: name.into(), description: description.into(), parameters },
+    }
 }
 
 /// Tools that talk to the user instead of an environment.
@@ -151,18 +154,12 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     if turn.browsers.configured() {
         specs.extend(crate::browser::specs());
     }
-    // Device tools are read once per turn: a device that goes offline
-    // mid-turn makes its calls fail with a clear message.
     let devices = turn.devices.prepare();
     specs.extend(devices.specs);
-    // A project conversation reads its folder's instructions and skills at
-    // the start of every turn (they may change between turns).
     let project_ctx = match turn.project {
         Some(p) => Some(crate::projects::ProjectContext::load(turn.hub, p).await),
         None => None,
     };
-    // Skills and MCP servers are read once per turn, so one added mid-turn
-    // shows from the next message on.
     let mcp = mcp_tools::prepare(turn.mcp, turn.mcp_access).await;
     specs.extend(mcp.specs.iter().cloned());
     let settings = turn.store.features().await?;
@@ -196,7 +193,7 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     system.text.push_str(&schedule_hint);
     system.custom(turn.instructions);
     specs.retain(|s| {
-        let name = s.function.name;
+        let name = s.function.name.as_str();
         let key = service_key(&mcp, name);
         crate::policy::decide(&turn.policy, name, key.as_deref(), is_read(&mcp, name), false, &Value::Null)
             != Decision::Deny
@@ -221,6 +218,8 @@ pub async fn usage(turn: &Turn<'_>) -> Result<unum_proto::client::ContextUsage> 
 }
 
 pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatCommand>) -> Result<bool> {
+    let mut stop = turn.conv.stop_signal();
+    tokio::select! {_=stopped(&mut stop)=>return Ok(true),_=turn.mcp.rediscover(true)=>{}}
     let Prepared { system, inherited_prompt_len, specs, mcp, features, delegation } = prepare(turn).await?;
     let runner = Runner {
         turn,
@@ -241,6 +240,8 @@ pub(crate) enum Outcome {
     Limit,
 }
 
+const DELEGATED: &str = "\nYou are a delegated assistant. Work only on the supplied task. Do not delegate. Return a concise report with evidence. If blocked, start with BLOCKED:.";
+
 pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Worker<'_>) -> Result<Outcome> {
     let conv = parent.turn.conv.child(worker.task());
     let turn = Turn { conv: &conv, policy: parent.turn.store.policy().await?, ..*parent.turn };
@@ -250,13 +251,10 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
     let specs: Vec<_> = parent
         .specs
         .iter()
-        .filter(|s| !matches!(s.function.name, "subagent_run" | "file_send"))
+        .filter(|s| !matches!(s.function.name.as_str(), "subagent_run" | "file_send"))
         .cloned()
         .collect();
-    let system = format!(
-        "{}\nYou are a delegated assistant. Work only on the supplied task. Do not delegate. Return a concise report with evidence. If blocked, start with BLOCKED:.",
-        &parent.system[..parent.inherited_prompt_len]
-    );
+    let system = format!("{}{DELEGATED}", &parent.system[..parent.inherited_prompt_len]);
     let limit = settings.subagents.max_steps as usize;
     Runner {
         turn: &turn,
@@ -288,12 +286,50 @@ impl Runner<'_> {
         command: Option<&unum_proto::client::ChatCommand>,
         delegation: &unum_proto::features::SubagentSettings,
     ) -> Result<Outcome> {
-        let Self { turn, features, mcp, specs, system, worker, limit, .. } = *self;
+        let Self { turn, worker, limit, .. } = *self;
         let conv = turn.conv;
         let mut remaining = delegation.max_runs_per_turn;
-        let manager = crate::context::Manager::new(turn.llm, system, specs)?;
+
         let mut stop = conv.stop_signal();
         for step in 0..limit {
+            // Freeze one consistent view for the request and its entire batch of calls.
+            let instructions;
+            let live;
+            let mut prepared;
+            let refreshed;
+            let active = if step == 0 {
+                self
+            } else {
+                instructions = turn.store.instructions().await?;
+                live = Turn {
+                    instructions: &instructions,
+                    policy: turn.store.policy().await?,
+                    skill_access: turn.store.skill_access().await,
+                    mcp_access: turn.store.mcp_access().await,
+                    ..*turn
+                };
+                prepared = tokio::select! { _=stopped(&mut stop)=>return Ok(Outcome::Cancelled), result=async {live.mcp.rediscover(false).await; prepare(&live).await}=>result? };
+                if worker.is_some() {
+                    prepared
+                        .specs
+                        .retain(|s| !matches!(s.function.name.as_str(), "subagent_run" | "file_send"));
+                    prepared.system.text.truncate(prepared.inherited_prompt_len);
+                    prepared.system.text.push_str(DELEGATED);
+                }
+                refreshed = Runner {
+                    turn: &live,
+                    features: &prepared.features,
+                    mcp: &prepared.mcp,
+                    specs: &prepared.specs,
+                    system: &prepared.system.text,
+                    inherited_prompt_len: prepared.inherited_prompt_len,
+                    worker,
+                    limit,
+                };
+                &refreshed
+            };
+            let Runner { turn, features, mcp, specs, system, .. } = *active;
+            let manager = crate::context::Manager::new(turn.llm, system, specs)?;
             if let Some(w) = worker {
                 w.step(step + 1);
             }
@@ -356,7 +392,7 @@ impl Runner<'_> {
                                         specs
                                             .iter()
                                             .find(|s| s.function.name == name)
-                                            .map(|s| s.function.name),
+                                            .map(|s| s.function.name.as_str()),
                                     );
                                 } else {
                                     conv.progress(Phase::Reasoning, None);
@@ -417,10 +453,10 @@ impl Runner<'_> {
                 }
                 let result = tokio::select! {
                     r = async {
-                        if (worker.is_some() || name=="subagent_run") && !specs.iter().any(|s|s.function.name==name) { bail!("Tool unavailable"); }
+                        if (worker.is_some() || name=="subagent_run" || skill_tools::is_skill_tool(name) || name=="mcp_add") && !specs.iter().any(|s|s.function.name==name) { bail!("Tool unavailable"); }
                         authorize(turn,mcp,name,&args,worker).await?;
                         if name=="subagent_run" {
-                            return Box::pin(crate::subagents::batch(self, delegation, id, &args, &mut remaining)).await;
+                            return Box::pin(crate::subagents::batch(active, delegation, id, &args, &mut remaining)).await;
                         }
                         if let Some(w)=worker {
                             w.recheck(turn,name,mcp).await?;
@@ -505,7 +541,7 @@ async fn authorize(
     let key = service_key(mcp, name);
     let read_only = is_read(mcp, name);
     let env = args["env"].as_str().or_else(|| turn.project.map(|p| p.env.as_str()));
-    let local_write = matches!(name, "file_copy" | "env_exec" | "env_write_file" | "skill_install");
+    let local_write = matches!(name, "file_copy" | "env_exec" | "env_write_file");
     if let Some(project) = turn.project
         && (local_write || name == "file_send")
         && env != Some(project.env.as_str())
@@ -527,7 +563,16 @@ async fn authorize(
     // approval for payments, messaging, browser clicks or shell commands.
     let repeatable = worker.is_none()
         && (read_only
-            || matches!(name, "env_read_file" | "env_list_dir" | "env_status" | "env_list" | "skill_read"));
+            || matches!(
+                name,
+                "env_read_file"
+                    | "env_list_dir"
+                    | "env_status"
+                    | "env_list"
+                    | "skill_read"
+                    | "skill_list"
+                    | "skill_tree"
+            ));
     let grant = format!("{}:{env:?}", key.as_deref().unwrap_or(name));
     match decision {
         Decision::Deny => bail!("the user's policy does not allow {name}"),
@@ -555,6 +600,9 @@ async fn authorize(
                     remember_service: worker.is_none() && read_only && key.is_some(),
                 })
                 .await;
+            if turn.store.policy().await?.revision != current.revision {
+                bail!("Permissions changed during approval; request the tool again");
+            }
             match answer {
                 Some(Answer::Approved) => {}
                 Some(Answer::ApprovedChat) if repeatable => turn.conv.grant(current.revision, grant),
@@ -674,6 +722,9 @@ async fn dispatch(
         "ask_user" => ask_user(turn, args).await,
         "request_credential" => request_credential(turn, args).await,
         n if n == "mcp_add" || mcp.routes.contains_key(n) => {
+            if n == "mcp_add" && turn.store.mcp_access().await != unum_proto::mcp::McpAccess::Manage {
+                bail!("MCP management disabled");
+            }
             mcp_tools::call(turn.mcp, turn.conv, mcp, n, args).await
         }
         n if crate::devices::Devices::is_device_tool(n) => turn.devices.call(n, args).await,
@@ -681,7 +732,7 @@ async fn dispatch(
             crate::browser::call(turn.browsers, turn.vault, turn.conv, n, args).await
         }
         n if skill_tools::is_skill_tool(n) => {
-            skill_tools::call(turn.skills, turn.hub, turn.skill_access, n, args).await
+            skill_tools::call(turn.skills, turn.store.skill_access().await, n, args).await
         }
         _ => match turn.project {
             Some(p) => project_env_call(turn, p, name, args).await,

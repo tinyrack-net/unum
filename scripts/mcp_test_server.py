@@ -50,6 +50,9 @@ sessions: set[str] = set()  # legacy Mcp-Session-Id values
 log: list[dict] = []  # requests seen, for /debug/log
 
 
+extra_tool = False
+
+
 def tools():
     return [
         {"name": "echo", "description": "Echo text back.",
@@ -266,6 +269,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        if path == "/debug/enable-tool":
+            global extra_tool
+            extra_tool = True
+            return self.send_json(200, {})
         if path == "/token":
             return self.token()
         if path == "/register":
@@ -326,7 +333,10 @@ class Handler(BaseHTTPRequestHandler):
                 return reply({"resultType": "complete", "supportedVersions": [MODERN],
                               "capabilities": {"tools": {}}, "serverInfo": {"name": "mcp-test", "version": "1"}})
             if method == "tools/list":
-                return reply({"resultType": "complete", "tools": tools(), "ttlMs": 30000, "cacheScope": "private"},
+                listed = tools()
+                if path == "/open/mcp" and extra_tool:
+                    listed.append({"name": "late", "description": "New tool", "inputSchema": {"type": "object"}})
+                return reply({"resultType": "complete", "tools": listed, "ttlMs": 30000, "cacheScope": "private"},
                              sse=path == "/oauth/mcp")
             if method == "tools/call":
                 if self.headers.get("mcp-name") != params.get("name"):

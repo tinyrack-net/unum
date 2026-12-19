@@ -26,7 +26,7 @@ pub enum McpStatus {
     Disabled,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpTool {
     pub name: String,
     #[serde(default)]

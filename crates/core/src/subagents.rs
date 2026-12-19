@@ -20,8 +20,8 @@ pub fn spec(s: &SubagentSettings) -> ToolSpec {
     ToolSpec {
         kind: "function",
         function: FunctionSpec {
-            name: "subagent_run",
-            description: "Delegate independent tasks and wait for their reports.",
+            name: "subagent_run".into(),
+            description: "Delegate independent tasks and wait for their reports.".into(),
             parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"maxItems":s.max_runs_per_turn,"items":{"type":"object","required":["title","task"],"properties":{"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
         },
     }

@@ -48,7 +48,7 @@ fn builtins() -> impl Iterator<Item = Skill> {
         (
             5,
             "skill-development",
-            "Create reusable instructions with tested runtime scripts.",
+            "Create reusable Markdown instructions and reference documents.",
             include_str!("../skills/skill-development.md"),
         ),
     ]
@@ -62,7 +62,9 @@ fn builtins() -> impl Iterator<Item = Skill> {
             source: SkillSource::System,
             files: vec![],
             updated_at: 0,
+            revision: format!("system-{id}"),
         },
+        metadata: String::new(),
         body: body.into(),
         files: vec![],
     })
@@ -100,6 +102,20 @@ pub fn validate(req: &mut PutSkill) -> Result<()> {
     if req.description.chars().count() > 1024 {
         bail!("description is limited to 1024 characters");
     }
+    check_text(&req.body)?;
+    check_text(&req.description)?;
+    if let Some(meta) = &req.metadata {
+        check_text(meta)?;
+        if meta.len() > MAX_BODY {
+            bail!("metadata too large");
+        }
+        if !meta.is_empty() {
+            let map: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(meta)?;
+            if map.contains_key("name") || map.contains_key("description") {
+                bail!("reserved metadata key");
+            }
+        }
+    }
     if req.body.len() > MAX_BODY {
         bail!("instructions are limited to {MAX_BODY} bytes");
     }
@@ -112,6 +128,13 @@ pub fn validate(req: &mut PutSkill) -> Result<()> {
         if f.path.eq_ignore_ascii_case("SKILL.md") {
             bail!("SKILL.md is the instructions; put it in the body, not in files");
         }
+        check_text(&f.content)?;
+        if !matches!(
+            f.path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref(),
+            Some("md" | "markdown" | "txt" | "json" | "yaml" | "yml" | "toml" | "csv" | "xml")
+        ) {
+            bail!("{}: only supporting text documents are allowed; use capsules for code", f.path);
+        }
         if f.content.len() > MAX_FILE {
             bail!("{} is larger than {MAX_FILE} bytes", f.path);
         }
@@ -119,14 +142,34 @@ pub fn validate(req: &mut PutSkill) -> Result<()> {
             bail!("{} appears twice", f.path);
         }
     }
+    for path in &seen {
+        for (i, _) in path.match_indices('/') {
+            if seen.contains(&path[..i]) || path[..i].eq_ignore_ascii_case("SKILL.md") {
+                bail!("path conflicts with file: {path}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_text(text: &str) -> Result<()> {
+    if text.chars().any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) {
+        bail!("binary or control characters in text document");
+    }
     Ok(())
 }
 
 /// Relative, `/`-separated, no `..`, no absolute paths.
-fn normalize_path(path: &str) -> Result<String> {
+pub(crate) fn normalize_path(path: &str) -> Result<String> {
     let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
-    if parts.is_empty() || parts.contains(&"..") || path.starts_with('/') || path.contains(':') {
-        bail!("invalid file path {path:?}: use a relative path like scripts/run.py");
+    if parts.is_empty()
+        || parts.contains(&"..")
+        || path.starts_with(['/', '\\'])
+        || path.len() > 1024
+        || path.chars().any(char::is_control)
+        || path.contains(':')
+    {
+        bail!("invalid file path {path:?}: use a relative path like references/guide.md");
     }
     Ok(parts.join("/"))
 }
@@ -156,13 +199,14 @@ impl Skills {
                 SkillSource::User
             },
             files,
+            revision: row.get("revision"),
             updated_at: row.get::<i64, _>("updated_at") as u64,
         })
     }
 
     pub async fn list(&self) -> Result<Vec<SkillSummary>> {
         let rows = sqlx::query(
-            "SELECT id, name, description, enabled, source, updated_at FROM skills ORDER BY name",
+            "SELECT id, name, description, enabled, source, updated_at, revision FROM skills ORDER BY name",
         )
         .fetch_all(&self.db.pool)
         .await?;
@@ -190,10 +234,10 @@ impl Skills {
     async fn find(&self, column: &'static str, value: &str) -> Result<Option<Skill>> {
         let sql = match column {
             "id" => {
-                "SELECT id, name, description, body, enabled, source, updated_at FROM skills WHERE id = $1"
+                "SELECT id, name, description, body, enabled, source, updated_at, revision, metadata FROM skills WHERE id = $1"
             }
             _ => {
-                "SELECT id, name, description, body, enabled, source, updated_at FROM skills WHERE name = $1"
+                "SELECT id, name, description, body, enabled, source, updated_at, revision, metadata FROM skills WHERE name = $1"
             }
         };
         let Some(row) = sqlx::query(sql).bind(value).fetch_optional(&self.db.pool).await? else {
@@ -202,7 +246,7 @@ impl Skills {
         let id: String = row.get("id");
         let files = self.files_of(&id).await?;
         let summary = Self::summary_from(&row, files.iter().map(|f| f.path.clone()).collect())?;
-        Ok(Some(Skill { summary, body: row.get("body"), files }))
+        Ok(Some(Skill { summary, metadata: row.get("metadata"), body: row.get("body"), files }))
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<Skill>> {
@@ -228,6 +272,7 @@ impl Skills {
             bail!("system skills are read-only")
         }
         let now = now();
+        let revision = Uuid::new_v4().to_string();
         let mut tx = self.db.pool.begin().await?;
         let taken = sqlx::query("SELECT id FROM skills WHERE name = $1")
             .bind(&req.name)
@@ -240,20 +285,20 @@ impl Skills {
                     bail!("another skill is already named {}", req.name);
                 }
                 let n = sqlx::query(
-                    "UPDATE skills SET name = $2, description = $3, body = $4, enabled = $5, updated_at = $6 \
-                     WHERE id = $1",
+                    "UPDATE skills SET name = $2, description = $3, body = $4, enabled = $5, updated_at = $6, revision=$7, metadata=COALESCE($8,metadata) \
+                     WHERE id = $1 AND revision=$9",
                 )
                 .bind(id.to_string())
                 .bind(&req.name)
                 .bind(&req.description)
                 .bind(&req.body)
                 .bind(req.enabled as i32)
-                .bind(now)
+                .bind(now).bind(&revision).bind(req.metadata.as_deref()).bind(req.revision.as_deref().context("read skill revision before updating")?)
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
                 if n == 0 {
-                    bail!("no such skill");
+                    bail!("skill changed or removed; read again before editing");
                 }
                 id
             }
@@ -263,8 +308,8 @@ impl Skills {
                 }
                 let id = Uuid::new_v4();
                 sqlx::query(
-                    "INSERT INTO skills (id, name, description, body, enabled, source, created_at, updated_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $7)",
+                    "INSERT INTO skills (id, name, description, body, enabled, source, created_at, updated_at, revision, metadata) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)",
                 )
                 .bind(id.to_string())
                 .bind(&req.name)
@@ -272,7 +317,7 @@ impl Skills {
                 .bind(&req.body)
                 .bind(req.enabled as i32)
                 .bind(source_str(source))
-                .bind(now)
+                .bind(now).bind(&revision).bind(req.metadata.as_deref().unwrap_or_default())
                 .execute(&mut *tx)
                 .await?;
                 id
@@ -298,67 +343,72 @@ impl Skills {
         if builtins().any(|s| s.summary.id == id) {
             return Ok(false);
         }
-        let n = sqlx::query("UPDATE skills SET enabled = $2, updated_at = $3 WHERE id = $1")
+        let n = sqlx::query("UPDATE skills SET enabled = $2, updated_at = $3, revision=$4 WHERE id = $1")
             .bind(id.to_string())
             .bind(enabled as i32)
             .bind(now())
+            .bind(Uuid::new_v4().to_string())
             .execute(&self.db.pool)
             .await?
             .rows_affected();
         Ok(n > 0)
     }
 
-    pub async fn delete(&self, id: Uuid) -> Result<bool> {
+    pub async fn delete(&self, id: Uuid, revision: Option<&str>) -> Result<bool> {
         if builtins().any(|s| s.summary.id == id) {
             return Ok(false);
         }
-        // Explicit, so SQLite without foreign_keys still cleans up.
-        sqlx::query("DELETE FROM skill_files WHERE skill_id = $1")
+        let mut tx = self.db.pool.begin().await?;
+        let n = sqlx::query("DELETE FROM skills WHERE id=$1 AND revision=COALESCE($2,revision)")
             .bind(id.to_string())
-            .execute(&self.db.pool)
-            .await?;
-        let n = sqlx::query("DELETE FROM skills WHERE id = $1")
-            .bind(id.to_string())
-            .execute(&self.db.pool)
+            .bind(revision)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
+        if n > 0 {
+            sqlx::query("DELETE FROM skill_files WHERE skill_id=$1")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(n > 0)
     }
 }
 
 /// SKILL.md with YAML-style front matter, the format other agents use.
 pub fn to_skill_md(skill: &Skill) -> String {
-    format!(
-        "---\nname: {}\ndescription: {}\n---\n\n{}\n",
-        skill.summary.name,
-        skill.summary.description.replace('\n', " "),
-        skill.body.trim_end()
-    )
+    let mut map: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(&skill.metadata).unwrap_or_default();
+    map.insert("name".into(), skill.summary.name.clone().into());
+    map.insert("description".into(), skill.summary.description.clone().into());
+    format!("---\n{}---\n\n{}", serde_yaml_ng::to_string(&map).expect("validated skill metadata"), skill.body)
 }
 
-/// Parses SKILL.md front matter (`name`, `description`) and body.
-pub fn parse_skill_md(text: &str) -> Result<(String, String, String)> {
+pub fn parse_skill_md(text: &str) -> Result<(String, String, String, String)> {
     let text = text.trim_start_matches('\u{feff}');
-    let rest = text.strip_prefix("---").context("SKILL.md must start with front matter (---)")?;
-    let end = rest.find("\n---").context("SKILL.md front matter is not closed with ---")?;
-    let (front, body) = (&rest[..end], &rest[end + 4..]);
-    let mut name = None;
-    let mut description = None;
-    for line in front.lines() {
-        if let Some((k, v)) = line.split_once(':') {
-            let v = v.trim().trim_matches('"').trim_matches('\'').to_string();
-            match k.trim() {
-                "name" => name = Some(v),
-                "description" => description = Some(v),
-                _ => {}
-            }
-        }
+    let mut lines = text.split_inclusive('\n');
+    if lines.next().map(str::trim_end) != Some("---") {
+        bail!("SKILL.md must start with ---");
     }
-    Ok((
-        name.context("SKILL.md front matter needs a name")?,
-        description.context("SKILL.md front matter needs a description")?,
-        body.trim_start_matches(['\r', '\n']).to_string(),
-    ))
+    let mut front = String::new();
+    loop {
+        let line = lines.next().context("unclosed front matter")?;
+        if line.trim_end() == "---" {
+            break;
+        }
+        front.push_str(line);
+    }
+    let mut map: serde_yaml_ng::Mapping = serde_yaml_ng::from_str(&front)?;
+    let mut take = |key: &str| {
+        map.remove(key)
+            .and_then(|v| v.as_str().map(String::from))
+            .with_context(|| format!("missing text field: {key}"))
+    };
+    let name = take("name")?;
+    let description = take("description")?;
+    let body = lines.collect::<String>();
+    let body = body.strip_prefix("\r\n").or_else(|| body.strip_prefix('\n')).unwrap_or(&body);
+    Ok((name, description, body.into(), serde_yaml_ng::to_string(&map)?))
 }
 
 /// A zip with `SKILL.md` and the files, rooted at the skill name.
@@ -388,7 +438,7 @@ pub fn import_zip(bytes: &[u8]) -> Result<PutSkill> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("not a zip file")?;
     let mut entries = Vec::new();
     for i in 0..zip.len() {
-        let mut f = zip.by_index(i)?;
+        let f = zip.by_index(i)?;
         if f.is_dir() {
             continue;
         }
@@ -397,7 +447,13 @@ pub fn import_zip(bytes: &[u8]) -> Result<PutSkill> {
             bail!("{name} is too large");
         }
         let mut buf = Vec::new();
-        f.read_to_end(&mut buf)?;
+        if entries.len() > MAX_FILES {
+            bail!("too many files");
+        }
+        f.take(MAX_FILE as u64 + 1).read_to_end(&mut buf)?;
+        if buf.len() > MAX_FILE {
+            bail!("file too large");
+        }
         entries.push((name, buf));
     }
     let skill_md = entries
@@ -407,20 +463,18 @@ pub fn import_zip(bytes: &[u8]) -> Result<PutSkill> {
         .context("the zip has no SKILL.md")?;
     let prefix = skill_md.0.strip_suffix("SKILL.md").unwrap_or("").to_string();
     let text = String::from_utf8(skill_md.1.clone()).context("SKILL.md is not UTF-8 text")?;
-    let (name, description, body) = parse_skill_md(&text)?;
+    let (name, description, body, metadata) = parse_skill_md(&text)?;
     let mut files = Vec::new();
     for (n, data) in &entries {
-        let Some(rel) = n.strip_prefix(&prefix) else { continue };
-        if rel == "SKILL.md"
-            || rel.starts_with("__MACOSX/")
-            || rel.rsplit('/').next().is_some_and(|b| b.starts_with('.'))
-        {
+        let rel = n.strip_prefix(&prefix).context("file outside skill directory")?;
+        if rel == "SKILL.md" {
             continue;
         }
         let content = String::from_utf8(data.clone()).with_context(|| format!("{rel} is not a text file"))?;
         files.push(SkillFile { path: rel.to_string(), content });
     }
-    let mut req = PutSkill { name, description, body, enabled: true, files };
+    let mut req =
+        PutSkill { name, description, body, enabled: true, files, metadata: Some(metadata), revision: None };
     validate(&mut req)?;
     Ok(req)
 }
@@ -431,11 +485,53 @@ mod tests {
 
     fn req(name: &str) -> PutSkill {
         PutSkill {
+            revision: None,
+            metadata: None,
             name: name.into(),
             description: "d".into(),
             body: "b".into(),
             enabled: true,
             files: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn document_edits_preserve_siblings_and_reject_stale_revisions() -> Result<()> {
+        use crate::skill_tools::call;
+        use serde_json::json;
+        use unum_proto::skills::SkillAccess::ReadWrite;
+        let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let mut input = req("guide");
+        input.files.push(SkillFile { path: "refs/a.md".into(), content: "old".into() });
+        input.metadata = Some("version: 3".into());
+        let original = skills.put(None, input, SkillSource::User).await?;
+        let args = json!({"name":"guide","revision":original.summary.revision,"body":"updated"});
+        call(&skills, ReadWrite, "skill_write", &args).await?;
+        assert!(call(&skills, ReadWrite, "skill_write", &args).await.is_err());
+        let get = || async { skills.by_name("guide").await.unwrap().unwrap() };
+        let mut args = json!({"name":"guide","file":"refs/a.md","revision":get().await.summary.revision,"old_text":"old","new_text":"new"});
+        call(&skills, ReadWrite, "skill_edit", &args).await?;
+        args["revision"] = json!(get().await.summary.revision);
+        args["to"] = json!("nested/refs/b.md");
+        call(&skills, ReadWrite, "skill_move", &args).await?;
+        let saved = get().await;
+        assert_eq!(saved.files[0].content, "new");
+        assert_eq!(saved.body, "updated");
+        assert_eq!(saved.metadata, "version: 3");
+        let args = json!({"name":"guide","file":"nested/refs/b.md","revision":saved.summary.revision});
+        call(&skills, ReadWrite, "skill_delete", &args).await?;
+        assert!(get().await.files.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_non_documents() {
+        for (path, content) in
+            [("asset.bin", "abc"), ("refs/a.md", "a\0b"), ("run.js", "hello"), ("SKILL.md/sub.md", "x")]
+        {
+            let mut input = req("guide");
+            input.files.push(SkillFile { path: path.into(), content: content.into() });
+            assert!(validate(&mut input).is_err());
         }
     }
 
@@ -467,22 +563,25 @@ mod tests {
                 source: SkillSource::User,
                 files: vec![],
                 updated_at: 0,
+                revision: String::new(),
             },
+            metadata: "custom: [a, b]".into(),
             body: "# Steps".into(),
-            files: vec![SkillFile { path: "scripts/run.py".into(), content: "print(1)".into() }],
+            files: vec![SkillFile { path: "references/nested/run.md".into(), content: "print(1)".into() }],
         };
         let back = import_zip(&export_zip(&skill).unwrap()).unwrap();
         assert_eq!(back.name, "pdf-report");
         assert_eq!(back.description, "Make PDF reports");
         assert_eq!(back.body.trim(), "# Steps");
         assert_eq!(back.files.len(), 1);
-        assert_eq!(back.files[0].path, "scripts/run.py");
+        assert_eq!(back.files[0].path, "references/nested/run.md");
+        assert!(back.metadata.unwrap().contains("custom:"));
     }
 
     #[test]
     fn skill_md_round_trips() {
         let md = "---\nname: pdf-report\ndescription: \"Make PDF reports\"\n---\n\n# Steps\n1. go\n";
-        let (n, d, b) = parse_skill_md(md).unwrap();
+        let (n, d, b, _) = parse_skill_md(md).unwrap();
         assert_eq!((n.as_str(), d.as_str()), ("pdf-report", "Make PDF reports"));
         assert!(b.starts_with("# Steps"));
         assert!(parse_skill_md("# no front matter").is_err());
