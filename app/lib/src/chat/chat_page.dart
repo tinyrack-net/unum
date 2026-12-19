@@ -19,7 +19,7 @@ import '../pages/home_shell.dart';
 import '../router.dart';
 import '../pages/settings_page.dart' show SettingsCategory;
 import '../session.dart';
-import '../widgets.dart' show pageMaxWidth, secondaryActionSize;
+import '../widgets.dart' show pageMaxWidth;
 import '../loading.dart';
 import 'activity.dart';
 import 'commands.dart';
@@ -1079,7 +1079,6 @@ class ChatBootLoading extends StatelessWidget {
                 LoadingSlot(
                   TRButton(
                     appearance: TRAppearance.ghost,
-                    uiSize: secondaryActionSize(context),
                     leading: const Icon(LucideIcons.cpu),
                     onPressed: null,
                     child: Text(context.l10n.modelChat),

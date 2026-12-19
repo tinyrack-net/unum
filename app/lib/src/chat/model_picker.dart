@@ -10,7 +10,6 @@ import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../loading.dart';
 import '../session.dart';
-import '../widgets.dart' show secondaryActionSize;
 
 /// A model of one provider, shown and sent by its raw ID.
 typedef ModelChoice = ({String provider, String model});
@@ -103,17 +102,15 @@ class _ModelSelectState extends State<ModelSelect> {
     final label = widget.label ?? l.modelChat;
     final data = catalog;
     if (loading) {
-      final size = widget.compact ? secondaryActionSize(context) : null;
       return LoadingRegion(
         child: widget.compact
-            ? LoadingSlot(TRButton(uiSize: size, onPressed: null, child: Text(label)))
+            ? LoadingSlot(TRButton(onPressed: null, child: Text(label)))
             : LoadingField(label: label),
       );
     }
     if (data == null) {
       return TRButton(
         appearance: widget.compact ? TRAppearance.ghost : TRAppearance.outline,
-        uiSize: widget.compact ? secondaryActionSize(context) : null,
         onPressed: _reload,
         child: Text('${l.modelFailed} · ${l.routerRetry}'),
       );
@@ -138,7 +135,6 @@ class _ModelSelectState extends State<ModelSelect> {
       label: widget.compact ? null : label,
       width: widget.compact ? null : double.infinity,
       appearance: widget.compact ? TRFieldAppearance.ghost : TRFieldAppearance.solid,
-      uiSize: widget.compact ? secondaryActionSize(context) : null,
       leading: widget.compact ? const Icon(LucideIcons.cpu) : null,
       presentation: phone
           ? const TRSelectPresentation.sheet(maxExtent: .85)
@@ -171,7 +167,6 @@ class _ModelSelectState extends State<ModelSelect> {
       label: '${l.modelFailed} · ${l.routerRetry}',
       icon: const Icon(LucideIcons.refreshCw),
       appearance: TRAppearance.ghost,
-      uiSize: widget.compact ? secondaryActionSize(context) : null,
       onPressed: widget.enabled ? _reload : null,
     );
     return Row(

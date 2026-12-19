@@ -2,6 +2,8 @@ import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:async';
 
+import 'package:unum_app/src/chat/model_picker.dart';
+import 'package:unum_app/src/widgets.dart' show AppDensity;
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/pages/policy_page.dart';
 import 'package:unum_app/src/pages/instructions_page.dart';
@@ -83,6 +85,36 @@ class _Api implements CoreApi {
 }
 
 void main() {
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('composer model selector matches the send button at $width', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 800);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final session = _Session();
+      addTearDown(session.queries.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(
+            body: AppDensity(
+              child: TRChatComposer(
+                toolbar: ModelSelect(session: session, value: null, compact: true, onChanged: (_) {}),
+                onSend: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final select = tester.getRect(find.byType(TRSelect<ModelChoice>));
+      final send = tester.getRect(find.byType(TRIconButton));
+      expect(select.height, send.height);
+      expect(select.center.dy, send.center.dy);
+    });
+  }
+
   testWidgets('system back goes from detail to settings to chat instead of exiting', (tester) async {
     final router = GoRouter(
       initialLocation: '/settings/notes',
