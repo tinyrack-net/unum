@@ -19,7 +19,7 @@ abstract final class Queries {
   static final skillAccess = Query((a) => a.skillAccess());
   static final mcpServers = Query((a) => a.mcpServers());
   static final mcpAccess = Query((a) => a.mcpAccess());
-  static final sharedFiles = Query((a) => a.sharedFiles());
+  static final fileTimeline = Query((a) => a.fileTimeline());
   static final capsules = Query((a) => a.capsules());
   static final secrets = Query((a) => a.secrets());
   static final policy = Query((a) => a.policy());
@@ -89,7 +89,7 @@ class SessionQueries {
       case 'mcp':
         invalidate([Queries.mcpServers, Queries.mcpAccess]);
       case 'files':
-        invalidate([Queries.sharedFiles]);
+        invalidate([Queries.fileTimeline]);
       case 'capsules':
         invalidate([Queries.capsules]);
       case 'vault':

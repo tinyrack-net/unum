@@ -1,8 +1,10 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["playwright", "httpx"]
+# dependencies = ["playwright", "httpx", "websockets"]
 # ///
-"""Run against a fresh development stack; no inference calls."""
+"""Run against a fresh test stack with the scripted mock provider."""
+import json
+import websockets
 import asyncio
 import sys
 from pathlib import Path
@@ -17,15 +19,25 @@ OUT = Path(sys.argv[2])
 async def main():
     OUT.mkdir(parents=True, exist_ok=True)
     with httpx.Client(base_url=BASE) as client:
+        url = client.get('/api/status').json()['llm_defaults']['base_url']
+        assert 'host.docker.internal' in url, 'requires the isolated mock test stack'
         auth = client.post('/api/setup', json=dict(setup_code='DEV-SETUP', password='00000000',
-                                                   device_name='file-viewer'))
-        if auth.status_code == 409:
-            auth = client.post('/api/auth/login', json=dict(password='00000000', device_name='file-viewer'))
+            device_name='file-viewer', use_server_key=True,
+            provider=dict(name='Server', preset='bifrost', base_url=url, model='mock-model')))
         token = auth.raise_for_status().json()['token']
         client.headers['authorization'] = 'Bearer ' + token
         payload = b'Project,Status,Count\nUnum,Active,12\nSample,Done,3'
-        client.put('/api/files/report.csv', content=payload).raise_for_status()
-        partial = client.get('/api/files/report.csv', headers={'Range': 'bytes=0-6'})
+        file = client.post('/api/attachments?name=report.csv', content=payload).raise_for_status().json()
+        async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token) as ws:
+            await ws.send(json.dumps({'type':'open'}))
+            assert json.loads(await ws.recv())['type'] == 'opened'
+            await ws.send(json.dumps({'type':'user_message', 'text':'@say Received', 'attachments':[file['id']]}))
+            while True:
+                event = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                assert event['type'] != 'error', event
+                if event['type'] == 'turn_done':
+                    break
+        partial = client.get('/api/attachments/' + file['id'], headers={'Range': 'bytes=0-6'})
         assert partial.status_code == 206 and partial.content == b'Project'
     async with async_playwright() as pw:
         browser = await pw.chromium.launch()
@@ -40,7 +52,7 @@ async def main():
             await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
             host = page.locator('flt-semantics-host')
             try:
-                await host.get_by_role('group', name='report.csv', exact=True).first.click(timeout=6000)
+                await host.get_by_label('report.csv', exact=False).or_(host.get_by_text('report.csv', exact=False)).first.click(timeout=6000)
                 await host.get_by_role('button', name='Source', exact=True).first.wait_for(timeout=4000)
                 for scheme in ['dark', 'light']:
                     await page.emulate_media(color_scheme=scheme)

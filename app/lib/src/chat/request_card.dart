@@ -252,9 +252,10 @@ class _ApprovalCard extends StatelessWidget {
           'capsule_save' ||
           'dry_run' ||
           'runtime_run' ||
-          'files_list' ||
-          'files_read' ||
-          'files_write' ||
+          'file_list' ||
+          'file_read' ||
+          'file_copy' ||
+          'file_send' ||
           'fetch' ||
           'device_location' ||
           'browser_request_help' ||
@@ -322,9 +323,10 @@ class _ApprovalCard extends StatelessWidget {
             args['method']?.toString() ?? 'GET',
             args['url'] as String,
           ),
-        'files_read' ||
-        'files_write' ||
-        'files_list' ||
+        'file_read' ||
+        'file_copy' ||
+        'file_send' ||
+        'file_list' ||
         'capsule_list' ||
         'dry_run' => context.l10n.approvalAccess,
         _ =>

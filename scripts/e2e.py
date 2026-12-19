@@ -276,8 +276,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("deep" in out.split("||")[1] and "SUB-RULE-22" in out.split("||")[1],
           "reading below a folder with AGENTS.md shows that file")
     _, ev = await chat(token, script(
-        call("attachment_send", {"path": "sub/deep/file.txt", "name": "result.txt"}),
-        call("attachment_send", {"path": "sub/deep/file.txt", "env": "other-env"}),
+        call("file_send", {"path": "sub/deep/file.txt", "name": "result.txt"}),
+        call("file_send", {"path": "sub/deep/file.txt", "env": "other-env"}),
         "@say done"), cid)
     files = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
     assert len(files) == 1, outputs(ev)
@@ -432,19 +432,20 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     _, ev = await chat(token, write)
     check(not requests(ev) and 'denied' not in answer(ev), 'Auto runs workspace changes')
     live = script(call('runtime_run', {'write': ['auto.txt'], 'code': "await files.writeText('auto.txt', 'auto-ok'); return 42"}), '@say done')
-    _, ev = await chat(token, live)
+    live_id, ev = await chat(token, live)
     check(not requests(ev) and '"result":42' in outputs(ev),
           f'Auto runs scripts with allowed file grants without prompting ({len(requests(ev))} requests, {outputs(ev)[:150]})')
-    _, ev = await chat(token, script(call('files_read', {'name': 'auto.txt'}), '@say done'))
+    sent_id = next(e['file']['id'] for e in ev if e['type'] == 'assistant_attachment')
+    _, ev = await chat(token, script(call('file_read', {'id': sent_id}), '@say done'), live_id)
     check(not requests(ev) and 'auto-ok' in outputs(ev),
           f'Auto reads shared files without prompting ({len(requests(ev))} requests, {outputs(ev)[:150]})')
-    await save('auto', {'files_write': 'ask'})
+    await save('auto', {'file_send': 'ask'})
     _, ev = await chat(token, live)
     check([r['tool'] for r in requests(ev)] == ['runtime_run'], 'explicit Ask on a grant overrides Auto')
-    await save('auto', {'runtime_run': 'ask', 'files_write': 'deny'})
+    await save('auto', {'runtime_run': 'ask', 'file_send': 'deny'})
     _, ev = await chat(token, live)
-    check(not requests(ev) and 'policy denies files_write' in outputs(ev), 'denied grant blocks execution before asking')
-    await c.delete(f'{BASE}/api/files/auto.txt', headers=h)
+    check(not requests(ev) and 'policy denies file_send' in outputs(ev), 'denied grant blocks execution before asking')
+    (await c.delete(f'{BASE}/api/files/{sent_id}', headers=h)).raise_for_status()
     await save('auto', {'env_write_file': 'deny'})
     _, ev = await chat(token, write)
     check('does not allow' in outputs(ev), 'deny overrides Auto')
@@ -483,36 +484,39 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
           "system skill cannot be disabled")
     check((await c.post(f"{BASE}/api/skills", headers=h, json={"name": "runtime", "description": "x",
            "body": "x", "enabled": True, "files": []})).status_code == 400, "system name reserved")
-    file = f"{BASE}/api/files/sample.txt"
-    check((await c.put(file, headers=h, content=b"original")).is_success, "upload shared file")
-    check((await c.get(file)).status_code == 401, "shared file requires auth")
+    check((await c.get(f"{BASE}/api/files")).status_code == 401, "file timeline requires auth")
+    cid, initial = await chat(token, script(call('file_send', {'name':'sample.txt','text':'original'}), '@say done'), on_request=lambda e: {'type':'approve'})
+    fid = next(e['file']['id'] for e in initial if e['type']=='assistant_attachment')
+    file = f"{BASE}/api/attachments/{fid}"
     async def invoke(tool, args):
-        _, events = await chat(token, script(call(tool, args), "@say done"), on_request=lambda e: {"type": "approve"})
+        _, events = await chat(token, script(call(tool, args), "@say done"), cid, on_request=lambda e: {"type": "approve"})
         return outputs(events)
     check('unknown field' in await invoke('capsule_save', {'name':'legacy','code':'return 1','browser':{}}),
           'removed browser grants are rejected, not silently downgraded')
-    capsule = {"name": "count", "read": ["sample.txt"], "write": ["sample.txt"],
+    capsule = {"name": "count", "read": [fid], "write": ["sample.txt"],
            "code": "const n=(await storage.get('n')??0)+1; await storage.set('n',n); "
-                   "await files.writeText('sample.txt', (await files.readText('sample.txt'))+n); return n;",
+                   "await files.writeText('sample.txt', (await files.readText('" + fid + "'))+n); return n;",
            "tests": "test('count',()=>assert(result===1))"}
     check("installed" in await invoke("capsule_save", capsule), "save capsule with tests")
-    dry = await invoke("dry_run", {"capsule":"count", "inputs":{"sample.txt":"mock"}})
+    dry = await invoke("dry_run", {"capsule":"count", "inputs":{fid:"mock"}})
     check('"ok":true' in dry and 'mock1' in dry, f"preview output and tests: {dry[:350]}")
     check((await c.get(file, headers=h)).text == "original", "dry run cannot commit files")
     check('"result":1' in await invoke("runtime_run", {"capsule":"count"}), "dry run cannot commit capsule state")
     check('"result":2' in await invoke("runtime_run", {"capsule":"count"}), "live capsule persists its state")
-    check((await c.get(file, headers=h)).text == "original12", "live run commits approved files")
+    history = (await c.get(f'{BASE}/api/files',headers=h)).json()['transfers']
+    ids = [x['file']['id'] for x in history if x['conversation']==cid]
+    check({(await c.get(f'{BASE}/api/attachments/{i}',headers=h)).text for i in ids} == {'original','original1','original2'}, 'outputs are distinct snapshots')
     check("unapproved output" in await invoke("runtime_run", {"code":"await files.writeText('sample.txt','bad')"}),
           "host rejects writes without a grant")
     check("Missing GET" in await invoke("dry_run", {"code":"await fetch('https://example.org/')"}),
           "dry run never falls back to live fetch")
-    check('"result":111' in await invoke("runtime_run", {"read":["sample.txt"], "code":"return (await files.read('sample.txt'))[0]"}), "live binary range read")
+    check('"result":111' in await invoke("runtime_run", {"read":[fid], "code":"return (await files.read('"+fid+"'))[0]"}), "live binary range read")
     check("outside approved" in await invoke("runtime_run", {"fetch":[{"url":"https://example.org/v1/"}], "code":"await fetch('https://example.org/private')"}), "reject out-of-scope URL before network")
     def deny_send(event):
         return {"type":"approve" if event["request"]["tool"]=="runtime_run" else "deny"}
-    for method, reads in [("POST", []), ("GET", ["sample.txt"])]:
+    for method, reads in [("POST", []), ("GET", [fid])]:
         req={"read":reads,"fetch":[{"url":"https://example.org/v1/"}],"code":f"await fetch('https://example.org/v1/query',{{method:'{method}'}})"}
-        _,events=await chat(token,script(call("runtime_run",req),"@say done"),on_request=deny_send)
+        _,events=await chat(token,script(call("runtime_run",req),"@say done"),cid,on_request=deny_send)
         check([e["request"]["tool"] for e in events if e["type"]=="request"]==["runtime_run","fetch"] and "not approved" in outputs(events),"separate approval before "+method)
     capsule_url=f"{BASE}/api/capsules/count"
     info=(await c.get(capsule_url,headers=h)).json()
@@ -520,7 +524,9 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check((await c.post(capsule_url+"/reset",headers=h)).is_success and (await c.get(capsule_url,headers=h)).json()["stored_keys"]==0,"reset capsule data")
     check((await c.delete(capsule_url,headers=h)).is_success and "count" not in (await c.get(BASE+"/api/capsules",headers=h)).json(),"uninstall capsule")
     payload=bytes(range(256))*35000
-    check((await c.put(file,headers=h,content=payload)).is_success and (await c.get(file,headers=h)).content==payload,"binary multipart file round trip")
+    draft = (await c.post(f'{BASE}/api/attachments?name=binary.bin',headers=h,content=payload)).raise_for_status().json()
+    file=f"{BASE}/api/attachments/{draft['id']}"
+    check((await c.get(file,headers=h)).content==payload,'binary file round trip')
     await c.delete(file, headers=h)
 
 

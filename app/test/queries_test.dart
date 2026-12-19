@@ -7,10 +7,10 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/queries.dart';
 
 class _Api implements CoreApi {
-  final requests = <Completer<List<String>>>[];
+  final requests = <Completer<FileTimeline>>[];
   @override
-  Future<List<String>> sharedFiles() {
-    final c = Completer<List<String>>();
+  Future<FileTimeline> fileTimeline() {
+    final c = Completer<FileTimeline>();
     requests.add(c);
     return c.future;
   }
@@ -20,25 +20,26 @@ class _Api implements CoreApi {
 }
 
 void main() {
+  const old = FileTimeline(0, 1, 42, []), fresh = FileTimeline(0, 0, 0, []);
   test('cold reads coalesce, revalidation retains the old frame, logout isolates data', () async {
     final api = _Api();
     final q = SessionQueries(api);
-    final key = Queries.sharedFiles;
+    final key = Queries.fileTimeline;
     expect(q.peek(key), isNull);
     expect(api.requests, isEmpty);
     final first = q.fetch(key), second = q.fetch(key);
     expect(api.requests, hasLength(1));
-    api.requests.single.complete(['old']);
-    expect(await first, ['old']);
-    expect(await second, ['old']);
+    api.requests.single.complete(old);
+    expect(await first, old);
+    expect(await second, old);
     final refresh = q.fetch(key);
-    expect(q.peek(key), ['old']);
+    expect(q.peek(key), old);
     final same = q.fetch(key);
     expect(api.requests, hasLength(2));
-    api.requests.last.complete(['new']);
-    expect(await refresh, ['new']);
-    expect(await same, ['new']);
-    expect(q.peek(key), ['new']);
+    api.requests.last.complete(fresh);
+    expect(await refresh, fresh);
+    expect(await same, fresh);
+    expect(q.peek(key), fresh);
     q.dispose();
     expect(q.peek(key), isNull);
     final next = SessionQueries(api);
@@ -73,15 +74,15 @@ void main() {
     final api = _Api();
     final q = SessionQueries(api);
     addTearDown(q.dispose);
-    final first = q.fetch(Queries.sharedFiles);
-    api.requests.single.complete(['a']);
+    final first = q.fetch(Queries.fileTimeline);
+    api.requests.single.complete(old);
     await first;
     q.mutation(Uri.parse('https://example.test/api/capsules/a'));
-    expect(q.peek(Queries.sharedFiles), ['a']);
+    expect(q.peek(Queries.fileTimeline), old);
     q.mutation(Uri.parse('https://example.test/api/files/a'));
-    final reload = q.fetch(Queries.sharedFiles);
+    final reload = q.fetch(Queries.fileTimeline);
     expect(api.requests, hasLength(2));
-    api.requests.last.complete([]);
-    expect(await reload, isEmpty);
+    api.requests.last.complete(fresh);
+    expect(await reload, fresh);
   });
 }

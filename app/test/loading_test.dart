@@ -39,7 +39,7 @@ class _Api implements CoreApi {
   @override
   Future<int> unreadSchedules() async => 0;
 
-  final files = <Completer<List<String>>>[];
+  final files = <Completer<FileTimeline>>[];
   final access = Completer<String>();
   final rows = Completer<List<SkillSummary>>();
   final environments = <Completer<List<EnvInfo>>>[];
@@ -66,8 +66,8 @@ class _Api implements CoreApi {
   Future<List<String>> envDirs(String env, String path, {Set<String>? hiddenNames}) => folders.future;
 
   @override
-  Future<List<String>> sharedFiles() {
-    files.add(Completer<List<String>>());
+  Future<FileTimeline> fileTimeline() {
+    files.add(Completer<FileTimeline>());
     return files.last.future;
   }
 
@@ -133,7 +133,18 @@ void main() {
     final bounds = tester.getRect(rows.first);
     final next = tester.getRect(rows.at(1));
     expect(next.top, greaterThan(bounds.bottom));
-    session.api.files.single.complete(['demo.txt', 'second.txt']);
+    FileTimeline timeline(List<String> names) => FileTimeline(0, names.length, names.length, [
+      for (final name in names)
+        FileTransfer.fromJson({
+          'file': {'name': name, 'id': name, 'mime': 'text/plain', 'size': 1},
+          'sent_at': 100,
+          'received': true,
+          'conversation': 'c',
+          'title': 'demo',
+          'kept': false,
+        }),
+    ]);
+    session.api.files.single.complete(timeline(['demo.txt', 'second.txt']));
     await tester.pumpAndSettle();
     expect(find.byType(TRSkeleton), findsNothing);
     expect(tester.getRect(rows.first), bounds);
@@ -144,15 +155,15 @@ void main() {
     expect(find.text('demo.txt'), findsOneWidget);
     expect(find.byType(TRSkeleton), findsNothing);
     expect(session.api.files, hasLength(2));
-    session.api.files.last.complete(['demo.txt']);
+    session.api.files.last.complete(timeline(['demo.txt']));
     await tester.pumpAndSettle();
     await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Refresh files'));
     await tester.pump();
     expect(find.text('demo.txt'), findsOneWidget);
     expect(find.byType(TRSkeleton), findsNothing);
-    session.api.files.last.complete([]);
+    session.api.files.last.complete(timeline([]));
     await tester.pumpAndSettle();
-    expect(find.text('No shared files yet.'), findsOneWidget);
+    expect(find.text('No files exchanged yet.'), findsOneWidget);
   });
 
   testWidgets('independent skill sections settle separately and failures stop loading', (tester) async {

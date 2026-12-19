@@ -277,11 +277,14 @@ impl Conversations {
             })
         })?;
         let id = stored.summary.id;
+        files.mark_removed(source.id, &mut stored.items).await?;
         let result = async {
             let mut messages = stored.history.iter_mut().filter(|m| m.role == "user");
             for item in &mut stored.items {
                 if let TranscriptItem::AssistantAttachment { file } = item {
-                    *file = files.duplicate(source.id, id, file.id).await?;
+                    if file.metadata.removal.is_none() {
+                        *file = files.duplicate(source.id, id, file.id).await?;
+                    }
                 } else if let TranscriptItem::User { text, attachments, .. } = item {
                     let message = messages.next().context("Mismatched history")?;
                     if attachments.is_empty() {
@@ -289,6 +292,10 @@ impl Conversations {
                     }
                     for file in attachments.iter_mut() {
                         let old = file.id;
+                        if file.metadata.removal.is_some() {
+                            message.images.retain(|image| image.attachment != old);
+                            continue;
+                        }
                         *file = files.duplicate(source.id, id, old).await?;
                         for image in &mut message.images {
                             if image.attachment == old {
@@ -492,12 +499,17 @@ impl Conversation {
     }
 
     async fn persist(&self) -> Result<()> {
-        self.save_with(None).await
+        self.save_with(None, None).await
     }
 
     // Stage the timeline marker and checkpoint in the same existing row. Publish only
     // after a successful write, while still holding the per-conversation save lock.
-    async fn save_with(&self, checkpoint: Option<unum_proto::client::Checkpoint>) -> Result<()> {
+    async fn save_with(
+        &self,
+        checkpoint: Option<unum_proto::client::Checkpoint>,
+        file: Option<unum_proto::client::Attachment>,
+    ) -> Result<()> {
+        anyhow::ensure!(!self.ephemeral || file.is_none(), "cannot send files from a temporary conversation");
         if self.ephemeral {
             if let Some(checkpoint) = checkpoint {
                 self.with(|st| st.stored.items.push(TranscriptItem::Compacted { checkpoint }));
@@ -508,14 +520,18 @@ impl Conversation {
         let (summary, history, items, scheduled, running, usage) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
+                anyhow::ensure!(file.is_none(), "conversation deleted");
                 return Ok(());
             }
             (
                 st.stored.summary.clone(),
                 serde_json::to_string(&st.stored.history)?,
-                if let Some(cp) = &checkpoint {
+                if let Some(item) = checkpoint
+                    .clone()
+                    .map(|checkpoint| TranscriptItem::Compacted { checkpoint })
+                    .or_else(|| file.clone().map(|file| TranscriptItem::AssistantAttachment { file }))
+                {
                     let mut items = st.stored.items.iter().collect::<Vec<_>>();
-                    let item = TranscriptItem::Compacted { checkpoint: cp.clone() };
                     items.push(&item);
                     serde_json::to_string(&items)?
                 } else {
@@ -526,6 +542,10 @@ impl Conversation {
                 st.stored.usage.as_ref().map(serde_json::to_string).transpose()?,
             )
         };
+        let mut tx = self.db.pool.begin().await?;
+        if let Some(file) = &file {
+            crate::attachments::Attachments::publish(&mut tx, self.id, file.id).await?;
+        }
         sqlx::query(
             "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
@@ -543,9 +563,16 @@ impl Conversation {
         .bind(i64::from(scheduled))
         .bind(running)
         .bind(usage)
-        .execute(&self.db.pool)
+        .execute(&mut *tx)
         .await
         .context("save conversation")?;
+        tx.commit().await?;
+        if let Some(file) = file {
+            self.with(|st| {
+                st.stored.items.push(TranscriptItem::AssistantAttachment { file: file.clone() });
+                self.emit_locked(st, CoreToClient::AssistantAttachment { file });
+            });
+        }
         if let Some(checkpoint) = checkpoint {
             self.with(|st| {
                 st.stored.items.push(TranscriptItem::Compacted { checkpoint: checkpoint.clone() });
@@ -583,7 +610,7 @@ impl Conversation {
         })
     }
     pub(crate) async fn checkpoint(&self, cp: unum_proto::client::Checkpoint) -> Result<()> {
-        self.save_with(Some(cp)).await
+        self.save_with(Some(cp), None).await
     }
     /// Records and publishes the context usage of the latest request. It is
     /// written with the conversation's next save.
@@ -727,12 +754,8 @@ impl Conversation {
         });
     }
 
-    pub(crate) async fn show_attachment(&self, file: unum_proto::client::Attachment) {
-        self.with(|st| {
-            st.stored.items.push(TranscriptItem::AssistantAttachment { file: file.clone() });
-            self.emit_locked(st, CoreToClient::AssistantAttachment { file });
-        });
-        self.persist_logged().await;
+    pub(crate) async fn show_attachment(&self, file: unum_proto::client::Attachment) -> Result<()> {
+        self.save_with(None, Some(file)).await
     }
 
     /// Shows an image in the transcript (not sent to the model).

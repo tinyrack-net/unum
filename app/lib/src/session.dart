@@ -451,7 +451,7 @@ class AppSession extends ChangeNotifier {
     queries.invalidate([
       Queries.conversations,
       Queries.capsules,
-      Queries.sharedFiles,
+      Queries.fileTimeline,
       Queries.skills,
       Queries.notes,
       Queries.schedules,

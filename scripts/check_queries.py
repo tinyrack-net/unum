@@ -6,7 +6,7 @@ import sys
 root = pathlib.Path(__file__).resolve().parents[1] / 'app/lib/src'
 queries = (root / 'queries.dart').read_text()
 reads = set(re.findall(r'Query\(\(a\) => a\.(\w+)\(\)', queries))
-assert 'providers' in reads and 'sharedFiles' in reads, 'query declaration format changed'
+assert 'providers' in reads and 'fileTimeline' in reads, 'query declaration format changed'
 reads.add('providerModels')
 pattern = re.compile(r'\bCoreApi\s*\(|\.\s*(?:' + '|'.join(sorted(reads)) + r')\s*\(')
 errors = []

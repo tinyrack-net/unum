@@ -72,39 +72,6 @@ impl Resources {
         self.store.put(&key(area, name)?, data.into()).await?;
         Ok(())
     }
-    pub async fn stream(
-        &self,
-        name: &str,
-        headers: &axum::http::HeaderMap,
-    ) -> Result<axum::response::Response> {
-        crate::file_response::serve(&*self.store, &key("files", name)?, headers, "application/octet-stream")
-            .await
-    }
-    pub async fn upload(&self, name: &str, body: axum::body::Body) -> Result<usize> {
-        use tokio::io::AsyncWriteExt;
-        let mut writer = object_store::buffered::BufWriter::with_capacity(
-            self.store.clone(),
-            key("files", name)?,
-            8 * 1024 * 1024,
-        )
-        .with_max_concurrency(2);
-        let mut stream = body.into_data_stream();
-        let mut size = 0;
-        let copy = async {
-            while let Some(chunk) = stream.try_next().await? {
-                size += chunk.len();
-                ensure!(size <= 128 * 1024 * 1024, "maximum file size is 128 MiB");
-                writer.put(chunk).await?;
-            }
-            writer.shutdown().await?;
-            Ok(size)
-        }
-        .await;
-        if copy.is_err() {
-            let _ = writer.abort().await;
-        }
-        copy
-    }
     pub async fn capsule_info(&self, name: &str) -> Result<Value> {
         let capsule: Capsule = serde_json::from_slice(&self.read("capsules", name).await?)?;
         Ok(json!({"name":name,"script":capsule.script,"stored_keys":capsule.storage.len()}))
@@ -120,22 +87,9 @@ impl Resources {
         }
         Ok(())
     }
-    pub async fn remove(&self, name: &str) -> Result<()> {
-        self.store.delete(&key("files", name)?).await?;
-        Ok(())
-    }
 }
 
-const TOOLS: [&str; 8] = [
-    "dry_run",
-    "files_list",
-    "files_read",
-    "files_write",
-    "fetch",
-    "runtime_run",
-    "capsule_save",
-    "capsule_list",
-];
+const TOOLS: [&str; 5] = ["dry_run", "fetch", "runtime_run", "capsule_save", "capsule_list"];
 pub fn is_tool(name: &str) -> bool {
     TOOLS.contains(&name)
 }
@@ -160,9 +114,6 @@ pub fn specs() -> Vec<ToolSpec> {
             dry,
             vec![],
         ),
-        ("List shared files", json!({}), vec![]),
-        ("Read shared UTF-8 file", json!({"name":string}), vec!["name"]),
-        ("Write shared UTF-8 file", json!({"name":string,"text":string}), vec!["name", "text"]),
         (
             "HTTPS request with optional Vault UUID (Bearer, OAuth or regional AWS SigV4). Unum handles approvals according to settings.",
             json!({"url":string,"credential":string,"save_to":string,"method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE"]},"body":string,"headers":{"type":"object","additionalProperties":string},"binary":{"type":"boolean"}}),
@@ -253,19 +204,13 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
     }
     // A download also needs permission to write its destination.
     if name == "fetch" && args.get("save_to").is_some() {
-        ask |= allowed(turn, "files_write").await? == Decision::Ask;
+        ask |= allowed(turn, "file_send").await? == Decision::Ask;
     }
     if ask {
         approve(turn, name, args.clone()).await?;
     }
     let out = match name {
-        "files_list" => json!(r.list("files").await?),
         "capsule_list" => json!(r.list("capsules").await?),
-        "files_read" => json!(String::from_utf8(r.read("files", field(args, "name")?).await?)?),
-        "files_write" => {
-            r.write("files", field(args, "name")?, field(args, "text")?.as_bytes().to_vec()).await?;
-            json!("saved")
-        }
         "fetch" => {
             let mut data = args.clone();
             let save = data.as_object_mut().context("request")?.remove("save_to");
@@ -274,8 +219,10 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
                 let dest = save.as_str().context("filename")?;
                 key("files", dest)?;
                 let response = turn.vault.download(&req).await?;
-                let size = r.upload(dest, response).await?;
-                json!({"file":dest,"bytes":size})
+                let bytes = axum::body::to_bytes(response, unum_proto::client::MAX_FILE_BYTES).await?;
+                let file = turn.server.attachments.stage(dest, bytes.to_vec()).await?;
+                turn.conv.show_attachment(file.clone()).await?;
+                json!(file)
             } else {
                 json!(turn.vault.fetch(&req).await?)
             }
@@ -312,6 +259,11 @@ fn in_scope(grant: &Grant, url: &reqwest::Url) -> bool {
         && (base.path() == url.path() || (base.path().ends_with('/') && url.path().starts_with(base.path())))
         && (base.query().is_none() || base.query() == url.query())
 }
+async fn input_path(turn: &Turn<'_>, name: &str) -> Result<Path> {
+    let file = turn.server.attachments.get(turn.conv.id, name.parse()?).await?;
+    Ok(crate::attachments::key(file.id))
+}
+
 async fn exchange(turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output> {
     // Never trust a guest's trace when deciding if a request can transmit private inputs.
     let mut sensitive = !s.read.is_empty() || !req.storage.is_empty();
@@ -324,7 +276,7 @@ async fn exchange(turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output>
         let reply = match frame {
             Frame::Read { name, offset, length } => {
                 ensure!(s.read.contains(&name) && length <= 512 * 1024, "unapproved file or invalid length");
-                let path = key("files", &name)?;
+                let path = input_path(turn, &name).await?;
                 let size = turn.runtime.store.head(&path).await?.size;
                 let bytes = if offset >= size || length == 0 {
                     String::new()
@@ -472,8 +424,8 @@ async fn run(
         return Ok(json!({"dry_run":true,"ok":ok,"output":out}).to_string());
     }
     for (used, tool) in [
-        (!s.read.is_empty(), "files_read"),
-        (!s.write.is_empty(), "files_write"),
+        (!s.read.is_empty(), "file_read"),
+        (!s.write.is_empty(), "file_send"),
         (!s.fetch.is_empty(), "fetch"),
     ] {
         if used {
@@ -498,9 +450,10 @@ async fn run(
         responses: Default::default(),
     };
     for name in &s.read {
-        let meta = r.store.head(&key("files", name)?).await?;
+        let path = input_path(turn, name).await?;
+        let meta = r.store.head(&path).await?;
         if meta.size <= 512 * 1024
-            && let Ok(text) = String::from_utf8(r.read("files", name).await?)
+            && let Ok(text) = String::from_utf8(r.store.get(&path).await?.bytes().await?.to_vec())
         {
             req.inputs.insert(name.clone(), text);
         }
@@ -529,11 +482,13 @@ async fn run(
         let bytes = serde_json::to_vec(&capsule)?;
         r.write("capsules", name, bytes).await?;
     }
-    for (k, v) in binary {
-        r.write("files", k, v).await?;
-    }
-    for (k, v) in &out.files {
-        r.write("files", k, v.as_bytes().to_vec()).await?;
+    for (name, bytes) in binary
+        .into_iter()
+        .map(|(k, v)| (k.as_str(), v))
+        .chain(out.files.iter().map(|(k, v)| (k.as_str(), v.as_bytes().to_vec())))
+    {
+        let file = turn.server.attachments.stage(name, bytes).await?;
+        turn.conv.show_attachment(file).await?;
     }
     let response = json!({"result":out.result,"log":out.log,"files":out.files.keys().chain(out.binary_files.keys()).collect::<Vec<_>>()});
     Ok(response.to_string())

@@ -104,8 +104,9 @@ pub fn router(app: AppState) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(unum_proto::client::MAX_FILE_BYTES)),
         )
         .route("/attachments/{id}", get(download_attachment).delete(discard_attachment))
-        .route("/files", get(shared_files))
-        .route("/files/{name}", get(shared_file).put(upload_file).delete(remove_file))
+        .route("/files", get(file_timeline))
+        .route("/files/retention", axum::routing::put(file_retention))
+        .route("/files/{id}", axum::routing::put(keep_file).delete(remove_file))
         .route("/skills", get(list_skills).post(create_skill))
         .route("/skills/import", post(import_skill))
         .route("/skills/{id}", get(get_skill).put(update_skill).delete(delete_skill))
@@ -720,7 +721,11 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                         .await;
                     continue;
                 };
-                let opened = conv.open();
+                let mut opened = conv.open();
+                if let Err(e) = app.attachments.mark_removed(id, &mut opened.items).await {
+                    send_error(e.to_string()).await;
+                    continue;
+                }
                 let _ = out_tx
                     .send(CoreToClient::Opened {
                         id: Some(id),
@@ -892,7 +897,6 @@ async fn delete_project(
     }
     for c in app.conversations.list().await.into_iter().filter(|c| c.project == Some(id)) {
         app.conversations.delete(c.id).await?;
-        app.attachments.delete_conversation(c.id).await?;
         app.browsers.close(c.id).await;
     }
     Ok(StatusCode::NO_CONTENT)
@@ -1077,32 +1081,35 @@ async fn discard_attachment(
     app.attachments.discard(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn shared_files(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
-    Ok(Json(app.runtime.list("files").await?))
-}
-async fn shared_file(
+async fn file_timeline(
     State(app): State<AppState>,
     _: Authed,
-    Path(name): Path<String>,
-    headers: axum::http::HeaderMap,
-) -> Result<Response, ApiError> {
-    app.runtime.stream(&name, &headers).await.map_err(bad_request)
+) -> ApiResult<unum_proto::client::FileTimeline> {
+    Ok(Json(app.attachments.timeline().await?))
 }
-async fn upload_file(
+async fn file_retention(
     State(app): State<AppState>,
     _: Authed,
-    Path(name): Path<String>,
-    body: axum::body::Body,
+    Json(policy): Json<unum_proto::client::FileRetention>,
 ) -> Result<StatusCode, ApiError> {
-    app.runtime.upload(&name, body).await.map_err(bad_request)?;
+    app.attachments.set_days(policy.days).await.map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn keep_file(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    Json(request): Json<unum_proto::client::FileKeep>,
+) -> Result<StatusCode, ApiError> {
+    app.attachments.keep(id, request.kept).await.map_err(bad_request)?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn remove_file(
     State(app): State<AppState>,
     _: Authed,
-    Path(name): Path<String>,
+    Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    app.runtime.remove(&name).await.map_err(bad_request)?;
+    app.attachments.remove(id).await.map_err(bad_request)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1460,7 +1467,6 @@ async fn delete_conversation(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if app.conversations.delete(id).await? {
-        app.attachments.delete_conversation(id).await?;
         app.browsers.close(id).await;
         Ok(StatusCode::NO_CONTENT)
     } else {
