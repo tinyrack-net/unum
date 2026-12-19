@@ -141,7 +141,7 @@ void main() {
     await t.pumpAndSettle();
     final controller = t.widget<TRAppShell>(find.byType(TRAppShell)).controller!;
     const start = Offset(120, 400);
-    const right = Offset(160, 0);
+    const right = Offset(220, 0);
     await t.dragFrom(const Offset(120, 60), right);
     await t.pumpAndSettle();
     expect(controller.mobileOpen, isFalse);
@@ -150,7 +150,13 @@ void main() {
       await t.pumpAndSettle();
       expect(controller.mobileOpen, isFalse);
     }
-    await t.dragFrom(start, right);
+    final drag = await t.startGesture(start);
+    await drag.moveBy(const Offset(110, 0));
+    await t.pump();
+    expect(t.getRect(find.byType(TRAppShellSidebar)).right, closeTo(110, 1));
+    expect(controller.mobileOpen, isFalse);
+    await drag.moveBy(const Offset(110, 0));
+    await drag.up();
     await t.pumpAndSettle();
     expect(controller.mobileOpen, isTrue);
     expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Settings'), findsOneWidget);
@@ -295,7 +301,12 @@ void main() {
         await back(list);
       }
       await back('/settings');
-      await back('/');
+      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Back').last);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 90));
+      expect(t.getTopLeft(find.byType(SettingsShell)).dx, greaterThan(0));
+      await check('/');
+      expect(find.byType(SettingsShell), findsNothing);
       expect(frameworkHandlesBack, isFalse, reason: 'Return Back to Android at the chat root');
       expect(t.getSize(find.byType(TRAppShellMain).last).width, width < 600 ? width : lessThan(width));
       for (final origin in ['/c/example', '/p/example']) {

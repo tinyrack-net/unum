@@ -2,7 +2,6 @@ import '../queries.dart';
 
 import 'dart:async';
 
-import 'package:flutter/gestures.dart' show DragStartBehavior, PointerDeviceKind;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -23,11 +22,18 @@ import 'project_dialog.dart';
 /// the bottom) beside the routed content. On phones the sidebar is a drawer
 /// opened by [menuButton] or a rightward swipe.
 class HomeShell extends StatefulWidget {
-  const HomeShell({required this.session, required this.location, required this.child, super.key});
+  const HomeShell({
+    required this.session,
+    required this.location,
+    required this.child,
+    this.settings,
+    super.key,
+  });
 
   final AppSession session;
   final String location;
   final Widget child;
+  final Widget? settings;
 
   static void leaveSettings(BuildContext context) {
     final shell = context.findAncestorStateOfType<_HomeShellState>();
@@ -65,7 +71,7 @@ class _HomeShellState extends State<HomeShell> {
   final _shell = TRAppShellController();
   // The drawer route is disposed between visits. Keep list and fold state here.
   final _sidebarStorage = PageStorageBucket();
-  double _swipeStart = 0;
+  Widget? _leavingSettings;
   Timer? _poll;
   int _unread = 0;
   String _returnLocation = Routes.chat;
@@ -73,6 +79,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void didUpdateWidget(HomeShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.settings != null && widget.settings == null) _leavingSettings = oldWidget.settings;
     if (!oldWidget.location.startsWith(Routes.settings) && widget.location.startsWith(Routes.settings)) {
       _returnLocation = oldWidget.location;
     }
@@ -123,16 +130,17 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    final settings = widget.location == Routes.settings || widget.location.startsWith('${Routes.settings}/');
+    final settings = widget.settings != null;
+    final settingsPane = widget.settings ?? _leavingSettings;
     const breakpoint = TRAppShellBreakpoint.sm;
-    final swipeEnabled = !settings && breakpoint.isMobile(MediaQuery.sizeOf(context).width);
-    return TRAppShell(
-      chrome: settings ? TRAppShellChrome.standalone : TRAppShellChrome.app,
+    final mobile = breakpoint.isMobile(MediaQuery.sizeOf(context).width);
+    final chat = TRAppShell(
+      swipeMobileDrawer: true,
       loadingLabel: context.l10n.homeLoadingPage,
       controller: _shell,
       // Tablets (768-1023 px) keep the sidebar; phones get the drawer.
       breakpoint: breakpoint,
-      sidebarWidth: swipeEnabled ? double.infinity : TRMeasurements.sidebarCompactWidth,
+      sidebarWidth: mobile ? double.infinity : TRMeasurements.sidebarCompactWidth,
       onMobileOpenChanged: (open) {
         if (open) FocusManager.instance.primaryFocus?.unfocus();
       },
@@ -144,42 +152,60 @@ class _HomeShellState extends State<HomeShell> {
         muted: true,
         collapsed: _shell.sidebarMode == TRAppShellSidebarMode.rail,
         scroll: false,
-        child: GestureDetector(
-          supportedDevices: const {PointerDeviceKind.touch},
-          dragStartBehavior: DragStartBehavior.down,
-          excludeFromSemantics: true,
-          onHorizontalDragStart: swipeEnabled ? (d) => _swipeStart = d.globalPosition.dx : null,
-          onHorizontalDragEnd: swipeEnabled
-              ? (d) {
-                  if (_swipeStart - d.globalPosition.dx >= 64) _shell.closeMobileNavigation();
-                }
-              : null,
-          child: PageStorage(
-            bucket: _sidebarStorage,
-            child: ListenableBuilder(
-              listenable: widget.session,
-              builder: (context, _) =>
-                  _Sidebar(unread: _unread, session: widget.session, location: widget.location, onGo: _go),
-            ),
+        child: PageStorage(
+          bucket: _sidebarStorage,
+          child: ListenableBuilder(
+            listenable: widget.session,
+            builder: (context, _) =>
+                _Sidebar(unread: _unread, session: widget.session, location: widget.location, onGo: _go),
           ),
         ),
       ),
       main: TRAppShellMain(
         viewportLabel: context.l10n.homeContent,
-        child: GestureDetector(
-          key: _mainKey,
-          behavior: HitTestBehavior.translucent,
-          excludeFromSemantics: true,
-          supportedDevices: const {PointerDeviceKind.touch},
-          dragStartBehavior: DragStartBehavior.down,
-          onHorizontalDragStart: swipeEnabled ? (details) => _swipeStart = details.globalPosition.dx : null,
-          onHorizontalDragEnd: swipeEnabled
-              ? (details) {
-                  if (details.globalPosition.dx - _swipeStart >= 64) _shell.openMobileNavigation();
-                }
-              : null,
-          child: widget.child,
-        ),
+        child: KeyedSubtree(key: _mainKey, child: widget.child),
+      ),
+    );
+    final distance = mobile ? TRSpacing.fourExtraLarge : TRSpacing.threeExtraLarge;
+    final travel = Tween<Offset>(
+      begin: Offset(distance / MediaQuery.sizeOf(context).width, 0),
+      end: Offset.zero,
+    );
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: settings ? 1 : 0),
+      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TRMotion.normal + TRMotion.fast,
+      curve: TRMotion.standard,
+      onEnd: () => _leavingSettings = null,
+      child: chat,
+      builder: (context, progress, child) => Stack(
+        fit: StackFit.expand,
+        children: [
+          Offstage(
+            offstage: progress == 1,
+            child: IgnorePointer(
+              ignoring: settings,
+              child: ExcludeFocus(
+                excluding: settings,
+                child: TickerMode(enabled: !settings, child: child!),
+              ),
+            ),
+          ),
+          if (settingsPane != null && (settings || progress > 0))
+            IgnorePointer(
+              ignoring: !settings,
+              child: ExcludeFocus(
+                excluding: !settings,
+                child: Opacity(
+                  opacity: progress,
+                  child: SlideTransition(
+                    position: AlwaysStoppedAnimation(travel.transform(progress)),
+                    textDirection: Directionality.of(context),
+                    child: TRSurface.page(child: SafeArea(child: settingsPane)),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

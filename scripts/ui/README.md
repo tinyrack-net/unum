@@ -49,13 +49,13 @@ Against a freshly deployed stack:
 
 ```bash
 uv run scripts/ui/flows.py http://localhost:7000          # setup, routes, history, chat, phone
-uv run scripts/ui/motion.py http://localhost:7000 <token> # phone push/pop transitions animate
+uv run scripts/ui/motion.py http://localhost:7000 out/motion # phone push/pop transitions animate
 ```
 
 `flows.py` exits with the number of failed checks. It covers deep links,
 reload, browser back/forward, the in-app Back button, settings categories on
 desktop and phone, streaming, stop, conversation addresses, restore after a
-reload and delete. `motion.py` records video, because a 180 ms page
+reload and delete. The ui-motion suite records video with a mock session, because a page
 transition is faster than screenshots, and fails when a navigation cuts
 instead of animating.
 

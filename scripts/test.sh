@@ -48,6 +48,7 @@ declare -A SUITES=(
   [ui-flows-phone]='uv run -q scripts/ui/flows.py "$BASE" DEV-SETUP 00000000 phone'
   [ui-requests]='uv run -q scripts/ui/requests.py "$BASE" "$OUT"'
   [ui-mcp]='uv run -q scripts/ui/mcp.py "$BASE" "$OUT"'
+  [ui-motion]='uv run -q scripts/ui/motion.py "$BASE" "$OUT/ui-motion.out"'
   [ui-projects]='uv run -q scripts/ui/projects.py "$BASE" "$OUT"'
   [ui-browser]='uv run -q scripts/ui/browser.py "$BASE" "$OUT"'
   [ui-tour]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --chat --part setup'
@@ -59,7 +60,7 @@ declare -A SUITES=(
 )
 # android and desktop-windows run on the Windows host (WSL2 with Windows
 # interop only); on other hosts they are skipped.
-ORDER=(android desktop-windows desktop-linux ui-subagents ui-instructions ui-history ui-context ui-drop ui-files ui-models ui-flows ui-tour ui-tour-settings ui-tour-settings-extra e2e ui-flows-phone ui-requests ui-mcp ui-browser ui-projects browser vault mcp-refresh)
+ORDER=(android desktop-windows desktop-linux ui-subagents ui-instructions ui-history ui-context ui-drop ui-files ui-models ui-flows ui-tour ui-tour-settings ui-tour-settings-extra e2e ui-flows-phone ui-requests ui-mcp ui-browser ui-projects ui-motion browser vault mcp-refresh)
 if (($#)); then
   # `suite*N` runs a suite N times side by side (to find flaky checks).
   ORDER=()
