@@ -45,8 +45,10 @@ def sem(page: Page):
 
 
 async def labels(page: Page) -> list[str]:
+    # Static text may be merged into a parent or exposed as a label node.
     return await page.evaluate(
-        "[...document.querySelectorAll('flt-semantics')].map(e => e.getAttribute('aria-label') || e.innerText || '')"
+        "[...document.querySelectorAll('flt-semantics, flt-semantics-label')].flatMap(e => "
+        "[e.getAttribute('aria-label'), e.innerText, e.textContent].filter(Boolean))"
     )
 
 
@@ -112,11 +114,15 @@ async def main():
         check(not await wait(page, r"can.t see your password|you.ll enter it next", 1), "sign-in card has no explanation")
         await sem(page).get_by_role('textbox').first.click(timeout=3000)
         await page.wait_for_function("document.activeElement?.matches('input, textarea')", timeout=3000)
+        # Flutter attaches its editing connection after the DOM input gains focus.
+        await page.wait_for_timeout(200)
         await page.keyboard.type("ada")
+        await page.wait_for_function("document.activeElement?.value === 'ada'", timeout=3000)
         await shots(page, "01-signin-card")
         boxes = sem(page).get_by_role("textbox")
         await boxes.nth(1).click()
         await page.wait_for_function("document.activeElement?.matches('input[type=password]')", timeout=3000)
+        await page.wait_for_timeout(200)
         await page.keyboard.type("s3cret-Pa55")
         check(await boxes.count() in (2,3) and not await wait(page, r"TOTP", 1), "no seed field before verification")
         await sem(page).get_by_role("button", name=re.compile("^Save")).first.click()
@@ -161,8 +167,30 @@ async def main():
 
         await sem(page).get_by_role("button", name="Browser screenshot").first.click()
         await page.wait_for_timeout(800)
-        await shots(page, "03-screenshot-dialog")
+        for scheme in ("dark", "light"):
+            await page.emulate_media(color_scheme=scheme)
+            await page.wait_for_timeout(350)
+            await page.screenshot(path=OUT / f"03-screenshot-desktop-{scheme}.png")
         await page.keyboard.press("Escape")
+        # Reopen at compact width: resizing an open overlay keeps its route.
+        await page.set_viewport_size({"width": 390, "height": 844})
+        # Let Flutter finish dismissing the dialog before tapping the same
+        # thumbnail again. The DOM may return while the barrier is fading.
+        await page.wait_for_timeout(500)
+        await sem(page).get_by_role("button", name="Browser screenshot").first.click(timeout=4000)
+        back = sem(page).get_by_role("button", name="Back", exact=True).first
+        try:
+            await back.wait_for(timeout=4000)
+        except Exception:
+            await page.screenshot(path=OUT / "screenshot-open-failed.png")
+            raise
+        for scheme in ("dark", "light"):
+            await page.emulate_media(color_scheme=scheme)
+            await page.wait_for_timeout(350)
+            await page.screenshot(path=OUT / f"03-screenshot-mobile-{scheme}.png")
+        await back.click()
+        await page.set_viewport_size({"width": 1280, "height": 900})
+        await page.emulate_media(color_scheme="dark")
         await page.wait_for_timeout(500)
 
         await sem(page).get_by_role("textbox", name="Message Unum").click()
@@ -199,7 +227,7 @@ async def main():
         await page.wait_for_timeout(2500)
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
         await page.wait_for_timeout(800)
-        check(await wait(page, r"Saved browser sign-in", 20), "the Vault lists the saved browser sign-in")
+        check(await wait(page, r"Saved browser sign-in", 5) or 'Saved browser sign-in' in await sem(page).aria_snapshot(), "the Vault lists the saved browser sign-in")
         await shots(page, "04-vault")
         check(not errors, f"no page errors {errors[:3]}")
         await b.close()

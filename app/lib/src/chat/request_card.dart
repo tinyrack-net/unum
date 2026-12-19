@@ -134,7 +134,7 @@ class RequestCard extends StatelessWidget {
           ),
           TRButton(
             intent: TRIntent.primary,
-            onPressed: () => showTRDialog<void>(
+            onPressed: () => showTRViewer<void>(
               context: context,
               builder: (_) => BrowserViewer(request: r, id: id, api: responder.api),
             ),

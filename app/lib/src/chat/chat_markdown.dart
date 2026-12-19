@@ -164,7 +164,7 @@ class CodeBlock extends StatelessWidget {
                 child: TRButton(
                   appearance: TRAppearance.ghost,
                   uiSize: secondaryActionSize(context),
-                  onPressed: () => showTRDialog<void>(context: context, builder: (_) => _FullText(text)),
+                  onPressed: () => showTRViewer<void>(context: context, builder: (_) => _FullText(text)),
                   child: Text(
                     capped == text
                         ? context.l10n.chatMoreLines((lines.length - lineLimit).toString())

@@ -83,14 +83,12 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
       final created = await _api.createEnv(name: result, provider: 'node');
       final token = created.pairingToken;
       if (token != null && mounted) {
-        await showTRDialog<void>(
+        final host = CoreConfig.normalize(widget.session.config!.baseUrl).replaceFirst('http', 'ws');
+        await showTRViewer<void>(
           context: context,
           barrierDismissible: false,
-          builder: (_) => _PairingDialog(
-            env: result,
-            token: token,
-            host: CoreConfig.normalize(widget.session.config!.baseUrl).replaceFirst('http', 'ws'),
-          ),
+          builder: (_) => _PairingDialog(inline: true, env: result, token: token, host: host),
+          wideBuilder: (_) => _PairingDialog(env: result, token: token, host: host),
         );
       }
       return 'Registered $result';
@@ -135,27 +133,23 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   }
 
   Future<void> _delete(EnvInfo env) async {
-    final ok = await showTRDialog<bool>(
+    final ok = await showTRAlertDialog<bool>(
       context: context,
-      builder: (context) => TRDialog(
+      builder: (context) => TRAlertDialog(
         title: Text('Disconnect ${env.name}?'),
         description: const Text('This revokes the pairing. The environment and its files are not deleted.'),
-        actions: Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          spacing: TRSpacing.small,
-          children: [
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(context.l10n.commonCancel),
-            ),
-            TRButton(
-              intent: TRIntent.danger,
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Disconnect'),
-            ),
-          ],
-        ),
+        actions: [
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(context.l10n.commonCancel),
+          ),
+          TRButton(
+            intent: TRIntent.danger,
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Disconnect'),
+          ),
+        ],
       ),
     );
     if (ok != true) return;
@@ -538,7 +532,8 @@ class _CreateDialogState extends State<_CreateDialog> {
 }
 
 class _PairingDialog extends StatelessWidget {
-  const _PairingDialog({required this.env, required this.token, required this.host});
+  final bool inline;
+  const _PairingDialog({this.inline = false, required this.env, required this.token, required this.host});
 
   final String env;
   final String token;
@@ -547,20 +542,27 @@ class _PairingDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final command = 'ENVD_HUB_URL=$host ENVD_NAME=$env ENVD_TOKEN=$token envd';
+    final title = Text(context.l10n.environmentsConnectYourComputer);
+    final done = TRButton(
+      intent: TRIntent.primary,
+      onPressed: () => Navigator.pop(context),
+      child: Text(context.l10n.chatDone),
+    );
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      spacing: TRSpacing.medium,
+      children: [
+        TRText(context.l10n.environmentsRunThisOnTheComputerTheToken),
+        CodeBlock(text: command, language: 'bash'),
+        TRText(context.l10n.environmentsFullShell, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+      ],
+    );
+    if (inline) return TREditor(title: title, content: content, primaryAction: done);
     return TRDialog(
-      title: Text(context.l10n.environmentsConnectYourComputer),
-      description: Text(context.l10n.environmentsRunThisOnTheComputerTheToken),
-      content: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        spacing: TRSpacing.medium,
-        children: [
-          CodeBlock(text: command, language: 'bash'),
-          TRText(context.l10n.environmentsFullShell, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-        ],
-      ),
-      actions: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
+      title: title,
+      content: content,
+      actions: Wrap(
         spacing: TRSpacing.small,
         children: [
           TRButton(
@@ -569,11 +571,7 @@ class _PairingDialog extends StatelessWidget {
             leading: const Icon(LucideIcons.copy),
             child: Text(context.l10n.commonCopy),
           ),
-          TRButton(
-            intent: TRIntent.primary,
-            onPressed: () => Navigator.pop(context),
-            child: Text(context.l10n.chatDone),
-          ),
+          done,
         ],
       ),
     );

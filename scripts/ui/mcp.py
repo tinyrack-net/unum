@@ -43,14 +43,16 @@ def sem(page: Page):
 
 
 async def labels(page: Page) -> list[str]:
+    # Static text may be merged into a parent or exposed as a label node.
     return await page.evaluate(
-        "[...document.querySelectorAll('flt-semantics')].map(e => e.getAttribute('aria-label') || e.innerText || '')"
+        "[...document.querySelectorAll('flt-semantics, flt-semantics-label')].flatMap(e => "
+        "[e.getAttribute('aria-label'), e.innerText, e.textContent].filter(Boolean))"
     )
 
 
 async def has(page: Page, pattern: str) -> bool:
     rx = re.compile(pattern)
-    return any(rx.search(l) for l in await labels(page))
+    return any(rx.search(l) for l in await labels(page)) or bool(rx.search(await sem(page).aria_snapshot()))
 
 
 async def wait(page: Page, pattern: str, timeout=60) -> bool:
@@ -112,7 +114,7 @@ async def main():
         await fill(page, 2, "test-token-123")
         await shot(page, "01-add-token")
         await sem(page).get_by_role("button", name="Add", exact=True).click()
-        check(await wait(page, r"\d+ tools"), "token server connected with its tools")
+        check(await wait(page, r"\d+ tools", 5), "token server connected with its tools")
 
         permissions = sem(page).get_by_role('button', name='Permissions', exact=True).last
         await permissions.click(timeout=3500)
