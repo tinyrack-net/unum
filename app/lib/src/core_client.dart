@@ -576,6 +576,8 @@ class CoreApi {
         headers: _headers,
         body: jsonEncode({'query': query, 'offset': offset}),
       ),
+      // This POST is a read. Invalidating notes here cancels the pending query.
+      readOnly: true,
     ) as Map<String, dynamic>;
     return (
       (j['results'] as List).cast<Map<String, dynamic>>().map(Note.fromJson).toList(),
@@ -954,7 +956,7 @@ class CoreApi {
   Future<void> deleteEnv(String name) =>
       _json(_http.delete(config.http('/api/envs/$name'), headers: _headers));
 
-  Future<Object?> _json(Future<http.Response> request) async {
+  Future<Object?> _json(Future<http.Response> request, {bool readOnly = false}) async {
     final http.Response resp;
     try {
       resp = await request;
@@ -969,7 +971,7 @@ class CoreApi {
       throw ApiException(resp.statusCode, currentMessages.serverError(message));
     }
     final sent = resp.request;
-    if (sent != null && const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(sent.method)) {
+    if (!readOnly && sent != null && const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(sent.method)) {
       onMutation?.call(sent.url);
     }
     if (resp.body.isEmpty) return null;

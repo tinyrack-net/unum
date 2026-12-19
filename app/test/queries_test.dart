@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/queries.dart';
 
@@ -43,6 +45,30 @@ void main() {
     expect(next.peek(key), isNull);
     next.dispose();
   });
+  test('note search completes without invalidating itself, but saving invalidates notes', () async {
+    final mutations = <String>[];
+    late final SessionQueries q;
+    final api = CoreApi(
+      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+      client: MockClient((request) async {
+        final search = request.url.path == '/api/notes/search';
+        return http.Response(search ? '{"results":[],"has_more":false}' : '{}', 200, request: request);
+      }),
+      onMutation: (uri) {
+        mutations.add(uri.path);
+        q.mutation(uri);
+      },
+    );
+    q = SessionQueries(api);
+    addTearDown(q.dispose);
+    final result = await q.fetch(Queries.notes).timeout(const Duration(seconds: 2));
+    expect(result.$1, isEmpty);
+    expect(q.peek(Queries.notes), result);
+    expect(mutations, isEmpty);
+    await api.saveNote(null, null, 'Title', 'Content');
+    expect(mutations, ['/api/notes']);
+  });
+
   test('mutation invalidates matching keys, not unrelated reads', () async {
     final api = _Api();
     final q = SessionQueries(api);
