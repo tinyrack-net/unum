@@ -15,6 +15,12 @@ Read `README.md` for the architecture. Keep these invariants:
   environments. Unlink only revokes pairing. No multi-replica support. Test
   restart with a fresh filesystem; do not assume multi-replica coordination.
 * Running envd grants full shell access as the OS user. Never enable it remotely.
+* Deployment maintenance exception: only when the operator explicitly requests
+  it, a coding agent may replace, reset or re-pair the existing bundled
+  `sandbox-1` in the specified Compose or Kubernetes deployment. Perform only
+  the requested actions. Erasing workspace data requires explicit approval.
+  This exception does not let Unum manage environments or enable shell access
+  on other devices or environments.
 * The Flutter app is one codebase for web, mobile and desktop. The web build
   is served by core. Desktop releases offer local hosting or a remote URL;
   mobile apps ask for a remote URL. Hosting does not enable envd or sharing.
