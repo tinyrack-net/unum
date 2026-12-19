@@ -1526,7 +1526,7 @@ class _Screenshot extends StatelessWidget {
     return Semantics(
       button: true,
       label: context.l10n.chatBrowserScreenshot,
-      child: GestureDetector(
+      child: TRPressTarget(
         onTap: () => viewFile(context, FileSource.memory('screenshot.jpg', bytes)),
         child: Align(
           alignment: Alignment.centerLeft,
