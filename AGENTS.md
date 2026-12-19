@@ -129,5 +129,5 @@ done. Do not drive the UI with desktop automation (CUA).
   gaps out of individual rows. Use TRDividedRows only inside an existing
   section. Match loading and loaded geometry, including lazy lists. Compare
   measured edges and gaps, not just tokens. Check custom builders manually;
-  run `flutter pub run tinyrack_ui:tinyrack_ui_check --layout-only` in app/.
+  run `flutter pub run tinyrack_ui:tinyrack_ui_check --strict` in app/.
   Fix violations upstream or migrate the composition; don't suppress them.

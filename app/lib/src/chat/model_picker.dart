@@ -129,7 +129,7 @@ class _ModelSelectState extends State<ModelSelect> {
           if (id.isNotEmpty) (provider: p.id, model: id),
       ?selected,
     };
-    final phone = MediaQuery.sizeOf(context).width < 600;
+    final phone = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
     final select = TRSelect<ModelChoice>.controlled(
       enabled: widget.enabled,
       label: widget.compact ? null : label,
@@ -141,7 +141,7 @@ class _ModelSelectState extends State<ModelSelect> {
           : widget.compact
           ? const TRSelectPresentation.layer(
               placement: TRLayerPlacement.topStart,
-              width: TRLayerWidth.fixed(400),
+              width: TRLayerWidth.fixed(TRMeasurements.measureXl),
             )
           : const TRSelectPresentation.layer(),
       searchable: true,

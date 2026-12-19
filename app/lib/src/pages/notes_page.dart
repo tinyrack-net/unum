@@ -2,6 +2,7 @@ import '../queries.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
@@ -294,7 +295,7 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
                 ),
                 if (notes.isEmpty && busy && (!initialized || fetching))
                   const LoadingRegion(
-                    child: LoadingRows(description: true, trailing: Icon(Icons.chevron_right)),
+                    child: LoadingRows(description: true, trailing: Icon(LucideIcons.chevronRight)),
                   ),
                 if (notes.isEmpty && !busy && error == null)
                   TRText(context.l10n.notesEmpty, color: TRTextColor.muted),

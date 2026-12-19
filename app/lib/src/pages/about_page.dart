@@ -25,7 +25,7 @@ class AboutPage extends StatelessWidget {
       children: [
         Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
+            constraints: const BoxConstraints(maxWidth: TRMeasurements.overlayWidthMd),
             child: Column(
               spacing: TRSpacing.twoExtraLarge,
               children: [
@@ -34,18 +34,23 @@ class AboutPage extends StatelessWidget {
                   children: [
                     const SizedBox(height: TRSpacing.large),
                     Container(
-                      width: 72,
-                      height: 72,
+                      width: TRSpacing.fourExtraLarge,
+                      height: TRSpacing.fourExtraLarge,
                       decoration: BoxDecoration(
                         color: colors.primary,
                         borderRadius: const BorderRadius.all(TRRadii.extraLarge),
                       ),
-                      child: Icon(LucideIcons.sparkles, size: 36, color: colors.onPrimary),
+                      child: Icon(
+                        LucideIcons.sparkles,
+                        size: TRControlMetrics.emblemIcon,
+                        color: colors.onPrimary,
+                      ),
                     ),
                     const TRText('Unum', variant: TRTextVariant.headingLg),
                   ],
                 ),
                 TRListCard(
+                  navigation: true,
                   children: [
                     VersionButton(session: session),
                     if (updatesEnabled) UpdateRow(device: session.device),

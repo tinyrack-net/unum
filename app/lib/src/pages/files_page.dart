@@ -128,12 +128,7 @@ class _FilesState extends State<FilesSettings> {
           children: [
             if (busy && names == null)
               const LoadingRegion(
-                child: LoadingRows(
-                  leading: Icon(LucideIcons.download),
-                  trailing: LoadingSlot(
-                    TRIconButton(label: '', icon: Icon(LucideIcons.trash2), onPressed: null),
-                  ),
-                ),
+                child: LoadingRows(leading: Icon(LucideIcons.download), trailing: loadingMenu),
               ),
             if (names?.isEmpty ?? false) Text(context.l10n.filesNoSharedFilesYet),
             for (final name in names ?? <String>[])

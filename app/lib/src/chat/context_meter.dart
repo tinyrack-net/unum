@@ -62,7 +62,7 @@ class _ContextMeterState extends State<ContextMeter> {
             },
       child: Text(l.commandCompact),
     );
-    if (MediaQuery.sizeOf(context).width < 600) {
+    if (MediaQuery.sizeOf(context).width < TRBreakpoints.compact) {
       return TRChatUsageMeter(
         value: u?.fraction,
         label: label,

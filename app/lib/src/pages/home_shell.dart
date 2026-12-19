@@ -98,19 +98,19 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final settings = widget.location == Routes.settings || widget.location.startsWith('${Routes.settings}/');
-    // Match TRAppShellBreakpoint.sm (not TRBreakpoints.small, which is 640).
-    final swipeEnabled = !settings && MediaQuery.sizeOf(context).width < 768;
+    const breakpoint = TRAppShellBreakpoint.sm;
+    final swipeEnabled = !settings && breakpoint.isMobile(MediaQuery.sizeOf(context).width);
     return TRAppShell(
       chrome: settings ? TRAppShellChrome.standalone : TRAppShellChrome.app,
       loadingLabel: context.l10n.homeLoadingPage,
       controller: _shell,
       // Tablets (768-1023 px) keep the sidebar; phones get the drawer.
-      breakpoint: TRAppShellBreakpoint.sm,
+      breakpoint: breakpoint,
       layout: TRAppShellLayout.sidebarFirst,
       onSidebarModeChanged: (_) => setState(() {}),
       sidebar: TRAppShellSidebar(
         // Keep the contents at full width even during the collapse animation.
-        width: 272,
+        width: TRMeasurements.sidebarCompactWidth,
         muted: true,
         collapsed: _shell.sidebarMode == TRAppShellSidebarMode.rail,
         scroll: false,
@@ -434,17 +434,7 @@ class SidebarLoading extends StatelessWidget {
       primary: false,
       padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
       children: [
-        _SectionLabel(
-          context.l10n.homeProjects,
-          action: LoadingSlot(
-            TRIconButton(
-              icon: Icon(LucideIcons.folderPlus),
-              onPressed: null,
-              label: '',
-              uiSize: secondaryActionSize(context),
-            ),
-          ),
-        ),
+        _SectionLabel(context.l10n.homeProjects, action: LoadingAction(uiSize: secondaryActionSize(context))),
         const TRNavigationRow(leading: Icon(LucideIcons.folder), label: LoadingLine(.58)),
         const Padding(
           padding: EdgeInsetsDirectional.only(start: TRSpacing.extraLarge),
@@ -454,14 +444,7 @@ class SidebarLoading extends StatelessWidget {
         for (final width in const [.78, .63, .84, .53, .72]) ...[
           TRNavigationRow(
             label: LoadingLine(width),
-            trailing: LoadingSlot(
-              TRIconButton(
-                icon: Icon(LucideIcons.ellipsis),
-                onPressed: null,
-                label: '',
-                uiSize: secondaryActionSize(context),
-              ),
-            ),
+            trailing: LoadingAction(uiSize: secondaryActionSize(context)),
           ),
           const SizedBox(height: TRSpacing.extraSmall),
         ],

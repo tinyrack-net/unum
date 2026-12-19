@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'l10n/localization.dart';
@@ -74,7 +73,7 @@ class LoadingField extends StatelessWidget {
       children: [
         if (label != null) TRText(label!, variant: TRTextVariant.label),
         SizedBox(
-          height: TRControlMetrics.heightOf(size) + (lines - 1) * TRControlMetrics.lineHeightOf(size),
+          height: TRControlMetrics.multilineHeightOf(size, lines),
           child: const TRSkeleton(shape: TRSkeletonShape.rectangle),
         ),
       ],
@@ -83,7 +82,18 @@ class LoadingField extends StatelessWidget {
 }
 
 const loadingSwitch = LoadingSlot(TRSwitch());
-const loadingMenu = LoadingSlot(TRIconButton(onPressed: null, icon: Icon(LucideIcons.ellipsis), label: ''));
+const loadingMenu = LoadingAction();
+
+/// A skeleton for a square action, without instantiating an unlabeled control.
+class LoadingAction extends StatelessWidget {
+  const LoadingAction({this.uiSize, super.key});
+  final TRUiSize? uiSize;
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: TRControlMetrics.heightOf(TRUiDensityScope.resolveSize(context, uiSize)),
+    child: const TRSkeleton(shape: TRSkeletonShape.rectangle),
+  );
+}
 
 /// Settings rows with an identity, status badge and secondary metadata.
 class LoadingIdentities extends StatelessWidget {

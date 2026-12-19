@@ -56,19 +56,19 @@ class _BootLoading extends StatelessWidget {
           description: '',
           loading: true,
           fields: [LoadingField()],
-          actions: [SizedBox(width: 110, child: LoadingField())],
+          actions: [SizedBox(width: TRMeasurements.measureSm, child: LoadingField())],
         ),
       );
     }
     final path = Uri.tryParse(destination ?? '/')?.path ?? '/';
     final settings = path == Routes.settings || path.startsWith('${Routes.settings}/');
-    return Scaffold(
-      body: TRAppShell(
+    return TRSurface.page(
+      child: TRAppShell(
         chrome: settings ? TRAppShellChrome.standalone : TRAppShellChrome.app,
         breakpoint: TRAppShellBreakpoint.sm,
         layout: TRAppShellLayout.sidebarFirst,
         sidebar: TRAppShellSidebar(
-          width: 272,
+          width: TRMeasurements.sidebarCompactWidth,
           muted: true,
           scroll: false,
           child: Column(
@@ -418,8 +418,8 @@ class _Unreachable extends StatelessWidget {
   final AppSession session;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
+  Widget build(BuildContext context) => TRSurface.page(
+    child: SafeArea(
       child: Center(
         child: Padding(
           padding: const EdgeInsets.all(TRSpacing.extraLarge),

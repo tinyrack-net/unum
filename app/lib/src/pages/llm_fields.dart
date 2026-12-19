@@ -159,7 +159,7 @@ class _LlmFieldsState extends State<LlmFields> {
     // The saved model stays selectable even when the provider no longer
     // lists it (or the list could not be loaded).
     final models = [if (current.isNotEmpty && !c.models.contains(current)) current, ...c.models];
-    final phone = MediaQuery.sizeOf(context).width < 600;
+    final phone = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: TRSpacing.large,
