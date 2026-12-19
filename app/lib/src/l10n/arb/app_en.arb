@@ -501,6 +501,8 @@
     }
   },
   "requestControlReturned": "Control returned",
+  "discardChanges": "Discard changes?",
+  "commonDiscard": "Discard",
   "commonCancel": "Cancel",
   "requestOpenBrowser": "Open browser",
   "requestOpenPageTitle": "{server} asks you to open a page",

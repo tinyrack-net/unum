@@ -374,6 +374,8 @@
   "requestSkip": "スキップ",
   "requestHelp": "{origin} で操作してください",
   "requestControlReturned": "操作を戻しました",
+  "discardChanges": "変更を破棄しますか？",
+  "commonDiscard": "破棄",
   "commonCancel": "キャンセル",
   "requestOpenBrowser": "ブラウザを開く",
   "requestOpenPageTitle": "{server} がページを開くよう求めています",

@@ -296,7 +296,21 @@ void main() {
     expect(tester.getCenter(add).dy, tester.getCenter(find.text('Language model')).dy);
     await tester.tap(add);
     await tester.pumpAndSettle();
-    expect(find.byType(TRDialog), findsOneWidget);
+    expect(find.byType(TRDialog), findsNothing);
+    expect(find.byType(TREditor), findsOneWidget);
+    await tester.enterText(find.byType(EditableText).first, 'Local');
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Discard changes?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Local'), findsOneWidget);
+    await tester.enterText(find.byType(EditableText).first, '');
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(TREditor), findsNothing);
   });
   testWidgets('the first provider uses the standard settings list', (tester) async {
     await tester.pumpWidget(

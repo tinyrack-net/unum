@@ -346,7 +346,7 @@ class _ModelSettingsState extends State<ModelSettings> {
   }
 
   Future<void> _edit([LlmProviderView? provider]) async {
-    final result = await showTRDialog<LlmProviders>(
+    final result = await showTREditor<LlmProviders>(
       context: context,
       builder: (_) =>
           ProviderDialog(session: widget.session, presets: _connections!.presets, provider: provider),

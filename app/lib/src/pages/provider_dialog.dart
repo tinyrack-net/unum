@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../editor.dart';
 import '../session.dart';
 import '../widgets.dart';
 import '../loading.dart';
@@ -124,7 +125,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
   @override
   Widget build(BuildContext context) {
     final canLoad = saved != null && !replacing && url.text.trim() == saved!.baseUrl;
-    return TRDialog(
+    return AppEditor(
       title: Text(saved == null ? context.l10n.providerAdd : context.l10n.providerEdit),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -216,7 +217,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
                 _ => context.l10n.providerBearer,
               },
             ),
-            ProviderHeaders(headers: headers, busy: busy),
+            ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(() {})),
           ],
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -251,22 +252,20 @@ class _ProviderDialogState extends State<ProviderDialog> {
           if (error != null) ErrorAlert(error!),
         ],
       ),
-      actions: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        spacing: TRSpacing.small,
-        children: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: busy ? null : () => Navigator.pop(context),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.primary,
-            loading: busy,
-            onPressed: busy ? null : save,
-            child: Text(saved == null ? context.l10n.environmentsAdd : context.l10n.settingsSaveChanges),
-          ),
-        ],
+
+      busy: busy,
+      changed: replacing || headers.isNotEmpty || preset.id != (saved?.preset ?? 'custom'),
+      fields: {
+        name: saved?.name ?? '',
+        url: saved?.baseUrl ?? preset.baseUrl,
+        model: saved?.model ?? '',
+        keyField: '',
+      },
+      primaryAction: TRButton(
+        intent: TRIntent.primary,
+        loading: busy,
+        onPressed: busy ? null : save,
+        child: Text(saved == null ? context.l10n.environmentsAdd : context.l10n.settingsSaveChanges),
       ),
     );
   }
