@@ -407,6 +407,7 @@
   "chatAttach": "Attach",
   "chatPhoto": "Photos",
   "chatCamera": "Camera",
+  "chatDownload": "Download",
   "chatLimit": "Up to 10 attachments, 20 MiB per image and 32 MiB per file.",
   "chatContext": "Context",
   "chatMeasured": "Provider usage",

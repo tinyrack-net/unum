@@ -294,6 +294,7 @@
   "chatAttach": "添付",
   "chatPhoto": "写真",
   "chatCamera": "カメラ",
+  "chatDownload": "ダウンロード",
   "chatLimit": "最大10件、画像は20MiB、ファイルは32MiBまでです。",
   "chatContext": "コンテキスト",
   "chatMeasured": "プロバイダー使用量",

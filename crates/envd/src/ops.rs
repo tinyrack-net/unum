@@ -44,6 +44,16 @@ impl State {
                 buf.truncate(limit as usize);
                 Ok(OpValue::File { content: String::from_utf8_lossy(&buf).into_owned(), truncated })
             }
+            Op::ReadBytes { path } => {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                use unum_proto::client::MAX_FILE_BYTES;
+                anyhow::ensure!(tokio::fs::metadata(&path).await?.is_file(), "Expected a regular file");
+                let file = tokio::fs::File::open(path).await?;
+                let mut bytes = Vec::new();
+                file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes).await?;
+                anyhow::ensure!(bytes.len() <= MAX_FILE_BYTES, "File exceeds attachment limit");
+                Ok(OpValue::Bytes { data: STANDARD.encode(bytes) })
+            }
             Op::WriteBytes { path, data } => {
                 use base64::{Engine, engine::general_purpose::STANDARD};
                 let bytes = STANDARD.decode(data)?;

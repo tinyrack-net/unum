@@ -118,6 +118,11 @@ class _RequestItem extends _Item {
   RequestState state;
 }
 
+class _AttachmentItem extends _Item {
+  _AttachmentItem(this.file);
+  final ChatAttachment file;
+}
+
 class _ImageItem extends _Item {
   _ImageItem(String data) : bytes = base64Decode(data);
   final Uint8List bytes;
@@ -408,6 +413,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     ),
     ErrorItem(:final message) => _ErrorItem(message),
     RequestItem(:final id, :final request, :final state) => _RequestItem(id, request, state),
+    AssistantAttachmentItem(:final file) => _AttachmentItem(file),
     ImageItem(:final data) => _ImageItem(data),
   };
 
@@ -480,6 +486,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           }
         case RequestEvent(:final id, :final request):
           _items.add(_RequestItem(id, request, const RequestPending()));
+        case AssistantAttachmentEvent(:final file):
+          _items.add(_AttachmentItem(file));
         case ImageEvent(:final data):
           _items.add(_ImageItem(data));
         case RequestUpdated(:final id, :final state):
@@ -1015,6 +1023,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       request: r.request,
       state: r.state,
       responder: this,
+    ),
+    _AttachmentItem(:final file) => Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: SentAttachment(widget.session.api, file, key: ValueKey(file.id)),
     ),
     _ImageItem(:final bytes) => _Screenshot(bytes: bytes),
     _CommandItem(:final text) => TRText(context.l10n.serverError(text)),
