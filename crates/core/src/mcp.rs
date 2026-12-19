@@ -157,6 +157,28 @@ fn origin(u: &reqwest::Url) -> String {
     u.origin().ascii_serialization()
 }
 
+/// Never feed binary blobs or transport metadata directly to the model.
+pub(crate) fn render_tool_result(r: &Value) -> Result<String> {
+    let mut out = String::new();
+    for c in r.get("content").and_then(Value::as_array).into_iter().flatten() {
+        match c.get("type").and_then(Value::as_str) {
+            Some("text") => out += c.get("text").and_then(Value::as_str).unwrap_or_default(),
+            Some(kind) => out += &format!("[{kind} content]"),
+            None => {}
+        }
+        out.push('\n');
+    }
+    if out.trim().is_empty()
+        && let Some(sc) = r.get("structuredContent")
+    {
+        out = serde_json::to_string_pretty(sc)?;
+    }
+    if r.get("isError").and_then(Value::as_bool) == Some(true) {
+        bail!("{}", out.trim());
+    }
+    Ok(out.trim_end().to_string())
+}
+
 impl Mcp {
     pub fn new(db: Db, vault: Vault) -> Self {
         Self {
@@ -776,24 +798,7 @@ impl Mcp {
                 return Err(e);
             }
         };
-        let mut out = String::new();
-        for c in r.get("content").and_then(Value::as_array).into_iter().flatten() {
-            match c.get("type").and_then(Value::as_str) {
-                Some("text") => out += c.get("text").and_then(Value::as_str).unwrap_or_default(),
-                Some(kind) => out += &format!("[{kind} content]"),
-                None => {}
-            }
-            out.push('\n');
-        }
-        if out.trim().is_empty()
-            && let Some(sc) = r.get("structuredContent")
-        {
-            out = serde_json::to_string_pretty(sc)?;
-        }
-        if r.get("isError").and_then(Value::as_bool) == Some(true) {
-            bail!("{}", out.trim());
-        }
-        Ok(out.trim_end().to_string())
+        render_tool_result(&r)
     }
 
     // -----------------------------------------------------------------------

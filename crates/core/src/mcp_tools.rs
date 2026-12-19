@@ -24,6 +24,7 @@ use crate::{
 /// What the agent loop needs for MCP in one turn.
 pub struct McpTurn {
     pub access: McpAccess,
+    pub local: HashMap<String, local::Route>,
     /// Tool name -> (server, remote tool name).
     pub routes: HashMap<String, (McpServer, String)>,
     pub specs: Vec<ToolSpec>,
@@ -31,11 +32,7 @@ pub struct McpTurn {
     pub read_only: Vec<String>,
 }
 
-/// Leaks a string for the `&'static str` the spec types use. Tool specs live
-/// for one turn; the strings are small and per connected tool.
-fn leak(s: String) -> &'static str {
-    Box::leak(s.into_boxed_str())
-}
+mod local;
 
 pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
     let mut routes = HashMap::new();
@@ -70,11 +67,7 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
                 format!("[{}] {}", s.title, t.description.chars().take(1000).collect::<String>());
             specs.push(ToolSpec {
                 kind: "function",
-                function: FunctionSpec {
-                    name: leak(name.clone()),
-                    description: leak(description),
-                    parameters: schema,
-                },
+                function: FunctionSpec { name: name.clone(), description, parameters: schema },
             });
             if t.read_only {
                 read_only.push(name.clone());
@@ -86,8 +79,8 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
         specs.push(ToolSpec {
             kind: "function",
             function: FunctionSpec {
-                name: "mcp_add",
-                description: "Add a remote MCP server (Streamable HTTP URL) so its tools become available. The user is shown a card to sign in or enter a token; you never see the credential. Its tools appear from your next message on.",
+                name: "mcp_add".into(),
+                description: "Add a remote MCP server (Streamable HTTP URL) so its tools become available. The user is shown a card to sign in or enter a token; you never see the credential. Its tools appear from your next message on.".into(),
                 parameters: json!({"type": "object", "properties": {
                     "title": {"type": "string", "description": "Name shown to the user, e.g. GitHub"},
                     "url": {"type": "string", "description": "The server's MCP endpoint URL"},
@@ -96,7 +89,7 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
             },
         });
     }
-    McpTurn { access, routes, specs, read_only }
+    McpTurn { local: HashMap::new(), access, routes, specs, read_only }
 }
 
 /// Lines for the system prompt.
@@ -109,6 +102,14 @@ pub fn prompt_section(turn: &McpTurn) -> String {
         s += &format!(
             "\n\nConnected services (MCP): {}. Their tools are named mcp__<service>__<tool>.\n",
             servers.join(", ")
+        );
+    }
+    if !turn.local.is_empty() {
+        let services: std::collections::BTreeSet<_> =
+            turn.local.values().map(|r| format!("{}: {}", r.env, r.server)).collect();
+        s += &format!(
+            "\nEnvironment MCP services (environment: service): {}. Each envmcp__ tool runs in its named environment; paths belong there.\n",
+            services.into_iter().collect::<Vec<_>>().join(", ")
         );
     }
     if turn.access == McpAccess::Manage {

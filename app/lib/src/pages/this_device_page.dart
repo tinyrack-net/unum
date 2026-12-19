@@ -8,6 +8,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../device/feature.dart';
 import 'local_server_settings.dart';
+import 'local_mcp.dart';
 import '../device/this_computer.dart';
 import '../session.dart';
 import '../settings.dart';
@@ -104,6 +105,10 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
               ],
             ),
           if (device.computer case final c? when c.enabled) ...[
+            LocalMcpSection(computer: c, name: c.name!),
+            for (final d in c.distributions)
+              if (c.wslEnabled(d.id))
+                LocalMcpSection(key: ValueKey(d.id), computer: c, name: d.name, id: d.id),
             if (c.discoveryError case final error?) ErrorAlert(error),
             if (c.distributions.isNotEmpty)
               Section.list(

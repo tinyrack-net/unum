@@ -19,7 +19,7 @@ pub struct Distribution(pub uuid::Uuid);
 mod tests;
 
 impl Distribution {
-    fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         #[cfg(test)]
         if self.0.is_nil() {
             return Command::new("/bin/sh");

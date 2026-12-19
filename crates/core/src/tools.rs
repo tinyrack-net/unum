@@ -56,7 +56,10 @@ pub fn specs() -> Vec<ToolSpec> {
 }
 
 fn spec(name: &'static str, description: &'static str, parameters: Value) -> ToolSpec {
-    ToolSpec { kind: "function", function: FunctionSpec { name, description, parameters } }
+    ToolSpec {
+        kind: "function",
+        function: FunctionSpec { name: name.into(), description: description.into(), parameters },
+    }
 }
 
 #[derive(Deserialize)]
@@ -173,7 +176,7 @@ pub async fn call(hub: &Environments, name: &str, args: &Value) -> Result<String
             }
             other => bail!(
                 "unknown tool {other}. Only these tools exist: {}",
-                specs().iter().map(|s| s.function.name).collect::<Vec<_>>().join(", ")
+                specs().iter().map(|s| s.function.name.as_str()).collect::<Vec<_>>().join(", ")
             ),
         };
     Ok(truncate(out))

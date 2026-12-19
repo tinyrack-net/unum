@@ -1,6 +1,8 @@
 //! Registers user-operated envd connections.
 
 mod conn;
+#[cfg(test)]
+mod mcp_tests;
 mod registry;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -55,6 +57,17 @@ impl App {
         let conn = self.conns.get(&rec.name);
         let state = if conn.is_some() { EnvState::Connected } else { EnvState::Disconnected };
         EnvInfo {
+            mcp_tools: conn
+                .as_ref()
+                .filter(|_| rec.enabled)
+                .map(|c| {
+                    let mut servers = std::collections::BTreeMap::<String, Vec<String>>::new();
+                    for t in &c.hello.mcp {
+                        servers.entry(t.server.clone()).or_default().push(t.name.clone());
+                    }
+                    servers
+                })
+                .unwrap_or_default(),
             wsl: rec.wsl.clone(),
             enabled: rec.enabled,
             display_name: match (&rec.details, &rec.wsl) {
@@ -164,6 +177,11 @@ impl Environments {
 
         let _guard = app.pairing.lock().await;
         let mut rec = app.record(name).await?;
+        if !body.enabled
+            && let Some(c) = app.conns.get(name)
+        {
+            *c.mcp_session.lock().unwrap() = uuid::Uuid::new_v4();
+        }
         rec.enabled = body.enabled;
         app.registry.update(&rec).await?;
         app.info_with_parent(&rec).await
@@ -177,7 +195,41 @@ impl Environments {
         app.conns.forget(name);
         Ok(())
     }
+    pub fn mcp_catalog(&self, name: &str) -> Option<(uuid::Uuid, Vec<unum_proto::envd::LocalTool>)> {
+        let conn = self.0.conns.get(name)?;
+        Some((*conn.mcp_session.lock().unwrap(), conn.hello.mcp.clone()))
+    }
+
+    /// Never forward a call approved for an earlier connection, even under the same name.
+    pub async fn mcp_call(
+        &self,
+        name: &str,
+        generation: uuid::Uuid,
+        server: &str,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> Result<OpResult> {
+        let conn = {
+            let _guard = self.0.pairing.lock().await;
+            anyhow::ensure!(self.0.record(name).await?.enabled, "Environment disabled");
+            self.0
+                .conns
+                .get(name)
+                .filter(|c| {
+                    *c.mcp_session.lock().unwrap() == generation
+                        && c.hello.mcp.iter().any(|t| t.server == server && t.name == tool)
+                })
+                .ok_or_else(|| anyhow::anyhow!("Environment MCP changed; start a new turn"))?
+        };
+        conn.call(
+            Op::McpCall { server: server.into(), tool: tool.into(), arguments },
+            Duration::from_secs(65),
+        )
+        .await
+    }
+
     pub async fn op(&self, name: &str, op: &Op) -> Result<OpResult> {
+        anyhow::ensure!(!matches!(op, Op::McpCall { .. }), "Use the authorized MCP route");
         let app = &self.0;
 
         let rec = app.record(name).await?;
@@ -269,6 +321,7 @@ async fn envd_connect(
             warn!("envd session ended: {e:#}");
         }
     });
+    response.headers_mut().insert(unum_proto::envd::MCP_CAPABILITY, "1".parse().unwrap());
     response.headers_mut().insert(unum_proto::envd::FOLDER_CAPABILITY, "1".parse().unwrap());
     response.headers_mut().insert(unum_proto::envd::SEARCH_CAPABILITY, "1".parse().unwrap());
     response.headers_mut().insert(unum_proto::envd::READ_BYTES_CAPABILITY, "1".parse().unwrap());
@@ -287,6 +340,10 @@ async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Resul
     if hello.env_name != rec.name {
         bail!("envd announced {} but authenticated as {}", hello.env_name, rec.name);
     }
+    anyhow::ensure!(
+        hello.mcp.len() <= 2048 && serde_json::to_vec(&hello.mcp)?.len() <= 4 << 20,
+        "MCP catalog too large"
+    );
     info!(env = %rec.name, os = %hello.os, "envd connected");
 
     let (tx, mut rx) = mpsc::channel(64);

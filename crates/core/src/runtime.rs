@@ -131,7 +131,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ("List installed capsules", json!({}), vec![]),
     ];
-    TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|ToolSpec{kind:"function",function:FunctionSpec{name,description,parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}}).collect()
+    TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|ToolSpec{kind:"function",function:FunctionSpec{name:name.into(),description:description.into(),parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}}).collect()
 }
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
