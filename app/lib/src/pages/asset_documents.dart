@@ -7,8 +7,6 @@ import 'package:re_highlight/languages/json.dart';
 import 'package:re_highlight/languages/markdown.dart';
 import 'package:re_highlight/languages/python.dart';
 import 'package:re_highlight/languages/yaml.dart';
-import 'package:re_highlight/styles/github-dark.dart';
-import 'package:re_highlight/styles/github.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
@@ -291,117 +289,105 @@ class _AssetContentState extends State<AssetContent> {
         final ext = path.isEmpty ? 'md' : path.split('.').last.toLowerCase();
         final markdown = ext == 'md' || ext == 'markdown';
         final preview = markdown && d.preview;
-        final compact = box.maxWidth < TRBreakpoints.compact;
-        Widget action(String title, IconData icon, VoidCallback press) =>
+        TRPaneAction action(String title, IconData icon, VoidCallback press) =>
+            TRPaneAction(label: title, icon: icon, iconOnly: true, onPressed: press);
+        Widget button(String title, IconData icon, VoidCallback press) =>
             TRIconButton(appearance: TRAppearance.ghost, label: title, icon: Icon(icon), onPressed: press);
-        final content = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.small,
-          children: [
-            Row(
-              spacing: TRSpacing.small,
-              children: [
-                if (multi && !split) action(l.settingsFiles, LucideIcons.folderTree, choose),
-                Expanded(
-                  child: TRTooltip(
-                    message: label(path),
-                    child: Text(label(path), overflow: TextOverflow.ellipsis),
+        final identity = multi && !split
+            ? Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TRButton(
+                  appearance: TRAppearance.ghost,
+                  leading: const Icon(LucideIcons.folderTree),
+                  onPressed: choose,
+                  child: Text(
+                    path.isEmpty ? l.skillsInstructions : path.split('/').last,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
                   ),
                 ),
-                if (locked) TRTooltip(message: l.draftReadOnly, child: const Icon(LucideIcons.lockKeyhole)),
-                if (markdown && !locked)
-                  action(
-                    preview ? l.commonEdit : l.commonPreview,
-                    preview ? LucideIcons.pencil : LucideIcons.eye,
-                    () => setState(() => d.preview = !d.preview),
-                  ),
-                if (!preview)
-                  action(
-                    l.commonSearch,
-                    LucideIcons.search,
-                    () => locked ? d.find.findMode() : d.find.replaceMode(),
-                  ),
-                if (draft.allowFiles && !split && (!compact || draft.fixed.contains(path)))
-                  action(l.skillsAddFile, LucideIcons.filePlus, () => pathDialog(rename: false)),
-                if (draft.allowFiles && !draft.fixed.contains(path))
-                  TRMenu.icon(
-                    icon: const Icon(LucideIcons.ellipsis),
-                    label: l.commonOptions(path),
-                    menuChildren: [
-                      if (compact)
-                        TRMenuItem(onPressed: () => pathDialog(rename: false), child: Text(l.skillsAddFile)),
-                      TRMenuItem(onPressed: () => pathDialog(rename: true), child: Text(l.draftMove)),
-                      TRMenuItem(onPressed: remove, child: Text(l.skillsRemoveFile)),
-                    ],
-                  ),
-                if (widget.expand != null) action(l.viewerExpand, LucideIcons.maximize2, widget.expand!),
-              ],
-            ),
-            if (!preview)
-              ValueListenableBuilder(
-                valueListenable: d.find,
-                builder: (c, state, _) => state == null
-                    ? const SizedBox.shrink()
-                    : Column(
-                        spacing: TRSpacing.small,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TRTextField(
-                                  controller: d.find.findInputController,
-                                  focusNode: d.find.findInputFocusNode,
-                                  placeholder: l.commonSearch,
-                                  onSubmitted: (_) => d.find.nextMatch(),
-                                ),
-                              ),
-                              action(l.draftPrevious, LucideIcons.arrowUp, d.find.previousMatch),
-                              action(l.draftNext, LucideIcons.arrowDown, d.find.nextMatch),
-                              action(l.windowClose, LucideIcons.x, d.find.close),
-                            ],
-                          ),
-                          if (!locked)
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TRTextField(
-                                    controller: d.find.replaceInputController,
-                                    focusNode: d.find.replaceInputFocusNode,
-                                    placeholder: l.draftReplace,
-                                  ),
-                                ),
-                                action(l.draftReplace, LucideIcons.replace, d.find.replaceMatch),
-                                action(l.draftReplaceAll, LucideIcons.replaceAll, d.find.replaceAllMatches),
-                              ],
-                            ),
-                        ],
-                      ),
+              )
+            : Row(
+                spacing: TRSpacing.small,
+                children: [
+                  if (locked) TRTooltip(message: l.draftReadOnly, child: const Icon(LucideIcons.lockKeyhole)),
+                  Expanded(child: Text(label(path), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                ],
+              );
+        final toolbar = TRDocumentToolbar(
+          title: identity,
+          actions: [
+            if (widget.expand != null) action(l.viewerExpand, LucideIcons.maximize2, widget.expand!),
+            if (draft.allowFiles && !split)
+              action(l.skillsAddFile, LucideIcons.filePlus, () => pathDialog(rename: false)),
+            if (draft.allowFiles && !draft.fixed.contains(path)) ...[
+              action(l.draftMove, LucideIcons.filePen, () => pathDialog(rename: true)),
+              action(l.skillsRemoveFile, LucideIcons.trash2, remove),
+            ],
+            if (!preview) action(l.commonSearch, LucideIcons.search, d.find.findMode),
+            if (markdown && !locked)
+              action(
+                preview ? l.commonEdit : l.commonPreview,
+                preview ? LucideIcons.pencil : LucideIcons.eye,
+                () => setState(() => d.preview = !d.preview),
               ),
-            Expanded(
-              child: preview
-                  ? SingleChildScrollView(
-                      key: PageStorageKey(d),
-                      child: SelectionArea(child: ChatMarkdown(d.text)),
-                    )
-                  : _source(d, ext, locked),
-            ),
           ],
         );
+        Widget layout(Widget? search) => TRDocumentLayout(
+          toolbar: toolbar,
+          search: search,
+          child: preview
+              ? SingleChildScrollView(
+                  key: PageStorageKey(d),
+                  child: SelectionArea(child: ChatMarkdown(d.text)),
+                )
+              : _source(d, ext, locked),
+        );
+        final content = preview
+            ? layout(null)
+            : ValueListenableBuilder(
+                valueListenable: d.find,
+                builder: (context, state, _) => layout(
+                  state == null
+                      ? null
+                      : TRDocumentSearch(
+                          find: TRTextField(
+                            controller: d.find.findInputController,
+                            focusNode: d.find.findInputFocusNode,
+                            placeholder: l.commonSearch,
+                            onSubmitted: (_) => d.find.nextMatch(),
+                          ),
+                          findActions: [
+                            button(l.draftPrevious, LucideIcons.arrowUp, d.find.previousMatch),
+                            button(l.draftNext, LucideIcons.arrowDown, d.find.nextMatch),
+                            button(l.windowClose, LucideIcons.x, d.find.close),
+                          ],
+                          replace: locked
+                              ? null
+                              : TRTextField(
+                                  controller: d.find.replaceInputController,
+                                  focusNode: d.find.replaceInputFocusNode,
+                                  placeholder: l.draftReplace,
+                                ),
+                          replaceActions: [
+                            button(l.draftReplace, LucideIcons.replace, d.find.replaceMatch),
+                            button(l.draftReplaceAll, LucideIcons.replaceAll, d.find.replaceAllMatches),
+                          ],
+                        ),
+                ),
+              );
         if (!split) return content;
         return TRSplitView(
-          first: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.small,
-            children: [
-              Row(
-                children: [
-                  Expanded(child: TRText(l.settingsFiles, color: TRTextColor.muted)),
-                  if (draft.allowFiles)
-                    action(l.skillsAddFile, LucideIcons.filePlus, () => pathDialog(rename: false)),
-                ],
-              ),
-              Expanded(child: SingleChildScrollView(child: tree(draft.select))),
-            ],
+          insetDivider: true,
+          first: TRDocumentLayout(
+            toolbar: TRDocumentToolbar(
+              title: TRText(l.settingsFiles, color: TRTextColor.muted),
+              actions: [
+                if (draft.allowFiles)
+                  action(l.skillsAddFile, LucideIcons.filePlus, () => pathDialog(rename: false)),
+              ],
+            ),
+            child: SingleChildScrollView(child: tree(draft.select)),
           ),
           second: content,
           ratio: draft.ratio,
@@ -428,6 +414,7 @@ class _AssetContentState extends State<AssetContent> {
       key: ObjectKey(d),
       controller: d.code,
       scrollController: d.scroll,
+      padding: TRDocumentLayout.codePadding,
       findController: d.find,
       readOnly: locked,
       findBuilder: (_, _, _) => const PreferredSize(preferredSize: Size.zero, child: SizedBox.shrink()),
@@ -442,11 +429,24 @@ class _AssetContentState extends State<AssetContent> {
             ? null
             : CodeHighlightTheme(
                 languages: {ext: CodeHighlightThemeMode(mode: mode)},
-                theme: Theme.of(context).brightness == Brightness.dark ? githubDarkTheme : githubTheme,
+                theme: {
+                  'root': TextStyle(color: colors.text),
+                  for (final key in ['keyword', 'attr', 'type', 'section', 'title', 'built_in'])
+                    key: TextStyle(color: colors.infoForeground),
+                  for (final key in ['string', 'regexp', 'link'])
+                    key: TextStyle(color: colors.successForeground),
+                  for (final key in ['number', 'literal', 'symbol'])
+                    key: TextStyle(color: colors.warningForeground),
+                  'comment': TextStyle(color: colors.textMuted),
+                },
               ),
       ),
-      indicatorBuilder: (context, controller, chunks, notifier) =>
-          DefaultCodeLineNumber(controller: controller, notifier: notifier),
+      indicatorBuilder: (context, controller, chunks, notifier) => DefaultCodeLineNumber(
+        controller: controller,
+        notifier: notifier,
+        textStyle: TRTypography.code.copyWith(color: colors.textMuted),
+        focusedTextStyle: TRTypography.code.copyWith(color: colors.text),
+      ),
       onChanged: (value) {
         if (value.codeLines != d.code.preValue?.codeLines) draft._edited(d);
       },
@@ -543,7 +543,7 @@ class _AssetPageState extends State<_AssetPage> {
                   flex: 4,
                   child: AbsorbPointer(
                     absorbing: busy,
-                    child: TRCard(padding: TRCardPadding.lg, child: AssetContent(widget.draft)),
+                    child: TRDocumentLayout(page: true, child: AssetContent(widget.draft)),
                   ),
                 ),
               ],

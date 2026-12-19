@@ -158,6 +158,7 @@ async def run(browser, mobile):
         await page.wait_for_timeout(400)
 
     async def shot(name):
+        await page.mouse.move(1, 1)
         for scheme in ("light", "dark"):
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(330)
@@ -174,11 +175,13 @@ async def run(browser, mobile):
         await page.wait_for_timeout(400)
         if mobile:
             await shot("03-content")
+        if mobile:
+            await click("더보기")
         await click("전체 화면")
         await click("수정")
         await shot("04-edit")
         if mobile:
-            await click("파일")
+            await click("지침")
             await shot("05-tree")
         else:
             await click("파일 추가")
@@ -203,10 +206,10 @@ async def run(browser, mobile):
         source = root.get_by_role("button", name=re.compile("^소스 파일"))
         await source.first.click(timeout=3500)
         await page.wait_for_timeout(500)
-        assert "src/report.js" in await root.aria_snapshot()
+        assert "report.js" in await root.aria_snapshot()
         await shot("08-source")
         if mobile:
-            await click("파일")
+            await click("report.js")
             await shot("09-tree")
         else:
             await click("검색")

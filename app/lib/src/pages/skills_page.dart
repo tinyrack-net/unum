@@ -451,8 +451,22 @@ class _SkillEditorState extends State<SkillEditor> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: TRSpacing.large,
                     children: [
-                      LoadingField(label: context.l10n.commonName),
-                      LoadingField(label: context.l10n.skillsWhenToUseIt),
+                      for (final (label, help) in [
+                        (context.l10n.commonName, context.l10n.skillsLowercaseLettersDigitsAndDashes),
+                        (context.l10n.skillsWhenToUseIt, context.l10n.skillsSelectionHint),
+                      ])
+                        Stack(
+                          children: [
+                            Visibility(
+                              visible: false,
+                              maintainSize: true,
+                              maintainState: true,
+                              maintainAnimation: true,
+                              child: TRTextField(label: label, helperText: help),
+                            ),
+                            Positioned.fill(child: LoadingField(label: label)),
+                          ],
+                        ),
                       Row(
                         spacing: TRSpacing.medium,
                         children: [
@@ -468,7 +482,12 @@ class _SkillEditorState extends State<SkillEditor> {
                 title: context.l10n.draftContent,
                 child: const SizedBox(
                   height: TRMeasurements.inlinePanelWidth,
-                  child: LoadingRegion(child: LoadingRows()),
+                  child: LoadingRegion(
+                    child: TRDocumentLayout(
+                      toolbar: TRDocumentToolbar(title: LoadingLine(.3)),
+                      child: TRSkeleton(shape: TRSkeletonShape.rectangle),
+                    ),
+                  ),
                 ),
               ),
             ] else ...[

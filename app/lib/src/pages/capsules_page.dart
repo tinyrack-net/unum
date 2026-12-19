@@ -207,17 +207,68 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
             ),
           ),
         if (opening != null) ...[
-          Section(
+          Section.list(
             title: l.capsuleTools,
-            child: const LoadingRegion(child: LoadingRows()),
+            children: [
+              for (final width in [.6, .48])
+                LoadingRegion(
+                  child: TRCollapsible(
+                    embedded: true,
+                    disabled: true,
+                    trigger: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: TRSpacing.extraSmall,
+                      children: [
+                        const LoadingLine(.24),
+                        DefaultTextStyle.merge(
+                          style: TRTypography.resolve(context, TRTextVariant.body),
+                          child: LoadingLine(width),
+                        ),
+                      ],
+                    ),
+                    content: const SizedBox.shrink(),
+                  ),
+                ),
+            ],
           ),
           Section(
             title: l.capsulesRequestedAccess,
-            child: const LoadingRegion(child: LoadingLine(.4)),
+            child: LoadingRegion(
+              child: DefaultTextStyle.merge(
+                style: TRTypography.resolve(context, TRTextVariant.body),
+                child: const LoadingLine(.4),
+              ),
+            ),
+          ),
+          Section.list(
+            title: l.settingsFiles,
+            navigation: true,
+            children: [
+              const LoadingRegion(
+                child: LoadingRows(
+                  widths: [.4],
+                  description: true,
+                  leading: Icon(LucideIcons.folder),
+                  trailing: Icon(LucideIcons.chevronRight),
+                ),
+              ),
+            ],
           ),
           Section(
-            title: l.settingsFiles,
-            child: const LoadingRegion(child: LoadingRows(leading: Icon(LucideIcons.folder))),
+            title: l.sourceData,
+            description: l.capsulesPrivateStorage('…'),
+            child: LoadingRegion(
+              child: Wrap(
+                spacing: TRSpacing.medium,
+                runSpacing: TRSpacing.small,
+                children: [
+                  for (final action in [l.capsulesResetData, l.capsulesUninstall])
+                    LoadingSlot(
+                      TRButton(appearance: TRAppearance.outline, onPressed: null, child: Text(action)),
+                    ),
+                ],
+              ),
+            ),
           ),
         ] else if (name != null) ...[
           if (script == null)
@@ -232,7 +283,9 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
                 children: [
                   for (final e in tools.entries)
                     TRCollapsible(
+                      embedded: true,
                       trigger: Column(
+                        spacing: TRSpacing.extraSmall,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(e.key.toString()),
@@ -252,21 +305,20 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
               child: TRText.selectable(grants.isEmpty ? l.mcpNone : grants.join('\n')),
             ),
           if (sources.isNotEmpty)
-            Section(
+            Section.list(
               title: l.settingsFiles,
-              child: TRNavigationGroup(
-                children: [
-                  Semantics(
-                    container: true,
-                    child: TRNavigationRow(
-                      label: Text(l.sourceFiles),
-                      description: Text(l.skillsFileCount(sources.length)),
-                      leading: const Icon(LucideIcons.folder),
-                      onPressed: busy ? null : () => _sources(selected!, sources, script != null),
-                    ),
+              navigation: true,
+              children: [
+                Semantics(
+                  container: true,
+                  child: TRNavigationRow(
+                    label: Text(l.sourceFiles),
+                    description: Text(l.skillsFileCount(sources.length)),
+                    leading: const Icon(LucideIcons.folder),
+                    onPressed: busy ? null : () => _sources(selected!, sources, script != null),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           Section(
             title: l.sourceData,

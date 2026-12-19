@@ -31,6 +31,34 @@ void main() {
     expect(draft.dirty, isFalse);
   });
 
+  testWidgets('narrow touch editor keeps the filename and moves secondary actions into overflow', (
+    tester,
+  ) async {
+    final draft = AssetDocuments({'': '', 'docs/sample.md': '# Example'}, selected: '', fixed: {''});
+    addTearDown(draft.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: TRUiDensityScope(
+            density: TRUiDensity.comfortable,
+            child: SizedBox(width: 254, child: AssetContent(draft, expand: () {})),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(TRMenu), findsOneWidget);
+    final title = find.descendant(of: find.byType(TRButton), matching: find.byType(Text)).first;
+    expect(tester.getSize(title).width, greaterThan(40));
+    expect(
+      tester.getRect(find.byType(CodeEditor)).top - tester.getRect(find.byType(TRDocumentToolbar)).bottom,
+      TRSpacing.small,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('source drafts and selection survive switching to protected manifest', (tester) async {
     final draft = AssetDocuments(
       {'capsule.json': '{}', 'src/main.js': 'return 1;'},
