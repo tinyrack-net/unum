@@ -15,6 +15,7 @@ use unum_proto::envd::{DirEntry, EnvdStatus, ExecRequest, ExecResult, Op, OpResu
 const MAX_READ_BYTES: u64 = 1024 * 1024;
 
 pub struct State {
+    wsl: Option<crate::wsl::Distribution>,
     started: Instant,
     searches: crate::search::Searches,
     /// Running child groups reported by status.
@@ -22,8 +23,13 @@ pub struct State {
 }
 
 impl State {
-    pub fn new() -> Self {
-        Self { searches: Default::default(), started: Instant::now(), pgids: Mutex::new(HashSet::new()) }
+    pub fn new(wsl: Option<uuid::Uuid>) -> Self {
+        Self {
+            wsl: wsl.map(crate::wsl::Distribution),
+            searches: Default::default(),
+            started: Instant::now(),
+            pgids: Mutex::new(HashSet::new()),
+        }
     }
 
     pub async fn handle(&self, op: Op) -> OpResult {
@@ -34,7 +40,13 @@ impl State {
     }
 
     async fn dispatch(&self, op: Op) -> Result<OpValue> {
+        if let Some(wsl) = &self.wsl
+            && !matches!(op, Op::Exec(_) | Op::Status)
+        {
+            return wsl.files(op).await;
+        }
         match op {
+            Op::Home => anyhow::bail!("Home is advertised at connection"),
             Op::Exec(req) => Ok(OpValue::Exec(self.exec(req).await?)),
             Op::ReadFile { path, max_bytes } => {
                 let limit = max_bytes.unwrap_or(MAX_READ_BYTES).min(MAX_READ_BYTES);
@@ -147,12 +159,17 @@ impl State {
         let timeout = Duration::from_secs(
             req.timeout_sec.unwrap_or(ExecRequest::DEFAULT_TIMEOUT_SEC).min(ExecRequest::MAX_TIMEOUT_SEC),
         );
-        let mut cmd = shell_command(&req.cmd);
-        if let Some(cwd) = &req.cwd {
-            cmd.current_dir(cwd);
-        }
-        cmd.envs(req.env.iter().map(|(k, v)| (k, v)))
-            .stdin(if req.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        let mut cmd = if let Some(wsl) = &self.wsl {
+            wsl.shell(&req)?
+        } else {
+            let mut cmd = shell_command(&req.cmd);
+            if let Some(cwd) = &req.cwd {
+                cmd.current_dir(cwd);
+            }
+            cmd.envs(req.env.iter().map(|(k, v)| (k, v)));
+            cmd
+        };
+        cmd.stdin(if req.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);

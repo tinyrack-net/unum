@@ -659,6 +659,7 @@
       }
     }
   },
+  "wslOnDemand": "Distributions start only when browsing files or running commands. New distributions connect automatically.",
   "thisUseThisComputer": "Use this computer",
   "computerOnboarding": "Allow access to this computer?",
   "computerFullAccess": "While running, Unum can read, change and delete files in all folders your account can access and run commands as you. Turn this off in Settings → This device.",

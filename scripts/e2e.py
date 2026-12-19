@@ -867,6 +867,15 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
                                          "@say {{out:0}} | {{out:1}}"), on_request=lambda e: {"type": "approve"})
         check("node-marker-77" in answer(ev), "the agent reads a file on the computer")
         check("hi" in answer(ev).split("|")[1], "locally started envd accepts shell commands")
+        origin = {"parent_env": "e2e-pc", "distribution": "Ubuntu", "version": 2}
+        guest = {"name": "e2e-pc-wsl-ubuntu", "provider": "node", "wsl": origin}
+        r = await c.post(f"{BASE}/api/envs", headers=h, json=guest)
+        check(r.status_code == 200 and r.json()["env"]["wsl"] == origin, "WSL is paired independently")
+        _, ev = await chat(token, script(call("env_list"), "@say {{last}}"), on_request=lambda e: {"type": "approve"})
+        listed = next(e for e in json.loads(answer(ev)) if e["name"] == guest["name"])
+        check(listed["wsl"] == origin and listed["display_name"] == "e2e-pc · WSL: Ubuntu",
+              "agent can identify the parent PC without starting WSL")
+        await c.delete(f"{BASE}/api/envs/{guest['name']}", headers=h)
     finally:
         proc.terminate()
         proc.wait(5)

@@ -9,6 +9,8 @@ use unum_proto::hub::ProviderKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl: Option<unum_proto::hub::WslOrigin>,
     #[serde(default)]
     pub details: Option<unum_proto::hub::EnvDetails>,
     pub enabled: bool,
@@ -93,6 +95,7 @@ impl Registry {
         {
             let rec = EnvRecord {
                 enabled: true,
+                wsl: None,
                 details: None,
                 name: "sandbox-1".into(),
                 provider: ProviderKind::Sandbox,
@@ -154,6 +157,7 @@ mod tests {
         let dir = tmp.path();
         let rec = EnvRecord {
             enabled: true,
+            wsl: None,
             details: Some(unum_proto::hub::EnvDetails {
                 display_name: "개발".into(),
                 description: "Builds".into(),

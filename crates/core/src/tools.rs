@@ -18,7 +18,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "env_list",
-            "List environments with user-provided display_name and purpose (description), connection state, OS and hostname. Use name, not display_name, for tool calls.",
+            "List environments with user-provided display_name and purpose (description), connection state, OS and hostname. Use name, not display_name, for tool calls. A wsl entry is a Linux distribution on parent_env. Target it directly with Linux paths and its default shell, not via Windows. Operations start it on demand.",
             json!({"type": "object", "properties": {}}),
         ),
         spec(

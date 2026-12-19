@@ -115,6 +115,7 @@ pub fn router(app: AppState) -> Router {
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", delete(delete_env).put(set_env_details))
         .route("/envs/{name}/enabled", axum::routing::put(set_env_enabled))
+        .route("/envs/{name}/home", get(env_home))
         .route("/envs/{name}/dir", get(list_env_dir))
         .route("/envs/{name}/search-dirs", get(search_env_dirs))
         // An unknown API path is an error, not the web client.
@@ -481,6 +482,26 @@ struct FolderSearch {
     cursor: Option<Uuid>,
 }
 
+async fn resolve_home(app: &AppState, env: &unum_proto::hub::EnvInfo) -> Result<String, ApiError> {
+    use unum_proto::envd::{Op, OpResult, OpValue};
+    if env.wsl.is_some() {
+        match app.hub.op(&env.name, &Op::Home).await? {
+            OpResult::Ok { value: OpValue::Home { path } } if path.starts_with('/') => return Ok(path),
+            OpResult::Err { message } => return Err(ApiError::new(StatusCode::BAD_GATEWAY, message)),
+            _ => return Err(ApiError::new(StatusCode::BAD_GATEWAY, "Invalid WSL home")),
+        }
+    }
+    env.home
+        .clone()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Home folder unavailable; check envd"))
+}
+
+async fn env_home(State(app): State<AppState>, _: Authed, Path(name): Path<String>) -> ApiResult<String> {
+    let env = app.hub.get(&name).await?;
+    Ok(Json(resolve_home(&app, &env).await?))
+}
+
 async fn search_env_dirs(
     State(app): State<AppState>,
     _: Authed,
@@ -494,10 +515,7 @@ async fn search_env_dirs(
     let env = app.hub.get(&name).await?;
     let root = match env.provider {
         ProviderKind::Sandbox => "/workspace".to_owned(),
-        ProviderKind::Node => env
-            .home
-            .filter(|h| !h.is_empty())
-            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Home folder unavailable; check envd"))?,
+        ProviderKind::Node => resolve_home(&app, &env).await?,
     };
     let op = Op::SearchDirs { root, query: q.query, hidden: q.hidden, cursor: q.cursor };
     match app.hub.op(&name, &op).await? {

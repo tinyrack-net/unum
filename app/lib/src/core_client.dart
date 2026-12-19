@@ -159,14 +159,30 @@ class SessionInfo {
   final String authMethod;
 }
 
+class WslOrigin {
+  const WslOrigin(this.parentEnv, this.distribution, this.version);
+  WslOrigin.fromJson(Map<String, dynamic> j)
+    : this(j['parent_env'] as String, j['distribution'] as String, j['version'] as int);
+  final String parentEnv;
+  final String distribution;
+  final int version;
+  Map<String, dynamic> toJson() => {
+    'parent_env': parentEnv,
+    'distribution': distribution,
+    'version': version,
+  };
+}
+
 class EnvInfo {
+  final WslOrigin? wsl;
   final String? home;
   final bool createDir;
   final bool enabled;
   final String displayName;
   final String description;
   EnvInfo.fromJson(Map<String, dynamic> j)
-    : displayName = (j['display_name'] ?? j['name']) as String,
+    : wsl = j['wsl'] == null ? null : WslOrigin.fromJson(j['wsl'] as Map<String, dynamic>),
+      displayName = (j['display_name'] ?? j['name']) as String,
       description = j['description'] as String? ?? '',
       home = j['home'] as String?,
       createDir = j['create_dir'] == true,
@@ -920,12 +936,15 @@ class CoreApi {
     return (body as List).map((e) => EnvInfo.fromJson(e as Map<String, dynamic>)).toList();
   }
 
-  Future<CreatedEnv> createEnv({required String name, required String provider}) async {
+  Future<String> envHome(String name) async =>
+      await _json(_http.get(config.http('/api/envs/$name/home'), headers: _headers)) as String;
+
+  Future<CreatedEnv> createEnv({required String name, required String provider, WslOrigin? wsl}) async {
     final body = await _json(
       _http.post(
         config.http('/api/envs'),
         headers: _headers,
-        body: jsonEncode({'name': name, 'provider': provider}),
+        body: jsonEncode({'name': name, 'provider': provider, if (wsl != null) 'wsl': wsl.toJson()}),
       ),
     ) as Map<String, dynamic>;
     return CreatedEnv(

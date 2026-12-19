@@ -261,6 +261,23 @@ async def main():
               "new folder never reuses an existing directory")
         check(c.post(f"{BASE}/api/projects", headers=h, json={**payload, "name": "../other"}).status_code == 400,
               "new folder accepts one name only")
+        # A connected Windows relay advertises Linux without probing the guest.
+        # Simulate the first folder operation without requiring WSL in browser CI.
+        guest = {"name": "pc-wsl-ubuntu", "provider": "node", "os": "linux", "state": "connected",
+                 "display_name": "Office PC · WSL: Ubuntu", "create_dir": True,
+                 "wsl": {"parent_env": "pc", "distribution": "Ubuntu", "version": 2}}
+        await page.route("**/api/envs", lambda route: route.fulfill(json=[guest]))
+        await page.route("**/api/envs/pc-wsl-ubuntu/home", lambda route: route.fulfill(json="/home/dev"))
+        await page.route("**/api/envs/pc-wsl-ubuntu/dir?*", lambda route: route.fulfill(
+            json=[{"name": "Linux Projects", "is_dir": True, "size": 0}]
+            if "path=%2Fhome%2Fdev" in route.request.url else []))
+        await page.goto(BASE + "/")
+        await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=10000)
+        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+        await sem(page).get_by_role("button", name="Add project").click(timeout=5000)
+        check(await wait(page, "Office PC · WSL: Ubuntu", 3) and await wait(page, "Linux Projects", 3),
+              "WSL project picker resolves the guest home on demand and shows the parent PC")
+        await shots(page, "08-wsl")
         check(not errors, f"no page errors {errors[:3]}")
         await b.close()
     print(f"{len(fails)} failure(s)")
