@@ -146,48 +146,31 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
                   onCheckedChange: (v) => _setAccess(v ? 'read_write' : 'read'),
                 ),
         ),
-        Section(
+        Section.list(
           title: context.l10n.settingsSkills,
           description: context.l10n.skillsTurnedOffSkillsAreKeptButThe,
-          child: skills == null
-              ? _error != null
-                    ? const SizedBox.shrink()
-                    : LoadingRegion(
-                        child: Column(
-                          children: [
-                            for (final width in const [.56, .42, .64]) ...[
-                              if (width != .56) const TRSeparator(),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraSmall),
-                                child: LoadingRows(
-                                  widths: [width],
-                                  leading: const Icon(LucideIcons.bookOpenText),
-                                  description: true,
-                                  trailing: loadingSwitch,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      )
-              : skills.isEmpty
-              ? Padding(
-                  padding: EdgeInsets.symmetric(vertical: TRSpacing.medium),
-                  child: TRText(context.l10n.skillsNoSkillsYetCreateOneOrImport, color: TRTextColor.muted),
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final (i, s) in skills.indexed) ...[
-                      if (i > 0) const TRSeparator(),
-                      _SkillRow(
-                        skill: s,
-                        onOpen: () => context.go(Routes.skill(s.id)),
-                        onToggle: (v) => _toggle(s, v),
-                      ),
-                    ],
-                  ],
+          children: [
+            if (skills == null) ...[
+              if (_error == null)
+                const LoadingRegion(
+                  child: LoadingRows(
+                    divided: true,
+                    widths: [.56, .42, .64],
+                    leading: Icon(LucideIcons.bookOpenText),
+                    description: true,
+                    trailing: loadingSwitch,
+                  ),
                 ),
+            ] else if (skills.isEmpty)
+              TRText(context.l10n.skillsNoSkillsYetCreateOneOrImport, color: TRTextColor.muted)
+            else
+              for (final s in skills)
+                _SkillRow(
+                  skill: s,
+                  onOpen: () => context.go(Routes.skill(s.id)),
+                  onToggle: (v) => _toggle(s, v),
+                ),
+          ],
         ),
       ],
     );
@@ -211,22 +194,19 @@ class _SkillRow extends StatelessWidget {
     ].join(' · ');
     // The switch is the row's trailing control, so it shares the row's
     // hover and focus surface and lines up with the chevron-free rows.
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraSmall),
-      child: TRNavigationRow(
-        leading: const Icon(LucideIcons.bookOpenText),
-        label: Text(s.name),
-        description: Text(meta.isEmpty ? s.description : '${s.description} · $meta'),
-        disclosure: false,
-        onPressed: onOpen,
-        trailing: s.source == 'system'
-            ? const Icon(LucideIcons.lockKeyhole)
-            : TRSwitch(
-                checked: s.enabled,
-                onCheckedChange: onToggle,
-                semanticLabel: context.l10n.commonUse(s.name.toString()),
-              ),
-      ),
+    return TRNavigationRow(
+      leading: const Icon(LucideIcons.bookOpenText),
+      label: Text(s.name),
+      description: Text(meta.isEmpty ? s.description : '${s.description} · $meta'),
+      disclosure: false,
+      onPressed: onOpen,
+      trailing: s.source == 'system'
+          ? const Icon(LucideIcons.lockKeyhole)
+          : TRSwitch(
+              checked: s.enabled,
+              onCheckedChange: onToggle,
+              semanticLabel: context.l10n.commonUse(s.name.toString()),
+            ),
     );
   }
 }

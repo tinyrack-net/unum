@@ -310,7 +310,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
       );
     }
     final prefix = recent.isEmpty ? 0 : recent.length + 2;
-    return ListView.builder(
+    return ListView.separated(
+      separatorBuilder: (_, _) => const SizedBox(height: TRSpacing.extraSmall),
       key: ValueKey((_env!.name, _path, _query)),
       padding: EdgeInsets.zero,
       itemCount: prefix + matches.length,

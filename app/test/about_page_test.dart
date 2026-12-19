@@ -56,6 +56,19 @@ void main() {
     expect(find.text('Unum'), findsOneWidget);
     expect(find.text('https://example.test'), findsOneWidget);
     expect(find.textContaining('private-token'), findsNothing);
+    final list = find.byType(TRListCard);
+    final inner = tester.getRect(list).deflate(TRControlMetrics.borderWidth);
+    final rows = find.descendant(of: list, matching: find.byType(TRNavigationRow));
+    final lines = find.descendant(of: list, matching: find.byType(TRSeparator));
+    final inset = tester.getRect(rows.first).top - inner.top;
+    expect(inset, greaterThan(0));
+    expect(inner.bottom - tester.getRect(rows.last).bottom, closeTo(inset, .01));
+    expect(lines, findsNWidgets(rows.evaluate().length - 1));
+    for (var i = 0; i < lines.evaluate().length; i++) {
+      final line = tester.getRect(lines.at(i));
+      expect(line.top - tester.getRect(rows.at(i)).bottom, closeTo(inset, .01));
+      expect(tester.getRect(rows.at(i + 1)).top - line.bottom, closeTo(inset, .01));
+    }
     final position = tester.getTopLeft(find.text('Server address'));
     for (var i = 0; i < 5; i++) {
       expect(session.developer, isFalse);

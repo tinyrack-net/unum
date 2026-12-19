@@ -133,8 +133,7 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
           Section(
             title: context.l10n.appsInstalledApps,
             description: context.l10n.appsAskTheAssistantToCreateAndTest,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            child: TRNavigationGroup(
               children: [
                 if (names == null && busy)
                   const LoadingRegion(
