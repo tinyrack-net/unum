@@ -66,7 +66,7 @@ class ChatMarkdown extends StatelessWidget {
       code: role(TRTextVariant.code).copyWith(backgroundColor: colors.surfaceMuted),
       listBullet: body,
       listIndent: TRSpacing.extraLarge,
-      blockSpacing: TRSpacing.medium,
+      blockSpacing: TRSpacing.small,
       blockquote: body.copyWith(color: colors.textMuted),
       blockquotePadding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium, vertical: TRSpacing.small),
       blockquoteDecoration: BoxDecoration(

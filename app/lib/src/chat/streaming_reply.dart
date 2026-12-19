@@ -12,6 +12,7 @@ class StreamingReply extends StatefulWidget {
     required this.streaming,
     required this.complete,
     this.progress,
+    this.actions,
     super.key,
   });
 
@@ -19,6 +20,7 @@ class StreamingReply extends StatefulWidget {
   final bool streaming;
   final bool complete;
   final Widget? progress;
+  final Widget? actions;
 
   @override
   State<StreamingReply> createState() => _StreamingReplyState();
@@ -87,7 +89,7 @@ class _StreamingReplyState extends State<StreamingReply> with SingleTickerProvid
               tween: Tween(begin: _finishing && !_reduceMotion ? 0 : 1, end: 1),
               duration: _reduceMotion ? Duration.zero : TRMotion.fast,
               builder: (_, value, child) => Opacity(opacity: value, child: child),
-              child: CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage),
+              child: widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage),
             )
           : widget.progress ?? (widget.complete ? const SizedBox.shrink() : null),
     );

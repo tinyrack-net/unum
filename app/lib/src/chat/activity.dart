@@ -124,7 +124,7 @@ String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? me
   return switch (activity.phase) {
     TurnPhase.compacting => l.activityCompacting((activity.tool ?? '').toString()),
     TurnPhase.preparing => l.activityReviewingYourRequest,
-    TurnPhase.reasoning => l.activityConsideringTheNextStep,
+    TurnPhase.reasoning => l.chatThinking,
     TurnPhase.generating => switch (activity.tool) {
       'app_save' => l.activityPreparingApp,
       'dry_run' => l.activityPreparingATestRun,

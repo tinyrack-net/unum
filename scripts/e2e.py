@@ -883,6 +883,24 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
         check(kinds == ["user", "assistant", "user", "assistant"], f"reopen replays the transcript ({kinds})")
         check(not opened["running"], "reopened conversation is idle")
 
+    branch_url = f"{BASE}/api/conversations/{cid}/branch"
+    for regenerate in [False, True]:
+        response = await c.post(branch_url, headers=h, json={"turn": 0, "regenerate": regenerate})
+        response.raise_for_status()
+        branch = response.json()["id"]
+        async with Chat(token) as ch:
+            snapshot = await ch.open(branch)
+            if snapshot["running"]:
+                while (await ch.recv(timeout=5))["type"] != "turn_done":
+                    pass
+                snapshot = await ch.open(branch)
+            check(branch != cid and snapshot["items"] == opened["items"][:2],
+                  f"branch preserves exactly the selected turn (regenerate={regenerate})")
+        async with Chat(token) as ch:
+            check((await ch.open(cid))["items"] == opened["items"], "original remains unchanged")
+    check((await c.post(branch_url, headers=h, json={"turn": 99, "regenerate": False})).is_error,
+          "invalid branch point rejected")
+
     async with Chat(token) as ch:
         await ch.open()
         await ch.ws.send(json.dumps({"type": "user_message", "text": '@progress app_list {} @say done'}))
@@ -910,6 +928,13 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
               "idle on reopen; private reasoning never reaches the client")
         check([i["text"] for i in replay["items"] if i["type"] == "summary"] == ["Check the workspace first."],
               "public summary deltas replay as one summary")
+
+    mixed, events = await chat(token, "@interleave test")
+    async with Chat(token) as ch:
+        replay = await ch.open(mixed)
+        check([(i['type'], i['text']) for i in replay['items'][1:]] == [
+            ('assistant', 'First'), ('summary', 'Public'), ('assistant', 'Second')],
+            "public summary between answer fragments survives replay")
 
     # Stop keeps the streamed text; the conversation continues.
     async with Chat(token) as ch:

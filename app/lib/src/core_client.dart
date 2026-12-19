@@ -504,6 +504,17 @@ class CoreApi {
     return (body as List).map((e) => ConversationSummary.fromJson(e as Map<String, dynamic>)).toList();
   }
 
+  Future<ConversationSummary> branch(String id, int turn, {required bool regenerate}) async {
+    final body = await _json(
+      _http.post(
+        config.http('/api/conversations/$id/branch'),
+        headers: _headers,
+        body: jsonEncode({'turn': turn, 'regenerate': regenerate}),
+      ),
+    );
+    return ConversationSummary.fromJson(body as Map<String, dynamic>);
+  }
+
   Future<void> deleteConversation(String id) =>
       _json(_http.delete(config.http('/api/conversations/$id'), headers: _headers));
 
@@ -1121,6 +1132,7 @@ sealed class TranscriptItem {
       route: j['route'] == null ? null : TurnModel.fromJson(j['route'] as Map<String, dynamic>),
     ),
     'compacted' => CompactItem(Checkpoint.fromJson(j['checkpoint'])),
+    'thought' => ThoughtItem(j['seconds'] as int),
     'summary' => SummaryItem(j['id'] as String, j['text'] as String),
     'assistant' => AssistantItem(j['text'] as String),
     'subagent' => SubagentItem(SubagentRun.fromJson(j['run'] as Map<String, dynamic>)),
@@ -1136,7 +1148,7 @@ sealed class TranscriptItem {
       AgentRequest.fromJson(j['request'] as Map<String, dynamic>),
       RequestState.fromJson(j['state'] as Map<String, dynamic>),
     ),
-    'image' => ImageItem(j['mime'] as String, j['data'] as String),
+    'image' => ImageItem(j['mime'] as String, j['data'] as String, _imageRatio(j['size'])),
     _ => ErrorItem(j['message'] as String? ?? currentMessages.errorUnknownItem(j['type'].toString())),
   };
 }
@@ -1197,6 +1209,11 @@ class UserItem extends TranscriptItem {
   final String text;
 }
 
+class ThoughtItem extends TranscriptItem {
+  const ThoughtItem(this.seconds);
+  final int seconds;
+}
+
 class SummaryItem extends TranscriptItem {
   const SummaryItem(this.id, this.text);
   final String id;
@@ -1222,9 +1239,15 @@ class ToolItem extends TranscriptItem {
   final String? output;
 }
 
+double? _imageRatio(Object? size) => switch (size) {
+  [int w, int h] when w > 0 && h > 0 => w / h,
+  _ => null,
+};
+
 /// An image for the user (a browser screenshot), base64.
 class ImageItem extends TranscriptItem {
-  const ImageItem(this.mime, this.data);
+  const ImageItem(this.mime, this.data, [this.ratio]);
+  final double? ratio;
   final String mime;
   final String data;
 }
@@ -1576,6 +1599,7 @@ sealed class CoreEvent {
     'command_result' => CommandResult(j['text']),
     'context_usage' => ContextUsage.fromJson(j['usage']),
     'activity' => TurnActivity.fromJson(j['activity']),
+    'thought' => ThoughtEvent(j['seconds'] as int),
     'summary_delta' => SummaryDelta(j['id'] as String, j['text'] as String),
     'created' => Created(ConversationSummary.fromJson(j['conversation'] as Map<String, dynamic>)),
     'assistant_start' => const AssistantStart(),
@@ -1588,16 +1612,22 @@ sealed class CoreEvent {
       j['id'] as String,
       RequestState.fromJson(j['state'] as Map<String, dynamic>),
     ),
-    'image' => ImageEvent(j['mime'] as String, j['data'] as String),
+    'image' => ImageEvent(j['mime'] as String, j['data'] as String, _imageRatio(j['size'])),
     'turn_done' => TurnDone(stopped: j['stopped'] as bool? ?? false),
     _ => CoreError(j['message'] as String? ?? currentMessages.errorUnknownEvent(j['type'].toString())),
   };
 }
 
 class ImageEvent extends CoreEvent {
-  const ImageEvent(this.mime, this.data);
+  const ImageEvent(this.mime, this.data, [this.ratio]);
+  final double? ratio;
   final String mime;
   final String data;
+}
+
+class ThoughtEvent extends CoreEvent {
+  const ThoughtEvent(this.seconds);
+  final int seconds;
 }
 
 class SummaryDelta extends CoreEvent {

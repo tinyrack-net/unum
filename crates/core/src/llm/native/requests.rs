@@ -158,6 +158,12 @@ impl LlmClient {
             }
             Protocol::Chat => unreachable!(),
         };
+        if self.protocol == Protocol::Responses
+            && ["gpt-5", "o3", "o4-mini"].iter().any(|prefix| self.model.starts_with(prefix))
+            && !self.model.contains("chat")
+        {
+            body["reasoning"] = json!({"summary":"auto"});
+        }
         if !declarations.is_empty() {
             body["tools"] = if gemini {
                 json!([{"functionDeclarations":declarations}])

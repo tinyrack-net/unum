@@ -60,7 +60,7 @@ def text_of(content) -> str:
     return ""
 
 
-STEP = re.compile(r"(?:^|\s)@(?=(?:progress|calls?|say|count|slow|fail) )")
+STEP = re.compile(r"(?:^|\s)@(?=(?:interleave|progress|calls?|say|count|slow|fail) )")
 
 
 def steps(text: str) -> list[str]:
@@ -214,6 +214,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                           (0, {"reasoning_summary": "workspace first."}),
                           (0, deltas[0]),
                           (0.6, {"tool_calls": [{"index": 0, "function": {"arguments": args[1:]}}]})]
+        elif verb == "interleave":
+            chunks = [(0, {"content": "First"}), (0, {"reasoning_summary": "Public"}),
+                      (0, {"content": "Second"})]
         elif verb == "count":
             parts = rest.split()
             a, b = int(parts[0]), int(parts[1])

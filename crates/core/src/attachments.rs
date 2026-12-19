@@ -157,6 +157,22 @@ impl Attachments {
         Ok(a)
     }
 
+    /// Independent object and ownership so deleting either chat is safe.
+    pub async fn duplicate(&self, source: Uuid, target: Uuid, id: Uuid) -> Result<Attachment> {
+        let mut file = self.get(source, id).await?;
+        file.id = Uuid::new_v4();
+        self.store.copy(&key(id), &key(file.id)).await?;
+        let result = sqlx::query("INSERT INTO attachments (id,conversation_id,name,mime,size,width,height,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(file.id.to_string()).bind(target.to_string()).bind(&file.name).bind(&file.mime)
+            .bind(file.size as i64).bind(file.width.map(i64::from)).bind(file.height.map(i64::from))
+            .bind(crate::chat::now() as i64).execute(&self.db.pool).await;
+        if let Err(error) = result {
+            let _ = self.store.delete(&key(file.id)).await;
+            return Err(error.into());
+        }
+        Ok(file)
+    }
+
     /// Binds pending uploads to `conversation`, in the order given. Fails
     /// without binding any when one is unknown, already sent, or too many.
     pub async fn claim(&self, conversation: Uuid, ids: &[Uuid]) -> Result<Vec<Attachment>> {
@@ -363,7 +379,13 @@ mod tests {
 
         assert!(a.discard(clear.id).await?);
         assert!(!a.discard(big.id).await?);
+        let branch = Uuid::new_v4();
+        let copy = a.duplicate(conv, branch, text.id).await?;
+        assert_ne!(copy.id, text.id);
+        assert!(a.get(conv, copy.id).await.is_err());
         a.delete_conversation(conv).await?;
+        assert_eq!(a.read_text(branch, copy.id, 0).await?, first);
+        a.delete_conversation(branch).await?;
         assert!(a.find(big.id).await?.is_none());
         assert!(a.bytes(big.id).await.is_err());
         let _ = std::fs::remove_dir_all(dir);

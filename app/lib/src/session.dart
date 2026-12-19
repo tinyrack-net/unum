@@ -71,6 +71,7 @@ class AppSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    groupTools.dispose();
     _queries?.dispose();
     _queries = null;
     super.dispose();
@@ -124,9 +125,17 @@ class AppSession extends ChangeNotifier {
     );
   }
 
+  final groupTools = ValueNotifier(true);
+  static const _groupKey = 'chat.groupTools';
+  Future<void> setGroupTools(bool value) async {
+    groupTools.value = value;
+    await (await SharedPreferences.getInstance()).setBool(_groupKey, value);
+  }
+
   /// Picks the server (stored, the page origin on the web, or ask) and
   /// checks what it needs.
   Future<void> boot() async {
+    groupTools.value = (await SharedPreferences.getInstance()).getBool(_groupKey) ?? true;
     final stored = await _store.load();
     await device.init();
     final origin = webOrigin();
