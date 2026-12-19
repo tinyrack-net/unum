@@ -29,7 +29,7 @@ from playwright.async_api import Page, async_playwright
 BASE, CODE, OUT = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
 CHAT = "--chat" in sys.argv
 # --part setup: setup and chat; --part settings: everything after, on a
-# server set up through the API. scripts/test.sh runs both side by side.
+# server set up through the API. scripts/test.sh runs the parts side by side.
 PART = sys.argv[sys.argv.index("--part") + 1] if "--part" in sys.argv else "all"
 PASSWORD = "00000000"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -157,6 +157,23 @@ async def shot(page: Page, name: str):
     await page.set_viewport_size({"width": 1280, "height": 800})
     await page.emulate_media(color_scheme="dark")
     print("captured", name)
+
+
+async def settings_extra(page: Page):
+    """Additional settings routes, including the gated developer page."""
+    await click(page, "Settings", exact=True)
+    for label, slug in [("Custom instructions", "instructions"), ("Skills", "skills"),
+                        ("MCP services", "mcp"), ("Subagents", "subagents"),
+                        ("Files", "files"), ("This device", "this-device")]:
+        await click(page, label, exact=True)
+        await shot(page, f"11c-settings-{slug}")
+        if slug == "skills":
+            await click(page, "New skill", exact=True)
+            await shot(page, "11c-skill-editor")
+    for _ in range(5):
+        await click(page, "App version")
+    await click(page, "Developer options", exact=True)
+    await shot(page, "12g-settings-developer")
 
 
 async def settings_part(page: Page):
@@ -290,7 +307,7 @@ async def main():
             and "401" not in m.text
             and problems.append(f"console: {m.text[:200]}"),
         )
-        if PART == "settings":
+        if PART in {"settings", "settings-extra"}:
             import json
             import urllib.request
 
@@ -310,7 +327,10 @@ async def main():
             await page.goto(BASE + "/")
             await enable_semantics(page)
             await page.wait_for_timeout(1500)
-            await settings_part(page)
+            if PART == "settings-extra":
+                await settings_extra(page)
+            else:
+                await settings_part(page)
             await browser.close()
             return report()
 
@@ -386,12 +406,16 @@ async def main():
             await page.screenshot(path=OUT / "07b-summary-open.png")
             await summary.click(timeout=3000)
             await sem(page).get_by_role("button", name="Workspace, · 2 actions, Done", exact=True).wait_for(timeout=5000)
-            await shot(page, "08-chat-done")
-            # Grouped details must be independently accessible, even after
-            # switching themes and viewport sizes.
+            # Check pointer states before resizing. Flutter web keeps a stale
+            # semantics scroll offset when a list stops scrolling after a
+            # resize, so hit targets drift from the painted rows.
             group = sem(page).get_by_role("button", name="Workspace, · 2 actions, Done", exact=True)
             await group.wait_for(timeout=3000)
             await pointer_states(page, group)
+            await shot(page, "08-chat-done")
+            # Grouped details must be independently accessible, even after
+            # switching themes and viewport sizes.
+            await group.wait_for(timeout=3000)
             await group.click(timeout=3000)
             await shot(page, "08b-chat-steps")
             tool = sem(page).get_by_role("button", name="Run a workspace command").first

@@ -16,7 +16,7 @@ import '../pages/home_shell.dart';
 import '../router.dart';
 import '../pages/settings_page.dart' show SettingsCategory;
 import '../session.dart';
-import '../widgets.dart' show pageMaxWidth;
+import '../widgets.dart' show pageMaxWidth, secondaryActionSize;
 import '../loading.dart';
 import 'activity.dart';
 import 'commands.dart';
@@ -587,7 +587,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               if (_usage case final usage?)
                 TRButton(
                   appearance: TRAppearance.ghost,
-                  uiSize: TRUiSize.sm,
+                  uiSize: secondaryActionSize(context),
                   onPressed: _running ? null : () => _send('/context'),
                   child: Text(context.l10n.chatContextUsage((usage.percent).toString())),
                 ),
@@ -599,7 +599,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                 maintainState: true,
                 child: TRIconButton(
                   appearance: TRAppearance.ghost,
-                  uiSize: TRUiSize.sm,
+                  uiSize: secondaryActionSize(context),
                   label: context.l10n.chatScrollToLatest,
                   icon: const Icon(LucideIcons.arrowDownToLine),
                   onPressed: () {
@@ -682,7 +682,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           : context.l10n.chatMessageUnum,
                       toolbar: TRButton(
                         appearance: TRAppearance.ghost,
-                        uiSize: TRUiSize.sm,
+                        uiSize: secondaryActionSize(context),
                         leading: const Icon(LucideIcons.cpu),
                         onPressed: _running || _loading || secureEntry ? null : _chooseModel,
                         child: Row(
@@ -1029,7 +1029,7 @@ class ChatBootLoading extends StatelessWidget {
                 LoadingSlot(
                   TRButton(
                     appearance: TRAppearance.ghost,
-                    uiSize: TRUiSize.sm,
+                    uiSize: secondaryActionSize(context),
                     leading: const Icon(LucideIcons.cpu),
                     onPressed: null,
                     child: Text(context.l10n.environmentsServerDefault),

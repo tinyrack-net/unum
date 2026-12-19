@@ -326,7 +326,7 @@ class _Sidebar extends StatelessWidget {
                         icon: const Icon(LucideIcons.folderPlus),
                         label: context.l10n.homeNewProject,
                         appearance: TRAppearance.ghost,
-                        uiSize: TRUiSize.sm,
+                        uiSize: secondaryActionSize(context),
                         onPressed: () => _newProject(context),
                       ),
                     ),
@@ -423,8 +423,13 @@ class SidebarLoading extends StatelessWidget {
       children: [
         _SectionLabel(
           context.l10n.homeProjects,
-          action: const LoadingSlot(
-            TRIconButton(icon: Icon(LucideIcons.folderPlus), onPressed: null, label: '', uiSize: TRUiSize.sm),
+          action: LoadingSlot(
+            TRIconButton(
+              icon: Icon(LucideIcons.folderPlus),
+              onPressed: null,
+              label: '',
+              uiSize: secondaryActionSize(context),
+            ),
           ),
         ),
         const TRNavigationRow(leading: Icon(LucideIcons.folder), label: LoadingLine(.58)),
@@ -436,8 +441,13 @@ class SidebarLoading extends StatelessWidget {
         for (final width in const [.78, .63, .84, .53, .72]) ...[
           TRNavigationRow(
             label: LoadingLine(width),
-            trailing: const LoadingSlot(
-              TRIconButton(icon: Icon(LucideIcons.ellipsis), onPressed: null, label: '', uiSize: TRUiSize.sm),
+            trailing: LoadingSlot(
+              TRIconButton(
+                icon: Icon(LucideIcons.ellipsis),
+                onPressed: null,
+                label: '',
+                uiSize: secondaryActionSize(context),
+              ),
             ),
           ),
           const SizedBox(height: TRSpacing.extraSmall),
@@ -530,14 +540,14 @@ class _ProjectGroupState extends State<_ProjectGroup> {
               TRIconButton(
                 label: context.l10n.projectNewChat(p.name.toString()),
                 appearance: TRAppearance.ghost,
-                uiSize: TRUiSize.sm,
+                uiSize: secondaryActionSize(context),
                 icon: const Icon(LucideIcons.plus),
                 onPressed: () => widget.onGo(Routes.project(p.id)),
               ),
               TRMenu.icon(
                 icon: const Icon(LucideIcons.ellipsis),
                 label: context.l10n.projectOptions(p.name.toString()),
-                uiSize: TRUiSize.sm,
+                uiSize: secondaryActionSize(context),
                 menuChildren: [
                   TRMenuItem(
                     leadingIcon: const Icon(LucideIcons.pencil),
@@ -617,7 +627,7 @@ class _ConversationRow extends StatelessWidget {
         trailing: TRMenu.icon(
           icon: const Icon(LucideIcons.ellipsis),
           label: context.l10n.commonOptions(conversation.title.toString()),
-          uiSize: TRUiSize.sm,
+          uiSize: secondaryActionSize(context),
           menuChildren: [
             if (developer) inspect,
             TRMenuItem(
