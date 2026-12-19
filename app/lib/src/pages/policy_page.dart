@@ -134,7 +134,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
       if (e.unauthorized) {
         await session.unauthorized();
       } else if (mounted) {
-        snack(context, context.l10n.policySaveFailed(e.message.toString()));
+        snack(context, context.l10n.policySaveFailed(e.message.toString()), error: true);
       }
     } finally {
       if (mounted) setState(() => saving = false);

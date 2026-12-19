@@ -41,7 +41,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     if (!mounted) return;
     setState(() => _error = error ? message : null);
     if (!error) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+      snack(context, message);
     }
   }
 

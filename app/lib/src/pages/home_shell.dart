@@ -181,7 +181,7 @@ class _Sidebar extends StatelessWidget {
         await session.renameProject(p.id, name.text.trim());
       } on ApiException catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.message)));
+          snack(context, e.message, error: true);
         }
       }
     }
@@ -218,7 +218,7 @@ class _Sidebar extends StatelessWidget {
       if (open && context.mounted) onGo(Routes.chat);
     } on ApiException catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.message)));
+        snack(context, e.message, error: true);
       }
     }
   }
@@ -250,7 +250,7 @@ class _Sidebar extends StatelessWidget {
       if (wasOpen && context.mounted) onGo(Routes.chat);
     } on ApiException catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.message)));
+        snack(context, e.message, error: true);
       }
     }
   }
@@ -343,7 +343,6 @@ class _Sidebar extends StatelessWidget {
                       ),
                     for (final p in projects)
                       _ProjectGroup(
-                        developer: session.developer,
                         project: p,
                         environment: session.environmentName(p.env),
                         conversations: conversations.where((c) => c.project == p.id).toList(),
@@ -368,7 +367,6 @@ class _Sidebar extends StatelessWidget {
                       ),
                     for (final c in conversations.where((c) => c.project == null)) ...[
                       _ConversationRow(
-                        developer: session.developer,
                         conversation: c,
                         selected: c.id == open,
                         onOpen: () => onGo(Routes.conversation(c.id)),
@@ -474,9 +472,7 @@ class _SectionLabel extends StatelessWidget {
 /// One project: a header row that opens a new chat in it and folds its
 /// conversations, which are listed below it.
 class _ProjectGroup extends StatefulWidget {
-  final bool developer;
   const _ProjectGroup({
-    required this.developer,
     required this.project,
     required this.environment,
     required this.conversations,
@@ -569,7 +565,6 @@ class _ProjectGroupState extends State<_ProjectGroup> {
               children: [
                 for (final c in widget.conversations)
                   _ConversationRow(
-                    developer: widget.developer,
                     conversation: c,
                     selected: c.id == widget.openConversation,
                     onOpen: () => widget.onGo(Routes.conversation(c.id)),
@@ -585,9 +580,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
 }
 
 class _ConversationRow extends StatelessWidget {
-  final bool developer;
   const _ConversationRow({
-    required this.developer,
     required this.conversation,
     required this.selected,
     required this.onOpen,
@@ -601,14 +594,8 @@ class _ConversationRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final inspect = TRMenuItem(
-      leadingIcon: const Icon(LucideIcons.code),
-      onPressed: () => context.go('/settings/developer?conversation=${conversation.id}'),
-      child: Text(context.l10n.promptInspector),
-    );
     return TRContextMenu(
       menuChildren: [
-        if (developer) inspect,
         TRMenuItem(
           leadingIcon: const Icon(LucideIcons.trash2),
           onPressed: onDelete,
@@ -625,7 +612,6 @@ class _ConversationRow extends StatelessWidget {
           label: context.l10n.commonOptions(conversation.title.toString()),
           uiSize: secondaryActionSize(context),
           menuChildren: [
-            if (developer) inspect,
             TRMenuItem(
               leadingIcon: const Icon(LucideIcons.trash2),
               onPressed: onDelete,

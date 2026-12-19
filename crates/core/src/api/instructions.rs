@@ -5,8 +5,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/settings/instructions", get(read).put(save))
         .route("/diagnostics", axum::routing::put(enable))
-        .route("/conversations/{id}/prompt", get(last))
-        .route("/conversations/{id}/prompt/preview", get(preview))
+        .route("/diagnostics/prompt", get(preview))
         .layer(axum::middleware::map_response(|mut response: Response| async move {
             response
                 .headers_mut()
@@ -29,35 +28,20 @@ async fn enable(State(app): State<AppState>, Authed(s): Authed, Json(d): Json<Di
     app.diagnostics.set(s.id, d.enabled);
     StatusCode::NO_CONTENT
 }
-async fn conversation(app: &App, s: Uuid, id: Uuid) -> Result<Arc<Conversation>, ApiError> {
-    if !app.diagnostics.enabled(s) {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "Diagnostics disabled"));
-    }
-    app.conversations
-        .get(id)
-        .await
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Conversation not found"))
-}
-async fn last(
-    State(app): State<AppState>,
-    Authed(s): Authed,
-    Path(id): Path<Uuid>,
-) -> ApiResult<Option<Prompt>> {
-    conversation(&app, s.id, id).await?;
-    Ok(Json(app.diagnostics.latest(s.id, id)))
-}
-async fn preview(State(app): State<AppState>, Authed(s): Authed, Path(id): Path<Uuid>) -> ApiResult<Prompt> {
-    let conv = conversation(&app, s.id, id).await?;
-    let settings = app.store.llm().await?;
-    // Only model identity is needed for token estimation. Do not load credentials into the client.
-    let (_, model, _) = settings
-        .route(conv.route().as_ref())
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "No default model"))?;
-    let llm = LlmClient::new(String::new(), None, model);
-    let deps = turn_deps(&app, &conv, llm, s.id).await?;
-    let prompt = crate::agent::preview(&deps.turn(&conv)).await?;
-    if !app.diagnostics.enabled(s.id) {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "Diagnostics disabled"));
-    }
-    Ok(Json(prompt))
+async fn preview(State(app): State<AppState>, Authed(s): Authed) -> ApiResult<Prompt> {
+    let check = || {
+        if app.diagnostics.enabled(s.id) {
+            Ok(())
+        } else {
+            Err(ApiError::new(StatusCode::FORBIDDEN, "Diagnostics disabled"))
+        }
+    };
+    check()?;
+    // As with new-chat token estimation, this draft is never registered or persisted.
+    let draft = app.conversations.draft(None);
+    let llm = LlmClient::new(String::new(), None, String::new());
+    let deps = turn_deps_with_instructions(&app, &draft, llm, Instructions::default()).await?;
+    let text = crate::agent::preview(&deps.turn(&draft)).await?;
+    check()?;
+    Ok(Json(Prompt { text }))
 }

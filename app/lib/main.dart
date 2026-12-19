@@ -11,9 +11,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'src/l10n/localization.dart';
 import 'src/device/desktop.dart';
 import 'src/device/window_frame.dart';
+import 'src/device/mobile_preview.dart';
 import 'src/router.dart';
 import 'src/session.dart';
-import 'src/widgets.dart' show AppDensity;
+import 'src/widgets.dart' show AppDensity, AppToasts;
 import 'src/device/updates.dart';
 
 Future<void> main(List<String> args) async {
@@ -58,6 +59,7 @@ class UnumApp extends StatefulWidget {
 class _UnumAppState extends State<UnumApp> {
   late final GoRouter _router = buildRouter(widget.session);
   final _updates = UpdateMonitor();
+  final _toasts = TRToastController();
 
   @override
   void initState() {
@@ -71,6 +73,7 @@ class _UnumAppState extends State<UnumApp> {
   @override
   void dispose() {
     _updates.dispose();
+    _toasts.dispose();
     _router.dispose();
     super.dispose();
   }
@@ -103,7 +106,36 @@ class _UnumAppState extends State<UnumApp> {
             systemNavigationBarDividerColor: Colors.transparent,
             systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
           ),
-          child: AppDensity(child: DesktopFrame(child: child!)),
+          child: AppDensity(
+            child: DesktopFrame(
+              child: MobilePreview(
+                enabled: widget.session.mobilePreview,
+                child: Builder(
+                  builder: (context) {
+                    final media = MediaQuery.of(context);
+                    // Toasts sit above Scaffold and must avoid the keyboard themselves.
+                    final keyboard = media.viewInsets.bottom;
+                    return AppToasts(
+                      controller: _toasts,
+                      child: MediaQuery(
+                        data: media.copyWith(
+                          padding: media.padding.copyWith(
+                            bottom: keyboard > media.padding.bottom ? keyboard : media.padding.bottom,
+                          ),
+                        ),
+                        child: TRToastRegion(
+                          controller: _toasts,
+                          placement: TRToastPlacement.bottomCenter,
+                          semanticLabel: context.l10n.toastNotifications,
+                          child: MediaQuery(data: media, child: child!),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
         );
       },
     );

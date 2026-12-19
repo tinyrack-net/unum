@@ -1,0 +1,106 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+
+bool get supportsMobilePreview =>
+    !kIsWeb &&
+    const {
+      TargetPlatform.windows,
+      TargetPlatform.linux,
+      TargetPlatform.macOS,
+    }.contains(defaultTargetPlatform);
+
+/// Simulated OS geometry, not content padding. Routes must still opt into SafeArea.
+class MobilePreview extends StatelessWidget {
+  const MobilePreview({required this.enabled, required this.child, super.key});
+  final ValueListenable<bool> enabled;
+  final Widget child;
+  static const statusHeight = 44.0, gestureHeight = 34.0;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!supportsMobilePreview) return child;
+    return ValueListenableBuilder(
+      valueListenable: enabled,
+      child: child,
+      builder: (context, on, child) {
+        final media = MediaQuery.of(context);
+        final view = media.viewPadding.copyWith(
+          top: math.max(statusHeight, media.viewPadding.top),
+          bottom: math.max(gestureHeight, media.viewPadding.bottom),
+        );
+        final simulated = media.copyWith(
+          viewPadding: view,
+          padding: media.padding.copyWith(
+            top: math.max(0, view.top - media.viewInsets.top),
+            bottom: math.max(0, view.bottom - media.viewInsets.bottom),
+          ),
+          systemGestureInsets: media.systemGestureInsets.copyWith(
+            bottom: math.max(gestureHeight, media.systemGestureInsets.bottom),
+          ),
+        );
+        // Keep the navigator and its overlays mounted when toggling.
+        return MediaQuery(
+          data: on ? simulated : media,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              child!,
+              if (on) const IgnorePointer(child: ExcludeSemantics(child: _SystemBars())),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _SystemBars extends StatelessWidget {
+  const _SystemBars();
+  @override
+  Widget build(BuildContext context) {
+    final color = context.tinyrackTheme.text;
+    return Stack(
+      children: [
+        Positioned(
+          top: 0,
+          left: TRSpacing.large,
+          right: TRSpacing.large,
+          height: MobilePreview.statusHeight,
+          child: IconTheme(
+            data: IconThemeData(color: color, size: 16),
+            child: Row(
+              spacing: TRSpacing.extraSmall,
+              children: [
+                Text(
+                  '9:41',
+                  textScaler: TextScaler.noScaling,
+                  style: TextStyle(inherit: false, color: color, fontSize: 14, fontWeight: FontWeight.w600),
+                ),
+                const Spacer(),
+                const Icon(LucideIcons.signal),
+                const Icon(LucideIcons.wifi),
+                const Icon(LucideIcons.batteryFull, size: 20),
+              ],
+            ),
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: TRSpacing.small,
+          child: Center(
+            child: Container(
+              width: 134,
+              height: 5,
+              decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3)),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

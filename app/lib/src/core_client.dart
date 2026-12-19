@@ -327,27 +327,6 @@ class CustomInstructions {
   Map<String, dynamic> toJson() => {'enabled': enabled, 'content': content};
 }
 
-class PromptSection {
-  PromptSection.fromJson(Map j) : name = j['name'] as String, text = j['text'] as String;
-  final String name, text;
-}
-
-class SystemPrompt {
-  SystemPrompt.fromJson(Map j)
-    : sections = (j['sections'] as List).map((v) => PromptSection.fromJson(v as Map)).toList(),
-      timestamp = DateTime.fromMillisecondsSinceEpoch((j['timestamp'] as int) * 1000),
-      model = j['model'] as String,
-      project = j['project'] as String?,
-      characters = j['characters'] as int,
-      tokens = j['tokens'] as int;
-  final List<PromptSection> sections;
-  final DateTime timestamp;
-  final String model;
-  final String? project;
-  final int characters, tokens;
-  String get raw => sections.map((s) => s.text).join();
-}
-
 class CoreApi {
   final String? setupTicket;
   final void Function(Uri)? onMutation;
@@ -492,11 +471,9 @@ class CoreApi {
   Future<void> diagnostics(bool enabled) => _json(
     _http.put(config.http('/api/diagnostics'), headers: _headers, body: jsonEncode({'enabled': enabled})),
   );
-  Future<SystemPrompt?> prompt(String id, {required bool preview}) async {
-    final j = await _json(
-      _http.get(config.http('/api/conversations/$id/prompt${preview ? '/preview' : ''}'), headers: _headers),
-    );
-    return j == null ? null : SystemPrompt.fromJson(j as Map);
+  Future<String> previewPrompt() async {
+    final response = await _json(_http.get(config.http('/api/diagnostics/prompt'), headers: _headers)) as Map;
+    return response['text'] as String;
   }
 
   Future<List<ConversationSummary>> conversations() async {

@@ -494,15 +494,18 @@ async fn list_env_dir(
 // ---------------------------------------------------------------------------
 // Chat WebSocket
 
-async fn turn_deps(
+async fn turn_deps(app: &AppState, conv: &Conversation, llm: LlmClient) -> anyhow::Result<chat::TurnDeps> {
+    turn_deps_with_instructions(app, conv, llm, app.store.instructions().await?).await
+}
+
+async fn turn_deps_with_instructions(
     app: &AppState,
     conv: &Conversation,
     llm: LlmClient,
-    session: Uuid,
+    instructions: unum_proto::instructions::Instructions,
 ) -> anyhow::Result<chat::TurnDeps> {
     Ok(chat::TurnDeps {
-        session: Some(session),
-        instructions: app.store.instructions().await?,
+        instructions,
         server: app.clone(),
         hub: app.hub.clone(),
         llm,
@@ -578,7 +581,6 @@ async fn estimate_usage(
     conv: Option<&Conversation>,
     project: Option<Uuid>,
     llm_for: impl Fn(Uuid) -> LlmClient,
-    session: Uuid,
 ) -> Result<unum_proto::client::ContextUsage, String> {
     let draft;
     let conv = match conv {
@@ -588,19 +590,19 @@ async fn estimate_usage(
             &draft
         }
     };
-    let deps = turn_deps(app, conv, llm_for(conv.id), session).await.map_err(|e| format!("{e:#}"))?;
+    let deps = turn_deps(app, conv, llm_for(conv.id)).await.map_err(|e| format!("{e:#}"))?;
     crate::agent::usage(&deps.turn(conv)).await.map_err(|e| format!("{e:#}"))
 }
 
 /// Browsers cannot set headers on WebSocket requests, so the token may also
 /// come from the `token` query parameter (see [`bearer`]).
-async fn ws_handler(State(app): State<AppState>, Authed(session): Authed, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| chat_session(app, session.id, socket))
+async fn ws_handler(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| chat_session(app, socket))
 }
 
 /// One WebSocket follows one conversation at a time. Turns run in their own
 /// task (see [`chat`]), so closing the socket does not cancel a reply.
-async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
+async fn chat_session(app: AppState, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<CoreToClient>(256);
     let writer = tokio::spawn(async move {
@@ -722,7 +724,7 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                     },
                 };
                 let llm = llm_for(conv.id);
-                let deps = match turn_deps(&app, &conv, llm, session).await {
+                let deps = match turn_deps(&app, &conv, llm).await {
                     Ok(d) => d,
                     Err(e) => {
                         send_error(e.to_string()).await;
@@ -743,9 +745,7 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                             Some(saved) if saved.model == probe.model && saved.window == probe.window => {
                                 Ok(saved)
                             }
-                            _ => {
-                                estimate_usage(&app, current.as_deref(), new_project, llm_for, session).await
-                            }
+                            _ => estimate_usage(&app, current.as_deref(), new_project, llm_for).await,
                         }
                     }
                     Err(message) => Err(message),
