@@ -171,16 +171,15 @@ async def main():
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(350)
             await page.screenshot(path=OUT / f"03-screenshot-desktop-{scheme}.png")
-        await page.keyboard.press("Escape")
-        # Reopen at compact width: resizing an open overlay keeps its route.
+        # Close the split pane before reopening the same file as a compact route.
+        close = sem(page).get_by_role("button", name="Close", exact=True).first
+        await close.click(timeout=4000)
+        await close.wait_for(state="hidden", timeout=4000)
         await page.set_viewport_size({"width": 390, "height": 844})
-        # Let Flutter finish dismissing the dialog before tapping the same
-        # thumbnail again. The DOM may return while the barrier is fading.
         await page.wait_for_timeout(500)
         await sem(page).get_by_role("button", name="Browser screenshot").first.click(timeout=4000)
-        back = sem(page).get_by_role("button", name="Back", exact=True).first
         try:
-            await back.wait_for(timeout=4000)
+            await close.wait_for(timeout=4000)
         except Exception:
             await page.screenshot(path=OUT / "screenshot-open-failed.png")
             raise
@@ -188,7 +187,8 @@ async def main():
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(350)
             await page.screenshot(path=OUT / f"03-screenshot-mobile-{scheme}.png")
-        await back.click()
+        await page.go_back()
+        await close.wait_for(state="hidden", timeout=4000)
         await page.set_viewport_size({"width": 1280, "height": 900})
         await page.emulate_media(color_scheme="dark")
         await page.wait_for_timeout(500)
