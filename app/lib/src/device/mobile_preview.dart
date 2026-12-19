@@ -18,7 +18,8 @@ class MobilePreview extends StatelessWidget {
   const MobilePreview({required this.enabled, required this.child, super.key});
   final ValueListenable<bool> enabled;
   final Widget child;
-  static const statusHeight = 44.0, gestureHeight = 34.0;
+  static const statusHeight = TRMeasurements.previewStatusHeight,
+      gestureHeight = TRMeasurements.previewGestureHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -71,19 +72,24 @@ class _SystemBars extends StatelessWidget {
           right: TRSpacing.large,
           height: MobilePreview.statusHeight,
           child: IconTheme(
-            data: IconThemeData(color: color, size: 16),
+            data: IconThemeData(color: color, size: TRControlMetrics.compactIcon),
             child: Row(
               spacing: TRSpacing.extraSmall,
               children: [
                 Text(
                   '9:41',
                   textScaler: TextScaler.noScaling,
-                  style: TextStyle(inherit: false, color: color, fontSize: 14, fontWeight: FontWeight.w600),
+                  style: TextStyle(
+                    inherit: false,
+                    color: color,
+                    fontSize: TRTypography.labelSize,
+                    fontWeight: TRTypography.medium,
+                  ),
                 ),
                 const Spacer(),
                 const Icon(LucideIcons.signal),
                 const Icon(LucideIcons.wifi),
-                const Icon(LucideIcons.batteryFull, size: 20),
+                const Icon(LucideIcons.batteryFull, size: TRControlMetrics.largeIcon),
               ],
             ),
           ),
@@ -94,9 +100,9 @@ class _SystemBars extends StatelessWidget {
           bottom: TRSpacing.small,
           child: Center(
             child: Container(
-              width: 134,
-              height: 5,
-              decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3)),
+              width: TRMeasurements.previewGestureWidth,
+              height: TRMeasurements.previewGestureThickness,
+              decoration: BoxDecoration(color: color, borderRadius: const BorderRadius.all(TRRadii.full)),
             ),
           ),
         ),

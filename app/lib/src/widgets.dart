@@ -45,7 +45,7 @@ mixin ReloadOnReturn<T extends StatefulWidget> on State<T> {
 }
 
 /// Shared desktop limit for the workspace, excluding its horizontal insets.
-const double pageMaxWidth = 1024;
+const double pageMaxWidth = TRMeasurements.pageWidth;
 
 /// Keep the form anchored while the keyboard changes the available height.
 class AuthScaffold extends StatelessWidget {
@@ -73,8 +73,8 @@ class AuthScaffold extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final step = this.step;
-    return Scaffold(
-      body: SafeArea(
+    return TRSurface.page(
+      child: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) => SingleChildScrollView(
             padding: const EdgeInsets.symmetric(
@@ -96,7 +96,10 @@ class AuthScaffold extends StatelessWidget {
                       runSpacing: TRSpacing.small,
                       children: [
                         Brand(),
-                        SizedBox(width: 168, child: LanguagePicker(compact: true)),
+                        SizedBox(
+                          width: TRMeasurements.compactPickerWidth,
+                          child: LanguagePicker(compact: true),
+                        ),
                       ],
                     ),
                     const SizedBox(height: TRSpacing.twoExtraLarge),
@@ -130,7 +133,7 @@ class AuthScaffold extends StatelessWidget {
                     ],
                     const SizedBox(height: TRSpacing.extraLarge),
                     TextFieldTapRegion(
-                      child: constraints.maxWidth < 600
+                      child: constraints.maxWidth < TRBreakpoints.compact
                           ? Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               spacing: TRSpacing.small,
@@ -165,13 +168,13 @@ class Brand extends StatelessWidget {
       spacing: TRSpacing.small,
       children: [
         Container(
-          width: 32,
-          height: 32,
+          width: TRSpacing.twoExtraLarge,
+          height: TRSpacing.twoExtraLarge,
           decoration: BoxDecoration(
             color: colors.primary,
             borderRadius: const BorderRadius.all(TRRadii.large),
           ),
-          child: Icon(LucideIcons.sparkles, size: 18, color: colors.onPrimary),
+          child: Icon(LucideIcons.sparkles, size: TRControlMetrics.inlineIcon, color: colors.onPrimary),
         ),
         const TRText('Unum', variant: TRTextVariant.headingMd),
       ],
@@ -200,7 +203,7 @@ class StepDots extends StatelessWidget {
             Expanded(
               child: AnimatedContainer(
                 duration: TRMotion.normal,
-                height: 4,
+                height: TRSpacing.extraSmall,
                 decoration: BoxDecoration(
                   color: i <= current ? colors.primary : colors.surfaceMuted,
                   borderRadius: const BorderRadius.all(TRRadii.full),
@@ -273,12 +276,19 @@ class PageBody extends StatelessWidget {
 /// Titled settings card. Use Section.list when the body consists of divided rows.
 class Section extends StatelessWidget {
   const Section({required this.title, this.description, this.child, this.trailing, this.footer, super.key})
-    : rows = null;
-  const Section.list({required this.title, this.description, required List<Widget> children, super.key})
-    : rows = children,
-      child = null,
-      trailing = null,
-      footer = null;
+    : rows = null,
+      navigation = false;
+  const Section.list({
+    this.navigation = false,
+    required this.title,
+    this.description,
+    required List<Widget> children,
+    super.key,
+  }) : rows = children,
+       child = null,
+       trailing = null,
+       footer = null;
+  final bool navigation;
   final List<Widget>? rows;
 
   final String title;
@@ -290,24 +300,8 @@ class Section extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final footer = this.footer;
-    final header = Row(
-      spacing: TRSpacing.medium,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: TRSpacing.extraSmall,
-            children: [
-              TRText(title, variant: TRTextVariant.headingSm),
-              if (description != null)
-                TRText(description!, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-            ],
-          ),
-        ),
-        if (trailing != null) Semantics(container: true, child: trailing),
-      ],
-    );
-    if (rows case final items?) return TRListCard(header: header, children: items);
+    final header = TRSectionHeader(title: title, description: description, trailing: trailing);
+    if (rows case final items?) return TRListCard(navigation: navigation, header: header, children: items);
     return TRCard(
       padding: TRCardPadding.lg,
       child: Column(
@@ -341,7 +335,7 @@ void snack(BuildContext context, String message, {String? id, bool error = false
       title: Text(message),
       action: action,
       variant: error ? TRStatusVariant.danger : TRStatusVariant.neutral,
-      duration: Duration(seconds: error ? 5 : 3),
+      duration: error ? TRMotion.toast : TRMotion.toastShort,
     ),
   );
 }

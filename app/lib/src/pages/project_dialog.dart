@@ -385,7 +385,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                 )
               : LayoutBuilder(
                   builder: (context, box) {
-                    final fold = crumbs.length > 1 && (crumbs.length > 2 || box.maxWidth < 220);
+                    final fold =
+                        crumbs.length > 1 && (crumbs.length > 2 || box.maxWidth < TRMeasurements.measureMd);
                     final visible = fold ? [crumbs.last] : crumbs;
                     const arrow = Icon(LucideIcons.chevronRight, size: TRSpacing.medium);
                     return Row(
@@ -465,7 +466,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
               TextSpan(text: value.substring(0, match.start)),
               TextSpan(
                 text: match.group(0),
-                style: TextStyle(fontWeight: FontWeight.bold, color: context.tinyrackTheme.text),
+                style: TextStyle(fontWeight: TRTypography.bold, color: context.tinyrackTheme.text),
               ),
               TextSpan(text: value.substring(match.end)),
             ],
@@ -494,7 +495,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
             if (fits(
               TextSpan(
                 text: short,
-                style: const TextStyle(fontWeight: FontWeight.bold),
+                style: const TextStyle(fontWeight: TRTypography.bold),
               ),
             )) {
               return Semantics(label: value, excludeSemantics: true, child: _highlight(short));
@@ -597,7 +598,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
               ? _highlight(_base(path))
               : Text(_base(path), maxLines: 1, overflow: TextOverflow.ellipsis),
           description: last || _searching
-              ? Tooltip(
+              ? TRTooltip(
                   message: path,
                   child: _searching
                       ? _highlight(path, path: true)
@@ -658,7 +659,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
               // Keep controls above the list fixed. In very short windows the body
               // scrolls as a unit instead of pushing actions behind the keyboard.
               final minHeight =
-                  (phone ? 370.0 : 310.0) * MediaQuery.textScalerOf(context).scale(1).clamp(1, 3);
+                  (phone ? TRMeasurements.measureXl : TRMeasurements.overlayWidthSm) *
+                  MediaQuery.textScalerOf(context).scale(TRTypography.labelSize) /
+                  TRTypography.labelSize;
               final content = Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: TRSpacing.small,
@@ -700,7 +703,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                         _icon(LucideIcons.x, l.projectCancelNew, () => _creating(false)),
                       ],
                     ),
-                  if (_loading && _results.isNotEmpty) const LinearProgressIndicator(),
+                  if (_loading && _results.isNotEmpty) const TRProgress(),
                   Expanded(child: _list()),
                 ],
               );
@@ -724,7 +727,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                   ? LucideIcons.search
                   : LucideIcons.folderOpen,
             ),
-            label: Tooltip(
+            label: TRTooltip(
               message: status,
               child: TRText(
                 status,
@@ -757,14 +760,13 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final phone = constraints.maxWidth < 640;
+      final phone = constraints.maxWidth < TRBreakpoints.small;
       return PopScope<Project>(
         canPop: !_busy && (!phone || _history.isEmpty),
         onPopInvokedWithResult: (popped, result) {
           if (!popped && !_busy && _history.isNotEmpty) _browse(_history.removeLast(), remember: false);
         },
-        child: Material(
-          type: MaterialType.transparency,
+        child: TRSurface.overlay(
           child: Focus(
             onKeyEvent: _keyEvent,
             child: DefaultTextStyle.merge(
@@ -781,8 +783,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                           child: Padding(
                             padding: const EdgeInsets.all(TRSpacing.large),
                             child: SizedBox(
-                              width: 580,
-                              height: 580,
+                              width: TRMeasurements.overlayWidthLg,
+                              height: TRMeasurements.overlayWidthLg,
                               child: TRCard(
                                 padding: TRCardPadding.lg,
                                 semanticContainer: false,

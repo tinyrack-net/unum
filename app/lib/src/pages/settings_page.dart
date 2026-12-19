@@ -557,7 +557,7 @@ class _DeviceSettingsState extends State<DeviceSettings> {
                   ? TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
                   : LoadingRegion(
                       child: LoadingIdentities(
-                        icon: const Icon(LucideIcons.monitor, size: 18),
+                        icon: const Icon(LucideIcons.monitor, size: TRControlMetrics.inlineIcon),
                         actions: [
                           LoadingSlot(TRButton(onPressed: null, child: Text(context.l10n.settingsRevoke))),
                         ],
@@ -654,7 +654,7 @@ class _DeviceRow extends StatelessWidget {
     return Row(
       spacing: TRSpacing.medium,
       children: [
-        Icon(_icon(s.name), size: 18, color: colors.textMuted),
+        Icon(_icon(s.name), size: TRControlMetrics.inlineIcon, color: colors.textMuted),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

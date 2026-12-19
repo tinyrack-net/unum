@@ -128,7 +128,7 @@ Future<void> runUpdateCheck(
     final progress = OverlayEntry(
       builder: (context) => Stack(
         children: [
-          const ModalBarrier(dismissible: false, color: Colors.black54),
+          ModalBarrier(dismissible: false, color: context.tinyrackTheme.scrim),
           ValueListenableBuilder<int?>(
             valueListenable: percent,
             builder: (context, value, _) => UpdateProgress(version: release.version, percent: value),

@@ -201,16 +201,16 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
           ),
           Section(
             title: context.l10n.capsulesRequestedAccess,
-            child: SelectableText(
+            child: TRText.selectable(
               const JsonEncoder.withIndent('  ').convert({
                 for (final k in ['read', 'write', 'fetch']) k: script[k],
               }),
             ),
           ),
-          Section(title: 'JavaScript', child: SelectableText(script['code'] as String)),
+          Section(title: 'JavaScript', child: TRText.selectable(script['code'] as String)),
           Section(
             title: context.l10n.capsulesTests,
-            child: SelectableText(
+            child: TRText.selectable(
               script['tests'] == '' ? context.l10n.capsulesNoTestsSaved : script['tests'] as String,
             ),
           ),

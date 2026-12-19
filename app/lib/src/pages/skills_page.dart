@@ -149,6 +149,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
                 ),
         ),
         Section.list(
+          navigation: skills == null || skills.isNotEmpty,
           title: context.l10n.settingsSkills,
           description: context.l10n.skillsTurnedOffSkillsAreKeptButThe,
           children: [

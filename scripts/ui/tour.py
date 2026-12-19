@@ -133,6 +133,35 @@ async def pointer_states(page: Page, group):
         problems.append(f"Expected distinct hover/press and restored resting surface: {fills}")
 
 
+def check_card_alignment(path: pathlib.Path, size: str, scheme: str, skills: bool):
+    """Compare painted content, not the Flutter semantics containers.
+
+    Sample the left strip of the two settings cards in the tour's fixed
+    viewports. Exclude navigation, the introductory paragraph and switches.
+    Allow for a one-pixel difference in glyph bearings and antialiasing.
+    """
+    image = Image.open(path).convert("L")
+    desktop = size == "desktop"
+    x = 265 if desktop else 10
+    top = 115 if desktop else (210 if skills else 155)
+    bottom = (350 if skills else 305) if desktop else (495 if skills else 380)
+    strip = image.crop((x, top, x + 120, bottom))
+    ink = strip.point(lambda v: 255 if (v > 120 if scheme == "dark" else v < 160) else 0)
+    starts = []
+    previous = -1
+    for y in range(ink.height):
+        bounds = ink.crop((0, y, ink.width, y + 1)).getbbox()
+        if not bounds:
+            continue
+        if not starts or y - previous > 3:
+            starts.append(bounds[0])
+        else:
+            starts[-1] = min(starts[-1], bounds[0])
+        previous = y
+    if len(starts) < 4 or max(starts) - min(starts) > 1:
+        problems.append(f"{path.name}: inconsistent card content starts: {starts}")
+
+
 async def shot(page: Page, name: str):
     sizes = SIZES.copy()
     if name in {"03-setup-llm", "08-chat-done", "10-settings-model", "14-login"}:
@@ -152,6 +181,8 @@ async def shot(page: Page, name: str):
                 assert bounds and bounds["width"] >= minimum, (name, bounds)
             path = OUT / f"{name}-{size}-{scheme}.png"
             await page.screenshot(path=path)
+            if name in {"11c-settings-skills", "11c-settings-mcp"}:
+                check_card_alignment(path, size, scheme, name.endswith("skills"))
             if scheme == "dark":
                 check_dark_text(path)
     await page.set_viewport_size({"width": 1280, "height": 800})

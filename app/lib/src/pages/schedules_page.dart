@@ -424,7 +424,7 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
                   content: _stack([
                     if (r.started != null && r.finished != null)
                       Text(context.l10n.schedulesDuration((r.finished! - r.started!).toString())),
-                    if (r.result.isNotEmpty) SelectableText(r.result),
+                    if (r.result.isNotEmpty) TRText.selectable(r.result),
                     if (r.conversation != null)
                       TRButton(
                         onPressed: () => context.go(Routes.conversation(r.conversation!)),

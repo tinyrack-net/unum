@@ -124,8 +124,8 @@ class _BrowserViewerState extends State<BrowserViewer> {
     final ready = _jpeg != null && !_returning;
     Widget control(String label, IconData icon, VoidCallback action) =>
         TRIconButton(label: label, icon: Icon(icon), onPressed: ready ? action : null);
-    return Scaffold(
-      body: SafeArea(
+    return TRSurface.page(
+      child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(TRSpacing.medium),
           child: Column(

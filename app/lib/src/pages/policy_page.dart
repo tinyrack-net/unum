@@ -189,7 +189,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
 
   Widget _ruleLayout(Widget text, Widget control) => LayoutBuilder(
     builder: (context, c) {
-      if (c.maxWidth < 480) {
+      if (c.maxWidth < TRMeasurements.inlinePanelWidth) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: TRSpacing.small,

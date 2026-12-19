@@ -229,7 +229,7 @@ class _Empty extends StatelessWidget {
       child: Column(
         spacing: TRSpacing.medium,
         children: [
-          Icon(LucideIcons.server, size: 28, color: colors.textMuted),
+          Icon(LucideIcons.server, size: TRSpacing.extraLarge, color: colors.textMuted),
           const TRText('No environments yet', variant: TRTextVariant.headingSm),
           const TRText(
             'Connect an environment to run code.',
@@ -252,7 +252,10 @@ const _loadingEnvironment = TRCard(
   child: Row(
     spacing: TRSpacing.medium,
     children: [
-      SizedBox.square(dimension: 40, child: TRSkeleton(shape: TRSkeletonShape.rectangle)),
+      SizedBox.square(
+        dimension: TRControlMetrics.largeHeight,
+        child: TRSkeleton(shape: TRSkeletonShape.rectangle),
+      ),
       Expanded(
         child: Column(
           spacing: TRSpacing.extraSmall,
@@ -346,13 +349,17 @@ class _EnvCard extends StatelessWidget {
             spacing: TRSpacing.medium,
             children: [
               Container(
-                width: 40,
-                height: 40,
+                width: TRControlMetrics.largeHeight,
+                height: TRControlMetrics.largeHeight,
                 decoration: BoxDecoration(
                   color: colors.surfaceMuted,
                   borderRadius: const BorderRadius.all(TRRadii.large),
                 ),
-                child: Icon(isNode ? LucideIcons.laptop : LucideIcons.box, size: 20, color: colors.text),
+                child: Icon(
+                  isNode ? LucideIcons.laptop : LucideIcons.box,
+                  size: TRControlMetrics.largeIcon,
+                  color: colors.text,
+                ),
               ),
               Expanded(
                 child: Column(
@@ -402,8 +409,8 @@ class _StatusDot extends StatelessWidget {
     spacing: TRSpacing.extraSmall,
     children: [
       Container(
-        width: 8,
-        height: 8,
+        width: TRSpacing.small,
+        height: TRSpacing.small,
         decoration: BoxDecoration(color: color, shape: BoxShape.circle),
       ),
       TRText(label, variant: TRTextVariant.caption, color: TRTextColor.muted),

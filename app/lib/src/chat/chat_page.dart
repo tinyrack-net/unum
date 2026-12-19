@@ -1178,7 +1178,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 /// shrink-wrapped and centered.
 Widget _centered(Widget child) => Center(
   child: ConstrainedBox(
-    constraints: const BoxConstraints(maxWidth: pageMaxWidth + TRSpacing.large * 2),
+    constraints: const BoxConstraints(maxWidth: pageMaxWidth + TRSpacing.twoExtraLarge),
     child: SizedBox(width: double.infinity, child: child),
   ),
 );
@@ -1452,10 +1452,12 @@ class _EmptyState extends StatelessWidget {
       builder: (context, constraints) => SingleChildScrollView(
         padding: const EdgeInsets.all(TRSpacing.large),
         child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: constraints.maxHeight - TRSpacing.large * 2),
+          constraints: BoxConstraints(
+            minHeight: constraints.maxHeight - const EdgeInsets.all(TRSpacing.large).vertical,
+          ),
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
+              constraints: const BoxConstraints(maxWidth: TRMeasurements.readingWidth),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 spacing: TRSpacing.large,
@@ -1531,7 +1533,7 @@ class _Screenshot extends StatelessWidget {
         child: Align(
           alignment: Alignment.centerLeft,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
+            constraints: const BoxConstraints(maxWidth: TRMeasurements.inlinePanelWidth),
             child: DecoratedBox(
               position: DecorationPosition.foreground,
               decoration: BoxDecoration(

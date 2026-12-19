@@ -48,7 +48,7 @@ class ChatMarkdown extends StatelessWidget {
     final compact =
         TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
     final body = role(TRTextVariant.body);
-    final strong = body.copyWith(fontWeight: FontWeight.w700);
+    final strong = body.copyWith(fontWeight: TRTypography.bold);
     return MarkdownStyleSheet(
       p: body,
       pPadding: EdgeInsets.zero,
@@ -72,7 +72,9 @@ class ChatMarkdown extends StatelessWidget {
       blockquote: body.copyWith(color: colors.textMuted),
       blockquotePadding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium, vertical: TRSpacing.small),
       blockquoteDecoration: BoxDecoration(
-        border: Border(left: BorderSide(color: colors.borderStrong, width: 3)),
+        border: Border(
+          left: BorderSide(color: colors.borderStrong, width: TRControlMetrics.accentWidth),
+        ),
       ),
       tableHead: strong,
       tableBody: body,
@@ -186,8 +188,8 @@ class _FullText extends StatelessWidget {
   final List<String> lines;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: Column(
+  Widget build(BuildContext context) => TRSurface.page(
+    child: Column(
       children: [
         TRPaneHeader(
           leading: TRIconButton(
