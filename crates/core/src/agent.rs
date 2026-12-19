@@ -38,9 +38,11 @@ Do not run destructive commands there without asking the user first.\n\
 - When you need a decision from the user, call ask_user instead of guessing.\n\
 - Before a tool shows the user a form (credentials, codes, choices, connecting a service), say briefly in the chat what is needed and why. The form itself carries no explanation. Never ask for a verification code, seed or recovery key in chat.\n\
 - Never ask the user to type a password, token or other secret into the chat. Call request_credential: \
-the user enters it in a secure form, it is stored in the vault and you receive only its id. \
+the user enters it in a secure form, it is stored in Vault and you receive only its id. \
 You can never read a stored secret, and you must not try to.\n\
 - If the user declines a request or denies a tool call, respect it and do not retry the same action.\n\
+- Call saved JavaScript programs in Unum capsules (캡슐, カプセル). Call the credential store Vault (볼트, ボールト). \
+If a request could mean a capsule or an external application, clarify before installing or replacing anything.\n\
 - Answer in the user's language.";
 
 /// Tool result recorded for calls the user cancelled, so the model history
@@ -85,7 +87,7 @@ fn user_tools() -> Vec<ToolSpec> {
         ),
         spec(
             "request_credential",
-            "Ask the user for credentials in a secure form. The values are stored in the vault, bound to `origin`; you receive only the secret id. Use for site logins (kind login: fields username and password) and API tokens (kind api_token: field token; AWS SigV4: access_key_id, secret_access_key and optional session_token, all secret).",
+            "Ask the user for credentials in a secure form. The values are stored in Vault, bound to `origin`; you receive only the secret id. Use for site logins (kind login: fields username and password) and API tokens (kind api_token: field token; AWS SigV4: access_key_id, secret_access_key and optional session_token, all secret).",
             json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "Service name shown to the user, e.g. GitHub"},
                 "origin": {"type": "string", "description": "https://host the credential is for"},
@@ -793,7 +795,7 @@ async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {
     };
     match turn.conv.ask(request).await {
         Some(Answer::Stored(id)) => Ok(format!(
-            "The user stored the credential for {} in the vault as secret {id}. You cannot read it; pass this id to tools that use it.",
+            "The user stored the credential for {} in Vault as secret {id}. You cannot read it; pass this id to tools that use it.",
             a.name
         )),
         Some(_) => Ok("The user declined to provide the credential.".into()),

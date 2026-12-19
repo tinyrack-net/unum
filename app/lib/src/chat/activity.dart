@@ -12,13 +12,13 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
   final l = messages ?? currentMessages;
   final a = args is Map ? args : const {};
   final (icon, label) = switch (name) {
-    'app_list' => (LucideIcons.layers, l.activityInstalledApps),
-    'app_save' => (LucideIcons.layers, l.activitySaveApp),
+    'capsule_list' => (LucideIcons.layers, l.activityInstalledCapsules),
+    'capsule_save' => (LucideIcons.layers, l.activitySaveCapsule),
     'dry_run' => (
       LucideIcons.circleCheck,
-      a['app'] != null || a['tests'] != null ? l.activityTestApp : l.activityTryATestRun,
+      a['capsule'] != null || a['tests'] != null ? l.activityTestCapsule : l.activityTryATestRun,
     ),
-    'runtime_run' => (LucideIcons.play, a['app'] != null ? l.activityRunApp : l.activityRunTheTask),
+    'runtime_run' => (LucideIcons.play, a['capsule'] != null ? l.activityRunCapsule : l.activityRunTheTask),
     'files_list' => (LucideIcons.folderOpen, l.activityFindSharedFiles),
     'files_read' => (LucideIcons.fileText, l.activityReadASharedFile),
     'files_write' => (LucideIcons.filePen, l.activitySaveASharedFile),
@@ -52,7 +52,7 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'mcp_add' => (LucideIcons.plug, l.activityConnectAService),
     'skill_read' => (
       LucideIcons.bookOpenText,
-      a['name'] == 'app-development' ? l.activityAppGuide : l.activityReviewTaskInstructions,
+      a['name'] == 'capsule-development' ? l.activityCapsuleGuide : l.activityReviewTaskInstructions,
     ),
     'skill_install' => (LucideIcons.bookOpenText, l.activityInstallASkill),
     'skill_write' => (LucideIcons.bookOpenText, l.activitySaveASkill),
@@ -126,7 +126,7 @@ String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? me
     TurnPhase.preparing => l.activityReviewingYourRequest,
     TurnPhase.reasoning => l.activityConsideringTheNextStep,
     TurnPhase.generating => switch (activity.tool) {
-      'app_save' => l.activityPreparingApp,
+      'capsule_save' => l.activityPreparingCapsule,
       'dry_run' => l.activityPreparingATestRun,
       'runtime_run' => l.activityPreparingTheTask,
       'env_write_file' || 'files_write' => l.activityPreparingFileContents,

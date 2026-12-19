@@ -20,7 +20,7 @@ import 'about_page.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
 import 'provider_dialog.dart';
-import 'apps_page.dart';
+import 'capsules_page.dart';
 import 'files_page.dart';
 import 'notes_page.dart';
 import 'subagents_page.dart';
@@ -30,13 +30,13 @@ import 'this_device_page.dart';
 import 'vault_page.dart';
 
 enum _SettingsGroup {
-  assistant,
+  unum,
   features,
   workspace,
   security;
 
   String label(AppLocalizations l) => switch (this) {
-    _SettingsGroup.assistant => l.settingsAssistant,
+    _SettingsGroup.unum => l.settingsUnum,
     _SettingsGroup.features => l.settingsFeatures,
     _SettingsGroup.workspace => l.settingsWorkspace,
     _SettingsGroup.security => l.settingsSecurity,
@@ -44,11 +44,11 @@ enum _SettingsGroup {
 }
 
 enum SettingsCategory {
-  model(_SettingsGroup.assistant, LucideIcons.sparkles),
-  instructions(_SettingsGroup.assistant, LucideIcons.notebook),
-  skills(_SettingsGroup.assistant, LucideIcons.bookOpenText),
-  mcp(_SettingsGroup.assistant, LucideIcons.plug),
-  apps(_SettingsGroup.features, LucideIcons.blocks),
+  model(_SettingsGroup.unum, LucideIcons.sparkles),
+  instructions(_SettingsGroup.unum, LucideIcons.notebook),
+  skills(_SettingsGroup.unum, LucideIcons.bookOpenText),
+  mcp(_SettingsGroup.unum, LucideIcons.plug),
+  capsules(_SettingsGroup.features, LucideIcons.blocks),
   notes(_SettingsGroup.features, LucideIcons.notebook),
   subagents(_SettingsGroup.features, LucideIcons.network),
   scheduledTasks(_SettingsGroup.features, LucideIcons.calendarClock),
@@ -71,7 +71,7 @@ enum SettingsCategory {
     SettingsCategory.model => l.settingsModel,
     SettingsCategory.skills => l.settingsSkills,
     SettingsCategory.mcp => l.settingsMcp,
-    SettingsCategory.apps => l.settingsApps,
+    SettingsCategory.capsules => l.settingsCapsules,
     SettingsCategory.notes => l.notesTitle,
     SettingsCategory.subagents => l.settingsSubagents,
     SettingsCategory.scheduledTasks => l.schedulesTitle,
@@ -90,7 +90,7 @@ enum SettingsCategory {
     SettingsCategory.model => l.settingsModelHint,
     SettingsCategory.skills => l.settingsSkillsHint,
     SettingsCategory.mcp => l.settingsMcpHint,
-    SettingsCategory.apps => l.settingsAppsHint,
+    SettingsCategory.capsules => l.settingsCapsulesHint,
     SettingsCategory.notes => l.settingsNotesHint,
     SettingsCategory.subagents => l.settingsSubagentsHint,
     SettingsCategory.scheduledTasks => l.settingsSchedulesHint,
@@ -274,7 +274,7 @@ class SettingsCategoryPage extends StatelessWidget {
         onUnauthorized: session.unauthorized,
         leading: leading,
       ),
-      SettingsCategory.apps => AppsSettings(session: session, leading: leading),
+      SettingsCategory.capsules => CapsulesSettings(session: session, leading: leading),
       SettingsCategory.files => FilesSettings(session: session, leading: leading),
       SettingsCategory.subagents => SubagentsPage(session: session, leading: leading),
       SettingsCategory.scheduledTasks => SchedulesPage(session: session, leading: leading),
@@ -498,7 +498,7 @@ class _ModelSettingsState extends State<ModelSettings> {
   }
 }
 
-/// Signed-in apps and browsers.
+/// Signed-in Unum clients and browsers.
 class DeviceSettings extends StatefulWidget {
   const DeviceSettings({required this.session, this.leading, super.key});
 

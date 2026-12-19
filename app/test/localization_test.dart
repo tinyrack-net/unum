@@ -18,6 +18,24 @@ void main() {
     expect(ko.serverError('Sign-in denied or expired'), ko.authDenied);
     expect(ko.serverError('service: custom error'), 'service: custom error');
   });
+  test('settings, approvals and schedules use the same product terms', () {
+    for (final (tag, capsule, vault) in [
+      ('en', 'Capsule', 'Vault'),
+      ('ko', '캡슐', '볼트'),
+      ('ja', 'カプセル', 'ボールト'),
+    ]) {
+      final l = lookupAppLocalizations(Locale(tag));
+      expect(l.settingsUnum, 'Unum');
+      expect(l.settingsVault, vault);
+      expect(l.requestSaveToVault, contains(vault));
+      expect(l.commonCapsule, capsule);
+      expect(l.settingsCapsules, startsWith(capsule));
+      for (final label in [l.approvalCapsuleInstall, l.activityRunCapsule, l.schedulesCapsule('demo')]) {
+        expect(label.toLowerCase(), contains(capsule.toLowerCase()));
+      }
+    }
+  });
+
   test('every selectable locale has a name and a complete catalog', () {
     Map<String, dynamic> catalog(String tag) {
       final file = File('lib/src/l10n/arb/app_$tag.arb');

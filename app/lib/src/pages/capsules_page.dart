@@ -18,16 +18,16 @@ import '../session.dart';
 import '../loading.dart';
 import '../widgets.dart';
 
-class AppsSettings extends StatefulWidget {
-  const AppsSettings({required this.session, this.leading, this.name, super.key});
+class CapsulesSettings extends StatefulWidget {
+  const CapsulesSettings({required this.session, this.leading, this.name, super.key});
   final String? name;
   final AppSession session;
   final Widget? leading;
   @override
-  State<AppsSettings> createState() => _AppsState();
+  State<CapsulesSettings> createState() => _CapsulesState();
 }
 
-class _AppsState extends State<AppsSettings> with ReloadOnReturn {
+class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
   @override
   void reload() => load(name: widget.name);
   CoreApi get api => widget.session.api;
@@ -39,7 +39,7 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
   @override
   void initState() {
     super.initState();
-    names = widget.session.queries.peek(Queries.apps);
+    names = widget.session.queries.peek(Queries.capsules);
 
     reload();
   }
@@ -53,15 +53,13 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
     });
     try {
       if (reset != null && name != null) {
-        final action = reset ? context.l10n.appsResetData : context.l10n.appsUninstall;
+        final action = reset ? context.l10n.capsulesResetData : context.l10n.capsulesUninstall;
         final ok = await showTRAlertDialog<bool>(
           context: context,
           builder: (c) => TRAlertDialog(
-            title: Text(context.l10n.appsConfirmAction(action.toString(), name.toString())),
+            title: Text(context.l10n.capsulesConfirmAction(action.toString(), name.toString())),
             description: Text(
-              reset
-                  ? context.l10n.appsThisPermanentlyClearsTheAppSPrivate
-                  : context.l10n.appsTheCodeTestsAndPrivateDataWill,
+              reset ? context.l10n.capsulesResetWarning : context.l10n.capsulesTheCodeTestsAndPrivateDataWill,
             ),
             actions: [
               TRButton(
@@ -75,18 +73,18 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
         );
         if (ok != true) return;
         if (reset) {
-          await api.resetApp(name);
+          await api.resetCapsule(name);
         } else {
-          await api.uninstallApp(name);
+          await api.uninstallCapsule(name);
           if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
           return;
         }
       }
-      final apps = name == null ? await widget.session.queries.fetch(Queries.apps) : null;
-      final details = name == null ? null : await api.appInfo(name);
+      final capsules = name == null ? await widget.session.queries.fetch(Queries.capsules) : null;
+      final details = name == null ? null : await api.capsuleInfo(name);
       if (mounted) {
         setState(() {
-          names = apps;
+          names = capsules;
           selected = details;
         });
       }
@@ -115,12 +113,12 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: Text(context.l10n.settingsApps),
+        title: Text(context.l10n.settingsCapsules),
         contentMaxWidth: pageMaxWidth,
         paneActions: [
           TRPaneAction(
             iconOnly: true,
-            label: context.l10n.appsRefreshApps,
+            label: context.l10n.capsulesRefresh,
             icon: LucideIcons.refreshCw,
             onPressed: busy ? null : reload,
           ),
@@ -131,8 +129,8 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
 
         if (widget.name == null)
           Section(
-            title: context.l10n.appsInstalledApps,
-            description: context.l10n.appsAskTheAssistantToCreateAndTest,
+            title: context.l10n.capsulesInstalled,
+            description: context.l10n.capsulesIntroduction,
             child: TRNavigationGroup(
               children: [
                 if (names == null && busy)
@@ -142,12 +140,12 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
                       trailing: Icon(LucideIcons.chevronRight),
                     ),
                   ),
-                if (names?.isEmpty ?? false) Text(context.l10n.appsNoMiniAppsInstalled),
-                for (final app in names ?? const <String>[])
+                if (names?.isEmpty ?? false) Text(context.l10n.capsulesEmpty),
+                for (final capsule in names ?? const <String>[])
                   TRNavigationRow(
-                    label: Text(app),
+                    label: Text(capsule),
                     leading: const Icon(LucideIcons.blocks),
-                    onPressed: () => context.go(Routes.detail(SettingsCategory.apps, app)),
+                    onPressed: () => context.go(Routes.detail(SettingsCategory.capsules, capsule)),
                   ),
               ],
             ),
@@ -165,7 +163,7 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
                     spacing: TRSpacing.medium,
                     runSpacing: TRSpacing.small,
                     children: [
-                      for (final action in [context.l10n.appsResetData, context.l10n.appsUninstall])
+                      for (final action in [context.l10n.capsulesResetData, context.l10n.capsulesUninstall])
                         LoadingSlot(TRButton(onPressed: null, child: Text(action))),
                     ],
                   ),
@@ -184,14 +182,14 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
         ] else if (script != null && name != null) ...[
           Section(
             title: name,
-            description: context.l10n.appsPrivateStorage(selected!['stored_keys'].toString()),
+            description: context.l10n.capsulesPrivateStorage(selected!['stored_keys'].toString()),
             child: Wrap(
               spacing: TRSpacing.medium,
               runSpacing: TRSpacing.small,
               children: [
                 for (final (reset, action) in [
-                  (true, context.l10n.appsResetData),
-                  (false, context.l10n.appsUninstall),
+                  (true, context.l10n.capsulesResetData),
+                  (false, context.l10n.capsulesUninstall),
                 ])
                   TRButton(
                     appearance: TRAppearance.outline,
@@ -202,7 +200,7 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
             ),
           ),
           Section(
-            title: context.l10n.appsRequestedAccess,
+            title: context.l10n.capsulesRequestedAccess,
             child: SelectableText(
               const JsonEncoder.withIndent('  ').convert({
                 for (final k in ['read', 'write', 'fetch']) k: script[k],
@@ -211,9 +209,9 @@ class _AppsState extends State<AppsSettings> with ReloadOnReturn {
           ),
           Section(title: 'JavaScript', child: SelectableText(script['code'] as String)),
           Section(
-            title: context.l10n.appsTests,
+            title: context.l10n.capsulesTests,
             child: SelectableText(
-              script['tests'] == '' ? context.l10n.appsNoTestsSaved : script['tests'] as String,
+              script['tests'] == '' ? context.l10n.capsulesNoTestsSaved : script['tests'] as String,
             ),
           ),
         ],

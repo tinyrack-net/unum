@@ -6,7 +6,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'chat/chat_page.dart';
 import 'pages/connect_page.dart';
-import 'pages/apps_page.dart';
+import 'pages/capsules_page.dart';
 import 'pages/notes_page.dart';
 import 'pages/schedules_page.dart';
 import 'pages/home_shell.dart';
@@ -185,10 +185,11 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
           ),
         ),
       ],
-      SettingsCategory.apps => [
+      SettingsCategory.capsules => [
         detail(
           ':name',
-          (s) => AppsSettings(session: session, name: s.pathParameters['name'], leading: const SettingsUp()),
+          (s) =>
+              CapsulesSettings(session: session, name: s.pathParameters['name'], leading: const SettingsUp()),
         ),
       ],
       SettingsCategory.scheduledTasks => [

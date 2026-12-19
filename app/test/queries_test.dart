@@ -50,7 +50,7 @@ void main() {
     final first = q.fetch(Queries.sharedFiles);
     api.requests.single.complete(['a']);
     await first;
-    q.mutation(Uri.parse('https://example.test/api/apps/a'));
+    q.mutation(Uri.parse('https://example.test/api/capsules/a'));
     expect(q.peek(Queries.sharedFiles), ['a']);
     q.mutation(Uri.parse('https://example.test/api/files/a'));
     final reload = q.fetch(Queries.sharedFiles);

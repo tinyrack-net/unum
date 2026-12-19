@@ -356,7 +356,7 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
               Text(
                 t.action['prompt'] as String? ??
                     t.action['message'] as String? ??
-                    context.l10n.schedulesApp((t.action['name']).toString()),
+                    context.l10n.schedulesCapsule((t.action['name']).toString()),
               ),
               Text(
                 context.l10n.scheduleScopeValue(
@@ -415,7 +415,7 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
               if (!historyReady && error == null)
                 const LoadingRegion(child: LoadingRows(leading: Icon(LucideIcons.chevronRight)))
               else if (historyReady && runs.isEmpty)
-                Text(context.l10n.appsNoRuns),
+                Text(context.l10n.capsulesNoRuns),
               for (final r in runs)
                 TRCollapsible(
                   trigger: Text(

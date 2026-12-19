@@ -480,18 +480,18 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     async def invoke(tool, args):
         _, events = await chat(token, script(call(tool, args), "@say done"), on_request=lambda e: {"type": "approve"})
         return outputs(events)
-    check('unknown field' in await invoke('app_save', {'name':'legacy','code':'return 1','browser':{}}),
+    check('unknown field' in await invoke('capsule_save', {'name':'legacy','code':'return 1','browser':{}}),
           'removed browser grants are rejected, not silently downgraded')
-    app = {"name": "count", "read": ["sample.txt"], "write": ["sample.txt"],
+    capsule = {"name": "count", "read": ["sample.txt"], "write": ["sample.txt"],
            "code": "const n=(await storage.get('n')??0)+1; await storage.set('n',n); "
                    "await files.writeText('sample.txt', (await files.readText('sample.txt'))+n); return n;",
            "tests": "test('count',()=>assert(result===1))"}
-    check("installed" in await invoke("app_save", app), "save app with tests")
-    dry = await invoke("dry_run", {"app":"count", "inputs":{"sample.txt":"mock"}})
+    check("installed" in await invoke("capsule_save", capsule), "save capsule with tests")
+    dry = await invoke("dry_run", {"capsule":"count", "inputs":{"sample.txt":"mock"}})
     check('"ok":true' in dry and 'mock1' in dry, f"preview output and tests: {dry[:350]}")
     check((await c.get(file, headers=h)).text == "original", "dry run cannot commit files")
-    check('"result":1' in await invoke("runtime_run", {"app":"count"}), "dry run cannot commit app state")
-    check('"result":2' in await invoke("runtime_run", {"app":"count"}), "live app persists its state")
+    check('"result":1' in await invoke("runtime_run", {"capsule":"count"}), "dry run cannot commit capsule state")
+    check('"result":2' in await invoke("runtime_run", {"capsule":"count"}), "live capsule persists its state")
     check((await c.get(file, headers=h)).text == "original12", "live run commits approved files")
     check("unapproved output" in await invoke("runtime_run", {"code":"await files.writeText('sample.txt','bad')"}),
           "host rejects writes without a grant")
@@ -505,11 +505,11 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
         req={"read":reads,"fetch":[{"url":"https://example.org/v1/"}],"code":f"await fetch('https://example.org/v1/query',{{method:'{method}'}})"}
         _,events=await chat(token,script(call("runtime_run",req),"@say done"),on_request=deny_send)
         check([e["request"]["tool"] for e in events if e["type"]=="request"]==["runtime_run","fetch"] and "not approved" in outputs(events),"separate approval before "+method)
-    app_url=f"{BASE}/api/apps/count"
-    info=(await c.get(app_url,headers=h)).json()
-    check(info["stored_keys"]==1 and "storage" not in info and info["script"]["tests"]==app["tests"],"app inspection excludes state")
-    check((await c.post(app_url+"/reset",headers=h)).is_success and (await c.get(app_url,headers=h)).json()["stored_keys"]==0,"reset app data")
-    check((await c.delete(app_url,headers=h)).is_success and "count" not in (await c.get(BASE+"/api/apps",headers=h)).json(),"uninstall mini-app")
+    capsule_url=f"{BASE}/api/capsules/count"
+    info=(await c.get(capsule_url,headers=h)).json()
+    check(info["stored_keys"]==1 and "storage" not in info and info["script"]["tests"]==capsule["tests"],"capsule inspection excludes state")
+    check((await c.post(capsule_url+"/reset",headers=h)).is_success and (await c.get(capsule_url,headers=h)).json()["stored_keys"]==0,"reset capsule data")
+    check((await c.delete(capsule_url,headers=h)).is_success and "count" not in (await c.get(BASE+"/api/capsules",headers=h)).json(),"uninstall capsule")
     payload=bytes(range(256))*35000
     check((await c.put(file,headers=h,content=payload)).is_success and (await c.get(file,headers=h)).content==payload,"binary multipart file round trip")
     await c.delete(file, headers=h)
@@ -900,7 +900,7 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
 
     async with Chat(token) as ch:
         await ch.open()
-        await ch.ws.send(json.dumps({"type": "user_message", "text": '@progress app_list {} @say done'}))
+        await ch.ws.send(json.dumps({"type": "user_message", "text": '@progress capsule_list {} @say done'}))
         events = []
         while True:
             event = await ch.recv(timeout=5)
@@ -918,7 +918,7 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(phases == ["preparing", "reasoning", "generating", "executing", "reviewing", "responding"],
           f"tool generation is distinct from execution ({phases})")
     generating = next(e["activity"] for e in events if e.get("activity", {}).get("phase") == "generating")
-    check(generating["tool"] == "app_list" and "arguments" not in generating, "only the tool name is previewed")
+    check(generating["tool"] == "capsule_list" and "arguments" not in generating, "only the tool name is previewed")
     async with Chat(token) as ch:
         replay = await ch.open(created(events))
         check(replay["activity"] is None and "PRIVATE_TRACE" not in json.dumps([events, replay]),
@@ -1115,29 +1115,29 @@ async def schedule_checks(c, token, h):
     policy_url = BASE + '/api/settings/policy'
     policy = (await c.get(policy_url, headers=h)).json()
     async def install(value):
-        app = dict(name='scheduled-test', code=f'return {value};', tests='', args={}, read=[], write=[], fetch=[])
-        _, events = await chat(token, script(call('app_save', app), '@say done'), on_request=lambda _: {'type':'approve'})
-        check('installed' in outputs(events), 'install scheduled app')
+        capsule = dict(name='scheduled-test', code=f'return {value};', tests='', args={}, read=[], write=[], fetch=[])
+        _, events = await chat(token, script(call('capsule_save', capsule), '@say done'), on_request=lambda _: {'type':'approve'})
+        check('installed' in outputs(events), 'install scheduled capsule')
     await install(42)
-    definition['action'] = dict(type='app', name='scheduled-test', args={})
+    definition['action'] = dict(type='capsule', name='scheduled-test', args={})
     await change('edit', 4, definition=definition)
     saved = await c.put(policy_url, headers=h, json={**policy, 'rules':{**policy['rules'], 'runtime_run':'auto'}})
     saved.raise_for_status()
     try:
         await change('run', 5)
-        app_run = await result(5)
-        check(app_run['state'] == 'succeeded' and '42' in app_run['result'], 'scheduled app returns result')
+        capsule_run = await result(5)
+        check(capsule_run['state'] == 'succeeded' and '42' in capsule_run['result'], 'scheduled capsule returns result')
         await install(43)
         await change('run', 5)
         for _ in range(60):
             runs = (await c.get(item, headers=h)).json()
-            if runs[0]['id'] != app_run['id'] and runs[0]['state'] not in ('running', 'queued'):
+            if runs[0]['id'] != capsule_run['id'] and runs[0]['state'] not in ('running', 'queued'):
                 break
             await asyncio.sleep(.1)
-        check('App changed' in runs[0]['result'], 'app replacement requires review')
+        check('Capsule changed' in runs[0]['result'], 'capsule replacement requires review')
     finally:
         (await c.put(policy_url, headers=h, json={**policy, 'revision':saved.json()['revision']})).raise_for_status()
-        await c.delete(BASE + '/api/apps/scheduled-test', headers=h)
+        await c.delete(BASE + '/api/capsules/scheduled-test', headers=h)
     check((await change('delete', 5)).is_success, 'delete schedule')
 
 

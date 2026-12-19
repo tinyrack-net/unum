@@ -678,13 +678,14 @@ class CoreApi {
   Future<void> deleteSecret(String id) =>
       _json(_http.delete(config.http('/api/vault/secrets/$id'), headers: _headers));
 
-  Future<List<String>> apps() async =>
-      (await _json(_http.get(config.http('/api/apps'), headers: _headers)) as List).cast<String>();
-  Uri _app(String name, [String suffix = '']) => config.http('/api/apps/${Uri.encodeComponent(name)}$suffix');
-  Future<Map<String, dynamic>> appInfo(String name) async =>
-      await _json(_http.get(_app(name), headers: _headers)) as Map<String, dynamic>;
-  Future<void> resetApp(String name) => _json(_http.post(_app(name, '/reset'), headers: _headers));
-  Future<void> uninstallApp(String name) => _json(_http.delete(_app(name), headers: _headers));
+  Future<List<String>> capsules() async =>
+      (await _json(_http.get(config.http('/api/capsules'), headers: _headers)) as List).cast<String>();
+  Uri _capsule(String name, [String suffix = '']) =>
+      config.http('/api/capsules/${Uri.encodeComponent(name)}$suffix');
+  Future<Map<String, dynamic>> capsuleInfo(String name) async =>
+      await _json(_http.get(_capsule(name), headers: _headers)) as Map<String, dynamic>;
+  Future<void> resetCapsule(String name) => _json(_http.post(_capsule(name, '/reset'), headers: _headers));
+  Future<void> uninstallCapsule(String name) => _json(_http.delete(_capsule(name), headers: _headers));
 
   // Shared files
 

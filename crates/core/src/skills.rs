@@ -39,7 +39,12 @@ fn builtins() -> impl Iterator<Item = Skill> {
             "Make scoped HTTPS requests with optional Vault authentication.",
             include_str!("../skills/fetch.md"),
         ),
-        (4, "app-development", "Build, test and reuse apps.", include_str!("../skills/app-development.md")),
+        (
+            4,
+            "capsule-development",
+            "Build, test and reuse capsules.",
+            include_str!("../skills/capsule-development.md"),
+        ),
         (
             5,
             "skill-development",

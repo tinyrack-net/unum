@@ -19,7 +19,7 @@ class LocationFeature extends PlatformFeature {
   String get title => currentMessages.locationLocation;
 
   @override
-  String get description => currentMessages.locationTheAssistantMayAskWhereThisDevice;
+  String get description => currentMessages.locationAccessHint;
 
   @override
   IconData get icon => LucideIcons.mapPin;

@@ -248,8 +248,8 @@ class _ApprovalCard extends StatelessWidget {
           'env_list_dir' => context.l10n.requestListFiles,
           'env_list' => context.l10n.requestListWorkspaces,
           'env_status' => context.l10n.requestCheckWorkspaceStatus,
-          'app_list' ||
-          'app_save' ||
+          'capsule_list' ||
+          'capsule_save' ||
           'dry_run' ||
           'runtime_run' ||
           'files_list' ||
@@ -306,7 +306,7 @@ class _ApprovalCard extends StatelessWidget {
         'browser_click' ||
         'browser_press' ||
         'browser_type' => context.l10n.requestThisMaySubmitInformationOrChangeSomething,
-        'app_save' => context.l10n.approvalAppInstall,
+        'capsule_save' => context.l10n.approvalCapsuleInstall,
         'runtime_run' when args is Map && args['script'] is Map => [
           context.l10n.approvalRuntime(
             jsonEncode(args['script']['read']),
@@ -322,7 +322,7 @@ class _ApprovalCard extends StatelessWidget {
         'files_read' ||
         'files_write' ||
         'files_list' ||
-        'app_list' ||
+        'capsule_list' ||
         'dry_run' => context.l10n.approvalAccess,
         _ =>
           request.action == null

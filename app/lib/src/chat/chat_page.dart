@@ -1219,11 +1219,17 @@ class _ActivityState extends State<_Activity> {
         ? context.l10n.chatWebBrowsing
         : names.every((n) => n.startsWith('env_'))
         ? context.l10n.settingsWorkspace
-        : names.any((n) => n.startsWith('app_')) &&
+        : names.any((n) => n.startsWith('capsule_')) &&
               names.every(
-                (n) => const {'app_save', 'app_list', 'dry_run', 'runtime_run', 'skill_read'}.contains(n),
+                (n) => const {
+                  'capsule_save',
+                  'capsule_list',
+                  'dry_run',
+                  'runtime_run',
+                  'skill_read',
+                }.contains(n),
               )
-        ? context.l10n.commonApp
+        ? context.l10n.commonCapsule
         : context.l10n.chatActivity;
     // Keep the trailing status short even on narrow phones.
     final summary = issues.length > 1 ? '$count · ${issues.join(' · ')}' : count;

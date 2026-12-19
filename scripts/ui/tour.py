@@ -171,7 +171,7 @@ async def settings_extra(page: Page):
             await click(page, "New skill", exact=True)
             await shot(page, "11c-skill-editor")
     for _ in range(5):
-        await click(page, "App version")
+        await click(page, "Unum version")
     await click(page, "Developer options", exact=True)
     await shot(page, "12g-settings-developer")
 
@@ -204,8 +204,8 @@ async def settings_part(page: Page):
     await page.wait_for_timeout(500)
     await click(page, "Signed-in devices")
     await page.wait_for_timeout(800)
-    await click(page, "Apps")
-    await shot(page, "12-settings-apps")
+    await click(page, "Capsules")
+    await shot(page, "12-settings-capsules")
     await click(page, "Notes")
     await shot(page, "12-settings-notes")
     await click(page, "Scheduled tasks")

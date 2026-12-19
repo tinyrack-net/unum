@@ -72,7 +72,7 @@ void main() {
     final position = tester.getTopLeft(find.text('Server address'));
     for (var i = 0; i < 5; i++) {
       expect(session.developer, isFalse);
-      await tester.tap(find.text('App version'));
+      await tester.tap(find.text('Unum version'));
       await tester.pump();
       expect(tester.getTopLeft(find.text('Server address')), position);
       expect(controller.toasts.length, i < 2 ? 0 : 1);

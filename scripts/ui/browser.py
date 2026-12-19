@@ -108,7 +108,7 @@ async def main():
             '@call browser_screenshot {} @say {{out:9}}')
         await page.keyboard.press("Enter")
         check(await wait(page, r"^Sign in to ", 180), "sign-in card shown")
-        check(await wait(page, r"Stored safely in the vault", 2), "sign-in card has a short vault line")
+        check(await wait(page, r"Stored safely in Vault", 2), "sign-in card has a short vault line")
         check(not await wait(page, r"can.t see your password|you.ll enter it next", 1), "sign-in card has no explanation")
         await sem(page).get_by_role('textbox').first.click(timeout=3000)
         await page.wait_for_function("document.activeElement?.matches('input, textarea')", timeout=3000)

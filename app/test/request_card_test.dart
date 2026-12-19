@@ -250,7 +250,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Sign in to Google'), findsOneWidget);
     expect(find.text('accounts.google.com'), findsOneWidget);
-    expect(find.text('Stored safely in the vault.'), findsOneWidget);
+    expect(find.text('Stored safely in Vault.'), findsOneWidget);
     expect(find.byType(EditableText), findsNWidgets(2));
   });
 

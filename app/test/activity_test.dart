@@ -8,23 +8,23 @@ void main() {
       'type': 'opened',
       'items': [],
       'running': true,
-      'activity': {'phase': 'generating', 'tool': 'app_save', 'started_at': 100, 'updated_at': 161},
+      'activity': {'phase': 'generating', 'tool': 'capsule_save', 'started_at': 100, 'updated_at': 161},
     }) as Opened;
     final activity = opened.activity!;
     final now = activity.updatedAt;
-    expect(progressLabel(activity, now), 'Preparing the app…');
+    expect(progressLabel(activity, now), 'Preparing the capsule…');
     expect(elapsed(activity, now), '1m 1s');
     expect(progressLabel(activity, now.add(const Duration(seconds: 20))), 'Waiting for a response…');
     expect(elapsed(activity, activity.startedAt.subtract(const Duration(seconds: 1))), isEmpty);
   });
 
-  test('labels explain app actions without leaking tool arguments', () {
-    expect(describeAction('dry_run', {'tests': 'private'}).label, 'Test the app');
-    expect(describeAction('runtime_run', {'app': 'private'}).label, 'Run the app');
+  test('labels explain capsule actions without leaking tool arguments', () {
+    expect(describeAction('dry_run', {'tests': 'private'}).label, 'Test the capsule');
+    expect(describeAction('runtime_run', {'capsule': 'private'}).label, 'Run the capsule');
     expect(describeAction('mcp__github__list_issues', {}).label, 'Check issues on GitHub');
     expect(describeAction('mcp__shop__internal_method', {}).label, 'Use Shop');
     expect(describeAction('unknown_tool', {}).label, 'Work on your request');
-    for (final name in ['browser_type', 'env_exec', 'app_save', 'files_read', 'browser_open']) {
+    for (final name in ['browser_type', 'env_exec', 'capsule_save', 'files_read', 'browser_open']) {
       expect(
         describeAction(name, {
           'text': 'private',

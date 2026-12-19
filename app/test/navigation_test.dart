@@ -80,8 +80,8 @@ class _Session extends AppSession {
             },
           ],
         },
-        '/api/apps' => ['demo'],
-        '/api/apps/demo' => {
+        '/api/capsules' => ['demo'],
+        '/api/capsules/demo' => {
           'name': 'demo',
           'stored_keys': 0,
           'script': {'code': 'test', 'tests': ''},
@@ -169,7 +169,7 @@ void main() {
         'skills/new',
         'notes/n',
         'notes/new',
-        'apps/demo',
+        'capsules/demo',
         'scheduled-tasks/new',
         'scheduled-tasks/t',
         'scheduled-tasks/t/edit',
@@ -186,7 +186,7 @@ void main() {
       for (final (slug, row, id) in [
         ('skills', 'Example skill', 's'),
         ('notes', 'Example note', 'n'),
-        ('apps', 'demo', 'demo'),
+        ('capsules', 'demo', 'demo'),
         ('scheduled-tasks', 'Example task', 't'),
       ]) {
         final list = '/settings/$slug';
