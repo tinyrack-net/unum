@@ -40,10 +40,6 @@ class AppSession extends ChangeNotifier {
   bool developer = false;
   final mobilePreview = ValueNotifier(false);
   static const _developerKey = 'developer.server';
-  static Future<bool> allowDemoLink() async {
-    final saved = (await SharedPreferences.getInstance()).getString(_developerKey);
-    return saved != null && saved == webOrigin();
-  }
 
   Future<void> setDeveloper(bool enabled) async {
     final c = config!;

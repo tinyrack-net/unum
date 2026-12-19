@@ -98,7 +98,7 @@ class DemoPanel extends StatefulWidget {
   const DemoPanel({
     required this.scenario,
     required this.backend,
-    this.startPicker = false,
+    required this.session,
     required this.select,
     required this.exit,
     required this.theme,
@@ -107,7 +107,7 @@ class DemoPanel extends StatefulWidget {
   });
   final Scenario scenario;
   final DemoBackend backend;
-  final bool startPicker;
+  final DemoSession session;
   final ValueChanged<Scenario> select;
   final VoidCallback exit;
   final ValueChanged<ThemeMode> theme;
@@ -131,7 +131,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
   }
 
   bool ready = false;
-  late bool open = widget.startPicker;
+  bool open = false;
   bool hidden = false;
   late String group = widget.scenario.group;
   _View view = _View.browse;
@@ -428,18 +428,6 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                               icon: const Icon(LucideIcons.rotateCcw),
                               onPressed: () => step(0),
                             ),
-                            if (kIsWeb)
-                              TRIconButton(
-                                label: l.demoCopy,
-                                icon: const Icon(LucideIcons.link),
-                                onPressed: () => Clipboard.setData(
-                                  ClipboardData(
-                                    text:
-                                        Uri.base.origin +
-                                        Uri(path: '/', queryParameters: widget.backend.parameters).toString(),
-                                  ),
-                                ),
-                              ),
                           ],
                         ),
                       Expanded(
@@ -518,17 +506,41 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
           SafeArea(
             child: open
                 ? panel(context)
-                : Align(
-                    alignment: Alignment.centerRight,
-                    child: Material(
-                      color: Theme.of(context).scaffoldBackgroundColor,
-                      elevation: 6,
-                      borderRadius: const BorderRadius.all(TRRadii.large),
-                      child: TRIconButton(
-                        label: context.l10n.demoTitle,
-                        icon: const Icon(LucideIcons.panelsTopLeft),
-                        onPressed: toggle,
-                      ),
+                : Padding(
+                    padding: MediaQuery.viewInsetsOf(context) + const EdgeInsets.all(TRSpacing.small),
+                    child: LayoutBuilder(
+                      builder: (context, box) {
+                        final side = TRControlMetrics.heightOf(TRUiSize.xl);
+                        final pos = widget.session.launcher;
+                        double move(double value, double delta, double extent) =>
+                            extent <= side ? value : (value + 2 * delta / (extent - side)).clamp(-1.0, 1.0);
+                        return Align(
+                          alignment: pos,
+                          child: GestureDetector(
+                            onPanUpdate: (d) {
+                              final current = widget.session.launcher;
+                              setState(
+                                () => widget.session.launcher = Alignment(
+                                  move(current.x, d.delta.dx, box.maxWidth),
+                                  move(current.y, d.delta.dy, box.maxHeight),
+                                ),
+                              );
+                            },
+                            child: Material(
+                              elevation: 6,
+                              borderRadius: const BorderRadius.all(TRRadii.large),
+                              color: Theme.of(context).scaffoldBackgroundColor,
+                              child: TRIconButton(
+                                uiSize: TRUiSize.xl,
+                                intent: TRIntent.primary,
+                                label: context.l10n.demoTitle,
+                                icon: const Icon(LucideIcons.panelsTopLeft),
+                                onPressed: toggle,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
           ),

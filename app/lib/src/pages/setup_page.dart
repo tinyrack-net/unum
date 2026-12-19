@@ -15,7 +15,6 @@ class SetupPage extends StatefulWidget {
     required this.status,
     required this.onDone,
     this.onChangeServer,
-    this.onDemo,
     this.setupTicket,
     this.localCode,
     super.key,
@@ -26,7 +25,7 @@ class SetupPage extends StatefulWidget {
   final CoreConfig config;
   final ServerStatus status;
   final ValueChanged<String> onDone;
-  final VoidCallback? onChangeServer, onDemo;
+  final VoidCallback? onChangeServer;
 
   @override
   State<SetupPage> createState() => _SetupPageState();
@@ -155,12 +154,6 @@ class _SetupPageState extends State<SetupPage> {
         description: _descriptions[_step],
         fields: [..._body(), if (_step >= 2 && _error != null) ErrorAlert(_error!)],
         actions: [
-          if (widget.onDemo != null && _step == _steps.first)
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: _busy ? null : widget.onDemo,
-              child: Text(context.l10n.demoStart),
-            ),
           if (_step == _steps.first && widget.onChangeServer != null)
             TRButton(
               appearance: TRAppearance.ghost,

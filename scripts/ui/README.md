@@ -25,15 +25,16 @@ Widget-level behavior (keyboard handling, IME composition) is covered by
 
 ## In-app UI demo
 
-Choose **Try UI demo without a server** on the connection, setup or sign-in
-screen, or enable **UI demo mode** in Developer options. Browse the tabs or
+After setup and sign-in, tap **Unum version** five times in Settings → About.
+Enable **UI demo mode** in Developer options. Drag the floating button to move
+it, or tap it to open the panel. Browse the categories or
 search across them. Controls changes list and chat states and can hold or fail
 the next API request or chat send. Reopen Controls to resume a held request.
 Use the bookmark button to save a named screen and its applied options locally.
 Long-press the middle of the right edge to restore hidden controls.
 
 Run `uv run scripts/ui/demo.py http://localhost:7000 out/demo` to exercise
-entry, navigation and exit without a setup code, account or deep link.
+the developer switch, drag, navigation and exit against a mocked signed-in session.
 
 ## In the test loop
 

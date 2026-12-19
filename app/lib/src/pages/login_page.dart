@@ -13,7 +13,6 @@ class LoginPage extends StatefulWidget {
     required this.status,
     required this.onSignedIn,
     this.onChangeServer,
-    this.onDemo,
     this.onOidc,
     this.onCancel,
     this.confirmation,
@@ -25,7 +24,7 @@ class LoginPage extends StatefulWidget {
   final CoreConfig config;
   final ServerStatus status;
   final ValueChanged<String> onSignedIn;
-  final VoidCallback? onChangeServer, onDemo;
+  final VoidCallback? onChangeServer;
   final VoidCallback? onOidc, onCancel;
   final String? confirmation, oidcError;
   final bool signedOut;
@@ -155,12 +154,6 @@ class _LoginPageState extends State<LoginPage> {
         ],
       ],
       actions: [
-        if (widget.onDemo != null)
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: _busy ? null : widget.onDemo,
-            child: Text(context.l10n.demoStart),
-          ),
         if (widget.onChangeServer != null)
           TRButton(
             appearance: TRAppearance.ghost,

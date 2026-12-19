@@ -301,7 +301,6 @@ GoRouter buildRouter(AppSession session) {
                   initialUrl: session.config?.baseUrl,
                   error: session.error,
                   onConnect: session.connect,
-                  onDemo: session.isDemo ? null : session.toggleDemo,
                   onLocal: session.device.server?.bundled == true ? session.startLocal : null,
                 ),
         ),
@@ -313,7 +312,6 @@ GoRouter buildRouter(AppSession session) {
             config: session.config!,
             status: session.status!,
             onDone: session.signedIn,
-            onDemo: session.isDemo ? null : session.toggleDemo,
             setupTicket: session.setupTicket,
             localCode: session.config!.local ? session.device.server?.setupCode : null,
             onChangeServer: session.canChangeServer ? session.changeServer : null,
@@ -332,7 +330,6 @@ GoRouter buildRouter(AppSession session) {
                 config: session.config!,
                 status: session.status!,
                 onSignedIn: session.signedIn,
-                onDemo: session.isDemo ? null : session.toggleDemo,
                 onOidc: session.signInOidc,
                 onCancel: session.cancelOidc,
                 confirmation: session.confirmation,
@@ -451,8 +448,6 @@ class _Unreachable extends StatelessWidget {
             title: Text(context.l10n.routerCannotReachTheServer),
             description: Text(session.error ?? ''),
             actions: [
-              if (!session.isDemo && session.toggleDemo != null)
-                TRButton(onPressed: session.toggleDemo, child: Text(context.l10n.demoStart)),
               TRButton(onPressed: () => session.open(session.config!), child: Text(context.l10n.routerRetry)),
             ],
           ),

@@ -17,7 +17,7 @@ class DemoSession extends AppSession {
   DemoSession(String scenario, String route, AppStage start, [Set<DemoFlag> flags = const {}])
     : backend = DemoBackend(scenario, flags),
       super.demo() {
-    initialRoute = Uri(path: route, queryParameters: backend.parameters).toString();
+    initialRoute = route;
     config = CoreConfig(
       baseUrl: demoOrigin,
       token: start == AppStage.ready ? 'demo' : null,
@@ -30,7 +30,7 @@ class DemoSession extends AppSession {
     conversations = backend.summaries.map(ConversationSummary.fromJson).toList();
   }
   final DemoBackend backend;
-  bool startPicker = false;
+  Alignment launcher = Alignment.centerRight;
   bool _opened = false;
 
   void _move(AppStage next) {

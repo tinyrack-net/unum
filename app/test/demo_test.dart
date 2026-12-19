@@ -36,7 +36,7 @@ void main() {
     expect(row.state, 'disconnected');
     expect(row.displayName.length, greaterThan(70));
     expect(s.backend.flags, {DemoFlag.single, DemoFlag.longNames, DemoFlag.offline});
-    expect(Scenario.fromUri(Uri.parse(s.initialRoute!))!.flags, s.backend.flags);
+    expect(Scenario.fromUri(Uri(queryParameters: s.backend.parameters))!.flags, s.backend.flags);
     expect(Scenario.fromUri(Uri.parse('/?demo=unknown')), isNull);
   });
   test('one-shot errors, pending requests and chat share the gate', () async {
@@ -120,7 +120,21 @@ void main() {
     socket.approve('review');
     expect(await events, [isA<RequestUpdated>(), isA<TurnDone>()]);
   });
-  testWidgets('phone enters without a server, searches and reopens a named preset', (tester) async {
+  testWidgets('startup does not offer demo or accept a pre-login toggle', (tester) async {
+    final live = _OfflineSession();
+    final locale = LocaleController(await SharedPreferences.getInstance());
+    addTearDown(live.dispose);
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(DemoHost(session: live, locale: locale));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('demo', findRichText: true), findsNothing);
+    live.developer = true;
+    live.toggleDemo!();
+    await tester.pumpAndSettle();
+    expect(find.byType(DemoPanel), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('phone searches and reopens a named preset', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -130,15 +144,32 @@ void main() {
     final locale = LocaleController(prefs);
     addTearDown(live.dispose);
     addTearDown(locale.dispose);
-    await tester.pumpWidget(DemoHost(session: live, locale: locale));
+    final launcher = find.bySemanticsLabel('UI demo mode').first;
+    late Offset moved;
+    Future<void> start() async {
+      await tester.pumpWidget(
+        DemoHost.preview(key: UniqueKey(), session: live, locale: locale, initial: Scenario.all.first),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Exit demo'), findsNothing);
+      final initial = tester.getCenter(launcher);
+      await tester.drag(launcher, const Offset(-180, -120));
+      await tester.pumpAndSettle();
+      moved = tester.getCenter(launcher);
+      expect(moved.dx, lessThan(initial.dx - 100));
+      expect(moved.dy, lessThan(initial.dy - 60));
+      expect(find.text('Exit demo'), findsNothing);
+      await tester.tap(launcher);
+      await tester.pumpAndSettle();
+    }
+
+    await start();
     await tester.pumpAndSettle();
     Future<void> tap(Finder f) async {
       await tester.tap(f.first);
       await tester.pumpAndSettle();
     }
 
-    final start = find.text('Try UI demo without a server');
-    await tap(start);
     expect(find.text('Exit demo'), findsOneWidget);
     await tester.enterText(
       find.descendant(of: find.byType(TRTextField).last, matching: find.byType(EditableText)),
@@ -147,7 +178,12 @@ void main() {
     await tester.pumpAndSettle();
     await tap(find.text('Environments · Empty'));
     expect(tester.widget<DemoPanel>(find.byType(DemoPanel)).scenario.id, 'env.empty');
-    await tap(find.bySemanticsLabel('UI demo mode'));
+    expect(tester.getCenter(launcher), moved);
+    await tester.drag(launcher, const Offset(-1000, -1000));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(launcher).dx, greaterThanOrEqualTo(0));
+    expect(tester.getTopLeft(launcher).dy, greaterThanOrEqualTo(0));
+    await tap(launcher);
     await tap(find.bySemanticsLabel('Saved'));
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -160,7 +196,7 @@ void main() {
     expect(find.text('My empty list'), findsOneWidget);
     await tap(find.text('Exit demo'));
     expect(live.config, isNull);
-    await tap(start);
+    await start();
     await tap(find.bySemanticsLabel('Saved'));
     await tap(find.text('My empty list'));
     expect(tester.widget<DemoPanel>(find.byType(DemoPanel)).scenario.id, 'env.empty');
@@ -173,7 +209,7 @@ void main() {
     final locale = LocaleController(prefs);
     addTearDown(live.dispose);
     addTearDown(locale.dispose);
-    await tester.pumpWidget(DemoHost(session: live, locale: locale, initial: Scenario.all.first));
+    await tester.pumpWidget(DemoHost.preview(session: live, locale: locale, initial: Scenario.all.first));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     final first = tester.widget<UnumApp>(find.byType(UnumApp)).session;
@@ -204,7 +240,9 @@ void main() {
     final locale = LocaleController(prefs);
     addTearDown(live.dispose);
     addTearDown(locale.dispose);
-    await tester.pumpWidget(DemoHost(session: live, locale: locale, initial: Scenario.find('env.default')));
+    await tester.pumpWidget(
+      DemoHost.preview(session: live, locale: locale, initial: Scenario.find('env.default')),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.bySemanticsLabel('UI demo mode').first);
     await tester.pumpAndSettle();
@@ -236,7 +274,7 @@ void main() {
     addTearDown(locale.dispose);
     for (final scenario in Scenario.all) {
       await tester.pumpWidget(
-        DemoHost(key: ValueKey(scenario.id), session: live, locale: locale, initial: scenario),
+        DemoHost.preview(key: ValueKey(scenario.id), session: live, locale: locale, initial: scenario),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));

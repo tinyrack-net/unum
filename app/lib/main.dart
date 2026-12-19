@@ -39,15 +39,15 @@ Future<void> main(List<String> args) async {
   usePathUrlStrategy();
   final session = AppSession();
   final locale = LocaleController(await SharedPreferences.getInstance());
-  final requested = kIsWeb ? Scenario.fromUri(Uri.base) : null;
-  final initial = requested != null && (kDebugMode || await AppSession.allowDemoLink()) ? requested : null;
-  runApp(DemoHost(session: session, locale: locale, initial: initial));
+  runApp(DemoHost(session: session, locale: locale));
   // Started at sign-in: stay in the tray until opened.
   if (args.contains(LaunchAtLoginFeature.hiddenArg)) hideWindowAtStart();
 }
 
 class DemoHost extends StatefulWidget {
-  const DemoHost({required this.session, required this.locale, this.initial, super.key});
+  const DemoHost({required this.session, required this.locale, super.key}) : initial = null;
+  @visibleForTesting
+  const DemoHost.preview({required this.session, required this.locale, required this.initial, super.key});
   final AppSession session;
   final LocaleController locale;
   final Scenario? initial;
@@ -79,21 +79,21 @@ class _DemoHostState extends State<DemoHost> {
 
   void enter() {
     final live = widget.session;
-    if (demo != null || live.stage == AppStage.loading || (live.stage == AppStage.ready && !live.developer)) {
+    if (demo != null || live.stage != AppStage.ready || !live.developer || live.config?.token == null) {
       return;
     }
     FocusManager.instance.primaryFocus?.unfocus();
     live.device.link.connectTo(null);
     live.device.computer?.signedOut();
-    select(Scenario.all.first, startPicker: true);
+    select(Scenario.all.first);
   }
 
-  void select(Scenario? next, {bool startPicker = false}) {
+  void select(Scenario? next) {
     final old = demo;
     setState(() {
       scenario = next;
       demo = next?.create();
-      demo?.startPicker = startPicker;
+      demo?.launcher = old?.launcher ?? Alignment.centerRight;
       demo?.toggleDemo = () => select(null);
       demo?.mobilePreview.value = old?.mobilePreview.value ?? widget.session.mobilePreview.value;
     });
@@ -233,8 +233,8 @@ class _UnumAppState extends State<UnumApp> {
                                 : Overlay.wrap(
                                     child: DemoPanel(
                                       scenario: widget.scenario!,
+                                      session: widget.session as DemoSession,
                                       backend: (widget.session as DemoSession).backend,
-                                      startPicker: (widget.session as DemoSession).startPicker,
                                       select: widget.select!,
                                       exit: () => widget.select!(null),
                                       theme: widget.onTheme!,
