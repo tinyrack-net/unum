@@ -35,13 +35,15 @@ enum _SettingsGroup {
   unum,
   features,
   workspace,
-  security;
+  security,
+  app;
 
   String label(AppLocalizations l) => switch (this) {
     _SettingsGroup.unum => l.settingsUnum,
     _SettingsGroup.features => l.settingsFeatures,
     _SettingsGroup.workspace => l.settingsWorkspace,
     _SettingsGroup.security => l.settingsSecurity,
+    _SettingsGroup.app => l.settingsApp,
   };
 }
 
@@ -49,20 +51,20 @@ enum SettingsCategory {
   model(_SettingsGroup.unum, LucideIcons.sparkles),
   instructions(_SettingsGroup.unum, LucideIcons.notebook),
   skills(_SettingsGroup.unum, LucideIcons.bookOpenText),
-  mcp(_SettingsGroup.unum, LucideIcons.plug),
-  capsules(_SettingsGroup.features, LucideIcons.blocks),
+  subagents(_SettingsGroup.unum, LucideIcons.network),
   notes(_SettingsGroup.features, LucideIcons.notebook),
-  subagents(_SettingsGroup.features, LucideIcons.network),
   scheduledTasks(_SettingsGroup.features, LucideIcons.calendarClock),
-  vault(_SettingsGroup.features, LucideIcons.lockKeyhole),
-  files(_SettingsGroup.workspace, LucideIcons.folder),
+  capsules(_SettingsGroup.features, LucideIcons.blocks),
   environments(_SettingsGroup.workspace, LucideIcons.server),
-  thisDevice(_SettingsGroup.workspace, LucideIcons.smartphone),
+  mcp(_SettingsGroup.workspace, LucideIcons.plug),
+  files(_SettingsGroup.workspace, LucideIcons.folder),
   policy(_SettingsGroup.security, LucideIcons.shieldCheck),
+  vault(_SettingsGroup.security, LucideIcons.lockKeyhole),
   devices(_SettingsGroup.security, LucideIcons.monitorSmartphone),
   account(_SettingsGroup.security, LucideIcons.userRound),
-  developer(_SettingsGroup.security, LucideIcons.code),
-  about(_SettingsGroup.security, LucideIcons.info);
+  thisDevice(_SettingsGroup.app, LucideIcons.smartphone),
+  about(_SettingsGroup.app, LucideIcons.info),
+  developer(_SettingsGroup.app, LucideIcons.code);
 
   const SettingsCategory(this._group, this.icon);
   final _SettingsGroup _group;
@@ -85,25 +87,6 @@ enum SettingsCategory {
     SettingsCategory.devices => l.settingsDevices,
     SettingsCategory.account => l.settingsAccount,
     SettingsCategory.about => l.settingsAbout,
-  };
-  String description(AppLocalizations l) => switch (this) {
-    SettingsCategory.instructions => l.instructionsHint,
-    SettingsCategory.developer => l.promptInspector,
-    SettingsCategory.model => l.settingsModelHint,
-    SettingsCategory.skills => l.settingsSkillsHint,
-    SettingsCategory.mcp => l.settingsMcpHint,
-    SettingsCategory.capsules => l.settingsCapsulesHint,
-    SettingsCategory.notes => l.settingsNotesHint,
-    SettingsCategory.subagents => l.settingsSubagentsHint,
-    SettingsCategory.scheduledTasks => l.settingsSchedulesHint,
-    SettingsCategory.vault => l.settingsVaultHint,
-    SettingsCategory.files => l.settingsFilesHint,
-    SettingsCategory.environments => l.settingsEnvironmentsHint,
-    SettingsCategory.thisDevice => l.settingsThisDeviceHint,
-    SettingsCategory.policy => l.settingsPolicyHint,
-    SettingsCategory.devices => l.settingsDevicesHint,
-    SettingsCategory.account => l.settingsAccountHint,
-    SettingsCategory.about => l.settingsAboutHint,
   };
 
   /// Path segment: `this-device` for [thisDevice].
@@ -159,7 +142,7 @@ class SettingsCategoryList extends StatelessWidget {
 
   final SettingsCategory? selected;
 
-  /// Phone list: rows carry a description and push the category.
+  /// Phone rows push the category instead of switching the adjacent pane.
   final bool compact;
 
   @override
@@ -178,7 +161,6 @@ class SettingsCategoryList extends StatelessWidget {
                   TRNavigationRow(
                     leading: Icon(c.icon),
                     label: Text(c.label(context.l10n)),
-                    description: compact ? Text(c.description(context.l10n)) : null,
                     // A chevron promises a deeper page: true on phones, where the
                     // category is pushed; beside the content it switches in place.
                     disclosure: compact,
@@ -602,33 +584,32 @@ class AccountSettings extends StatelessWidget {
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        if (session.status?.oidcOnly != true)
-          Section(
-            title: context.l10n.authPassword,
-            description: context.l10n.settingsOnePasswordProtectsThisServerEveryApp,
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TRButton(
-                appearance: TRAppearance.outline,
-                onPressed: () => _changePassword(context),
+        TRListCard(
+          navigation: true,
+          children: [
+            if (session.status?.oidcOnly != true)
+              TRNavigationRow(
                 leading: const Icon(LucideIcons.keyRound),
-                child: Text(context.l10n.settingsChangePassword),
+                label: Text(context.l10n.settingsChangePassword),
+                onPressed: () => _changePassword(context),
               ),
+            TRNavigationRow(
+              leading: const Icon(LucideIcons.monitorSmartphone),
+              label: Text(context.l10n.settingsDevices),
+              onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.devices)),
             ),
-          ),
-        Section(
-          title: context.l10n.settingsCurrentSession,
-          description: context.l10n.settingsSigningOutHereKeepsYourOtherDevices,
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TRButton(
-              appearance: TRAppearance.outline,
-              intent: TRIntent.danger,
-              onPressed: session.signOut,
+          ],
+        ),
+        TRListCard(
+          navigation: true,
+          children: [
+            TRNavigationRow(
               leading: const Icon(LucideIcons.logOut),
-              child: Text(context.l10n.settingsSignOut),
+              label: TRText(context.l10n.settingsSignOut, color: TRTextColor.danger),
+              disclosure: false,
+              onPressed: session.signOut,
             ),
-          ),
+          ],
         ),
       ],
     );
@@ -749,6 +730,7 @@ class _PasswordDialogState extends State<_PasswordDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.large,
         children: [
+          TRText(context.l10n.settingsOnePasswordProtectsThisServerEveryApp),
           TRTextField(
             label: context.l10n.settingsCurrentPassword,
             controller: _current,

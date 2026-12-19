@@ -80,8 +80,8 @@ async def type_into(page: Page, text: str):
 
 
 async def phone_list(page: Page) -> bool:
-    """The phone category list: rows named "<label> <description>"."""
-    return await sem(page).get_by_role("button", name="Environments Sandboxes and connected computers").count() == 1
+    """Only the phone index exposes the category buttons on a compact screen."""
+    return await sem(page).get_by_role("button", name="Environments", exact=True).count() == 1
 
 
 async def wait_text(page: Page, text: str, timeout=60, exact=False) -> bool:
@@ -120,7 +120,7 @@ async def desktop(page: Page):
     categories = await sem(page).aria_snapshot()
     check(await sem(page).get_by_role("button", name="New chat", exact=True).count() == 0,
           "settings replaces the main navigation")
-    check(all(label in categories for label in ("Unum", "Features", "Capsules", "Notes", "Vault", "Workspace", "Access & security", "Permissions", "MCP services")), "settings groups are visible")
+    check(all(label in categories for label in ("Unum", "Features", "Capsules", "Notes", "Vault", "Connections & workspace", "Privacy & security", "Permissions", "MCP services", "App")), "settings groups are visible")
     await button(page, "Signed-in devices")
     check(path(page) == "/settings/devices", f"category has its own address ({path(page)})")
     check(await wait_text(page, "Signed-in devices", 10, exact=False), "devices page content")
