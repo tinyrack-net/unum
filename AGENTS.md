@@ -116,3 +116,10 @@ done. Do not drive the UI with desktop automation (CUA).
   control token, text centered in the box, equal insets) so a clean consumer
   never sees it. Reusable app widgets (e.g. the chat composer) belong in the
   design system; the app only composes them and does not tune paddings.
+* Use TRListCard (Section.list for titled settings) for divided lists and
+  TRNavigationGroup for undivided navigation. Keep headings, separators and
+  gaps out of individual rows. Use TRDividedRows only inside an existing
+  section. Match loading and loaded geometry, including lazy lists. Compare
+  measured edges and gaps, not just tokens. Check custom builders manually;
+  run `flutter pub run tinyrack_ui:tinyrack_ui_check --layout-only` in app/.
+  Fix violations upstream or migrate the composition; don't suppress them.

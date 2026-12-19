@@ -341,17 +341,22 @@ class _Sidebar extends StatelessWidget {
                         disclosure: false,
                         onPressed: () => _newProject(context),
                       ),
-                    for (final p in projects)
-                      _ProjectGroup(
-                        project: p,
-                        environment: session.environmentName(p.env),
-                        conversations: conversations.where((c) => c.project == p.id).toList(),
-                        openConversation: open,
-                        newChatOpen: _openProject == p.id,
-                        onGo: onGo,
-                        onDelete: (c) => _delete(context, c),
-                        onRename: () => _renameProject(context, p),
-                        onDeleteProject: () => _deleteProject(context, p),
+                    if (projects.isNotEmpty)
+                      TRNavigationGroup(
+                        children: [
+                          for (final p in projects)
+                            _ProjectGroup(
+                              project: p,
+                              environment: session.environmentName(p.env),
+                              conversations: conversations.where((c) => c.project == p.id).toList(),
+                              openConversation: open,
+                              newChatOpen: _openProject == p.id,
+                              onGo: onGo,
+                              onDelete: (c) => _delete(context, c),
+                              onRename: () => _renameProject(context, p),
+                              onDeleteProject: () => _deleteProject(context, p),
+                            ),
+                        ],
                       ),
                     const SizedBox(height: TRSpacing.large),
                     const TRSeparator(),
@@ -379,9 +384,7 @@ class _Sidebar extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsets.all(inset),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.extraSmall,
+          child: TRNavigationGroup(
             children: [
               if (unread > 0)
                 TRNavigationRow(
@@ -515,9 +518,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
   @override
   Widget build(BuildContext context) {
     final p = widget.project;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.extraSmall,
+    return TRNavigationGroup(
       children: [
         TRNavigationRow(
           leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
@@ -559,9 +560,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
         if (_expanded && widget.conversations.isNotEmpty)
           Padding(
             padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRSpacing.extraSmall,
+            child: TRNavigationGroup(
               children: [
                 for (final c in widget.conversations)
                   _ConversationRow(
@@ -573,7 +572,6 @@ class _ProjectGroupState extends State<_ProjectGroup> {
               ],
             ),
           ),
-        const SizedBox(height: TRSpacing.extraSmall),
       ],
     );
   }

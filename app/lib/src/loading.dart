@@ -98,38 +98,32 @@ class LoadingIdentities extends StatelessWidget {
   final int count;
 
   @override
-  Widget build(BuildContext context) => Column(
-    mainAxisSize: MainAxisSize.min,
+  Widget build(BuildContext context) => TRDividedRows(
     children: [
-      for (var i = 0; i < count; i++) ...[
-        if (i > 0) const TRSeparator(),
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
-          child: Row(
-            spacing: TRSpacing.medium,
-            children: [
-              icon,
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: TRSpacing.extraSmall,
-                  children: [
-                    Row(
-                      spacing: TRSpacing.small,
-                      children: [
-                        Expanded(flex: 2, child: LoadingLine(i.isEven ? .65 : .85)),
-                        const Expanded(child: LoadingLine(.8)),
-                      ],
-                    ),
-                    LoadingLine(i.isEven ? .88 : .65),
-                  ],
-                ),
+      for (var i = 0; i < count; i++)
+        Row(
+          spacing: TRSpacing.medium,
+          children: [
+            icon,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: TRSpacing.extraSmall,
+                children: [
+                  Row(
+                    spacing: TRSpacing.small,
+                    children: [
+                      Expanded(flex: 2, child: LoadingLine(i.isEven ? .65 : .85)),
+                      const Expanded(child: LoadingLine(.8)),
+                    ],
+                  ),
+                  LoadingLine(i.isEven ? .88 : .65),
+                ],
               ),
-              ...actions,
-            ],
-          ),
+            ),
+            ...actions,
+          ],
         ),
-      ],
     ],
   );
 }
@@ -141,17 +135,18 @@ class LoadingRows extends StatelessWidget {
     this.leading,
     this.trailing,
     this.description = false,
+    this.divided = false,
     this.widths = const [.58, .38, .69],
     super.key,
   });
   final Widget? leading, trailing;
   final bool description;
   final List<double> widths;
+  final bool divided;
 
   @override
-  Widget build(BuildContext context) => Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [
+  Widget build(BuildContext context) {
+    final rows = <Widget>[
       for (final width in widths)
         TRNavigationRow(
           leading: leading,
@@ -159,6 +154,7 @@ class LoadingRows extends StatelessWidget {
           description: description ? LoadingLine(1 - width / 2) : null,
           trailing: trailing,
         ),
-    ],
-  );
+    ];
+    return divided ? TRDividedRows(children: rows) : TRNavigationGroup(children: rows);
+  }
 }

@@ -109,26 +109,20 @@ class _VaultSettingsState extends State<VaultSettings> {
       children: [
         TRText(context.l10n.vaultSignInsAndTokensTheAssistantUses, color: TRTextColor.muted),
         if (_error != null) ErrorAlert(_error!),
-        Section(
+        Section.list(
           title: context.l10n.vaultStoredCredentials,
           description: context.l10n.vaultAddedWhenTheAssistantAsksYouTo,
-          child: secrets == null
-              ? _error != null
-                    ? TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
-                    : const LoadingRegion(child: LoadingIdentities(icon: Icon(LucideIcons.keyRound)))
-              : secrets.isEmpty
-              ? Padding(
-                  padding: EdgeInsets.symmetric(vertical: TRSpacing.medium),
-                  child: TRText(context.l10n.vaultNothingStoredYet, color: TRTextColor.muted),
-                )
-              : Column(
-                  children: [
-                    for (final (i, s) in secrets.indexed) ...[
-                      if (i > 0) const TRSeparator(),
-                      _SecretRow(secret: s, onReplace: () => _replace(s), onDelete: () => _delete(s)),
-                    ],
-                  ],
-                ),
+          children: [
+            if (secrets == null)
+              _error != null
+                  ? TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
+                  : const LoadingRegion(child: LoadingIdentities(icon: Icon(LucideIcons.keyRound)))
+            else if (secrets.isEmpty)
+              TRText(context.l10n.vaultNothingStoredYet, color: TRTextColor.muted)
+            else
+              for (final s in secrets)
+                _SecretRow(secret: s, onReplace: () => _replace(s), onDelete: () => _delete(s)),
+          ],
         ),
       ],
     );
@@ -159,57 +153,54 @@ class _SecretRow extends StatelessWidget {
         : s.lastUsedAt == null
         ? context.l10n.vaultNeverUsed
         : context.l10n.vaultUsedAt(context.l10n.relativeTime(s.lastUsedAt!));
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
-      child: Row(
-        spacing: TRSpacing.medium,
-        children: [
-          Icon(switch (s.kind) {
-            'login' => LucideIcons.keyRound,
-            'o_auth' => LucideIcons.link,
-            'browser_state' => LucideIcons.cookie,
-            _ => LucideIcons.keySquare,
-          }, color: context.tinyrackTheme.textMuted),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: TRSpacing.extraSmall,
-              children: [
-                Row(
-                  spacing: TRSpacing.small,
-                  children: [
-                    Flexible(child: TRText(s.name, truncate: true)),
-                    TRBadge(child: Text(kind)),
-                  ],
-                ),
-                TRText(
-                  '${_host(s.origin)} · $used',
-                  variant: TRTextVariant.bodySm,
-                  color: TRTextColor.muted,
-                  truncate: true,
-                ),
-              ],
-            ),
-          ),
-          TRMenu.icon(
-            icon: const Icon(LucideIcons.ellipsis),
-            label: context.l10n.commonOptions(s.name.toString()),
-            menuChildren: [
-              if (s.kind != 'o_auth' && s.kind != 'browser_state')
-                TRMenuItem(
-                  leadingIcon: const Icon(LucideIcons.refreshCw),
-                  onPressed: onReplace,
-                  child: Text(context.l10n.filesReplace),
-                ),
-              TRMenuItem(
-                leadingIcon: const Icon(LucideIcons.trash2),
-                onPressed: onDelete,
-                child: Text(context.l10n.commonDelete),
+    return Row(
+      spacing: TRSpacing.medium,
+      children: [
+        Icon(switch (s.kind) {
+          'login' => LucideIcons.keyRound,
+          'o_auth' => LucideIcons.link,
+          'browser_state' => LucideIcons.cookie,
+          _ => LucideIcons.keySquare,
+        }, color: context.tinyrackTheme.textMuted),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: TRSpacing.extraSmall,
+            children: [
+              Row(
+                spacing: TRSpacing.small,
+                children: [
+                  Flexible(child: TRText(s.name, truncate: true)),
+                  TRBadge(child: Text(kind)),
+                ],
+              ),
+              TRText(
+                '${_host(s.origin)} · $used',
+                variant: TRTextVariant.bodySm,
+                color: TRTextColor.muted,
+                truncate: true,
               ),
             ],
           ),
-        ],
-      ),
+        ),
+        TRMenu.icon(
+          icon: const Icon(LucideIcons.ellipsis),
+          label: context.l10n.commonOptions(s.name.toString()),
+          menuChildren: [
+            if (s.kind != 'o_auth' && s.kind != 'browser_state')
+              TRMenuItem(
+                leadingIcon: const Icon(LucideIcons.refreshCw),
+                onPressed: onReplace,
+                child: Text(context.l10n.filesReplace),
+              ),
+            TRMenuItem(
+              leadingIcon: const Icon(LucideIcons.trash2),
+              onPressed: onDelete,
+              child: Text(context.l10n.commonDelete),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

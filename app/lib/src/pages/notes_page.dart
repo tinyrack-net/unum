@@ -292,15 +292,20 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
                   ),
                 if (notes.isEmpty && !busy && error == null)
                   TRText(context.l10n.notesEmpty, color: TRTextColor.muted),
-                for (final n in notes)
-                  TRNavigationRow(
-                    label: Text(n.title),
-                    description: Text(
-                      '${label(n.project)} · ${n.content}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    onPressed: () => open(n),
+                if (notes.isNotEmpty)
+                  TRNavigationGroup(
+                    children: [
+                      for (final n in notes)
+                        TRNavigationRow(
+                          label: Text(n.title),
+                          description: Text(
+                            '${label(n.project)} · ${n.content}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onPressed: () => open(n),
+                        ),
+                    ],
                   ),
                 if (appending)
                   const LoadingRegion(child: LoadingRows(description: true, widths: [.52, .36]))

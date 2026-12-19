@@ -548,28 +548,24 @@ class _DeviceSettingsState extends State<DeviceSettings> {
       ),
       children: [
         if (_error != null) ErrorAlert(_error!),
-        Section(
+        Section.list(
           title: context.l10n.settingsActiveSessions,
           description: context.l10n.settingsSignOutAnyAppOrBrowserYou,
-          child: sessions == null
-              ? _error != null
-                    ? TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
-                    : LoadingRegion(
-                        child: LoadingIdentities(
-                          icon: const Icon(LucideIcons.monitor, size: 18),
-                          actions: [
-                            LoadingSlot(TRButton(onPressed: null, child: Text(context.l10n.settingsRevoke))),
-                          ],
-                        ),
-                      )
-              : Column(
-                  children: [
-                    for (final (i, s) in sessions.indexed) ...[
-                      if (i > 0) const TRSeparator(),
-                      _DeviceRow(session: s, onRevoke: () => _revoke(s)),
-                    ],
-                  ],
-                ),
+          children: [
+            if (sessions == null)
+              _error != null
+                  ? TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
+                  : LoadingRegion(
+                      child: LoadingIdentities(
+                        icon: const Icon(LucideIcons.monitor, size: 18),
+                        actions: [
+                          LoadingSlot(TRButton(onPressed: null, child: Text(context.l10n.settingsRevoke))),
+                        ],
+                      ),
+                    )
+            else
+              for (final s in sessions) _DeviceRow(session: s, onRevoke: () => _revoke(s)),
+          ],
         ),
       ],
     );
@@ -655,41 +651,38 @@ class _DeviceRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.tinyrackTheme;
     final s = session;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: TRSpacing.medium),
-      child: Row(
-        spacing: TRSpacing.medium,
-        children: [
-          Icon(_icon(s.name), size: 18, color: colors.textMuted),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: TRSpacing.extraSmall,
-              children: [
-                Row(
-                  spacing: TRSpacing.small,
-                  children: [
-                    Flexible(child: TRText(s.name, truncate: true)),
-                    if (s.current)
-                      TRBadge(variant: TRStatusVariant.info, child: Text(context.l10n.settingsThisDevice)),
-                  ],
-                ),
-                TRText(
-                  "${s.authMethod == 'oidc' ? 'OIDC' : context.l10n.authPassword} · ${context.l10n.settingsSessionActivity(context.l10n.relativeTime(s.lastSeen), context.l10n.relativeTime(s.createdAt))}",
-                  variant: TRTextVariant.bodySm,
-                  color: TRTextColor.muted,
-                ),
-              ],
-            ),
+    return Row(
+      spacing: TRSpacing.medium,
+      children: [
+        Icon(_icon(s.name), size: 18, color: colors.textMuted),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: TRSpacing.extraSmall,
+            children: [
+              Row(
+                spacing: TRSpacing.small,
+                children: [
+                  Flexible(child: TRText(s.name, truncate: true)),
+                  if (s.current)
+                    TRBadge(variant: TRStatusVariant.info, child: Text(context.l10n.settingsThisDevice)),
+                ],
+              ),
+              TRText(
+                "${s.authMethod == 'oidc' ? 'OIDC' : context.l10n.authPassword} · ${context.l10n.settingsSessionActivity(context.l10n.relativeTime(s.lastSeen), context.l10n.relativeTime(s.createdAt))}",
+                variant: TRTextVariant.bodySm,
+                color: TRTextColor.muted,
+              ),
+            ],
           ),
-          TRButton(
-            appearance: TRAppearance.ghost,
-            intent: TRIntent.danger,
-            onPressed: onRevoke,
-            child: Text(s.current ? context.l10n.settingsSignOut : context.l10n.settingsRevoke),
-          ),
-        ],
-      ),
+        ),
+        TRButton(
+          appearance: TRAppearance.ghost,
+          intent: TRIntent.danger,
+          onPressed: onRevoke,
+          child: Text(s.current ? context.l10n.settingsSignOut : context.l10n.settingsRevoke),
+        ),
+      ],
     );
   }
 

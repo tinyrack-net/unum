@@ -117,10 +117,13 @@ void main() {
     final rows = find.byType(TRNavigationRow);
     expect(rows, findsNWidgets(3));
     final bounds = tester.getRect(rows.first);
-    session.api.files.single.complete(['demo.txt']);
+    final next = tester.getRect(rows.at(1));
+    expect(next.top, greaterThan(bounds.bottom));
+    session.api.files.single.complete(['demo.txt', 'second.txt']);
     await tester.pumpAndSettle();
     expect(find.byType(TRSkeleton), findsNothing);
-    expect(tester.getRect(rows), bounds);
+    expect(tester.getRect(rows.first), bounds);
+    expect(tester.getRect(rows.at(1)), next);
     // A route remount must show cached rows before the new request settles.
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(_app(FilesSettings(session: session)));
@@ -176,9 +179,14 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.byType(LoadingRows), findsOneWidget);
-      session.api.folders.complete(['docs', '.hidden']);
+      final rows = find.byType(TRNavigationRow);
+      double gap() => tester.getRect(rows.at(1)).top - tester.getRect(rows.first).bottom;
+      final pendingGap = gap();
+      expect(pendingGap, greaterThan(0));
+      session.api.folders.complete(['docs', 'src', '.hidden']);
       await tester.pumpAndSettle();
       expect(find.text('docs'), findsOneWidget);
+      expect(gap(), closeTo(pendingGap, .01));
       expect(find.text('.hidden'), findsNothing);
       expect(tester.getCenter(find.text('Open this folder')).dy, bottom);
       await tester.tap(find.text('New folder'));
