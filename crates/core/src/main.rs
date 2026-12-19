@@ -141,7 +141,7 @@ async fn serve() -> Result<()> {
         .database_url
         .clone()
         .filter(|u| !u.trim().is_empty())
-        .unwrap_or_else(|| format!("sqlite://{}", args.data_dir.join("core.db").display()));
+        .unwrap_or_else(|| unum_proto::sqlite::url(&args.data_dir.join("core.db")));
     let db = db::Db::connect(&database_url).await?;
     let store = Store::new(db.clone());
     let auth = api::oidc::Auth::load()?;

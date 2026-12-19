@@ -139,7 +139,7 @@ impl Vault {
         };
         let url = database_url
             .filter(|u| !u.trim().is_empty())
-            .unwrap_or_else(|| format!("sqlite://{}", data_dir.join("vault.db").display()));
+            .unwrap_or_else(|| unum_proto::sqlite::url(&data_dir.join("vault.db")));
         let store = Store::connect(&url, sealer).await?;
         let app = Arc::new(App {
             store,

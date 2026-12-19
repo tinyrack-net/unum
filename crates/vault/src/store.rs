@@ -80,10 +80,13 @@ impl Store {
     pub async fn connect(url: &str, sealer: Sealer) -> Result<Self> {
         install_default_drivers();
         let sqlite = url.starts_with("sqlite:");
-        let url = if sqlite && !url.contains("mode=") { format!("{url}?mode=rwc") } else { url.to_string() };
-        if sqlite
-            && let Some(path) = url.strip_prefix("sqlite://").map(|p| p.split('?').next().unwrap_or(p))
-            && let Some(dir) = std::path::Path::new(path).parent()
+        let url = if sqlite && !url.contains("mode=") {
+            format!("{url}{}mode=rwc", if url.contains('?') { "&" } else { "?" })
+        } else {
+            url.to_string()
+        };
+        if let Some(path) = unum_proto::sqlite::path(&url)
+            && let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()
         {
             tokio::fs::create_dir_all(dir).await.ok();

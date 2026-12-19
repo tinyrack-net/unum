@@ -36,9 +36,8 @@ impl Db {
         } else {
             url.to_string()
         };
-        if sqlite
-            && let Some(path) = url.strip_prefix("sqlite://").map(|p| p.split('?').next().unwrap_or(p))
-            && let Some(dir) = std::path::Path::new(path).parent()
+        if let Some(path) = unum_proto::sqlite::path(&url)
+            && let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()
         {
             tokio::fs::create_dir_all(dir).await.ok();

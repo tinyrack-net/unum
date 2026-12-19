@@ -28,7 +28,7 @@ impl Registry {
             Some(url) => url,
             None => {
                 tokio::fs::create_dir_all(dir).await?;
-                default_url = format!("sqlite://{}", dir.join("hub.db").display());
+                default_url = unum_proto::sqlite::url(&dir.join("hub.db"));
                 &default_url
             }
         };
@@ -169,7 +169,7 @@ mod tests {
         db.remove("sandbox-1").await?;
         db.pool.close().await;
         let fresh = dir.join("empty");
-        let url = format!("sqlite://{}", dir.join("hub.db").display());
+        let url = unum_proto::sqlite::url(&dir.join("hub.db"));
         let db = Registry::load(&fresh, Some(&url)).await?;
         let saved = db.get(&rec.name).await?.unwrap();
         assert_eq!(saved.token, rec.token);
