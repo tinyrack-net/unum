@@ -65,6 +65,9 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Settings'));
     await t.pumpAndSettle();
+    // Comfortable rows put the category below the fold on a phone.
+    await t.ensureVisible(find.text('This device'));
+    await t.pumpAndSettle();
     await t.tap(find.text('This device'));
     await t.pumpAndSettle();
     expect(find.text('Location'), findsOneWidget);
