@@ -82,6 +82,16 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Resp
     {
         return Err(Overflow.into());
     }
+    if status.is_client_error()
+        && ["image", "vision", "multimodal", "image_url", "unsupported content"]
+            .iter()
+            .any(|s| body.contains(s))
+        && ["not support", "unsupported", "does not accept", "invalid", "only text", "cannot"]
+            .iter()
+            .any(|s| body.contains(s))
+    {
+        return Err(ImagesUnsupported.into());
+    }
     anyhow::bail!("LLM returned {status}. Check the provider configuration.")
 }
 fn detected(item: &Value) -> Option<usize> {
@@ -157,7 +167,45 @@ pub struct Message {
     /// Private continuation parts are persisted only in core history, not the transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation: Option<Continuation>,
+    /// Images sent with a user message, by attachment id. History stores the
+    /// reference; the runner loads the bytes for one
+    /// request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImagePart>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImagePart {
+    pub attachment: uuid::Uuid,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    /// Base64 bytes, present only while a request is being built.
+    #[serde(skip)]
+    pub data: Option<String>,
+}
+
+impl ImagePart {
+    /// Tokens an image costs, by the common tiling rule (OpenAI high detail:
+    /// 512 px tiles of 170 tokens plus 85; Anthropic and Gemini are close).
+    pub fn tokens(&self) -> usize {
+        let tiles = self.width.div_ceil(512) as usize * self.height.div_ceil(512) as usize;
+        85 + 170 * tiles.max(1)
+    }
+    pub(crate) fn data_url(&self) -> Option<String> {
+        Some(format!("data:{};base64,{}", self.mime, self.data.as_deref()?))
+    }
+}
+
+/// A model rejected an image. The turn is retried without images.
+#[derive(Debug)]
+pub struct ImagesUnsupported;
+impl std::fmt::Display for ImagesUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This model does not accept images")
+    }
+}
+impl std::error::Error for ImagesUnsupported {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Continuation {
@@ -192,6 +240,26 @@ impl Message {
     pub fn strip_private(&mut self) {
         self.reasoning_content = None;
         self.continuation = None;
+        for image in &mut self.images {
+            image.data = None;
+        }
+    }
+    /// Replaces images with a note for models that cannot see them.
+    pub fn without_images(&self) -> Self {
+        let mut m = self.clone();
+        if m.images.is_empty() {
+            return m;
+        }
+        let note = format!(
+            "[{} image(s) attached; this model cannot view images. Refer to the attached file metadata above instead.]",
+            m.images.len()
+        );
+        m.content = Some(match m.content.take().filter(|c| !c.is_empty()) {
+            Some(c) => format!("{c}\n\n{note}"),
+            None => note,
+        });
+        m.images.clear();
+        m
     }
     fn new(role: &str, content: String) -> Self {
         Self {
@@ -201,6 +269,7 @@ impl Message {
             tool_call_id: None,
             reasoning_content: None,
             continuation: None,
+            images: vec![],
         }
     }
     pub fn system(text: impl Into<String>) -> Self {

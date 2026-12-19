@@ -1,6 +1,31 @@
 use super::*;
 use serde_json::json;
 
+#[cfg(test)]
+#[test]
+fn image_content_is_native_and_history_has_no_bytes() {
+    let mut client = LlmClient::new("http://localhost".into(), None, "native".into());
+    let mut m = Message::user("photo");
+    m.images.push(crate::llm::ImagePart {
+        attachment: uuid::Uuid::new_v4(),
+        mime: "image/png".into(),
+        width: 1,
+        height: 1,
+        data: Some("YWJj".into()),
+    });
+    assert!(!serde_json::to_string(&m).unwrap().contains("YWJj"));
+    assert!(m.without_images().images.is_empty());
+    for (protocol, path, value) in [
+        (Protocol::Responses, "/input/0/content/1/image_url", "data:image/png;base64,YWJj"),
+        (Protocol::Messages, "/messages/0/content/1/source/data", "YWJj"),
+        (Protocol::Gemini, "/contents/0/parts/1/inlineData/data", "YWJj"),
+    ] {
+        client.protocol = protocol;
+        let (_, body) = client.native_request(std::slice::from_ref(&m), &[]).unwrap();
+        assert_eq!(body.pointer(path).unwrap(), value);
+    }
+}
+
 impl LlmClient {
     pub(super) fn native_request(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<(String, Value)> {
         let system = messages
@@ -28,7 +53,18 @@ impl LlmClient {
                 if let Some(c) = saved {
                     history.extend(c.parts.iter().cloned());
                 }
-                if !text.is_empty() {
+                if !m.images.is_empty() {
+                    let mut content = vec![];
+                    if !text.is_empty() {
+                        content.push(json!({"type":"input_text","text":text}));
+                    }
+                    for image in &m.images {
+                        if let Some(url) = image.data_url() {
+                            content.push(json!({"type":"input_image","image_url":url}));
+                        }
+                    }
+                    history.push(json!({"role":role,"content":content}));
+                } else if !text.is_empty() {
                     history.push(json!({"role":role,"content":text}));
                 }
                 for call in &m.tool_calls {
@@ -56,6 +92,14 @@ impl LlmClient {
                         json!({"text":text})
                     } else {
                         json!({"type":"text","text":text})
+                    });
+                }
+                for image in &m.images {
+                    let Some(data) = image.data.as_deref() else { continue };
+                    parts.push(if gemini {
+                        json!({"inlineData":{"mimeType":image.mime,"data":data}})
+                    } else {
+                        json!({"type":"image","source":{"type":"base64","media_type":image.mime,"data":data}})
                     });
                 }
                 for call in &m.tool_calls {

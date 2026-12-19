@@ -59,7 +59,7 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
         devices: app.devices.clone(),
         project,
     };
-    chat::prepare_turn(&conv, text, None, route, true).await?;
+    chat::prepare_turn(&conv, text, None, route, true, vec![]).await?;
     sqlx::query("UPDATE scheduled_runs SET conversation=$1 WHERE id=$2")
         .bind(conv.id.to_string())
         .bind(id)

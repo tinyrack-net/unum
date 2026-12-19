@@ -68,7 +68,9 @@ impl<'a> Manager<'a> {
         count(self.tokenizer, s)
     }
     pub fn cost(&self, m: &Message) -> usize {
-        self.tokens(&serde_json::to_string(m).unwrap()) + 4
+        self.tokens(&serde_json::to_string(m).unwrap())
+            + 4
+            + m.images.iter().map(|i| i.tokens()).sum::<usize>()
     }
     pub fn account(
         &self,

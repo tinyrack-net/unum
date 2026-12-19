@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
-    messages: &'a [Message],
+    messages: Vec<serde_json::Value>,
     tools: &'a [ToolSpec],
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stream: bool,
@@ -19,6 +19,44 @@ struct ChatRequest<'a> {
     /// not know the option ignore it; the context meter then estimates.
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
+}
+
+/// A message as Chat Completions takes it: plain text content, or content
+/// parts when the message carries images. Image references never go out.
+fn wire(message: &Message) -> serde_json::Value {
+    let mut v = serde_json::to_value(message).expect("serializable message");
+    let map = v.as_object_mut().expect("message object");
+    map.remove("images");
+    if !message.images.is_empty() {
+        let mut parts = vec![];
+        if let Some(text) = message.content.as_deref().filter(|t| !t.is_empty()) {
+            parts.push(serde_json::json!({"type": "text", "text": text}));
+        }
+        for image in &message.images {
+            if let Some(url) = image.data_url() {
+                parts.push(serde_json::json!({"type": "image_url", "image_url": {"url": url}}));
+            }
+        }
+        map.insert("content".into(), parts.into());
+    }
+    v
+}
+
+#[cfg(test)]
+#[test]
+fn chat_image_wire_does_not_leak_internal_fields() {
+    let mut m = Message::user("photo");
+    m.images.push(crate::llm::ImagePart {
+        attachment: uuid::Uuid::new_v4(),
+        mime: "image/png".into(),
+        width: 1,
+        height: 1,
+        data: Some("YWJj".into()),
+    });
+    let v = wire(&m);
+    assert!(v.get("images").is_none());
+    assert_eq!(v["content"][0]["text"], "photo");
+    assert_eq!(v["content"][1]["image_url"]["url"], "data:image/png;base64,YWJj");
 }
 
 #[derive(Serialize)]
@@ -131,7 +169,7 @@ impl LlmClient {
             .is_some_and(|m| ["gpt-5", "gpt-6", "o1", "o3", "o4"].iter().any(|s| m.starts_with(s)));
         let req = self.transport.post("chat/completions").json(&ChatRequest {
             model: &self.model,
-            messages,
+            messages: messages.iter().map(wire).collect(),
             tools,
             stream: true,
             max_tokens: if modern { None } else { max_tokens },
@@ -239,6 +277,7 @@ impl LlmClient {
                 tool_call_id: None,
                 continuation: (!reasoning.is_empty()).then(|| self.continuation(vec![])),
                 reasoning_content: (!reasoning.is_empty()).then_some(reasoning),
+                images: vec![],
             },
             tokens,
         ))

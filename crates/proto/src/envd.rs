@@ -16,6 +16,8 @@ pub const ENVD_PATH: &str = "/envd/connect";
 pub struct Hello {
     pub env_name: String,
     pub envd_version: String,
+    #[serde(default)]
+    pub write_bytes: bool,
     pub os: String,
     pub hostname: String,
 }
@@ -37,6 +39,7 @@ pub enum HubToEnvd {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     Exec(ExecRequest),
+    WriteBytes { path: String, data: String },
     ReadFile { path: String, max_bytes: Option<u64> },
     WriteFile { path: String, content: String },
     ListDir { path: String },

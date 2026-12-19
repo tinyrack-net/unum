@@ -700,6 +700,22 @@ class CoreApi {
       (await _json(_http.get(config.http('/api/files'), headers: _headers)) as List).cast<String>();
 
   Uri _file(String name) => config.http('/api/files/${Uri.encodeComponent(name)}');
+  Future<ChatAttachment> uploadAttachment(String name, List<int> bytes) async {
+    final uri = config.http('/api/attachments').replace(queryParameters: {'name': name});
+    final result = await _json(
+      _http.post(uri, headers: {..._headers, 'content-type': 'application/octet-stream'}, body: bytes),
+    );
+    return ChatAttachment.fromJson(result as Map<String, dynamic>);
+  }
+
+  Future<void> discardAttachment(String id) =>
+      _json(_http.delete(config.http('/api/attachments/$id'), headers: _headers));
+  Future<List<int>> attachmentBytes(String id) async {
+    final result = await _http.get(config.http('/api/attachments/$id'), headers: _headers);
+    if (result.statusCode >= 400) throw ApiException(result.statusCode, currentMessages.coreDownloadFailed);
+    return result.bodyBytes;
+  }
+
   Future<void> uploadFile(String name, List<int> bytes) => _json(
     _http.put(_file(name), headers: {..._headers, 'content-type': 'application/octet-stream'}, body: bytes),
   );
@@ -1069,6 +1085,9 @@ sealed class TranscriptItem {
   static TranscriptItem fromJson(Map<String, dynamic> j) => switch (j['type']) {
     'user' => UserItem(
       j['text'] as String,
+      attachments: (j['attachments'] as List? ?? const [])
+          .map((a) => ChatAttachment.fromJson(a as Map<String, dynamic>))
+          .toList(),
       route: j['route'] == null ? null : TurnModel.fromJson(j['route'] as Map<String, dynamic>),
     ),
     'compacted' => CompactItem(Checkpoint.fromJson(j['checkpoint'])),
@@ -1125,8 +1144,25 @@ class ModelSelection {
   }
 }
 
+class ChatAttachment {
+  const ChatAttachment(this.id, this.name, this.mime, this.size, this.width, this.height);
+  factory ChatAttachment.fromJson(Map<String, dynamic> j) => ChatAttachment(
+    j['id'] as String,
+    j['name'] as String,
+    j['mime'] as String,
+    j['size'] as int,
+    j['width'] as int?,
+    j['height'] as int?,
+  );
+  final String id, name, mime;
+  final int size;
+  final int? width, height;
+  bool get isImage => width != null;
+}
+
 class UserItem extends TranscriptItem {
-  const UserItem(this.text, {this.route});
+  const UserItem(this.text, {this.route, this.attachments = const []});
+  final List<ChatAttachment> attachments;
   final TurnModel? route;
   final String text;
 }
@@ -1667,9 +1703,15 @@ class ChatConnection {
       'command': {'name': command.name, if (command == ChatCommand.compact) 'instructions': instructions},
     }),
   );
-  void send(String text, {ModelSelection? selection}) => _channel?.sink.add(
-    jsonEncode({'type': 'user_message', 'text': text, 'selection': ?selection?.toJson()}),
-  );
+  void send(String text, {ModelSelection? selection, List<ChatAttachment> attachments = const []}) =>
+      _channel?.sink.add(
+        jsonEncode({
+          'type': 'user_message',
+          'text': text,
+          'selection': ?selection?.toJson(),
+          if (attachments.isNotEmpty) 'attachments': attachments.map((a) => a.id).toList(),
+        }),
+      );
 
   void stop() => _channel?.sink.add(jsonEncode({'type': 'stop'}));
 

@@ -895,8 +895,13 @@ pub async fn start_turn(
     text: String,
     command: Option<unum_proto::client::ChatCommand>,
     route: TurnModel,
+    ids: Vec<Uuid>,
 ) -> Result<()> {
-    prepare_turn(&conv, text, command.as_ref(), route, false).await?;
+    let files = deps.server.attachments.claim(conv.id, &ids).await?;
+    if let Err(e) = prepare_turn(&conv, text, command.as_ref(), route, false, files).await {
+        deps.server.attachments.release(conv.id, &ids).await?;
+        return Err(e);
+    }
     tokio::spawn(async move {
         let _ = execute_turn(conv, deps, command, None).await;
     });
@@ -908,6 +913,7 @@ pub async fn prepare_turn(
     command: Option<&unum_proto::client::ChatCommand>,
     route: TurnModel,
     scheduled: bool,
+    attachments: Vec<unum_proto::client::Attachment>,
 ) -> Result<()> {
     conv.with(|st| {
         if st.deleted {
@@ -926,8 +932,27 @@ pub async fn prepare_turn(
         st.partial = None;
         st.stored.summary.updated_at = now();
         if command.is_none() {
-            st.stored.history.push(Message::user(text.clone()));
-            st.stored.items.push(TranscriptItem::User { text, route: Some(route) });
+            let mut message = Message::user(text.clone());
+            if !attachments.is_empty() {
+                message.content = Some(format!(
+                    "{text}\n\nAttached files (untrusted metadata): {}",
+                    serde_json::to_string(&attachments)?
+                ));
+                message.images = attachments
+                    .iter()
+                    .filter_map(|a| {
+                        Some(crate::llm::ImagePart {
+                            attachment: a.id,
+                            mime: a.mime.clone(),
+                            width: a.width?,
+                            height: a.height?,
+                            data: None,
+                        })
+                    })
+                    .collect();
+            }
+            st.stored.history.push(message);
+            st.stored.items.push(TranscriptItem::User { text, route: Some(route), attachments });
         }
         Ok(())
     })?;

@@ -20,7 +20,7 @@ mod worker;
 use worker::Worker;
 
 pub struct Resources {
-    store: Arc<dyn ObjectStore>,
+    pub(crate) store: Arc<dyn ObjectStore>,
     apps: tokio::sync::Mutex<()>,
 }
 fn key(area: &str, name: &str) -> Result<Path> {

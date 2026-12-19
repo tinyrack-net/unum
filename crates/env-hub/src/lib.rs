@@ -153,6 +153,9 @@ impl Environments {
         if !current.enabled || current.token != rec.token {
             return Err(disabled().into());
         }
+        if matches!(op, Op::WriteBytes { .. }) && !conn.hello.write_bytes {
+            bail!("Update envd to copy binary attachments");
+        }
         let timeout = match op {
             Op::Exec(e) => {
                 e.timeout_sec.unwrap_or(ExecRequest::DEFAULT_TIMEOUT_SEC).min(ExecRequest::MAX_TIMEOUT_SEC)

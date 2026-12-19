@@ -97,6 +97,12 @@ pub fn router(app: AppState) -> Router {
         .route("/apps", get(list_apps))
         .route("/apps/{name}", get(app_info).delete(uninstall_app))
         .route("/apps/{name}/reset", post(reset_app))
+        .route(
+            "/attachments",
+            post(upload_attachment)
+                .layer(axum::extract::DefaultBodyLimit::max(unum_proto::client::MAX_FILE_BYTES)),
+        )
+        .route("/attachments/{id}", get(download_attachment).delete(discard_attachment))
         .route("/files", get(shared_files))
         .route("/files/{name}", get(shared_file).put(upload_file).delete(remove_file))
         .route("/skills", get(list_skills).post(create_skill))
@@ -650,8 +656,10 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
             }
             Ok(input @ (ClientToCore::UserMessage { .. } | ClientToCore::ExecuteCommand { .. })) => {
                 use unum_proto::client::ChatCommand;
-                let (text, command, selection) = match input {
-                    ClientToCore::UserMessage { text, selection } => (text, None, selection),
+                let (text, command, selection, attachments) = match input {
+                    ClientToCore::UserMessage { text, selection, attachments } => {
+                        (text, None, selection, attachments)
+                    }
                     ClientToCore::ExecuteCommand { command, selection } => {
                         let notice = match command {
                             ChatCommand::Help => Some(
@@ -664,7 +672,7 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                             let _ = out_tx.send(CoreToClient::CommandResult { text: text.into() }).await;
                             continue;
                         }
-                        (String::new(), Some(command), selection)
+                        (String::new(), Some(command), selection, vec![])
                     }
                     _ => unreachable!(),
                 };
@@ -698,7 +706,7 @@ async fn chat_session(app: AppState, session: Uuid, socket: WebSocket) {
                         continue;
                     }
                 };
-                if let Err(e) = chat::start_turn(conv, deps, text, command, route).await {
+                if let Err(e) = chat::start_turn(conv, deps, text, command, route, attachments).await {
                     send_error(format!("{e:#}")).await;
                 }
             }
@@ -808,6 +816,7 @@ async fn delete_project(
     }
     for c in app.conversations.list().await.into_iter().filter(|c| c.project == Some(id)) {
         app.conversations.delete(c.id).await?;
+        app.attachments.delete_conversation(c.id).await?;
         app.browsers.close(c.id).await;
     }
     Ok(StatusCode::NO_CONTENT)
@@ -946,6 +955,51 @@ async fn uninstall_app(
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     app.runtime.remove_app(&name, false).await.map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(serde::Deserialize)]
+struct UploadQuery {
+    name: String,
+}
+async fn upload_attachment(
+    State(app): State<AppState>,
+    _: Authed,
+    axum::extract::Query(q): axum::extract::Query<UploadQuery>,
+    data: axum::body::Bytes,
+) -> ApiResult<unum_proto::client::Attachment> {
+    app.attachments
+        .upload(&q.name, data.to_vec())
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
+}
+async fn download_attachment(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let a = app
+        .attachments
+        .find(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such attachment"))?;
+    let mime = if a.is_image() { a.mime.as_str() } else { "application/octet-stream" };
+    Ok((
+        [
+            ("content-type", mime),
+            ("x-content-type-options", "nosniff"),
+            ("cache-control", "private, no-store"),
+        ],
+        app.attachments.bytes(id).await?,
+    )
+        .into_response())
+}
+async fn discard_attachment(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    app.attachments.discard(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn shared_files(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
@@ -1296,6 +1350,7 @@ async fn delete_conversation(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if app.conversations.delete(id).await? {
+        app.attachments.delete_conversation(id).await?;
         app.browsers.close(id).await;
         Ok(StatusCode::NO_CONTENT)
     } else {
