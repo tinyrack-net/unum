@@ -1042,22 +1042,14 @@ async fn download_attachment(
     State(app): State<AppState>,
     _: Authed,
     Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
     let a = app
         .attachments
         .find(id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such attachment"))?;
-    let mime = if a.is_image() { a.mime.as_str() } else { "application/octet-stream" };
-    Ok((
-        [
-            ("content-type", mime),
-            ("x-content-type-options", "nosniff"),
-            ("cache-control", "private, no-store"),
-        ],
-        app.attachments.bytes(id).await?,
-    )
-        .into_response())
+    Ok(app.attachments.stream(&a, &headers).await?)
 }
 async fn discard_attachment(
     State(app): State<AppState>,
@@ -1074,17 +1066,9 @@ async fn shared_file(
     State(app): State<AppState>,
     _: Authed,
     Path(name): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, ApiError> {
-    let bytes = app.runtime.stream(&name).await.map_err(bad_request)?;
-    Ok((
-        [
-            ("content-type", "application/octet-stream"),
-            ("content-disposition", "attachment"),
-            ("cache-control", "no-store"),
-        ],
-        bytes,
-    )
-        .into_response())
+    app.runtime.stream(&name, &headers).await.map_err(bad_request)
 }
 async fn upload_file(
     State(app): State<AppState>,

@@ -6,7 +6,10 @@ import 'package:image_picker/image_picker.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pasteboard/pasteboard.dart';
-import 'package:share_plus/share_plus.dart';
+
+import '../files/viewer.dart';
+import '../files/preview.dart' show languages;
+
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
@@ -158,50 +161,33 @@ class SentAttachment extends StatefulWidget {
 }
 
 class _SentAttachmentState extends State<SentAttachment> {
-  late final image = widget.file.isImage ? widget.api.attachmentBytes(widget.file.id) : null;
+  late final image = widget.file.isImage ? source.read() : null;
+  IconData get icon => switch (source.extension) {
+    'zip' || 'tar' || 'gz' || 'tgz' => LucideIcons.fileArchive,
+    'csv' || 'tsv' || 'xlsx' => LucideIcons.fileSpreadsheet,
+    'mp4' || 'webm' || 'mov' => LucideIcons.fileVideo2,
+    'mp3' || 'wav' || 'flac' || 'ogg' || 'm4a' => LucideIcons.fileMusic,
+    _ => languages.containsKey(source.extension) ? LucideIcons.fileCode : LucideIcons.fileText,
+  };
   bool saving = false;
-  bool failed = false;
-
-  Future<void> download() async {
+  late final source = FileSource.attachment(widget.api, widget.file);
+  Future<void> download(Uint8List? original) async {
     if (saving) return;
-    setState(() {
-      saving = true;
-      failed = false;
-    });
+    setState(() => saving = true);
     try {
-      final file = widget.file;
-      final mobile = !kIsWeb && [TargetPlatform.android, TargetPlatform.iOS].contains(defaultTargetPlatform);
-      final location = mobile ? null : await getSaveLocation(suggestedName: file.name);
-      if (!mobile && location == null) return;
-      final bytes = await (image ?? widget.api.attachmentBytes(file.id));
-      final data = XFile.fromData(Uint8List.fromList(bytes), name: file.name, mimeType: file.mime);
-      if (mobile) {
-        if (!mounted) return;
-        final box = context.findRenderObject()! as RenderBox;
-        await SharePlus.instance.share(
-          ShareParams(
-            files: [data],
-            fileNameOverrides: [file.name],
-            sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
-          ),
-        );
-      } else {
-        await data.saveTo(location!.path);
-      }
-    } catch (_) {
-      failed = true;
+      await exportFile(context, source, original: original);
     } finally {
       if (mounted) setState(() => saving = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<List<int>>(
+  Widget build(BuildContext context) => FutureBuilder<Uint8List>(
     future: image,
     builder: (context, snapshot) {
-      final preview = snapshot.hasData ? MemoryImage(Uint8List.fromList(snapshot.data!)) : null;
+      final preview = snapshot.hasData ? MemoryImage(snapshot.data!) : null;
       final file = widget.file;
-      final size = file.size < 1024 ? '${file.size} B' : '${(file.size / 1024).toStringAsFixed(1)} KiB';
+      final size = byteLabel(file.size);
       return ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: TRMeasurements.overlayWidthSm),
         child: TRCard(
@@ -210,30 +196,31 @@ class _SentAttachmentState extends State<SentAttachment> {
           child: TRNavigationRow(
             disclosure: false,
             label: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            description: Text(failed ? context.l10n.coreDownloadFailed : size),
+            description: Text(size),
             leading: preview == null
-                ? const Icon(LucideIcons.fileText)
+                ? Icon(icon)
                 : ClipRRect(
                     borderRadius: const BorderRadius.all(TRRadii.small),
                     child: SizedBox.square(
                       dimension: TRControlMetrics.heightOf(TRUiSize.lg),
-                      child: Image(image: preview, fit: BoxFit.cover),
+                      child: Image(
+                        image: ResizeImage.resizeIfNeeded(128, null, preview),
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => const Icon(LucideIcons.file),
+                      ),
                     ),
                   ),
-            onPressed: preview == null
-                ? download
-                : () => showTRDialog<void>(
-                    context: context,
-                    builder: (_) => TRDialog(
-                      title: Text(file.name),
-                      content: InteractiveViewer(maxScale: 4, child: Image(image: preview)),
-                    ),
-                  ),
+            onPressed: () => viewFile(
+              context,
+              snapshot.data == null
+                  ? source
+                  : FileSource(file.name, () async => snapshot.data!, size: file.size, mime: file.mime),
+            ),
             trailing: TRIconButton(
               appearance: TRAppearance.ghost,
-              label: context.l10n.chatDownload,
+              label: mobileShare ? context.l10n.viewerShare : context.l10n.chatDownload,
               icon: const Icon(LucideIcons.download),
-              onPressed: saving ? null : download,
+              onPressed: saving ? null : () => download(snapshot.data),
             ),
           ),
         ),

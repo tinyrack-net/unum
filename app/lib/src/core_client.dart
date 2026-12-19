@@ -741,6 +741,17 @@ class CoreApi {
 
   Future<void> discardAttachment(String id) =>
       _json(_http.delete(config.http('/api/attachments/$id'), headers: _headers));
+  // Keep credentials inside CoreApi, including when previewing media.
+  Future<http.Response> fileRange({String? attachment, String? shared, required int end}) async {
+    assert((attachment == null) != (shared == null));
+    final uri = attachment == null ? _file(shared!) : config.http('/api/attachments/$attachment');
+    final response = await _http.get(uri, headers: {..._headers, 'Range': 'bytes=0-$end'});
+    if (response.statusCode >= 400) {
+      throw ApiException(response.statusCode, currentMessages.coreDownloadFailed);
+    }
+    return response;
+  }
+
   Future<List<int>> attachmentBytes(String id) async {
     final result = await _http.get(config.http('/api/attachments/$id'), headers: _headers);
     if (result.statusCode >= 400) throw ApiException(result.statusCode, currentMessages.coreDownloadFailed);

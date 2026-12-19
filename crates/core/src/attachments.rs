@@ -5,10 +5,8 @@
 //! that conversation, and deleting the conversation deletes it. Pending
 //! uploads older than [`PENDING_TTL`] are removed.
 //!
-//! Images are decoded, oriented and re-encoded on upload, never later: what
-//! the model sees is a bounded JPEG or PNG regardless of what the client
-//! sent, and an undecodable "image" is rejected up front. Other files are
-//! stored as they are and read by the agent through `attachment_read`.
+//! Store one authoritative original. Decode uploads to validate them, but
+//! derive bounded, oriented model input only at the inference boundary.
 use crate::db::Db;
 use anyhow::{Context, Result, bail, ensure};
 use object_store::{ObjectStore, path::Path};
@@ -72,9 +70,8 @@ fn clean_name(name: &str) -> String {
     if cleaned.is_empty() { "attachment".into() } else { cleaned.to_owned() }
 }
 
-/// Decodes, applies EXIF orientation, bounds the size and re-encodes: PNG
-/// for images with transparency or that stay small, JPEG otherwise.
-fn prepare_image(data: &[u8]) -> Result<(Vec<u8>, &'static str, u32, u32)> {
+/// Validate and orient before measuring; the stored bytes retain their original EXIF.
+fn decode_image(data: &[u8]) -> Result<image::DynamicImage> {
     use image::{ImageDecoder, ImageReader};
     let mut decoder = ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()?
@@ -85,6 +82,11 @@ fn prepare_image(data: &[u8]) -> Result<(Vec<u8>, &'static str, u32, u32)> {
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = image::DynamicImage::from_decoder(decoder).context("could not read the image")?;
     img.apply_orientation(orientation);
+    Ok(img)
+}
+
+fn prepare_image(data: &[u8]) -> Result<(Vec<u8>, &'static str, u32, u32)> {
+    let mut img = decode_image(data)?;
     if img.width().max(img.height()) > MAX_IMAGE_EDGE {
         img = img.resize(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE, image::imageops::FilterType::Lanczos3);
     }
@@ -116,16 +118,22 @@ impl Attachments {
         Self { db, store }
     }
 
-    /// Stores an upload. Images are prepared for models here.
+    pub async fn model_image(&self, id: Uuid) -> Result<(Vec<u8>, &'static str, u32, u32)> {
+        let original = self.bytes(id).await?;
+        tokio::task::spawn_blocking(move || prepare_image(&original)).await?
+    }
+
     pub async fn upload(&self, name: &str, data: Vec<u8>) -> Result<Attachment> {
         ensure!(!data.is_empty(), "The file is empty.");
         let name = clean_name(name);
-        let mut mime = sniff(&name, &data);
+        let mime = sniff(&name, &data);
         let (bytes, width, height) = if mime.starts_with("image/") {
             ensure!(data.len() <= MAX_IMAGE_BYTES, "Images can be at most {} MB.", MAX_IMAGE_BYTES >> 20);
-            let (bytes, prepared, w, h) = tokio::task::spawn_blocking(move || prepare_image(&data)).await??;
-            mime = prepared;
-            (bytes, Some(w), Some(h))
+            tokio::task::spawn_blocking(move || {
+                let img = decode_image(&data)?;
+                Ok::<_, anyhow::Error>((data, Some(img.width()), Some(img.height())))
+            })
+            .await??
         } else {
             ensure!(data.len() <= MAX_FILE_BYTES, "Files can be at most {} MB.", MAX_FILE_BYTES >> 20);
             (data, None, None)
@@ -254,6 +262,15 @@ impl Attachments {
         row.as_ref().map(row_to).transpose()
     }
 
+    pub async fn stream(
+        &self,
+        file: &Attachment,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<axum::response::Response> {
+        let mime = if file.is_image() { file.mime.as_str() } else { "application/octet-stream" };
+        crate::file_response::serve(&*self.store, &key(file.id), headers, mime).await
+    }
+
     pub async fn bytes(&self, id: Uuid) -> Result<Vec<u8>> {
         let data = self.store.get(&key(id)).await.context("attachment unavailable")?;
         Ok(data.bytes().await?.to_vec())
@@ -368,10 +385,14 @@ mod tests {
     #[tokio::test]
     async fn images_are_bounded_and_files_kept() -> Result<()> {
         let (a, dir) = store().await?;
-        let big = a.upload("../photo.png", png(4096, 1024, false)).await?;
+        let upload = png(4096, 1024, false);
+        let big = a.upload("../photo.png", upload.clone()).await?;
+        assert_eq!(a.bytes(big.id).await?, upload);
+        let (_, mime, width, height) = a.model_image(big.id).await?;
+        assert_eq!((width, height, mime), (2048, 512, "image/jpeg"));
         assert_eq!(
             (big.metadata.width, big.metadata.height, big.mime.as_str()),
-            (Some(2048), Some(512), "image/jpeg")
+            (Some(4096), Some(1024), "image/png")
         );
         assert_eq!(big.name, "photo.png");
         let original = png(4096, 32, false);

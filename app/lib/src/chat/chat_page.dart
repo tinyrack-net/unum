@@ -24,6 +24,7 @@ import '../loading.dart';
 import 'activity.dart';
 import 'commands.dart';
 import 'attachments.dart';
+import '../files/viewer.dart';
 import 'context_meter.dart';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -604,7 +605,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _conn?.submitCredential(request, fields);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      FileWorkspace(key: ValueKey(widget.conversationId), child: _conversation(context));
+
+  Widget _conversation(BuildContext context) {
     final empty = _items.isEmpty && !_loading;
     final secureEntry = _items.whereType<_RequestItem>().any(
       (item) =>
@@ -1521,13 +1525,7 @@ class _Screenshot extends StatelessWidget {
       button: true,
       label: context.l10n.chatBrowserScreenshot,
       child: GestureDetector(
-        onTap: () => showTRDialog<void>(
-          context: context,
-          builder: (_) => TRDialog(
-            title: Text(context.l10n.chatBrowserScreenshot),
-            content: InteractiveViewer(maxScale: 4, child: image),
-          ),
-        ),
+        onTap: () => viewFile(context, FileSource.memory('screenshot.jpg', bytes)),
         child: Align(
           alignment: Alignment.centerLeft,
           child: ConstrainedBox(

@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 
 import 'core_client.dart';
+import 'files/external_stub.dart' if (dart.library.io) 'files/external_io.dart' show clearOpenCopies;
 import 'queries.dart';
 import 'device/features.dart';
 import 'device/local_server.dart';
@@ -62,6 +63,7 @@ class AppSession extends ChangeNotifier {
   CoreConfig? get config => _config;
   set config(CoreConfig? value) {
     if (identical(value, _config)) return;
+    if (_config?.token != null) unawaited(clearOpenCopies());
     _queries?.dispose();
     _queries = null;
     _environmentNames.clear();

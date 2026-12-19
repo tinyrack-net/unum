@@ -10,6 +10,7 @@ mod db;
 mod devices;
 mod diagnostics;
 mod features;
+mod file_response;
 mod llm;
 mod mcp;
 mod mcp_input;

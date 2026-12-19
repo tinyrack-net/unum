@@ -329,7 +329,11 @@ impl Runner<'_> {
                                 continue;
                             }
                             for image in &mut message.images {
-                                let bytes = turn.server.attachments.bytes(image.attachment).await?;
+                                let (bytes, mime, width, height) =
+                                    turn.server.attachments.model_image(image.attachment).await?;
+                                image.mime = mime.to_owned();
+                                image.width = width;
+                                image.height = height;
                                 image.data = Some(STANDARD.encode(bytes));
                             }
                         }

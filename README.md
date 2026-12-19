@@ -279,6 +279,28 @@ Use provider API keys, not consumer session tokens. Direct Claude.ai and ChatGPT
 subscription login is not available. See [Anthropic's authentication policy](https://code.claude.com/docs/en/legal-and-compliance)
 and [Codex authentication](https://developers.openai.com/codex/auth/).
 
+## File previews
+
+Open a chat attachment, screenshot or shared file to view it without changing
+it. Wide chats keep the conversation beside a resizable preview. Close the
+preview before leaving a narrow chat. Saving or opening a copy in another app
+does not write it back. Web clients download instead of launching a native app.
+Linux desktop builds need libmpv-dev and libepoxy-dev; install libmpv and
+libepoxy on the target machine when using the AppImage.
+
+The Flutter client resolves a file source to a bounded snapshot. The renderer
+never receives a bearer URL. Only authenticated CoreApi requests fetch data;
+core streams object-store reads including single byte ranges. Text previews
+stop at 2 MiB, with rich document formatting limited to 512 KiB. Archives
+are limited to 8 MiB (16 MiB inflated gzip); other binary previews to 32 MiB.
+Media playback uses a local snapshot, not a network playlist. HTML is a static
+text projection, not a browser. SVG supports passive vector primitives only.
+No document is sent to an external conversion service.
+
+New image uploads retain their original bytes, including metadata, when saved
+or copied to a project. Only model inputs are oriented, scaled and re-encoded.
+Old uploads remain available as stored; discarded originals cannot be restored.
+
 ## Conversation context
 
 Type `/` in the composer for commands. `/context` reports the estimated input

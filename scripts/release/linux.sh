@@ -35,7 +35,7 @@ Package: unum
 Version: ${VERSION/-/~}
 Architecture: $1
 Maintainer: Tinyrack
-Depends: libgtk-3-0t64, libxi6, libx11-6, libstdc++6, libglib2.0-0t64
+Depends: libmpv2, libepoxy0, libgtk-3-0t64, libxi6, libx11-6, libstdc++6, libglib2.0-0t64
 Description: Unum personal AI assistant with optional local execution environment
 EOF
 base=out/desktop/unum-$VERSION-linux-$1

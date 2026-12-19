@@ -4383,6 +4383,7 @@ dependencies = [
  "env-hub",
  "futures",
  "hex",
+ "http-range-header",
  "image",
  "object_store",
  "openidconnect",
