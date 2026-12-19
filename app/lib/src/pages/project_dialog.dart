@@ -318,7 +318,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     final l = context.l10n;
     return TRSelect<String>.controlled(
       width: double.infinity,
-      leading: const Icon(LucideIcons.monitor),
+      leadingIcon: LucideIcons.monitor,
       placeholder: l.projectEnvironment,
       value: _env?.name,
       presentation: phone
@@ -665,15 +665,19 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                     controller: _search,
                     enabled: !_new && _env?.state == 'connected',
                     placeholder: l.projectSearch,
-                    prefix: const Icon(LucideIcons.search),
+                    leadingIcon: LucideIcons.search,
                     onSubmitted: _submitSearch,
                     onChanged: (_) => _changed(),
-                    suffix: _query.isEmpty
+                    trailingAction: _query.isEmpty
                         ? null
-                        : _icon(LucideIcons.x, l.commonCancel, () {
-                            _search.clear();
-                            _changed();
-                          }),
+                        : TRFieldAction(
+                            icon: LucideIcons.x,
+                            label: l.commonCancel,
+                            onPressed: () {
+                              _search.clear();
+                              _changed();
+                            },
+                          ),
                   ),
                   _toolbar(phone),
                   if (_new)
@@ -683,7 +687,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                           child: TRTextField(
                             autofocus: true,
                             controller: _name,
-                            prefix: const Icon(LucideIcons.folder),
+                            leadingIcon: LucideIcons.folder,
                             placeholder: l.projectFolderName,
                             onChanged: (_) => setState(() => _error = null),
                             onSubmitted: (_) => FocusScope.of(context).unfocus(),

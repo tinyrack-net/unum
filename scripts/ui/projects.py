@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["playwright", "httpx", "websockets"]
+# dependencies = ["playwright", "httpx", "websockets", "pillow"]
 # ///
 """Projects in the browser: create one through the dialog (browsing folders
 of the sandbox), chat in it, and see the project and global chats apart.
@@ -20,6 +20,7 @@ import sys
 import time
 
 import httpx
+from PIL import Image
 from playwright.async_api import Page, async_playwright
 
 BASE = sys.argv[1].rstrip("/")
@@ -32,6 +33,38 @@ def check(cond, msg):
     print(("ok   " if cond else "FAIL ") + msg, flush=True)
     if not cond:
         fails.append(msg)
+
+
+def check_field_rails(scheme: str):
+    """Measure actual glyph ink, not just Flutter's equally sized icon boxes."""
+    with Image.open(OUT / f"02-search-mobile-{scheme}.png") as source:
+        im = source.convert("RGB")
+    # The mobile capture is 390 logical pixels wide at deviceScaleFactor 1.
+    # Ignore rounded corners, border and antialiasing around faint strokes.
+    background = im.getpixel((0, 0))[1]
+
+    def ink(x, y):
+        return abs(im.getpixel((x, y))[1] - background) > 65
+
+    def bounds(left, right, y):
+        xs = [x for x in range(left, right) if any(ink(x, j) for j in range(y - 19, y + 19))]
+        assert xs, f"missing {scheme} ink at {left}:{right}, y={y}"
+        return xs[0], xs[-1]
+
+    def center(pair):
+        return (pair[0] + pair[1] + 1) / 2
+
+    def width(pair):
+        return pair[1] - pair[0] + 1
+
+    select, search = [(bounds(20, 60, y), bounds(60, 175, y), bounds(330, 370, y))
+                      for y in (100, 156)]
+    for side in (0, 2):
+        check(abs(center(select[side]) - center(search[side])) <= 1,
+              f"{scheme} field icon rail {side}: {select[side]}, {search[side]}")
+    check(abs(select[1][0] - search[1][0]) <= 2, f"{scheme} text starts align")
+    check(abs(width(select[2]) - width(search[2])) <= 1,
+          f"{scheme} disclosure and clear have comparable visible widths")
 
 
 def sem(page: Page):
@@ -147,6 +180,8 @@ async def main():
         check(await wait(page, r"/workspace/Workspaces/tinyrack/design", 4), "recursive result contains the full path")
         check(not any("design-hidden" in v for v in await labels(page)), "prunes hidden subtrees")
         await shots(page, "02-search")
+        for scheme in ("light", "dark"):
+            check_field_rails(scheme)
         await sem(page).get_by_role("button", name="Show hidden folders").click(timeout=3000)
         check(await wait(page, r"design-hidden", 3), "hidden toggle restarts the search")
         await sem(page).get_by_role("button", name="Hide hidden folders").click(timeout=3000)
