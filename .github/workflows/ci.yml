@@ -6,12 +6,16 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      bump_sha:
+        description: Reserved for the next-version bot
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ (github.event_name == 'workflow_dispatch' && inputs.bump_sha != github.sha && github.run_id) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
@@ -19,12 +23,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      # Only main pushes or an exact main push replay by the version bot can sign.
+      package: >-
+        ${{ github.repository == 'tinyrack-net/unum' && github.ref == 'refs/heads/main' &&
+            (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' &&
+            github.actor == 'github-actions[bot]' && inputs.bump_sha == github.sha)) }}
       flutter: ${{ steps.check.outputs.flutter }}
       version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - run: python3 scripts/release/test_release.py
       - id: check
         run: python3 scripts/release/check_version.py | tee -a "$GITHUB_OUTPUT"
         shell: bash
@@ -79,7 +89,7 @@ jobs:
           retention-days: 2
 
   images:
-    needs: flutter
+    needs: [version, flutter]
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +111,7 @@ jobs:
           REVISION: ${{ github.sha }}
         run: bash scripts/release/images.sh build ${{ matrix.arch }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: needs.version.outputs.package == 'true'
         with:
           name: images-${{ matrix.arch }}
           path: out/images-${{ matrix.arch }}.tar.zst
@@ -110,8 +120,8 @@ jobs:
           if-no-files-found: error
 
   publish-preview:
-    if: github.repository == 'tinyrack-net/unum' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, images]
+    if: needs.version.outputs.package == 'true'
+    needs: [version, rust, images]
     permissions:
       contents: read
       packages: write
@@ -171,7 +181,7 @@ jobs:
           retention-days: 14
 
   desktop:
-    if: github.repository == 'tinyrack-net/unum' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: needs.version.outputs.package == 'true'
     needs: [version, envd, flutter]
     uses: ./.github/workflows/desktop.yml
     with:
@@ -186,7 +196,7 @@ jobs:
       APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
 
   mobile:
-    if: github.repository == 'tinyrack-net/unum' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: needs.version.outputs.package == 'true'
     needs: [version, flutter]
     uses: ./.github/workflows/mobile.yml
     with:

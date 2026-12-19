@@ -1,0 +1,57 @@
+name: Prepare next Unum version
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+concurrency: unum-next-version
+jobs:
+  advance:
+    if: github.repository == 'tinyrack-net/unum' && ((github.event_name == 'release' && !github.event.release.prerelease) || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Advance only from the latest published stable version
+        id: bump
+        run: |
+          tag=$(gh api repos/tinyrack-net/unum/releases/latest --jq .tag_name)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ -n $RELEASE_TAG && $tag != "$RELEASE_TAG" ]]; then exit 0; fi
+          git merge-base --is-ancestor "refs/tags/$tag" HEAD
+          next=$(python3 scripts/release/next_version.py "$tag")
+          if [[ -z $next ]]; then
+            echo 'main already moved to a different version; keeping it.'
+            # A retry can recover a failed dispatch without incrementing twice.
+            if [[ $(git log -1 --format=%s) == "Prepare next Unum version after $tag" ]]; then
+              echo 'build=true' >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          GITHUB_REF=refs/heads/main python3 scripts/release/check_version.py
+          cargo metadata --format-version 1 --filter-platform x86_64-unknown-linux-gnu >/dev/null
+          cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-unknown-linux-gnu >/dev/null
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Cargo.toml Cargo.lock app/pubspec.yaml
+          git diff --cached --check
+          git commit -m "Prepare next Unum version after $tag" -m "$next"
+          git push origin HEAD:main
+          echo 'build=true' >> "$GITHUB_OUTPUT"
+      # GITHUB_TOKEN pushes do not emit another push workflow. Explicitly build
+      # the bot's main commit, unless a newer push has already taken over.
+      - if: steps.bump.outputs.build == 'true'
+        run: |
+          sha=$(git rev-parse HEAD)
+          if [[ $(gh api repos/tinyrack-net/unum/git/ref/heads/main --jq .object.sha) == "$sha" ]]; then
+            gh workflow run ci.yml --ref main -f bump_sha="$sha"
+          fi

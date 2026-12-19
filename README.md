@@ -10,10 +10,23 @@ Design document: https://notes.winetree94.com/doc/agent-ai-UXkZppJtfh
 
 A successful push to `main` publishes commit-specific GHCR images and attaches
 `server-release` to the Unum CI run for 14 days. To prepare a release, run
-**Actions → Prepare Unum release** on `main` with that CI run's numeric ID.
-It checks the source run, commit and checksums, then creates a draft for
-review. It does not publish a release or update `latest`. For the next release,
-bump the version in both `Cargo.toml` and `app/pubspec.yaml`.
+**Actions → Prepare Unum release → Run workflow** on `main`. Leave both inputs
+blank for the latest successful main build. To pin a build, enter its numeric
+`run_id`. If the build is behind main, the workflow stops before creating a
+draft. Review the comparison in the run summary and either wait for CI or
+rerun with the displayed `run_id` and full build SHA in `approve_sha`.
+The workflow verifies the commit and checksums. Review and publish the draft
+in GitHub Releases; creating a draft alone does not change versions or `latest`.
+
+Publishing the latest stable release advances the patch and Android build
+number on `main` (e.g. `0.1.1+2` → `0.1.2+3`). The bot updates `Cargo.toml`,
+`Cargo.lock` and `app/pubspec.yaml`, then dispatches CI for that exact main
+commit because GitHub suppresses workflows on token-authenticated pushes.
+Newer main pushes still supersede this build. Prereleases and branches already
+on another version are not advanced. To retry after a concurrent push or
+failed dispatch, run **Prepare next Unum version** on `main`. For a minor or
+major release, set the desired version in both manifests and refresh the lockfile
+before building; keep the Android build number greater than the published one.
 
 ### Desktop installation and updates
 

@@ -4,9 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful Unum CI run ID from main (server-release artifact)
+        description: Optional CI run ID (default latest successful main build)
         type: string
-        required: true
+      approve_sha:
+        description: Full build SHA to approve an older commit after reviewing the summary
+        type: string
 
 permissions:
   contents: read
@@ -29,14 +31,13 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ inputs.run_id }}
     steps:
-      - name: Require a successful push to main in this repository
-        run: |
-          [[ $RUN_ID =~ ^[0-9]+$ ]]
-          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json
-          jq -e --arg repo "$GH_REPO" '
-            .conclusion == "success" and .event == "push" and
-            .head_repository.full_name == $repo and .head_branch == "main" and
-            .path == ".github/workflows/ci.yml"' run.json
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Select and review a successful main build
+        env:
+          APPROVE_SHA: ${{ inputs.approve_sha }}
+        run: python3 scripts/release/select_run.py
       - name: Validate the exact CI artifacts and create a draft only
         run: |
           gh run download "$RUN_ID" --name server-release --dir assets
@@ -62,6 +63,10 @@ jobs:
             exit 1
           fi
           gh api "repos/$GH_REPO/git/matching-refs/tags/v$version" | jq -e --arg tag "refs/tags/v$version" 'all(.[]; .ref != $tag)'
+          if [[ $(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha) != "$REVIEWED_HEAD" ]]; then
+            echo 'main changed during validation. Run again to review the new head.' >&2
+            exit 1
+          fi
           flags=()
           if [[ $version == *-* ]]; then flags+=(--prerelease); fi
           gh release create "v$version" --draft --target "$commit" --title "Unum v$version" \

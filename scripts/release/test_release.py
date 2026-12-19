@@ -1,0 +1,82 @@
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+from next_version import advance
+from select_run import choose, confirm, eligible
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = 'tinyrack-net/unum'
+        self.run = dict(id=1, status='completed', conclusion='success', event='push',
+                        head_branch='main', head_repository={'full_name': self.repo},
+                        head_sha='a' * 40, path='.github/workflows/ci.yml')
+
+    def test_trusted_main_only(self):
+        self.assertTrue(eligible(self.run, self.repo))
+        for change in [dict(event='pull_request'), dict(head_branch='other'),
+                       dict(head_repository={'full_name': 'other/unum'}), dict(conclusion='cancelled'),
+                       dict(path='another.yml'), dict(event='workflow_dispatch', actor={'login': 'user'})]:
+            self.assertFalse(eligible(self.run | change, self.repo))
+        bot = dict(event='workflow_dispatch', actor={'login': 'github-actions[bot]'})
+        self.assertTrue(eligible(self.run | bot, self.repo))
+
+    def test_auto_and_explicit_selection(self):
+        artifact = dict(name='server-release', expired=False)
+        responses = {
+            'actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100': {
+                'workflow_runs': [self.run | dict(event='pull_request'), self.run, self.run | dict(id=2)]},
+            'actions/runs/2': self.run | dict(id=2),
+            'actions/runs/1/artifacts?name=server-release': {'artifacts': [artifact]},
+            'actions/runs/2/artifacts?name=server-release': {'artifacts': [artifact]},
+        }
+        self.assertEqual(choose(self.repo, '', responses.get)['id'], 1)
+        self.assertEqual(choose(self.repo, '2', responses.get)['id'], 2)
+        artifact['expired'] = True
+        for value in ['', '2', '../3']:
+            with self.assertRaises(SystemExit):
+                choose(self.repo, value, responses.get)
+
+    def test_approval_binds_to_exact_ancestor(self):
+        sha = self.run['head_sha']
+        head = 'b' * 40
+        summary = io.StringIO()
+        responses = {'git/ref/heads/main': {'object': {'sha': head}},
+                     f'compare/{sha}...{head}?per_page=1': {'status': 'ahead', 'ahead_by': 2}}
+        def review(approval):
+            return confirm(self.repo, self.run, approval, summary, responses.get)
+        for value in ['', head, sha[:8]]:
+            with self.assertRaises(SystemExit):
+                review(value)
+        self.assertIn(f'approve_sha={sha}', summary.getvalue())
+        self.assertEqual(review(sha), head)
+        responses[f'compare/{sha}...{head}?per_page=1']['status'] = 'diverged'
+        with self.assertRaises(SystemExit):
+            review(sha)
+        responses['git/ref/heads/main']['object']['sha'] = sha
+        self.assertEqual(review(''), sha)
+
+    def test_stable_patch_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'app').mkdir()
+            cargo = root / 'Cargo.toml'
+            app = root / 'app/pubspec.yaml'
+            cargo.write_text('[workspace.package]\nversion = "1.2.9"\n')
+            app.write_text('version: 1.2.9+12\n')
+            with self.assertRaises(ValueError):
+                advance(root, 'v1.2.9-rc.1')
+            self.assertIsNone(advance(root, 'v1.1.0'))
+            self.assertEqual(advance(root, 'v1.2.9'), '1.2.10+13')
+            self.assertIsNone(advance(root, 'v1.2.9'))
+            self.assertEqual(app.read_text(), 'version: 1.2.10+13\n')
+            self.assertIn('version = "1.2.10"', cargo.read_text())
+            app.write_text('version: 1.2.8+12\n')
+            with self.assertRaises(ValueError):
+                advance(root, 'v1.2.10')
+
+
+if __name__ == '__main__':
+    unittest.main()
