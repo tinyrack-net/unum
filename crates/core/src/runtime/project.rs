@@ -2,6 +2,15 @@
 use super::{database::Snapshot, *};
 use uuid::Uuid;
 
+fn check_sources(files: &BTreeMap<String, String>) -> Result<()> {
+    ensure!(
+        files.values().all(|v| v.len() <= 128 * 1024 && !v.contains('\0'))
+            && files.values().map(String::len).sum::<usize>() <= 1024 * 1024,
+        "file or capsule too large"
+    );
+    Ok(())
+}
+
 fn ident(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 26
@@ -126,6 +135,59 @@ impl Snapshot {
     }
 }
 impl Resources {
+    pub async fn save_sources(&self, name: &str, req: unum_proto::runtime::PutCapsuleSources) -> Result<()> {
+        let mut s = self.snapshot(name).await?;
+        ensure!(
+            req.revision == s.revision && req.source_id == script_digest(&json!(s.files)),
+            "capsule changed; read again"
+        );
+        let mut files = req.files;
+        if let Some(src) = s.files.get("capsule.json") {
+            ensure!(!files.contains_key("capsule.json"), "read-only manifest");
+            files.insert("capsule.json".into(), src.clone());
+            ensure!(files.len() <= 128, "too many files");
+            for p in files.keys() {
+                ensure!(
+                    path(p)? == p && !p.match_indices('/').any(|(i, _)| files.contains_key(&p[..i])),
+                    "invalid file path {p}"
+                );
+            }
+            s.files = files;
+            check_sources(&s.files)?;
+            // Check every entry point in disposable workers, before acquiring a write lock.
+            let result = s.validate().await?;
+            ensure!(result["ok"] == true, "{}", result["errors"]);
+        } else {
+            let mut script = s.legacy()?;
+            ensure!(files.len() == 2, "expected code and tests");
+            script.code = files.remove("index.js").context("missing index.js")?;
+            script.tests = files.remove("tests.js").context("missing tests.js")?;
+            s.files.insert("script.json".into(), serde_json::to_string(&script)?);
+            check_sources(&s.files)?;
+        }
+        let mut tx = self.pool.begin().await?;
+        let changed = sqlx::query(
+            "UPDATE capsules SET generation=$1,revision=revision+1 WHERE name=$2 AND generation=$3",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(name)
+        .bind(s.generation)
+        .execute(&mut *tx)
+        .await?;
+        ensure!(changed.rows_affected() == 1, "capsule changed; read again");
+        sqlx::query("DELETE FROM capsule_files WHERE capsule=$1").bind(name).execute(&mut *tx).await?;
+        for (p, src) in s.files {
+            sqlx::query("INSERT INTO capsule_files(capsule,path,content) VALUES($1,$2,$3)")
+                .bind(name)
+                .bind(p)
+                .bind(src)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn schedule_digest(&self, name: &str, tool: Option<&str>, args: &Value) -> Result<String> {
         let snapshot = self.snapshot(name).await?;
         snapshot.script(tool, args, false)?;

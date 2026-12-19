@@ -7,7 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
 import '../core_client.dart';
-import 'markdown_draft.dart';
+import 'asset_documents.dart';
 import '../queries.dart';
 import '../router.dart';
 import '../session.dart';
@@ -28,6 +28,8 @@ Future<void> _guard(
       return;
     }
     onError(e.message);
+  } catch (e) {
+    onError(e.toString());
   }
 }
 
@@ -237,41 +239,15 @@ class _SkillEditorState extends State<SkillEditor> {
   late final CoreApi _api = widget.session.api;
   final _name = TextEditingController();
   final _description = TextEditingController();
-  final _body = TextEditingController();
-  final _files = <(TextEditingController, TextEditingController)>[];
-  int _selected = 0;
+  AssetDocuments _draft = AssetDocuments({'': ''}, selected: '', fixed: {''});
   String? _revision;
-
-  List<TRTreeNavItem<String>> _documents(String prefix, List<int> indices) {
-    final groups = <String, List<int>>{};
-    final leaves = <TRTreeNavItem<String>>[];
-    for (final index in indices) {
-      final relative = _files[index].$1.text.substring(prefix.length);
-      final slash = relative.indexOf('/');
-      if (slash >= 0 && prefix.split('/').length <= 8) {
-        final folder = relative.substring(0, slash + 1);
-        groups.putIfAbsent(folder, () => []).add(index);
-      } else {
-        leaves.add(
-          TRTreeNavLeaf(
-            value: 'file:$index',
-            label: Text(relative.isEmpty ? context.l10n.skillsPath : relative),
-            leading: const Icon(LucideIcons.fileText),
-          ),
-        );
-      }
-    }
-    return [
-      for (final entry in groups.entries)
-        TRTreeNavGroup(
-          value: 'dir:$prefix${entry.key}',
-          label: Text(entry.key),
-          leading: const Icon(LucideIcons.folder),
-          initiallyExpanded: true,
-          children: _documents(prefix + entry.key, entry.value),
-        ),
-      ...leaves,
-    ];
+  (String, String, bool) _initial = ('', '', true);
+  bool _expanded = false;
+  String? _created;
+  Future<bool> _leave() async {
+    if (_saving) return false;
+    if (!_draft.dirty && _initial == (_name.text, _description.text, _enabled)) return true;
+    return confirmDiscard(context);
   }
 
   bool _system = false;
@@ -285,19 +261,16 @@ class _SkillEditorState extends State<SkillEditor> {
   @override
   void initState() {
     super.initState();
+    widget.session.confirmSkillExit = _leave;
     _load();
   }
 
   @override
   void dispose() {
-    for (final c in [
-      _name,
-      _description,
-      _body,
-      for (final (a, b) in _files) ...[a, b],
-    ]) {
-      c.dispose();
-    }
+    if (widget.session.confirmSkillExit == _leave) widget.session.confirmSkillExit = null;
+    _draft.dispose();
+    _name.dispose();
+    _description.dispose();
     super.dispose();
   }
 
@@ -323,13 +296,16 @@ class _SkillEditorState extends State<SkillEditor> {
       setState(() {
         _name.text = s.summary.name;
         _description.text = s.summary.description;
-        _body.text = s.body;
+        _draft.dispose();
+        _draft = AssetDocuments(
+          {'': s.body, for (final f in s.files) f.path: f.content},
+          selected: '',
+          fixed: {''},
+        );
         _revision = s.summary.revision;
         _system = s.summary.source == 'system';
         _enabled = s.summary.enabled;
-        for (final f in s.files) {
-          _files.add((TextEditingController(text: f.path), TextEditingController(text: f.content)));
-        }
+        _initial = (_name.text, _description.text, _enabled);
       });
     });
     if (mounted) {
@@ -341,6 +317,9 @@ class _SkillEditorState extends State<SkillEditor> {
   }
 
   Future<void> _save() async {
+    if (_saving || _loading || _loadFailed || _system) return;
+    final files = _draft.files;
+    final info = (_name.text, _description.text, _enabled);
     setState(() {
       _saving = true;
       _error = null;
@@ -351,16 +330,42 @@ class _SkillEditorState extends State<SkillEditor> {
         id: _isNew ? null : widget.id,
         name: _name.text,
         description: _description.text,
-        body: _body.text,
+        body: files['']!,
         enabled: _enabled,
-        files: [for (final (p, c) in _files) SkillFileData(path: p.text, content: c.text)],
+        files: [
+          for (final f in files.entries)
+            if (f.key.isNotEmpty) SkillFileData(path: f.key, content: f.value),
+        ],
       );
-      if (!mounted || !ModalRoute.of(context)!.isCurrent) return;
+      if (!mounted) return;
+      _draft.markSaved(files);
+      _initial = info;
       _revision = saved.summary.revision;
       snack(context, context.l10n.skillsSaved(saved.summary.name.toString()));
-      if (_isNew) context.go(Routes.skill(saved.summary.id));
+      if (_isNew) _created = saved.summary.id;
     });
-    if (mounted) setState(() => _saving = false);
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      if (_error?.contains('skill changed') ?? false) _error = context.l10n.draftConflict;
+    });
+    if (!_expanded && _created != null) context.go(Routes.skill(_created!));
+  }
+
+  Future<void> _expand() async {
+    setState(() => _expanded = true);
+    await openAssetEditor(
+      context,
+      _draft,
+      _name.text.isEmpty ? context.l10n.skillsNewSkill : _name.text,
+      () async {
+        await _save();
+        if (_error != null) throw _error!;
+      },
+    );
+    if (!mounted) return;
+    setState(() => _expanded = false);
+    if (_created != null) context.go(Routes.skill(_created!));
   }
 
   Future<void> _delete() async {
@@ -386,6 +391,7 @@ class _SkillEditorState extends State<SkillEditor> {
     if (ok != true || !mounted) return;
     await _guard(context, widget.session, _fail, () async {
       await _api.deleteSkill(widget.id);
+      if (mounted) widget.session.confirmSkillExit = null;
       if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
     });
   }
@@ -399,183 +405,116 @@ class _SkillEditorState extends State<SkillEditor> {
           Section(
             title: context.l10n.skillsSystemSkillReadOnly,
             description: _description.text,
-            child: SelectionArea(child: ChatMarkdown(_body.text)),
+            child: SelectionArea(child: ChatMarkdown(_draft.files['']!)),
           ),
         ],
       );
     }
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(
-          _isNew ? context.l10n.skillsNewSkill : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
-        ),
-        contentMaxWidth: pageMaxWidth,
-        paneActions: [
-          if (!_isNew && !_loading && !_loadFailed)
-            TRPaneAction(
-              iconOnly: true,
-              label: context.l10n.requestDeleteSkill,
-              icon: LucideIcons.trash2,
-              onPressed: _delete,
+    return SaveBindings(
+      save: _save,
+      child: AbsorbPointer(
+        absorbing: _saving,
+        child: PageBody(
+          header: TRPaneHeader(
+            leading: widget.leading,
+            title: Text(
+              _isNew
+                  ? context.l10n.skillsNewSkill
+                  : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
             ),
-          TRPaneAction(
-            intent: TRIntent.primary,
-            loading: _saving,
-            onPressed: _loading || _loadFailed || _saving ? null : _save,
-            label: context.l10n.commonSave,
-          ),
-        ],
-      ),
-      children: [
-        if (_error != null) ErrorAlert(_error!),
-        if (_loadFailed)
-          TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
-        else if (_loading) ...[
-          Section(
-            title: context.l10n.skillsAbout,
-            child: LoadingRegion(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: TRSpacing.large,
-                children: [
-                  LoadingField(label: context.l10n.commonName),
-                  LoadingField(label: context.l10n.skillsWhenToUseIt),
-                  Row(
-                    spacing: TRSpacing.medium,
-                    children: [
-                      Expanded(child: TRText(context.l10n.skillsUseThisSkill)),
-                      loadingSwitch,
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Section(
-            title: context.l10n.skillsInstructions,
-            description: context.l10n.skillsMarkdownHint,
-            child: const LoadingRegion(child: LoadingField(lines: 10)),
-          ),
-          Section(
-            title: context.l10n.settingsFiles,
-            description: context.l10n.skillsScriptsAndTemplatesTheInstructionsReferTo,
-            child: const LoadingRegion(child: LoadingRows()),
-          ),
-        ] else ...[
-          Section(
-            title: context.l10n.skillsAbout,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRSpacing.large,
-              children: [
-                TRTextField(
-                  label: context.l10n.commonName,
-                  controller: _name,
-                  placeholder: 'pdf-report',
-                  helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
+            contentMaxWidth: pageMaxWidth,
+            paneActions: [
+              if (!_isNew && !_loading && !_loadFailed)
+                TRPaneAction(
+                  iconOnly: true,
+                  label: context.l10n.requestDeleteSkill,
+                  icon: LucideIcons.trash2,
+                  onPressed: _delete,
                 ),
-                TRTextField(
-                  label: context.l10n.skillsWhenToUseIt,
-                  controller: _description,
-                  placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
-                  helperText: context.l10n.skillsSelectionHint,
-                ),
-                Row(
-                  spacing: TRSpacing.medium,
-                  children: [
-                    Expanded(child: TRText(context.l10n.skillsUseThisSkill)),
-                    TRSwitch(
-                      checked: _enabled,
-                      onCheckedChange: (v) => setState(() => _enabled = v),
-                      semanticLabel: context.l10n.skillsUseThisSkill,
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          Section(
-            title: context.l10n.skillsInstructions,
-            description: context.l10n.skillsMarkdownHint,
-            child: MarkdownDraft(
-              controller: _body,
-              initiallyPreview: !_isNew,
-              minLines: 10,
-              placeholder: context.l10n.skillsSteps,
-            ),
-          ),
-          Section(
-            title: context.l10n.settingsFiles,
-            description: context.l10n.skillsScriptsAndTemplatesTheInstructionsReferTo,
-            footer: [
-              TRButton(
-                appearance: TRAppearance.outline,
-                leading: const Icon(LucideIcons.filePlus),
-                onPressed: () => setState(() {
-                  _selected = _files.length;
-                  _files.add((TextEditingController(), TextEditingController()));
-                }),
-                child: Text(context.l10n.skillsAddFile),
+              TRPaneAction(
+                intent: TRIntent.primary,
+                loading: _saving,
+                onPressed: _loading || _loadFailed || _saving ? null : _save,
+                label: context.l10n.commonSave,
               ),
             ],
-            child: _files.isEmpty
-                ? TRText(context.l10n.skillsNoFiles, color: TRTextColor.muted)
-                : Column(
+          ),
+          children: [
+            if (_error != null) ErrorAlert(_error!),
+            if (_loadFailed)
+              TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
+            else if (_loading) ...[
+              Section(
+                title: context.l10n.skillsAbout,
+                child: LoadingRegion(
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: TRSpacing.large,
                     children: [
-                      TRTreeNav<String>.controlled(
-                        // Re-open the selected branch when a path is moved or created.
-                        key: ValueKey((_files[_selected].$1.text.split('/')..removeLast()).join('/')),
-                        items: _documents('', List.generate(_files.length, (i) => i)),
-                        value: 'file:$_selected',
-                        onValueChange: (value) {
-                          if (value != null && value.startsWith('file:')) {
-                            setState(() => _selected = int.parse(value.substring(5)));
-                          }
-                        },
+                      LoadingField(label: context.l10n.commonName),
+                      LoadingField(label: context.l10n.skillsWhenToUseIt),
+                      Row(
+                        spacing: TRSpacing.medium,
+                        children: [
+                          Expanded(child: TRText(context.l10n.skillsUseThisSkill)),
+                          loadingSwitch,
+                        ],
                       ),
-                      for (final (i, (path, content)) in _files.indexed)
-                        if (i == _selected)
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            key: ObjectKey(content),
-                            spacing: TRSpacing.small,
-                            children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                spacing: TRSpacing.small,
-                                children: [
-                                  Expanded(
-                                    child: TRTextField(
-                                      label: context.l10n.skillsPath,
-                                      controller: path,
-                                      onChanged: (_) => setState(() {}),
-                                      placeholder: 'references/guide.md',
-                                    ),
-                                  ),
-                                  TRIconButton(
-                                    appearance: TRAppearance.ghost,
-                                    label: context.l10n.skillsRemoveFile,
-                                    icon: const Icon(LucideIcons.x),
-                                    onPressed: () => setState(() {
-                                      final (a, b) = _files.removeAt(i);
-                                      _selected = 0;
-                                      a.dispose();
-                                      b.dispose();
-                                    }),
-                                  ),
-                                ],
-                              ),
-                              TRTextarea(controller: content, minLines: 6),
-                            ],
-                          ),
                     ],
                   ),
-          ),
-        ],
-      ],
+                ),
+              ),
+              Section(
+                title: context.l10n.draftContent,
+                child: const SizedBox(
+                  height: TRMeasurements.inlinePanelWidth,
+                  child: LoadingRegion(child: LoadingRows()),
+                ),
+              ),
+            ] else ...[
+              Section(
+                title: context.l10n.skillsAbout,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: TRSpacing.large,
+                  children: [
+                    TRTextField(
+                      label: context.l10n.commonName,
+                      controller: _name,
+                      placeholder: 'pdf-report',
+                      helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
+                    ),
+                    TRTextField(
+                      label: context.l10n.skillsWhenToUseIt,
+                      controller: _description,
+                      placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
+                      helperText: context.l10n.skillsSelectionHint,
+                    ),
+                    Row(
+                      spacing: TRSpacing.medium,
+                      children: [
+                        Expanded(child: TRText(context.l10n.skillsUseThisSkill)),
+                        TRSwitch(
+                          checked: _enabled,
+                          onCheckedChange: (v) => setState(() => _enabled = v),
+                          semanticLabel: context.l10n.skillsUseThisSkill,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              Section(
+                title: context.l10n.draftContent,
+                child: SizedBox(
+                  height: TRMeasurements.inlinePanelWidth,
+                  child: _expanded ? null : AssetContent(_draft, expand: _expand),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

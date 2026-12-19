@@ -160,6 +160,9 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
   GoRoute detail(String path, Widget Function(GoRouterState) build, {List<RouteBase> routes = const []}) =>
       GoRoute(
         path: path,
+        onExit: category == SettingsCategory.skills
+            ? (_, _) => session.confirmSkillExit?.call() ?? true
+            : null,
         routes: routes,
         pageBuilder: (context, state) =>
             settingsPage(context, key: ValueKey(state.matchedLocation), child: build(state)),

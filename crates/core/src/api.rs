@@ -99,6 +99,11 @@ pub fn router(app: AppState) -> Router {
         .route("/capsules/{name}", get(capsule_info).delete(uninstall_capsule))
         .route("/capsules/{name}/reset", post(reset_capsule))
         .route(
+            "/capsules/{name}/sources",
+            axum::routing::put(put_capsule_sources)
+                .layer(axum::extract::DefaultBodyLimit::max(7 * 1024 * 1024)),
+        )
+        .route(
             "/attachments",
             post(upload_attachment)
                 .layer(axum::extract::DefaultBodyLimit::max(unum_proto::client::MAX_FILE_BYTES)),
@@ -1027,6 +1032,15 @@ async fn capsule_info(
     Path(name): Path<String>,
 ) -> ApiResult<serde_json::Value> {
     Ok(Json(app.runtime.capsule_info(&name).await.map_err(bad_request)?))
+}
+async fn put_capsule_sources(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+    Json(req): Json<unum_proto::runtime::PutCapsuleSources>,
+) -> Result<StatusCode, ApiError> {
+    app.runtime.save_sources(&name, req).await.map_err(bad_request)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 async fn reset_capsule(
     State(app): State<AppState>,

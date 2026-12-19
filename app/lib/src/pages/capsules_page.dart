@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 
 import '../router.dart';
 import 'settings_page.dart';
+import 'asset_documents.dart';
 
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -32,7 +33,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
   void reload() => load(name: widget.name);
   CoreApi get api => widget.session.api;
   List<String>? names;
-  String? opening, source;
+  String? opening;
   Map<String, dynamic>? selected;
   String? error;
   bool busy = false;
@@ -106,6 +107,35 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
     }
   }
 
+  Future<void> _sources(Map<String, dynamic> data, Map<String, String> files, bool legacy) async {
+    final name = data['name'] as String;
+    final draft = AssetDocuments(
+      files,
+      selected: files.keys.where((p) => p.endsWith('.js')).firstOrNull ?? files.keys.first,
+      fixed: legacy ? files.keys.toSet() : {'capsule.json'},
+      locked: {'capsule.json'},
+      allowFiles: !legacy,
+    );
+    var saved = false;
+    try {
+      await openAssetEditor(context, draft, name, () async {
+        if (!draft.dirty) return;
+        final sources = draft.files..remove('capsule.json');
+        try {
+          await api.saveCapsuleSources(name, data['revision'] as int, data['source_id'] as String, sources);
+          saved = true;
+        } on ApiException catch (e) {
+          if (e.unauthorized) await widget.session.unauthorized();
+          if (mounted && e.message.contains('capsule changed')) throw context.l10n.draftConflict;
+          rethrow;
+        }
+      }, confirmExit: true);
+    } finally {
+      draft.dispose();
+    }
+    if (mounted && saved) await load(name: name);
+  }
+
   @override
   Widget build(BuildContext context) {
     final name = selected?['name'] as String?;
@@ -113,11 +143,33 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
     final files = (selected?['files'] as Map?)?.cast<String, String>() ?? {};
     final manifest = selected?['manifest'];
     final tools = manifest is Map ? manifest['tools'] : null;
-    final path = files.containsKey(source) ? source : files.keys.firstOrNull;
+    final l = context.l10n;
+    final sources = script == null
+        ? files
+        : {'index.js': script['code'] as String, 'tests.js': script['tests'] as String};
+    final grants = <String>{};
+    for (final def in [?script, if (tools is Map) ...tools.values.whereType<Map>()]) {
+      for (final (key, label) in [
+        ('read', l.sourceRead),
+        ('write', l.sourceWrite),
+        ('fetch', l.sourceNetwork),
+      ]) {
+        if (def[key] case final List values) {
+          for (final value in values) {
+            if (value is Map) {
+              final methods = value['methods'];
+              grants.add('$label · ${methods is List ? methods.join(', ') : 'GET'} ${value['url']}');
+            } else {
+              grants.add('$label · $value');
+            }
+          }
+        }
+      }
+    }
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: Text(context.l10n.settingsCapsules),
+        title: Text(widget.name ?? context.l10n.settingsCapsules),
         contentMaxWidth: pageMaxWidth,
         paneActions: [
           TRPaneAction(
@@ -154,47 +206,76 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
               ],
             ),
           ),
-        if (opening case final pending?) ...[
+        if (opening != null) ...[
           Section(
-            title: pending,
-            child: LoadingRegion(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: TRSpacing.medium,
+            title: l.capsuleTools,
+            child: const LoadingRegion(child: LoadingRows()),
+          ),
+          Section(
+            title: l.capsulesRequestedAccess,
+            child: const LoadingRegion(child: LoadingLine(.4)),
+          ),
+          Section(
+            title: l.settingsFiles,
+            child: const LoadingRegion(child: LoadingRows(leading: Icon(LucideIcons.folder))),
+          ),
+        ] else if (name != null) ...[
+          if (script == null)
+            if (tools is! Map || tools.isEmpty)
+              Section(
+                title: l.capsuleTools,
+                child: Text(tools is Map ? l.mcpToolCount('0') : l.capsuleInvalid),
+              )
+            else
+              Section.list(
+                title: l.capsuleTools,
                 children: [
-                  const LoadingLine(.4),
-                  Wrap(
-                    spacing: TRSpacing.medium,
-                    runSpacing: TRSpacing.small,
-                    children: [
-                      for (final action in [context.l10n.capsulesResetData, context.l10n.capsulesUninstall])
-                        LoadingSlot(TRButton(onPressed: null, child: Text(action))),
-                    ],
+                  for (final e in tools.entries)
+                    TRCollapsible(
+                      trigger: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(e.key.toString()),
+                          if (e.value is Map &&
+                              e.value['description'] is String &&
+                              e.value['description'] != e.key)
+                            TRText(e.value['description'] as String, color: TRTextColor.muted),
+                        ],
+                      ),
+                      content: TRText.selectable(const JsonEncoder.withIndent('  ').convert(e.value)),
+                    ),
+                ],
+              ),
+          if (script != null || tools is Map)
+            Section(
+              title: l.capsulesRequestedAccess,
+              child: TRText.selectable(grants.isEmpty ? l.mcpNone : grants.join('\n')),
+            ),
+          if (sources.isNotEmpty)
+            Section(
+              title: l.settingsFiles,
+              child: TRNavigationGroup(
+                children: [
+                  Semantics(
+                    container: true,
+                    child: TRNavigationRow(
+                      label: Text(l.sourceFiles),
+                      description: Text(l.skillsFileCount(sources.length)),
+                      leading: const Icon(LucideIcons.folder),
+                      onPressed: busy ? null : () => _sources(selected!, sources, script != null),
+                    ),
                   ),
                 ],
               ),
             ),
-          ),
-          const Section(
-            title: 'JavaScript',
-            child: LoadingRegion(
-              child: Column(
-                children: [LoadingLine(.5), LoadingLine(.75), LoadingLine(.62), LoadingLine(.32)],
-              ),
-            ),
-          ),
-        ] else if (name != null) ...[
           Section(
-            title: name,
-            description: context.l10n.capsulesPrivateStorage(selected!['stored_keys'].toString()),
+            title: l.sourceData,
+            description: l.capsulesPrivateStorage(selected!['stored_keys'].toString()),
             child: Wrap(
               spacing: TRSpacing.medium,
               runSpacing: TRSpacing.small,
               children: [
-                for (final (reset, action) in [
-                  (true, context.l10n.capsulesResetData),
-                  (false, context.l10n.capsulesUninstall),
-                ])
+                for (final (reset, action) in [(true, l.capsulesResetData), (false, l.capsulesUninstall)])
                   TRButton(
                     appearance: TRAppearance.outline,
                     onPressed: busy ? null : () => load(name: name, reset: reset),
@@ -203,57 +284,6 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
               ],
             ),
           ),
-          if (script == null) ...[
-            if (tools is! Map || tools.isEmpty)
-              Section(
-                title: context.l10n.capsuleTools,
-                child: Text(tools is Map ? context.l10n.mcpToolCount('0') : context.l10n.capsuleInvalid),
-              )
-            else
-              Section.list(
-                title: context.l10n.capsuleTools,
-                children: [
-                  for (final entry in tools.entries)
-                    TRCollapsible(
-                      trigger: Text(entry.key.toString()),
-                      content: TRText.selectable(const JsonEncoder.withIndent('  ').convert(entry.value)),
-                    ),
-                ],
-              ),
-            if (path != null)
-              Section(
-                title: context.l10n.settingsFiles,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: TRSpacing.medium,
-                  children: [
-                    TRSelect<String>.controlled(
-                      presentation: TRSelectPresentation.adaptive(context),
-                      value: path,
-                      items: [for (final p in files.keys) TRSelectItem(value: p, label: p)],
-                      onValueChange: (v) => setState(() => source = v),
-                    ),
-                    TRText.selectable(files[path]!),
-                  ],
-                ),
-              ),
-          ] else ...[
-            Section(
-              title: context.l10n.capsulesRequestedAccess,
-              child: TRText.selectable(
-                const JsonEncoder.withIndent('  ').convert({
-                  for (final k in ['read', 'write', 'fetch']) k: script[k],
-                }),
-              ),
-            ),
-            Section(title: 'JavaScript', child: TRText.selectable(script['code'] as String)),
-            Section(
-              title: context.l10n.capsulesTests,
-              child: TRText.selectable(
-                script['tests'] == '' ? context.l10n.capsulesNoTestsSaved : script['tests'] as String,
-              ),
-            ),
-          ],
         ],
       ],
     );

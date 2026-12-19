@@ -59,6 +59,8 @@ dependencies:
   archive: ^4.7.1
   flutter_svg: ^2.6.0
   xml: ^7.0.1
+  re_editor: ^0.10.0
+  re_highlight: ^0.0.3
 
 dev_dependencies:
   flutter_test:
