@@ -134,6 +134,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
         children: [
           if (saved == null)
             TRSelect<String>.controlled(
+              presentation: TRSelectPresentation.adaptive(context),
               label: context.l10n.providerPreset,
               width: double.infinity,
               value: preset.id,
@@ -239,6 +240,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
             LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable))
           else if (canLoad && models.isNotEmpty)
             TRSelect<String>.controlled(
+              presentation: TRSelectPresentation.adaptive(context),
               width: double.infinity,
               label: context.l10n.modelAvailable,
               searchable: true,

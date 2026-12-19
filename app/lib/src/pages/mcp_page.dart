@@ -456,6 +456,7 @@ class _AddDialogState extends State<_AddDialog> {
             keyboardType: TextInputType.url,
           ),
           TRSelect<String>.controlled(
+            presentation: TRSelectPresentation.adaptive(context),
             label: context.l10n.mcpSignIn,
             width: double.infinity,
             value: _auth,

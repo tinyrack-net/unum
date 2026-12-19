@@ -160,6 +160,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
     final remembered = 'read:$key';
     final value = p.rules[key] ?? (readOnly ? p.rules[remembered] : null) ?? 'inherit';
     final select = TRSelect<String>.controlled(
+      presentation: TRSelectPresentation.adaptive(context),
       enabled: !saving,
       items: [
         TRSelectItem(value: 'inherit', label: context.l10n.policyUseDefault),

@@ -129,21 +129,21 @@ class _ModelSelectState extends State<ModelSelect> {
           if (id.isNotEmpty) (provider: p.id, model: id),
       ?selected,
     };
-    final phone = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
     final select = TRSelect<ModelChoice>.controlled(
       enabled: widget.enabled,
       label: widget.compact ? null : label,
       width: widget.compact ? null : double.infinity,
       appearance: widget.compact ? TRFieldAppearance.ghost : TRFieldAppearance.solid,
       leading: widget.compact ? const Icon(LucideIcons.cpu) : null,
-      presentation: phone
-          ? const TRSelectPresentation.sheet(maxExtent: .85)
-          : widget.compact
-          ? const TRSelectPresentation.layer(
-              placement: TRLayerPlacement.topStart,
-              width: TRLayerWidth.fixed(TRMeasurements.measureXl),
-            )
-          : const TRSelectPresentation.layer(),
+      presentation: TRSelectPresentation.adaptive(
+        context,
+        layer: widget.compact
+            ? const TRSelectLayerPresentation(
+                placement: TRLayerPlacement.topStart,
+                width: TRLayerWidth.fixed(TRMeasurements.measureXl),
+              )
+            : const TRSelectLayerPresentation(),
+      ),
       searchable: true,
       searchPlaceholder: l.modelSearch,
       noResultsText: l.modelNoResults,

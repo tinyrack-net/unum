@@ -833,6 +833,7 @@ class _McpFormCardState extends State<_McpFormCard> {
         );
       case 'choice':
         return TRSelect<String>.controlled(
+          presentation: TRSelectPresentation.adaptive(context),
           label: label,
           width: double.infinity,
           value: _values[f.name] as String?,

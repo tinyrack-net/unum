@@ -17,7 +17,7 @@ class AppDensity extends StatelessWidget {
     return TRUiDensityScope(
       density: phone ? TRUiDensity.comfortable : TRUiDensity.standard,
       controlSize: phone ? null : TRUiSize.lg,
-      child: child,
+      child: TRAdaptiveActions(child: child),
     );
   }
 }

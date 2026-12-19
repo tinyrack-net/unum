@@ -58,6 +58,7 @@ class _SubagentsPageState extends State<SubagentsPage> {
     children: [
       TRText(label),
       TRSelect<int>.controlled(
+        presentation: TRSelectPresentation.adaptive(context),
         enabled: !busy,
         value: value,
         items: [for (int n = 1; n <= max; n++) TRSelectItem(value: n, label: '$n')],

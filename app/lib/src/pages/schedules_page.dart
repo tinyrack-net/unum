@@ -58,16 +58,19 @@ Widget _stack(List<Widget> children) =>
 Widget _buttons(List<Widget> children) =>
     Wrap(spacing: TRSpacing.small, runSpacing: TRSpacing.small, children: children);
 Widget _select(String label, String value, Map<String, String> choices, ValueChanged<String> change) =>
-    _stack([
-      Text(label),
-      TRSelect<String>.controlled(
-        value: value,
-        items: [for (final entry in choices.entries) TRSelectItem(value: entry.key, label: entry.value)],
-        onValueChange: (v) {
-          if (v != null) change(v);
-        },
-      ),
-    ]);
+    Builder(
+      builder: (context) => _stack([
+        Text(label),
+        TRSelect<String>.controlled(
+          presentation: TRSelectPresentation.adaptive(context),
+          value: value,
+          items: [for (final entry in choices.entries) TRSelectItem(value: entry.key, label: entry.value)],
+          onValueChange: (v) {
+            if (v != null) change(v);
+          },
+        ),
+      ]),
+    );
 
 enum ScheduleEditor { create, edit, duplicate }
 
@@ -278,6 +281,7 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
                   child: Text(context.l10n.scheduleNew),
                 ),
                 TRSelect<String>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
                   value: filter,
                   items: [
                     for (final f in ['all', 'active', 'paused', 'completed', 'blocked'])

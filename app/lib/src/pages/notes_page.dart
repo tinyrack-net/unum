@@ -230,6 +230,7 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
             child: !initialized
                 ? (error == null ? const LoadingRegion(child: LoadingField()) : const SizedBox.shrink())
                 : TRSelect<String>.controlled(
+                    presentation: TRSelectPresentation.adaptive(context),
                     enabled: !busy,
                     value: access,
                     items: [
@@ -255,6 +256,7 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
               spacing: TRSpacing.medium,
               children: [
                 TRSelect<String>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
                   enabled: initialized && !busy,
                   value: project ?? '',
                   items: [

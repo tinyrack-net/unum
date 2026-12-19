@@ -246,6 +246,7 @@ class _SetupPageState extends State<SetupPage> {
     _ => [
       if (widget.status.llmDefaults.presets.isNotEmpty)
         TRSelect<String>.controlled(
+          presentation: TRSelectPresentation.adaptive(context),
           label: context.l10n.modelProvider,
           width: double.infinity,
           value: _llm.preset?.id ?? 'server',

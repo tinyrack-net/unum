@@ -159,7 +159,6 @@ class _LlmFieldsState extends State<LlmFields> {
     // The saved model stays selectable even when the provider no longer
     // lists it (or the list could not be loaded).
     final models = [if (current.isNotEmpty && !c.models.contains(current)) current, ...c.models];
-    final phone = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: TRSpacing.large,
@@ -221,9 +220,7 @@ class _LlmFieldsState extends State<LlmFields> {
                       searchable: true,
                       searchPlaceholder: context.l10n.modelSearch,
                       noResultsText: context.l10n.modelNoResults,
-                      presentation: phone
-                          ? const TRSelectPresentation.sheet(maxExtent: 0.85)
-                          : const TRSelectPresentation.layer(),
+                      presentation: TRSelectPresentation.adaptive(context),
                       items: [for (final m in models) TRSelectItem(value: m, label: m)],
                       onValueChange: (v) {
                         if (v != null) {
