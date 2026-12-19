@@ -103,8 +103,19 @@ void main() {
     final session = _Session()
       ..stage = AppStage.ready
       ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
-      ..projects = []
-      ..conversations = [];
+      ..projects = [
+        Project.fromJson({'id': 'p', 'name': 'Workspace', 'env': 'box', 'path': '/project'}),
+      ]
+      ..conversations = [
+        for (final name in ['Project chat', 'General chat'])
+          ConversationSummary.fromJson({
+            'id': name,
+            'title': name,
+            'created_at': 1,
+            'updated_at': 1,
+            if (name == 'Project chat') 'project': 'p',
+          }),
+      ];
     await t.pumpWidget(
       MaterialApp(
         localizationsDelegates: appDelegates,
@@ -142,7 +153,33 @@ void main() {
     await t.dragFrom(start, right);
     await t.pumpAndSettle();
     expect(controller.mobileOpen, isTrue);
-    expect(find.text('Settings'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Settings'), findsOneWidget);
+    expect(t.getSize(find.byType(TRAppShellSidebar)).width, 390);
+    expect(find.byType(TRMenu), findsNothing);
+    await t.longPress(find.text('Workspace'));
+    await t.pumpAndSettle();
+    expect(find.byType(TRDrawer), findsOneWidget);
+    expect(find.text('Delete project'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('Project chat'), findsNothing);
+    await t.tap(find.text('Workspace'));
+    await t.pumpAndSettle();
+    for (final name in ['Project chat', 'General chat']) {
+      final row = find.ancestor(of: find.text(name), matching: find.byType(TRNavigationRow));
+      expect(t.getSize(row).height, TRControlMetrics.heightOf(TRUiSize.xl));
+      await t.longPress(row);
+      await t.pumpAndSettle();
+      expect(find.text('Delete'), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+    }
+    await t.dragFrom(start, -right);
+    await t.pumpAndSettle();
+    expect(controller.mobileOpen, isFalse);
+    await t.dragFrom(start, right);
+    await t.pumpAndSettle();
+    expect(find.text('Project chat'), findsOneWidget);
   });
 
   for (final width in [390.0, 1280.0]) {

@@ -3,6 +3,7 @@ import '../queries.dart';
 import 'dart:async';
 
 import 'package:flutter/gestures.dart' show DragStartBehavior, PointerDeviceKind;
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../editor.dart';
+import '../overlay_history_stub.dart' if (dart.library.js_interop) '../overlay_history_web.dart';
 import '../router.dart';
 import '../loading.dart';
 import '../widgets.dart';
@@ -61,6 +63,8 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   final _shell = TRAppShellController();
+  // The drawer route is disposed between visits. Keep list and fold state here.
+  final _sidebarStorage = PageStorageBucket();
   double _swipeStart = 0;
   Timer? _poll;
   int _unread = 0;
@@ -104,8 +108,17 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _go(String location) {
-    _shell.closeMobileNavigation();
-    context.go(location);
+    if (!_shell.mobileOpen) {
+      context.go(location);
+      return;
+    }
+    // Pop synchronously so the browser observer can finish consuming the
+    // drawer's history entry before GoRouter writes the destination.
+    final navigator = Navigator.of(context, rootNavigator: true);
+    navigator.pop();
+    afterOverlayPop(navigator, () {
+      if (mounted) context.go(location);
+    });
   }
 
   @override
@@ -119,6 +132,10 @@ class _HomeShellState extends State<HomeShell> {
       controller: _shell,
       // Tablets (768-1023 px) keep the sidebar; phones get the drawer.
       breakpoint: breakpoint,
+      sidebarWidth: swipeEnabled ? double.infinity : TRMeasurements.sidebarCompactWidth,
+      onMobileOpenChanged: (open) {
+        if (open) FocusManager.instance.primaryFocus?.unfocus();
+      },
       layout: TRAppShellLayout.sidebarFirst,
       onSidebarModeChanged: (_) => setState(() {}),
       sidebar: TRAppShellSidebar(
@@ -127,10 +144,24 @@ class _HomeShellState extends State<HomeShell> {
         muted: true,
         collapsed: _shell.sidebarMode == TRAppShellSidebarMode.rail,
         scroll: false,
-        child: ListenableBuilder(
-          listenable: widget.session,
-          builder: (context, _) =>
-              _Sidebar(unread: _unread, session: widget.session, location: widget.location, onGo: _go),
+        child: GestureDetector(
+          supportedDevices: const {PointerDeviceKind.touch},
+          dragStartBehavior: DragStartBehavior.down,
+          excludeFromSemantics: true,
+          onHorizontalDragStart: swipeEnabled ? (d) => _swipeStart = d.globalPosition.dx : null,
+          onHorizontalDragEnd: swipeEnabled
+              ? (d) {
+                  if (_swipeStart - d.globalPosition.dx >= 64) _shell.closeMobileNavigation();
+                }
+              : null,
+          child: PageStorage(
+            bucket: _sidebarStorage,
+            child: ListenableBuilder(
+              listenable: widget.session,
+              builder: (context, _) =>
+                  _Sidebar(unread: _unread, session: widget.session, location: widget.location, onGo: _go),
+            ),
+          ),
         ),
       ),
       main: TRAppShellMain(
@@ -153,6 +184,8 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 }
+
+bool _mobile(BuildContext context) => TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width);
 
 class _Sidebar extends StatelessWidget {
   final int unread;
@@ -278,6 +311,7 @@ class _Sidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mobile = _mobile(context);
     final conversations = session.conversations;
     final projects = session.projects ?? const <Project>[];
     final open = _openConversation;
@@ -316,16 +350,17 @@ class _Sidebar extends StatelessWidget {
             ),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(inset, inset, inset, 0),
-          child: TRNavigationRow(
-            leading: const Icon(LucideIcons.squarePen),
-            label: Text(context.l10n.chatNewConversation),
-            disclosure: false,
-            selected: location == Routes.chat,
-            onPressed: () => onGo(Routes.chat),
+        if (!mobile)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(inset, inset, inset, 0),
+            child: TRNavigationRow(
+              leading: const Icon(LucideIcons.squarePen),
+              label: Text(context.l10n.chatNewConversation),
+              disclosure: false,
+              selected: location == Routes.chat,
+              onPressed: () => onGo(Routes.chat),
+            ),
           ),
-        ),
         Expanded(
           child: conversations == null
               ? session.conversationError == null
@@ -341,11 +376,12 @@ class _Sidebar extends StatelessWidget {
                         ],
                       )
               : ListView(
+                  key: const PageStorageKey('sidebar'),
                   padding: const EdgeInsets.fromLTRB(inset, 0, inset, inset),
                   children: [
                     _SectionLabel(
                       context.l10n.homeProjects,
-                      action: projects.isEmpty
+                      action: mobile || projects.isEmpty
                           ? null
                           : TRIconButton(
                               icon: const Icon(LucideIcons.folderPlus),
@@ -355,32 +391,32 @@ class _Sidebar extends StatelessWidget {
                               onPressed: () => _newProject(context),
                             ),
                     ),
-                    if (projects.isEmpty)
-                      TRNavigationRow(
-                        leading: const Icon(LucideIcons.folderPlus),
-                        label: Text(context.l10n.homeNewProject),
-                        disclosure: false,
-                        onPressed: () => _newProject(context),
-                      ),
-                    if (projects.isNotEmpty)
-                      TRNavigationGroup(
-                        children: [
-                          for (final p in projects)
-                            _ProjectGroup(
-                              project: p,
-                              environment: session.environmentName(p.env),
-                              conversations: conversations.where((c) => c.project == p.id).toList(),
-                              openConversation: open,
-                              newChatOpen: _openProject == p.id,
-                              onGo: onGo,
-                              onDelete: (c) => _delete(context, c),
-                              onRename: () => _renameProject(context, p),
-                              onDeleteProject: () => _deleteProject(context, p),
-                            ),
-                        ],
-                      ),
-                    const SizedBox(height: TRSpacing.large),
-                    const TRSeparator(),
+                    TRNavigationGroup(
+                      children: [
+                        if (mobile || projects.isEmpty)
+                          TRNavigationRow(
+                            compact: true,
+                            uiSize: mobile ? TRUiSize.xl : TRUiSize.md,
+                            leading: const Icon(LucideIcons.folderPlus),
+                            label: Text(context.l10n.homeNewProject),
+                            disclosure: false,
+                            onPressed: () => _newProject(context),
+                          ),
+                        for (final p in projects)
+                          _ProjectGroup(
+                            key: PageStorageKey(p.id),
+                            project: p,
+                            environment: session.environmentName(p.env),
+                            conversations: conversations.where((c) => c.project == p.id).toList(),
+                            openConversation: open,
+                            newChatOpen: _openProject == p.id,
+                            onGo: onGo,
+                            onDelete: (c) => _delete(context, c),
+                            onRename: () => _renameProject(context, p),
+                            onDeleteProject: () => _deleteProject(context, p),
+                          ),
+                      ],
+                    ),
                     _SectionLabel(context.l10n.homeConversations),
                     if (!conversations.any((c) => c.project == null))
                       Padding(
@@ -390,16 +426,19 @@ class _Sidebar extends StatelessWidget {
                           variant: TRTextVariant.bodySm,
                           color: TRTextColor.muted,
                         ),
+                      )
+                    else
+                      TRNavigationGroup(
+                        children: [
+                          for (final c in conversations.where((c) => c.project == null))
+                            _ConversationRow(
+                              conversation: c,
+                              selected: c.id == open,
+                              onOpen: () => onGo(Routes.conversation(c.id)),
+                              onDelete: () => _delete(context, c),
+                            ),
+                        ],
                       ),
-                    for (final c in conversations.where((c) => c.project == null)) ...[
-                      _ConversationRow(
-                        conversation: c,
-                        selected: c.id == open,
-                        onOpen: () => onGo(Routes.conversation(c.id)),
-                        onDelete: () => _delete(context, c),
-                      ),
-                      const SizedBox(height: TRSpacing.extraSmall),
-                    ],
                   ],
                 ),
         ),
@@ -414,13 +453,35 @@ class _Sidebar extends StatelessWidget {
                   disclosure: false,
                   onPressed: () => onGo('/settings/scheduled-tasks'),
                 ),
-              TRNavigationRow(
-                leading: const Icon(LucideIcons.settings),
-                label: Text(context.l10n.settingsTitle),
-                disclosure: false,
-                selected: inSettings,
-                onPressed: () => onGo(Routes.settings),
-              ),
+              if (mobile)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    TRIconButton(
+                      icon: const Icon(LucideIcons.settings),
+                      label: context.l10n.settingsTitle,
+                      uiSize: TRUiSize.xl,
+                      onPressed: () => onGo(Routes.settings),
+                    ),
+                    Flexible(
+                      child: TRButton(
+                        intent: TRIntent.primary,
+                        uiSize: TRUiSize.xl,
+                        leading: const Icon(LucideIcons.squarePen),
+                        onPressed: () => onGo(Routes.chat),
+                        child: Text(context.l10n.chatNewConversation),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.settings),
+                  label: Text(context.l10n.settingsTitle),
+                  disclosure: false,
+                  selected: inSettings,
+                  onPressed: () => onGo(Routes.settings),
+                ),
             ],
           ),
         ),
@@ -433,28 +494,57 @@ class SidebarLoading extends StatelessWidget {
   const SidebarLoading({super.key});
 
   @override
-  Widget build(BuildContext context) => LoadingRegion(
-    child: ListView(
-      primary: false,
-      padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
-      children: [
-        _SectionLabel(context.l10n.homeProjects, action: LoadingAction(uiSize: secondaryActionSize(context))),
-        const TRNavigationRow(leading: Icon(LucideIcons.folder), label: LoadingLine(.58)),
-        const Padding(
-          padding: EdgeInsetsDirectional.only(start: TRSpacing.extraLarge),
-          child: LoadingRows(widths: [.75, .46]),
-        ),
-        _SectionLabel(context.l10n.homeConversations),
-        for (final width in const [.78, .63, .84, .53, .72]) ...[
-          TRNavigationRow(
-            label: LoadingLine(width),
-            trailing: LoadingAction(uiSize: secondaryActionSize(context)),
+  Widget build(BuildContext context) {
+    final mobile = _mobile(context);
+    final size = mobile ? TRUiSize.xl : TRUiSize.md;
+    Widget row(double width) => TRNavigationRow(
+      compact: true,
+      uiSize: size,
+      disclosure: false,
+      label: LoadingLine(width),
+      trailing: mobile
+          ? null
+          : LoadingSlot(
+              TRIconButton(
+                icon: const Icon(LucideIcons.ellipsis),
+                label: context.l10n.commonOptions(context.l10n.homeConversations),
+                uiSize: TRUiSize.sm,
+                onPressed: null,
+              ),
+            ),
+    );
+    return LoadingRegion(
+      child: ListView(
+        primary: false,
+        padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
+        children: [
+          _SectionLabel(context.l10n.homeProjects),
+          TRNavigationGroup(
+            children: [
+              if (mobile) row(.42),
+              TRNavigationRow(
+                compact: true,
+                uiSize: mobile ? TRUiSize.xl : TRUiSize.lg,
+                leading: const Icon(LucideIcons.folder),
+                label: const LoadingLine(.58),
+                description: const LoadingLine(.32),
+              ),
+              Padding(
+                padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
+                child: TRNavigationGroup(children: [if (mobile) row(.38), row(.75), row(.46)]),
+              ),
+            ],
           ),
-          const SizedBox(height: TRSpacing.extraSmall),
+          _SectionLabel(context.l10n.homeConversations),
+          TRNavigationGroup(
+            children: [
+              for (final w in const [.78, .63, .84, .53, .72]) row(w),
+            ],
+          ),
         ],
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
 
 /// A sidebar section title, aligned with the row labels.
@@ -467,11 +557,16 @@ class _SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(TRSpacing.medium, TRSpacing.large, 0, TRSpacing.small),
-    child: Row(
-      children: [
-        Expanded(child: TRText(text, variant: TRTextVariant.headingSm)),
-        ?action,
-      ],
+    child: ConstrainedBox(
+      constraints: BoxConstraints(minHeight: TRControlMetrics.heightOf(TRUiSize.sm)),
+      child: Row(
+        children: [
+          Expanded(
+            child: TRText(text, variant: TRTextVariant.label, color: TRTextColor.muted),
+          ),
+          ?action,
+        ],
+      ),
     ),
   );
 }
@@ -480,6 +575,7 @@ class _SectionLabel extends StatelessWidget {
 /// conversations, which are listed below it.
 class _ProjectGroup extends StatefulWidget {
   const _ProjectGroup({
+    super.key,
     required this.project,
     required this.environment,
     required this.conversations,
@@ -506,66 +602,107 @@ class _ProjectGroup extends StatefulWidget {
 }
 
 class _ProjectGroupState extends State<_ProjectGroup> {
-  late bool _expanded =
-      widget.newChatOpen || widget.conversations.any((c) => c.id == widget.openConversation);
+  bool _expanded = false;
+  bool get _active => widget.newChatOpen || widget.conversations.any((c) => c.id == widget.openConversation);
+
+  @override
+  void initState() {
+    super.initState();
+    final saved = PageStorage.maybeOf(context)?.readState(context) as (bool, String?)?;
+    _expanded = saved?.$1 == true || (_active && (saved == null || saved.$2 != widget.openConversation));
+  }
 
   @override
   void didUpdateWidget(_ProjectGroup old) {
     super.didUpdateWidget(old);
-    // Opening one of its chats from elsewhere unfolds the project.
-    if (!_expanded &&
-        (widget.newChatOpen || widget.conversations.any((c) => c.id == widget.openConversation))) {
+    if (_active &&
+        (old.openConversation != widget.openConversation || old.newChatOpen != widget.newChatOpen)) {
       _expanded = true;
     }
+  }
+
+  void _toggle() {
+    setState(() => _expanded = !_expanded);
+    PageStorage.maybeOf(context)?.writeState(context, (_expanded, widget.openConversation));
   }
 
   @override
   Widget build(BuildContext context) {
     final p = widget.project;
+    final mobile = _mobile(context);
+    final l = context.l10n;
+    void newChat() => widget.onGo(Routes.project(p.id));
+    final actions = [
+      TRMenuItem(
+        leadingIcon: const Icon(LucideIcons.pencil),
+        onPressed: widget.onRename,
+        child: Text(l.homeRename),
+      ),
+      TRMenuItem(
+        leadingIcon: const Icon(LucideIcons.trash2),
+        onPressed: widget.onDeleteProject,
+        child: Text(l.homeDeleteProject),
+      ),
+    ];
     return TRNavigationGroup(
       children: [
-        TRNavigationRow(
-          leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
-          label: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-          description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
-          disclosure: false,
-          onPressed: () => setState(() => _expanded = !_expanded),
-          selected: widget.newChatOpen,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TRIconButton(
-                label: context.l10n.projectNewChat(p.name.toString()),
-                appearance: TRAppearance.ghost,
-                uiSize: secondaryActionSize(context),
-                icon: const Icon(LucideIcons.plus),
-                onPressed: () => widget.onGo(Routes.project(p.id)),
-              ),
-              TRMenu.icon(
-                icon: const Icon(LucideIcons.ellipsis),
-                label: context.l10n.projectOptions(p.name.toString()),
-                uiSize: secondaryActionSize(context),
-                menuChildren: [
-                  TRMenuItem(
-                    leadingIcon: const Icon(LucideIcons.pencil),
-                    onPressed: widget.onRename,
-                    child: Text(context.l10n.homeRename),
+        _ItemActions(
+          label: l.projectOptions(p.name),
+          actions: [
+            TRMenuItem(
+              leadingIcon: const Icon(LucideIcons.plus),
+              onPressed: newChat,
+              child: Text(l.chatNewConversation),
+            ),
+            ...actions,
+          ],
+          child: TRNavigationRow(
+            compact: true,
+            revealActions: !mobile,
+            uiSize: mobile ? TRUiSize.xl : TRUiSize.lg,
+            leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
+            label: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
+            disclosure: false,
+            onPressed: _toggle,
+            selected: widget.newChatOpen && (!mobile || !_expanded),
+            trailing: mobile
+                ? null
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TRIconButton(
+                        label: l.projectNewChat(p.name),
+                        appearance: TRAppearance.ghost,
+                        uiSize: TRUiSize.sm,
+                        icon: const Icon(LucideIcons.plus),
+                        onPressed: newChat,
+                      ),
+                      TRMenu.icon(
+                        icon: const Icon(LucideIcons.ellipsis),
+                        label: l.projectOptions(p.name),
+                        uiSize: TRUiSize.sm,
+                        menuChildren: actions,
+                      ),
+                    ],
                   ),
-                  TRMenuItem(
-                    leadingIcon: const Icon(LucideIcons.trash2),
-                    onPressed: widget.onDeleteProject,
-                    child: Text(context.l10n.homeDeleteProject),
-                  ),
-                ],
-              ),
-            ],
           ),
         ),
-        if (_expanded && widget.conversations.isNotEmpty)
+        if (_expanded && (mobile || widget.conversations.isNotEmpty))
           Padding(
             padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
             child: TRNavigationGroup(
               children: [
+                if (mobile)
+                  TRNavigationRow(
+                    compact: true,
+                    uiSize: TRUiSize.xl,
+                    leading: const Icon(LucideIcons.plus),
+                    label: Text(l.chatNewConversation, semanticsLabel: l.projectNewChat(p.name)),
+                    disclosure: false,
+                    selected: widget.newChatOpen,
+                    onPressed: newChat,
+                  ),
                 for (final c in widget.conversations)
                   _ConversationRow(
                     conversation: c,
@@ -578,6 +715,24 @@ class _ProjectGroupState extends State<_ProjectGroup> {
           ),
       ],
     );
+  }
+}
+
+class _ItemActions extends StatelessWidget {
+  const _ItemActions({required this.label, required this.actions, required this.child});
+  final String label;
+  final List<TRMenuItem> actions;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_mobile(context)) return TRContextMenu(menuChildren: actions, child: child);
+    void show() {
+      HapticFeedback.selectionClick();
+      TRAdaptiveActions.show(context, actions, label: label);
+    }
+
+    return GestureDetector(onLongPress: show, onSecondaryTap: show, child: child);
   }
 }
 
@@ -596,31 +751,34 @@ class _ConversationRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TRContextMenu(
-      menuChildren: [
-        TRMenuItem(
-          leadingIcon: const Icon(LucideIcons.trash2),
-          onPressed: onDelete,
-          child: Text(context.l10n.commonDelete),
-        ),
-      ],
+    final mobile = _mobile(context);
+    final label = context.l10n.commonOptions(conversation.title);
+    final actions = [
+      TRMenuItem(
+        leadingIcon: const Icon(LucideIcons.trash2),
+        onPressed: onDelete,
+        child: Text(context.l10n.commonDelete),
+      ),
+    ];
+    return _ItemActions(
+      label: label,
+      actions: actions,
       child: TRNavigationRow(
+        compact: true,
+        revealActions: !mobile,
+        uiSize: mobile ? TRUiSize.xl : TRUiSize.md,
         label: Text(conversation.title, maxLines: 1, overflow: TextOverflow.ellipsis),
         selected: selected,
         disclosure: false,
         onPressed: onOpen,
-        trailing: TRMenu.icon(
-          icon: const Icon(LucideIcons.ellipsis),
-          label: context.l10n.commonOptions(conversation.title.toString()),
-          uiSize: secondaryActionSize(context),
-          menuChildren: [
-            TRMenuItem(
-              leadingIcon: const Icon(LucideIcons.trash2),
-              onPressed: onDelete,
-              child: Text(context.l10n.commonDelete),
-            ),
-          ],
-        ),
+        trailing: mobile
+            ? null
+            : TRMenu.icon(
+                icon: const Icon(LucideIcons.ellipsis),
+                label: label,
+                uiSize: TRUiSize.sm,
+                menuChildren: actions,
+              ),
       ),
     );
   }

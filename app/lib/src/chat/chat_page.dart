@@ -327,6 +327,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (id != _open || (id == null && widget.projectId != old.projectId)) {
       _pendingModel = null;
       _selection = null;
+      if (TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)) {
+        if (id != null) {
+          _inputFocus.unfocus();
+        } else {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _open == null) _inputFocus.requestFocus();
+          });
+        }
+      }
       _switchTo(id);
     }
   }

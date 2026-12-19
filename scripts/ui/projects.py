@@ -95,7 +95,8 @@ async def shots(page: Page, name: str, sizes=("desktop", "mobile")):
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(350)
             await page.screenshot(path=OUT / f"{name}-{tag}-{scheme}.png")
-    await page.set_viewport_size({"width": 1280, "height": 860})
+    if sizes != ("mobile",):
+        await page.set_viewport_size({"width": 1280, "height": 860})
     await page.emulate_media(color_scheme="dark")
     await page.wait_for_timeout(300)
 
@@ -232,7 +233,20 @@ async def main():
         await sem(page).get_by_role("button", name="Open navigation").click()
         check(await wait(page, r"site", 3) and await wait(page, r"Dev box", 3), "the drawer shows the project and environment")
         await shots(page, "06-drawer", sizes=("mobile",))
-        await page.keyboard.press("Escape")
+        project_chat = next(x for x in convs if x.get('project'))
+        global_chat = next(x for x in convs if x['title'].startswith('Global chat'))
+        for chat in [project_chat, global_chat]:
+            await sem(page).get_by_role('button', name=chat['title'], exact=True).click(timeout=3000)
+            await page.wait_for_url(f"**/c/{chat['id']}", timeout=3000)
+            await sem(page).get_by_role('button', name='Open navigation').wait_for(timeout=3000)
+            await page.wait_for_timeout(350)  # Include drawer dismissal and popstate.
+            check(page.url.endswith('/c/' + chat['id']), 'closing navigation keeps the selected chat URL')
+            check(not await page.evaluate("['INPUT','TEXTAREA'].includes(document.activeElement.tagName)"),
+                  'opening a saved chat leaves the keyboard closed')
+            if chat == project_chat:
+                await sem(page).get_by_role('textbox').last.click()
+                await page.wait_for_function("['INPUT','TEXTAREA'].includes(document.activeElement.tagName)", timeout=3000)
+                await sem(page).get_by_role('button', name='Open navigation').click()
         await page.set_viewport_size({"width": 1280, "height": 860})
 
         await page.goto(BASE + "/settings/environments")
