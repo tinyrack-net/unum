@@ -36,7 +36,7 @@ Call env_list to see them. Rules:\n\
 - The user operates all environments. Report disconnected or broken environments to the user. Never attempt repairs, resets or backups. \
 Do not run destructive commands there without asking the user first.\n\
 - When you need a decision from the user, call ask_user instead of guessing.\n\
-- Before requesting access, explain in the user's language which site or service needs it, what task it unlocks and what the user should do. Never ask for a verification code, seed or recovery key in chat; browser_login handles verification privately. \
+- Before a tool shows the user a form (credentials, codes, choices, connecting a service), say briefly in the chat what is needed and why. The form itself carries no explanation. Never ask for a verification code, seed or recovery key in chat.\n\
 - Never ask the user to type a password, token or other secret into the chat. Call request_credential: \
 the user enters it in a secure form, it is stored in the vault and you receive only its id. \
 You can never read a stored secret, and you must not try to.\n\
@@ -90,13 +90,12 @@ fn user_tools() -> Vec<ToolSpec> {
             json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "Service name shown to the user, e.g. GitHub"},
                 "origin": {"type": "string", "description": "https://host the credential is for"},
-                "purpose": {"type": "string", "description": "Why you need it, in the user's language"},
                 "kind": {"type": "string", "enum": ["login", "api_token"]},
                 "fields": {"type": "array", "items": {"type": "object", "properties": {
                     "name": {"type": "string"}, "label": {"type": "string"},
                     "secret": {"type": "boolean"}, "optional": {"type": "boolean"}
                 }, "required": ["name", "label"]}, "description": "Custom API token fields only. Never request one-time codes or setup keys."}
-            }, "required": ["name", "origin", "purpose", "kind"]}),
+            }, "required": ["name", "origin", "kind"]}),
         ),
     ]
 }
@@ -649,7 +648,7 @@ async fn project_env_call(
 /// One line for the approval card.
 fn describe(name: &str, args: &Value) -> String {
     let env = args.get("env").and_then(Value::as_str);
-    let detail = ["purpose", "cmd", "path", "level", "label"]
+    let detail = ["cmd", "path", "level", "label"]
         .iter()
         .find_map(|k| args.get(*k).and_then(Value::as_str))
         .map(|d| d.lines().next().unwrap_or(d).chars().take(160).collect::<String>());
@@ -692,7 +691,6 @@ async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {
     struct A {
         name: String,
         origin: String,
-        purpose: String,
         kind: SecretKind,
         #[serde(default)]
         fields: Vec<F>,
@@ -728,7 +726,6 @@ async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {
     let request = RequestKind::Credential {
         name: a.name.clone(),
         origin: a.origin,
-        purpose: a.purpose,
         fields,
         sign_in: false,
         secret_kind: a.kind,

@@ -38,13 +38,11 @@ void main() {
     responses.codes.clear();
   });
 
-  testWidgets('browser help explains the task and cancel never returns control', (tester) async {
+  testWidgets('browser help names only the site and cancel never returns control', (tester) async {
     final request = AgentRequest.fromJson({
       'kind': 'browser_help',
       'conversation': 'c',
       'origin': 'https://example.test',
-      'reason': 'Choose your account.',
-      'resume': 'Check the result.',
       'public_key': nacl.PrivateKey.generate().publicKey.toList(),
     });
     await tester.pumpWidget(
@@ -64,8 +62,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('https://example.test'), findsOneWidget);
-    expect(find.textContaining('Check the result.'), findsOneWidget);
+    expect(find.text('Continue on example.test yourself'), findsOneWidget);
+    expect(find.textContaining('Only you can see this tab'), findsOneWidget);
     expect(find.text('Open browser'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     expect(responses.replies, ['dismiss:help']);
@@ -77,9 +75,7 @@ void main() {
       final request = AgentRequest.fromJson({
         'kind': 'verification',
         'origin': 'https://example.test',
-        'purpose': 'Read your invoices.',
         'public_key': key.publicKey.toList(),
-        'retry': true,
       });
       await tester.pumpWidget(
         MaterialApp(
@@ -98,7 +94,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('Read your invoices.'), findsOneWidget);
+      expect(find.text('Verification code'), findsOneWidget);
+      expect(find.text('example.test'), findsOneWidget);
+      expect(find.text('Used once, never saved.'), findsOneWidget);
       final field = find.byType(EditableText);
       expect(tester.widget<EditableText>(field).obscureText, isTrue);
       await tester.enterText(field, 'JBSWY3DPEHPK3PXP');
@@ -220,4 +218,70 @@ void main() {
     await tester.tap(find.text('Allow'));
     expect(responses.replies, ['allow:req']);
   });
+
+  testWidgets('sign-in form shows the site and a short vault line, no explanation', (tester) async {
+    final request = AgentRequest.fromJson({
+      'kind': 'credential',
+      'name': 'Google',
+      'origin': 'https://accounts.google.com',
+      'secret_kind': 'login',
+      'sign_in': true,
+      'fields': [
+        {'name': 'username', 'label': 'Username or email'},
+        {'name': 'password', 'label': 'Password', 'secret': true},
+      ],
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RequestCard(
+              id: 'c',
+              request: request,
+              state: const RequestPending(),
+              responder: responses,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in to Google'), findsOneWidget);
+    expect(find.text('accounts.google.com'), findsOneWidget);
+    expect(find.text('Stored safely in the vault.'), findsOneWidget);
+    expect(find.byType(EditableText), findsNWidgets(2));
+  });
+
+  testWidgets('account choice lists the saved sign-ins and answers with the index', (tester) async {
+    final request = AgentRequest.fromJson({
+      'kind': 'account_choice',
+      'origin': 'https://example.test',
+      'accounts': ['Work', 'Personal'],
+    });
+    final chosen = <int>[];
+    final responder = _Chooser(chosen);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: RequestCard(id: 'a', request: request, state: const RequestPending(), responder: responder),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Choose an account'), findsOneWidget);
+    await tester.tap(find.text('Personal'));
+    expect(chosen, [1]);
+  });
+}
+
+class _Chooser extends _Responses {
+  _Chooser(this.chosen);
+  final List<int> chosen;
+
+  @override
+  void choose(String request, int option) => chosen.add(option);
 }

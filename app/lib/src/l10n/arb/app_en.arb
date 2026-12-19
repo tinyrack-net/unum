@@ -248,6 +248,7 @@
   "activityCaptureThePage": "Capture the page",
   "activityAskForHelpInTheBrowser": "Ask for help in the browser",
   "activitySignInToTheWebsite": "Sign in to the website",
+  "activityEnterAVerificationCode": "Enter a verification code",
   "activityCloseTheBrowser": "Close the browser",
   "activityWorkOnYourRequest": "Work on your request",
   "activityUseAConnectedService": "Use a connected service",
@@ -422,7 +423,7 @@
   },
   "chatBrowserScreenshot": "Browser screenshot",
   "requestSkip": "Skip",
-  "requestHelp": "Your help is needed on {origin}",
+  "requestHelp": "Continue on {origin} yourself",
   "@requestHelp": {
     "placeholders": {
       "origin": {
@@ -431,15 +432,6 @@
     }
   },
   "requestControlReturned": "Control returned",
-  "requestResume": "After you return control: {task}",
-  "@requestResume": {
-    "placeholders": {
-      "task": {
-        "type": "String"
-      }
-    }
-  },
-  "requestUnumIsPausedOnlyYouCanSee": "Unum is paused. Only you can see and control this tab for up to 10 minutes. Cancel to close it.",
   "commonCancel": "Cancel",
   "requestOpenBrowser": "Open browser",
   "requestOpenPageTitle": "{server} asks you to open a page",
@@ -511,24 +503,9 @@
   "requestSavedToTheVault": "Saved to the vault",
   "requestConnected": "Connected",
   "requestSkipped": "Skipped",
-  "requestVerifyYourSignIn": "Verify your sign-in",
-  "requestVerificationCode": "{origin} needs a one-time code to confirm it’s you.",
-  "@requestVerificationCode": {
-    "placeholders": {
-      "origin": {
-        "type": "String"
-      }
-    }
-  },
-  "requestTheSiteStillAsksForACode": "The site still asks for a code. Try a fresh one.",
   "requestCodeSent": "Code sent",
-  "requestOpenYourAuthenticatorAppAndEnterThe": "Open your authenticator app and enter the current code for this account, not the setup key.",
-  "requestEnterTheLatestCodeTheSiteSent": "Enter the latest code the site sent to your phone.",
-  "requestEnterTheLatestCodeFromTheSign": "Enter the latest code from the sign-in email. Check your spam folder if it’s missing.",
-  "requestCheckYourAuthenticatorAppTextMessagesOr": "Check your authenticator app, text messages or email. Enter only the current code, never a setup key.",
   "requestOneTimeCode": "One-time code",
   "requestEnterLettersOrDigits": "Enter 4–12 letters or digits.",
-  "requestUsedOnceNotSavedInChatOr": "Used once. Not saved in chat or the vault.",
   "requestNotNow": "Not now",
   "requestVerify": "Verify",
   "requestRequiredField": "{field} is required.",
@@ -555,23 +532,6 @@
       }
     }
   },
-  "requestVaultLogin": "The vault saves your sign-in for {origin}. The AI can’t see your password.",
-  "@requestVaultLogin": {
-    "placeholders": {
-      "origin": {
-        "type": "String"
-      }
-    }
-  },
-  "requestIfTheSiteAsksForACode": "If the site asks for a code, you’ll enter it next.",
-  "requestVaultAccess": "Saved in the vault for {origin}. The AI can use it but cannot read it.",
-  "@requestVaultAccess": {
-    "placeholders": {
-      "origin": {
-        "type": "String"
-      }
-    }
-  },
   "requestOptionalField": "{field} (optional)",
   "@requestOptionalField": {
     "placeholders": {
@@ -593,8 +553,6 @@
     }
   },
   "requestAccessToken": "Access token",
-  "requestSavedInTheVaultTheAssistantCan": "Saved in the vault. The assistant can use it but never read it.",
-  "requestSignInOpensInANewWindow": "Sign in opens in a new window. Manage the connection in Settings → MCP services.",
   "requestConnect": "Connect",
   "requestNumberRequired": "{field} must be a number.",
   "@requestNumberRequired": {
@@ -1280,54 +1238,6 @@
   "browserEnter": "Enter",
   "appsNoRuns": "No runs yet.",
   "appsCompleted": "Completed",
-  "verifyMethod": "{origin} needs to confirm it’s you. How would you like to verify?",
-  "@verifyMethod": {
-    "placeholders": {
-      "origin": {
-        "type": "String"
-      }
-    }
-  },
-  "verifyAccount": "Which account should I use on {origin}?",
-  "@verifyAccount": {
-    "placeholders": {
-      "origin": {
-        "type": "String"
-      }
-    }
-  },
-  "verifyPhone": "Check your phone for a sign-in from {origin}. Approve only if it matches your request, then check the result here.",
-  "@verifyPhone": {
-    "placeholders": {
-      "origin": {
-        "type": "String"
-      }
-    }
-  },
-  "verifyCheck": "Check sign-in",
-  "verifyAuthenticator": "Authenticator app",
-  "verifyText": "Text message",
-  "verifyEmail": "Email",
-  "verifyPrompt": "Phone prompt",
-  "verifyMiniApp": "Verify {account} at {target} for this app only",
-  "@verifyMiniApp": {
-    "placeholders": {
-      "account": {
-        "type": "String"
-      },
-      "target": {
-        "type": "String"
-      }
-    }
-  },
-  "miniAppPointerOnly": "App (pointer only). Do not enter private information. {reason}",
-  "@miniAppPointerOnly": {
-    "placeholders": {
-      "reason": {
-        "type": "String"
-      }
-    }
-  },
   "activityInstalledApps": "Check installed apps",
   "activitySaveApp": "Save the app",
   "activityTestApp": "Test the app",
@@ -1731,5 +1641,10 @@
   "statusSuccess": "Succeeded",
   "statusPending": "Pending",
   "statusInterrupted": "Interrupted",
-  "statusLimit": "Step limit reached"
+  "statusLimit": "Step limit reached",
+  "requestHelpPrivate": "Only you can see this tab · up to 10 minutes",
+  "requestVaultReassurance": "Stored safely in the vault.",
+  "requestCodeReassurance": "Used once, never saved.",
+  "requestCodeTitle": "Verification code",
+  "requestAccountTitle": "Choose an account"
 }

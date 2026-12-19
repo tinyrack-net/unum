@@ -717,6 +717,11 @@ impl Conversation {
             {
                 (RequestState::Chosen { option }, Answer::Chosen(option))
             }
+            (RequestKind::AccountChoice { accounts, .. }, RequestResponse::Choose { option })
+                if option < accounts.len() =>
+            {
+                (RequestState::Chosen { option }, Answer::Chosen(option))
+            }
             (
                 RequestKind::Credential { name, origin, fields: spec, secret_kind, .. },
                 RequestResponse::Credential { mut fields },

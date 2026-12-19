@@ -94,14 +94,13 @@ pub struct PageView {
     /// Visible text, trimmed, with secrets masked.
     pub text: String,
     pub elements: Vec<Element>,
-    /// The page shows a login form (a password field).
+    /// The page shows a sign-in field (a password field, or a field the
+    /// page itself marks as a username).
     pub login_form: bool,
-    /// After `login`: the fields filled from the vault, in order
-    /// (`username`, `password`, `otp`), one entry per form step.
+    /// After `login`: the fields filled from the vault (`username`,
+    /// `password`).
     #[serde(default)]
     pub filled: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verification_key: Option<[u8; 32]>,
 }
 
 /// An action on the current browser session.
@@ -139,23 +138,48 @@ pub struct Screenshot {
     pub jpeg_base64: String,
 }
 
-/// Fill the page's sign-in form
-/// from a vault secret and submit it, through multi-step forms.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Fill the current step of the page's sign-in form from a vault secret and
+/// submit it. One call per page: the agent reads the next page and decides.
+/// Fields are found from the page's structure; the agent can name them
+/// when the page does not mark them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LoginRequest {
     pub secret: Uuid,
-    /// Sealed to the pending browser-only key. Never a cleartext code.
     #[serde(default)]
-    pub sealed_code: Option<Vec<u8>>,
+    pub fields: LoginFields,
 }
 
-/// What core needs to pick or
-/// ask for a credential.
+/// Element numbers of the sign-in fields, from the latest page view.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoginFields {
+    #[serde(default)]
+    pub username: Option<u32>,
+    #[serde(default)]
+    pub password: Option<u32>,
+}
+
+/// What core needs to pick or ask for a credential.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoginForm {
     pub origin: String,
+    /// A username or password field was found.
     pub present: bool,
-    pub needs_code: bool,
+}
+
+/// A one-time code requested for one field of the current page. The private
+/// key stays in browser-hub; the user's app seals the code to `public_key`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeChallenge {
+    pub origin: String,
+    pub public_key: [u8; 32],
+}
+
+/// Types the sealed code into the challenged field.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnterCode {
+    pub sealed_code: Vec<u8>,
+    #[serde(default)]
+    pub submit: bool,
 }
 
 /// Request the values to type

@@ -6,8 +6,14 @@
 Pages (reach it from browsers as http://host.docker.internal:8810):
 
   /            public page with a link to /account
-  /login       three-step sign-in: username, then password, then a TOTP code
-               (seed GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ) for user "ada" / password "s3cret-Pa55"
+  /login       sign-in for user "ada" / password "s3cret-Pa55": username, then
+               password, then a TOTP code (seed GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ).
+               The code field carries no hint (no autocomplete, no "otp"
+               name), so only the agent reading the page can find it.
+  /choose      same, but after the password: a passkey page with
+               "Try another way", then a list of ways to verify whose names
+               match no keyword (one disabled), then the code or a phone
+               prompt
   /account     needs the session cookie; shows "Signed in as ada" and saves a
                token in localStorage
   /app         client-side app: signed in only when localStorage has the token
@@ -98,17 +104,20 @@ class H(http.server.BaseHTTPRequestHandler):
                 form = ('<form method=post><label for=p>Password</label>'
                         '<input id=p name=password type=password autocomplete=current-password>'
                         '<button type=submit>Sign in</button></form>')
+            elif stage == "passkey":
+                form = ('<p>Use your passkey to continue.</p><form method=post>'
+                        '<button name=method value=another>Try another way</button></form>')
             elif stage == "choose":
-                form = ('<h1>Choose a way to verify</h1><form method=post>'
-                        '<button name=method value=app>Google Authenticator</button>'
-                        '<button name=method value=phone>Tap Yes on your phone</button>'
-                        '<button disabled>Text message</button></form>')
+                form = ('<p>Pick one:</p><form method=post>'
+                        '<button name=method value=app>Acme Guard 앱</button>'
+                        '<button name=method value=phone>Approve on your Watch</button>'
+                        '<button disabled>Carrier pigeon</button></form>')
             elif stage == "phone":
-                form = '<h1>Check your phone</h1><p>Waiting for approval</p>'
+                form = '<p>Waiting for approval</p>'
             else:
-                form = ('<form method=post><label for=c>Verification code</label>'
-                        '<input id=c name=otp autocomplete=one-time-code inputmode=numeric maxlength=6>'
-                        '<button type=submit>Verify</button></form>')
+                form = ('<form method=post><label for=c>Enter the 6 digits</label>'
+                        '<input id=c name=k>'
+                        '<button type=submit>Continue</button></form>')
             return self.send(page("Sign in", form))
         if path == "/account":
             u = self.user()
@@ -152,12 +161,15 @@ class H(http.server.BaseHTTPRequestHandler):
             if form.get("password") != PASSWORD:
                 pending.pop(step, None)
                 return self.send(page("Sign in", "<p>Wrong password</p><a href=/login>Back</a>"), 401)
-            pending[step] = "choose" if self.cookies().get("choose") else "otp"
+            pending[step] = "passkey" if self.cookies().get("choose") else "otp"
+            return self.redirect("/login")
+        if stage == "passkey":
+            pending[step] = "choose"
             return self.redirect("/login")
         if stage == "choose":
             pending[step] = "phone" if form.get("method") == "phone" else "otp"
             return self.redirect("/login")
-        ok = form.get("otp") in {totp(SEED, time.time() + d) for d in (-30, 0, 30)}
+        ok = form.get("k") in {totp(SEED, time.time() + d) for d in (-30, 0, 30)}
         if not ok:
             return self.redirect("/login")
         pending.pop(step, None)

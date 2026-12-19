@@ -76,13 +76,11 @@
     title: document.title,
     text: text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) + '\n…(truncated)' : text,
     elements,
-    // A password field, or the first step of a two-step sign-in (a
-    // username/email field on a page about signing in).
-    login_form:
-      !!document.querySelector('input[type=password], input[autocomplete~=one-time-code]') ||
-      (!!document.querySelector(
-        'input[autocomplete~=username], input[autocomplete~=email], input[type=email], input[name*=user i], input[name*=login i]',
-      ) &&
-        /sign[ -]?in|log[ -]?in|로그인/i.test(document.title + ' ' + location.pathname + ' ' + (document.querySelector('h1')?.innerText || ''))),
+    // From the page's structure only, never its wording: a password field,
+    // or a field the page marks as a username (first step of a two-step
+    // sign-in). The agent decides from the page what else is a sign-in.
+    login_form: [...document.querySelectorAll('input[type=password], input[autocomplete~=username]')].some(
+      (el) => visible(el) && !el.disabled,
+    ),
   };
 })()

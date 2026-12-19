@@ -106,20 +106,10 @@ pub enum RequestKind {
         summary: String,
     },
     /// Pick one of a few options.
-    Choice {
-        question: String,
-        options: Vec<String>,
-    },
+    Choice { question: String, options: Vec<String> },
     /// Connect an MCP server the agent added: sign in (OAuth) or enter a
     /// token. The client calls the MCP REST API to do it and then answers.
-    McpConnect {
-        server: Uuid,
-        title: String,
-        url: String,
-        auth: crate::mcp::McpAuth,
-        /// Why the agent wants it, in the user's language.
-        purpose: String,
-    },
+    McpConnect { server: Uuid, title: String, url: String, auth: crate::mcp::McpAuth },
     /// A connected service asks the user something while running a tool
     /// (MCP elicitation, form mode). Not for secrets: services must use
     /// `McpLink` for those.
@@ -132,34 +122,23 @@ pub enum RequestKind {
     /// A connected service asks the user to finish something on its own
     /// page (MCP elicitation, URL mode), e.g. to enter a key or approve a
     /// payment there.
-    McpLink {
-        server: String,
-        message: String,
-        url: String,
-    },
-    BrowserHelp {
-        conversation: Uuid,
-        origin: String,
-        reason: String,
-        resume: String,
-        public_key: [u8; 32],
-    },
-    /// An active page needs a code. Only browser-hub holds the private key.
-    Verification {
-        origin: String,
-        purpose: String,
-        public_key: [u8; 32],
-        method: Option<String>,
-        retry: bool,
-    },
+    McpLink { server: String, message: String, url: String },
+    /// Hand the current page to the user. The agent explains what to do in
+    /// the chat; the card only names the site.
+    BrowserHelp { conversation: Uuid, origin: String, public_key: [u8; 32] },
+    /// A one-time code for a field the agent picked on the current page.
+    /// Only browser-hub holds the private key. Which code it is (app, text
+    /// message, email...) is the agent's to explain in the chat.
+    Verification { origin: String, public_key: [u8; 32] },
+    /// Several saved sign-ins fit the page: which one to use. Answered with
+    /// `Choose`.
+    AccountChoice { origin: String, accounts: Vec<String> },
     /// Enter credentials for a site or service. Stored in the vault.
     Credential {
         /// Human name, e.g. "GitHub".
         name: String,
         /// Origin the credential is bound to, e.g. `https://github.com`.
         origin: String,
-        /// What the credential is for, shown to the user.
-        purpose: String,
         fields: Vec<CredentialField>,
         /// A successful save immediately continues the browser sign-in.
         #[serde(default)]

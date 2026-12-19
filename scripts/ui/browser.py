@@ -6,9 +6,12 @@
 
     scripts/test.sh ui-browser
 
-Asks the agent to sign in on the test site, enters the sign-in in the card,
-and checks the screenshot shows in the chat and the Vault page lists the
-sign-in and the saved browser state. Screenshots at desktop and phone width
+Plays an agent signing in on the test site step by step: the sign-in card,
+a passkey page it steps past, its own question about how to verify (with
+options read from the page), and the code card. Checks the cards carry no
+explanation, only the site and a short reassurance, that the screenshot
+shows in the chat and that the Vault page lists the sign-in and the saved
+browser state. Screenshots at desktop and phone width
 in dark and light.
 """
 
@@ -94,12 +97,16 @@ async def main():
         await sem(page).get_by_role("textbox", name="Message Unum").click()
         await page.wait_for_timeout(200)
         open_ = json.dumps({"url": f"{SITE}/choose"})
-        purpose = "I need to sign in to check your account details."
-        login = json.dumps({"purpose": purpose})
-        await page.keyboard.type(f"Sign in @call browser_open {open_} @call browser_login {login} "
-                                 "@call browser_screenshot {} @say {{out:1}}")
+        ask = json.dumps({"question": "How do you want to verify?", "options": ["Acme Guard app", "Approve on your Watch"]})
+        one = json.dumps({"ref": 1})
+        await page.keyboard.type(
+            f"I'll sign you in. @call browser_open {open_} @call browser_login {{}} @call browser_login {{}} "
+            f"@call browser_click {one} @call ask_user {ask} @call browser_click {one} "
+            f"@call browser_enter_code {one} @call browser_screenshot {{}} @say {{{{out:6}}}}")
         await page.keyboard.press("Enter")
         check(await wait(page, r"^Sign in to ", 180), "sign-in card shown")
+        check(await wait(page, r"Stored safely in the vault", 2), "sign-in card has a short vault line")
+        check(not await wait(page, r"can.t see your password|you.ll enter it next", 1), "sign-in card has no explanation")
         await sem(page).get_by_role('textbox').first.click(timeout=3000)
         await page.wait_for_function("document.activeElement?.matches('input, textarea')", timeout=3000)
         await page.keyboard.type("ada")
@@ -109,16 +116,18 @@ async def main():
         await page.wait_for_function("document.activeElement?.matches('input[type=password]')", timeout=3000)
         await page.keyboard.type("s3cret-Pa55")
         check(await boxes.count() in (2,3) and not await wait(page, r"TOTP", 1), "no seed field before verification")
-        check(sum(purpose in l for l in await labels(page)) >= 2, "purpose appears in the card as well as the script")
         await sem(page).get_by_role("button", name=re.compile("^Save")).first.click()
-        assert await wait(page, r"How would you like to verify", 10), "method choice missing"
+        # The script itself contains the question, so wait for the card's option.
+        watch = sem(page).get_by_role("button", name="Approve on your Watch", exact=True)
+        for _ in range(30):
+            if await watch.count():
+                break
+            await page.wait_for_timeout(500)
+        check(await watch.count() == 1, "the options are the ones the agent read from the page")
         await shots(page, "01a-method")
-        check(await sem(page).get_by_role("button", name="Phone prompt", exact=True).count() == 1 and
-              await sem(page).get_by_role("button", name="Text message", exact=True).count() == 0,
-              "only available verification methods are offered")
-        await sem(page).get_by_role("button", name="Authenticator app", exact=True).click()
-        check(await wait(page, r"Open your authenticator app", 5), "authenticator instructions match the selection")
-        assert await wait(page, r"Verify your sign-in", 10), "separate verification card missing"
+        await sem(page).get_by_role("button", name="Acme Guard app", exact=True).click()
+        assert await wait(page, r"^Verification code", 10), "code card missing"
+        check(await wait(page, r"Used once, never saved", 2), "code card has a short reassurance")
 
         async def focus_code():
             # The card can still be scrolling into view when its label appears.
@@ -130,13 +139,13 @@ async def main():
             raise AssertionError('verification field not focused')
 
         await focus_code()
-        await page.keyboard.type("invalid")
+        await page.keyboard.type("bad")
         await shots(page, "01b-verification")
         await sem(page).get_by_role("button", name="Verify", exact=True).click()
-        check(await wait(page, r"Try a fresh one", 10), "retry explains how to continue")
+        check(await wait(page, r"Enter 4.12 letters or digits", 5), "a malformed code is refused in the card")
         code = pyotp.TOTP("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").now()
-        # The retry replaces the first field. Focus its replacement explicitly.
         await focus_code()
+        await page.keyboard.press("Control+A")
         await page.keyboard.type(code)
         check(code not in await sem(page).inner_text(), "code is masked")
         await sem(page).get_by_role("button", name="Verify", exact=True).click()
@@ -155,13 +164,13 @@ async def main():
 
         await sem(page).get_by_role("textbox", name="Message Unum").click()
         open_help = json.dumps({"url": f"{SITE}/help"})
-        reason = json.dumps({"reason": "Please finish the form.", "resume": "Check the result."})
         # As for sign-in, let Flutter attach its editing element before typing.
         await page.wait_for_timeout(200)
-        await page.keyboard.type(f"Help @call browser_open {open_help} @call browser_request_help {reason} "
+        await page.keyboard.type(f"Help @call browser_open {open_help} @call browser_request_help {{}} "
                                  "@say {{out:1}}")
         await page.keyboard.press("Enter")
         assert await wait(page, r"Open browser", 8), (await labels(page))[-12:]
+        check(await wait(page, r"Only you can see this tab", 2), "help card says the tab is private, briefly")
         await shots(page, "05-help")
         await sem(page).get_by_role("button", name="Open browser", exact=True).click()
         if not await wait(page, r"Live browser page", 8):

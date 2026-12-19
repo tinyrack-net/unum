@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, OnceCell};
 use tracing::{debug, warn};
 use unum_proto::browser::{
-    Action, BrowserState, FillRequest, FillValues, LoginForm, PageView, Screenshot, SiteState,
+    Action, BrowserState, CodeChallenge, EnterCode, FillRequest, FillValues, LoginFields, LoginForm,
+    PageView, Screenshot, SiteState,
 };
 use uuid::Uuid;
 
@@ -227,17 +228,16 @@ impl Session {
                 self.settle().await;
             }
             Action::Type { r#ref, text, submit } => {
-                cdp.eval(LOGIN_JS).await?;
                 let kind = self
                     .on_element(
                         r#ref,
                         "el.focus(); if ('value' in el) { el.select && el.select(); } \
-                         return (el.type || '').toLowerCase() === 'password' || el.hasAttribute('data-unum-filled') || el.dataset.unumLogin === 'otp' || el.autocomplete === 'one-time-code' \
+                         return (el.type || '').toLowerCase() === 'password' || el.hasAttribute('data-unum-filled') || 'unumChallenge' in el.dataset || (el.autocomplete || '').includes('one-time-code') \
                          ? 'secret' : 'ok';",
                     )
                     .await?;
                 if kind == "secret" {
-                    bail!("this is a password field or verification code; use browser_login");
+                    bail!("this is a password or code field; use browser_login or browser_enter_code");
                 }
                 // Replace what is there.
                 self.on_element(r#ref, "if ('value' in el) { el.value = ''; el.dispatchEvent(new Event('input', {bubbles: true})); } return 'ok';").await?;
@@ -407,120 +407,176 @@ impl Session {
         Ok(Screenshot { jpeg_base64: jpeg })
     }
 
-    pub async fn login_form(&self) -> Result<LoginForm> {
+    /// Marks the sign-in fields of the current step (see login.js).
+    async fn mark_login(&self, fields: LoginFields) -> Result<(bool, bool)> {
+        let script = format!("({LOGIN_JS})({})", serde_json::to_string(&fields)?);
+        let found = self.shared.cdp.eval(&script).await?;
+        if let Some(e) = found.get("error").and_then(Value::as_str) {
+            bail!("{e}");
+        }
+        let has = |k: &str| found.get(k).and_then(Value::as_bool).unwrap_or(false);
+        Ok((has("username"), has("password")))
+    }
+
+    pub async fn login_form(&self, fields: LoginFields) -> Result<LoginForm> {
         let _busy = self.agent_lock().await?;
-        let v = self.view().await?;
-        let marked = self.shared.cdp.eval(LOGIN_JS).await?;
-        let present = ["username", "password", "otp"].iter().any(|k| marked[*k] == true);
+        // Not a new view: that would renumber the elements the caller named.
+        let url = self.shared.cdp.eval("location.href").await?;
+        let (username, password) = self.mark_login(fields).await?;
         Ok(LoginForm {
-            origin: origin_of(&v.url).unwrap_or_default(),
-            present,
-            needs_code: marked["otp"] == true,
+            origin: url.as_str().and_then(origin_of).unwrap_or_default(),
+            present: username || password,
         })
     }
 
-    /// Fills the sign-in form from the vault and submits it, step by step
-    /// (username, then password, then a one-time code).
-    pub async fn login(&self, secret: Uuid, mut sealed_code: Option<Vec<u8>>) -> Result<PageView> {
+    /// Fills the current sign-in step (username, password or both) from the
+    /// vault and submits it. One step per call: the agent reads the next
+    /// page and decides what comes next.
+    pub async fn login(&self, secret: Uuid, fields: LoginFields) -> Result<PageView> {
+        let _busy = self.agent_lock().await?;
+        self.verification.lock().unwrap().take();
+        let cdp = &self.shared.cdp;
+        let (has_username, has_password) = self.mark_login(fields).await?;
+        if !has_username && !has_password {
+            bail!("no sign-in field found on this page; name the fields by element number");
+        }
+        let url = cdp.eval("location.href").await?.as_str().unwrap_or_default().to_string();
+        let origin = origin_of(&url).context("this page cannot be signed in to")?;
+        // The values are asked for the page's own origin; the vault refuses
+        // a secret of another origin.
+        let v = self.shared.services.fill_values(secret, &origin).await?;
+        if let Some(x) = &v.password {
+            self.secrets.lock().unwrap().push(x.clone());
+        }
+        let mut step = Vec::new();
+        let mut last = "";
+        for (kind, value, present) in [
+            ("username", v.username.as_deref(), has_username),
+            ("password", v.password.as_deref(), has_password),
+        ] {
+            if !present {
+                continue;
+            }
+            let value = value.with_context(|| format!("the stored sign-in has no {kind}"))?;
+            let script = format!(
+                r#"(() => {{
+                if (location.origin !== {} || location.href !== {}) return false;
+                const el = document.querySelector('[data-unum-login="{kind}"]');
+                if (!el) return false;
+                el.focus(); el.value = ''; el.setAttribute('data-unum-filled', '');
+                return document.activeElement === el;
+            }})()"#,
+                json!(origin),
+                json!(url)
+            );
+            if cdp.eval(&script).await? != true {
+                bail!("sign-in form changed; read the page and try again");
+            }
+            cdp.call("Input.insertText", json!({"text": value})).await?;
+            step.push(kind);
+            last = kind;
+        }
+        self.submit(&format!(r#"[data-unum-login="{last}"]"#)).await?;
+        let mut view = self.view().await?;
+        view.filled = step.into_iter().map(str::to_owned).collect();
+        if let Err(e) = self.shared.save().await {
+            warn!(id = %self.id, "could not save browser state: {e:#}");
+        }
+        Ok(self.masked(view))
+    }
+
+    /// Submits the form of `selector` the way the page expects: its own
+    /// submit handling (`requestSubmit`), else Enter in the field.
+    async fn submit(&self, selector: &str) -> Result<()> {
+        let submitted = self
+            .shared
+            .cdp
+            .eval(&format!(
+                r#"(() => {{
+                const el = document.querySelector({sel});
+                if (!el || !el.form) return false;
+                const button = el.form.querySelector('button[type=submit], input[type=submit], button:not([type])');
+                el.form.requestSubmit(button || undefined);
+                return true;
+            }})()"#,
+                sel = json!(selector)
+            ))
+            .await?;
+        if submitted != true {
+            self.key("Enter").await?;
+        }
+        self.settle().await;
+        Ok(())
+    }
+
+    /// Prepares a one-time code for the field `r` of the current page. The
+    /// field must be a text field; the code is bound to it, to the page and
+    /// to a key that never leaves this browser.
+    pub async fn code_challenge(&self, r: u32) -> Result<CodeChallenge> {
         let _busy = self.agent_lock().await?;
         let cdp = &self.shared.cdp;
-        let mut pending = self.verification.lock().unwrap().take();
-        let mut values: Option<(String, FillValues)> = None;
-        let mut steps: Vec<String> = Vec::new();
-        for _step in 0..4 {
-            let marked = cdp.eval(LOGIN_JS).await?;
-            let has = |k: &str| marked.get(k).and_then(Value::as_bool).unwrap_or(false);
-            if sealed_code.is_some() && !has("otp") {
-                bail!("the verification page changed; start sign-in again");
-            }
-            if !has("username") && !has("password") && !has("otp") {
-                break;
-            }
-            let url = cdp.eval("location.href").await?.as_str().unwrap_or_default().to_string();
-            let origin = origin_of(&url).context("this page cannot be signed in to")?;
-            // The values are asked for the page's own origin; the vault
-            // refuses a secret of another origin.
-            if values.as_ref().is_none_or(|(o, _)| *o != origin) {
-                let v = self.shared.services.fill_values(secret, &origin).await?;
-                let mut s = self.secrets.lock().unwrap();
-                if let Some(x) = &v.password {
-                    s.push(x.clone());
-                }
-                values = Some((origin, v));
-            }
-            let v = &values.as_ref().unwrap().1;
-            let mut marker = String::new();
-            let mut otp = None;
-            if has("otp") {
-                let Some(ciphertext) = sealed_code.take() else {
-                    let key = crypto_box::SecretKey::generate(&mut crypto_box::aead::OsRng);
-                    let marker = Uuid::new_v4();
-                    cdp.eval(&format!(r#"document.querySelector('[data-unum-login="otp"]').dataset.unumChallenge = '{marker}'"#)).await?;
-                    let mut view = self.view().await?;
-                    view.filled = steps;
-                    view.verification_key = Some(*key.public_key().as_bytes());
-                    *self.verification.lock().unwrap() =
-                        Some(Verification { key, secret, url, marker, issued: Instant::now() });
-                    return Ok(self.masked(view));
-                };
-                let p = pending
-                    .take()
-                    .filter(|p| {
-                        p.secret == secret && p.url == url && p.issued.elapsed() < Duration::from_secs(180)
-                    })
-                    .context("verification expired; restart sign-in")?;
-                let bytes =
-                    p.key.unseal(&ciphertext).map_err(|_| anyhow!("invalid verification response"))?;
-                if !(4..=12).contains(&bytes.len()) || !bytes.iter().all(u8::is_ascii_alphanumeric) {
-                    bail!("invalid verification code format");
-                }
-                let code = String::from_utf8(bytes).map_err(|_| anyhow!("invalid code"))?;
-                self.secrets.lock().unwrap().push(code.clone());
-                marker = format!("[data-unum-challenge='{}']", p.marker);
-                otp = Some(code);
-            }
-            let mut step = Vec::new();
-            for (kind, value) in [
-                ("username", v.username.as_deref()),
-                ("password", v.password.as_deref()),
-                ("otp", otp.as_deref()),
-            ] {
-                if !has(kind) {
-                    continue;
-                }
-                let value = value.with_context(|| format!("the stored sign-in has no {kind}"))?;
-                let marker = if kind == "otp" { marker.as_str() } else { "" };
-                let script = format!(
-                    r#"(() => {{
-                    if (location.origin !== {} || location.href !== {}) return false;
-                    const el = document.querySelector(`[data-unum-login="{kind}"]{marker}`);
-                    if (!el) return false;
-                    el.focus(); el.value = ''; el.setAttribute('data-unum-filled', '');
-                    return document.activeElement === el;
-                }})()"#,
-                    json!(values.as_ref().unwrap().0),
-                    json!(url)
-                );
-                if cdp.eval(&script).await? != true {
-                    bail!("sign-in form changed; start again");
-                }
-                cdp.call("Input.insertText", json!({"text": value})).await?;
-                step.push(kind);
-            }
-            steps.push(step.join(" + "));
-            if has("submit") {
-                cdp.eval("document.querySelector('[data-unum-login=\"submit\"]').click()").await?;
-            } else {
-                self.key("Enter").await?;
-            }
-            self.settle().await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
+        let marker = Uuid::new_v4();
+        let ok = self
+            .on_element(
+                r,
+                &format!(
+                    "const t = (el.type || 'text').toLowerCase(); \
+                     if (el.tagName !== 'INPUT' || !['text', 'tel', 'number', 'password', ''].includes(t) || el.disabled || el.readOnly) return 'no'; \
+                     el.dataset.unumChallenge = '{marker}'; return 'ok';"
+                ),
+            )
+            .await?;
+        if ok != "ok" {
+            bail!("element {r} is not a text field for a code");
         }
-        if steps.is_empty() {
-            bail!("no sign-in form found on this page");
+        let url = cdp.eval("location.href").await?.as_str().unwrap_or_default().to_string();
+        let origin = origin_of(&url).context("this page cannot take a code")?;
+        let key = crypto_box::SecretKey::generate(&mut crypto_box::aead::OsRng);
+        let public_key = *key.public_key().as_bytes();
+        *self.verification.lock().unwrap() = Some(Verification { key, url, marker, issued: Instant::now() });
+        Ok(CodeChallenge { origin, public_key })
+    }
+
+    /// Types the sealed code into the challenged field, if the page is still
+    /// the one it was asked for. The code is masked in everything returned.
+    pub async fn enter_code(&self, req: EnterCode) -> Result<PageView> {
+        let _busy = self.agent_lock().await?;
+        let cdp = &self.shared.cdp;
+        let p = self
+            .verification
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|p| p.issued.elapsed() < Duration::from_secs(180))
+            .context("the code request expired; ask again")?;
+        let bytes = p.key.unseal(&req.sealed_code).map_err(|_| anyhow!("invalid verification response"))?;
+        if !(4..=12).contains(&bytes.len()) || !bytes.iter().all(u8::is_ascii_alphanumeric) {
+            bail!("invalid verification code format");
         }
-        let mut view = self.view().await?;
-        view.filled = steps;
+        let code = String::from_utf8(bytes).map_err(|_| anyhow!("invalid code"))?;
+        self.secrets.lock().unwrap().push(code.clone());
+        let selector = format!("[data-unum-challenge='{}']", p.marker);
+        let script = format!(
+            r#"(() => {{
+            if (location.href !== {url}) return false;
+            const el = document.querySelector({sel});
+            if (!el) return false;
+            el.focus(); el.value = ''; el.setAttribute('data-unum-filled', '');
+            return document.activeElement === el;
+        }})()"#,
+            url = json!(p.url),
+            sel = json!(selector)
+        );
+        if cdp.eval(&script).await? != true {
+            bail!("the page changed before the code arrived; read it and ask again");
+        }
+        cdp.call("Input.insertText", json!({"text": code})).await?;
+        if req.submit {
+            self.submit(&selector).await?;
+        } else {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let view = self.view().await?;
         if let Err(e) = self.shared.save().await {
             warn!(id = %self.id, "could not save browser state: {e:#}");
         }
@@ -531,7 +587,6 @@ impl Session {
 // This key never leaves this browser and is consumed before any submission.
 struct Verification {
     key: crypto_box::SecretKey,
-    secret: Uuid,
     url: String,
     marker: Uuid,
     issued: Instant,

@@ -1221,26 +1221,20 @@ sealed class AgentRequest {
       title: j['title'] as String,
       url: j['url'] as String,
       auth: j['auth'] as String,
-      purpose: j['purpose'] as String,
     ),
     'browser_help' => BrowserHelpRequest(
       j['conversation'] as String,
       j['origin'] as String,
-      j['reason'] as String,
-      j['resume'] as String,
       (j['public_key'] as List).cast<int>(),
     ),
-    'verification' => VerificationRequest(
-      j['origin'] as String,
-      j['purpose'] as String,
-      (j['public_key'] as List).cast<int>(),
-      j['retry'] == true,
-      j['method'] as String?,
+    'verification' => VerificationRequest(j['origin'] as String, (j['public_key'] as List).cast<int>()),
+    'account_choice' => AccountChoiceRequest(
+      origin: j['origin'] as String,
+      accounts: (j['accounts'] as List).cast<String>(),
     ),
     'credential' => CredentialRequest(
       name: j['name'] as String,
       origin: j['origin'] as String,
-      purpose: j['purpose'] as String,
       secretKind: j['secret_kind'] as String,
       signIn: j['sign_in'] == true,
       fields: [
@@ -1312,20 +1306,13 @@ class McpLinkRequest extends AgentRequest {
 }
 
 class McpConnectRequest extends AgentRequest {
-  const McpConnectRequest({
-    required this.server,
-    required this.title,
-    required this.url,
-    required this.auth,
-    required this.purpose,
-  });
+  const McpConnectRequest({required this.server, required this.title, required this.url, required this.auth});
   final String server;
   final String title;
   final String url;
 
   /// `none`, `token` or `oauth`.
   final String auth;
-  final String purpose;
 }
 
 class ChoiceRequest extends AgentRequest {
@@ -1348,32 +1335,36 @@ class CredentialField {
 }
 
 class BrowserHelpRequest extends AgentRequest {
-  const BrowserHelpRequest(this.conversation, this.origin, this.reason, this.resume, this.publicKey);
-  final String conversation, origin, reason, resume;
+  const BrowserHelpRequest(this.conversation, this.origin, this.publicKey);
+  final String conversation, origin;
   final List<int> publicKey;
 }
 
+/// A one-time code for a field the agent picked. The agent says in the chat
+/// which code it is.
 class VerificationRequest extends AgentRequest {
-  const VerificationRequest(this.origin, this.purpose, this.publicKey, this.retry, this.method);
-  final String? method;
+  const VerificationRequest(this.origin, this.publicKey);
   final String origin;
-  final String purpose;
   final List<int> publicKey;
-  final bool retry;
+}
+
+/// Several saved sign-ins fit the page. Answered like a choice.
+class AccountChoiceRequest extends AgentRequest {
+  const AccountChoiceRequest({required this.origin, required this.accounts});
+  final String origin;
+  final List<String> accounts;
 }
 
 class CredentialRequest extends AgentRequest {
   const CredentialRequest({
     required this.name,
     required this.origin,
-    required this.purpose,
     required this.secretKind,
     this.signIn = false,
     required this.fields,
   });
   final String name;
   final String origin;
-  final String purpose;
 
   /// `login` or `api_token`.
   final String secretKind;

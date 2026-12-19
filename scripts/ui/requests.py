@@ -123,9 +123,12 @@ async def main():
 
         # Credential.
         await send(page, 'Sign in @call request_credential {"name": "Example", "origin": "https://example.com", '
-                         '"purpose": "Sign in to Example", "kind": "login"} @say {{last}}')
+                         '"kind": "login"} @say {{last}}')
         save = sem(page).get_by_role("button", name="Save to vault")
         check(await wait(page, lambda: save.count()), "credential card shows the form")
+        text = await sem(page).inner_text()
+        check("Stored safely in the vault." in text and "AI can" not in text,
+              "credential card has a short vault line and no explanation")
         await shots(page, "03-credential")
         boxes = sem(page).get_by_role("textbox")
         n = await boxes.count()

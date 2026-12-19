@@ -331,7 +331,7 @@ async def request_checks(c: httpx.AsyncClient, token: str, h: dict):
     cid, ev = await chat(token, script(
         call("ask_user", {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]}),
         call("request_credential", {"name": "Example", "origin": "https://api.example.com",
-                                    "purpose": "e2e", "kind": "api_token"}),
+                                    "kind": "api_token"}),
         "@say {{out:0}} / {{out:1}}"), on_request=answer_req)
     kinds = [e["request"]["kind"] for e in ev if e["type"] == "request"]
     check(kinds == ["choice", "credential"], f"choice and credential requests shown ({kinds})")
@@ -636,7 +636,7 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
         return {"type": "dismiss"}
 
     _, ev = await chat(token, script(
-        call("mcp_add", {"title": "Tok2", "url": f"{MCP_URL}/token/mcp", "auth": "token", "purpose": "e2e"}),
+        call("mcp_add", {"title": "Tok2", "url": f"{MCP_URL}/token/mcp", "auth": "token"}),
         "@say {{last}}"), on_request=connect)
     check(any(e["type"] == "request" and e["request"]["kind"] == "mcp_connect" for e in ev),
           "mcp_add shows a connect card")
@@ -646,36 +646,50 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
 
 
 async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
-    """The agent browses, the sign-in card stores a login, browser-hub fills
-    it from the vault. The code is supplied only to the waiting browser."""
+    """The agent signs in step by step from what the page shows. The server
+    only fills vault values and takes a sealed code for the field the agent
+    picked; choosing how to verify is the agent's, through ask_user."""
     import pyotp
     from nacl.public import PublicKey, SealedBox
     codes = []
     password, seed = "s3cret-Pa55", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     origin = SITE
+    seen = []
 
     def sign_in(e):
         r = e["request"]
+        seen.append(r)
         if r["kind"] == "credential":
-            check(r["origin"] == origin, f"the card asks for the page's origin ({r['origin']})")
+            check(r["origin"] == origin and "purpose" not in r, f"the card names only the page's origin ({r['origin']})")
             check([f["name"] for f in r["fields"]] == ["username", "password"], "no seed requested")
             return {"type": "credential", "fields": {"username": "ada", "password": password}}
         if r["kind"] == "verification":
-            check(r["origin"] == origin and r["purpose"], "verification is explained and origin-bound")
+            check(set(r) == {"kind", "origin", "public_key"} and r["origin"] == origin,
+                  "the code card carries only the origin and a key")
             codes.append(pyotp.TOTP(seed).now())
             box = SealedBox(PublicKey(bytes(r["public_key"])))
             return {"type": "verification", "sealed_code": list(box.encrypt(codes[-1].encode()))}
+        if r["kind"] == "choice":
+            return {"type": "choose", "option": 0}
         return {"type": "dismiss"}
 
+    # /login: [1] "Email or username" [2] Next; then [1] Password [2] Sign in;
+    # then [1] "Enter the 6 digits" (no hint at all) [2] Continue.
     cid, ev = await chat(token, script(
         call("browser_open", {"url": f"{SITE}/account"}),
         call("browser_login", {"name": "Test site"}),
+        call("browser_login", {}),
+        call("browser_enter_code", {"ref": 1}),
         call("browser_screenshot"),
-        "@say {{out:1}}"), on_request=sign_in)
-    check(calls(ev) == ["browser_open", "browser_login", "browser_screenshot"], f"browser tools ran ({calls(ev)})")
-    check("sign-in form" in outputs(ev).split(" | ")[0], "the first view points at the sign-in form")
-    check("Signed in as ada" in answer(ev), "signed in through the 3-step form")
-    check("3 step(s): username, then password, then otp" in answer(ev), f"steps reported ({answer(ev)[:120]!r})")
+        "@say {{out:1}} || {{out:2}} || {{out:3}}"), on_request=sign_in)
+    check(calls(ev) == ["browser_open", "browser_login", "browser_login", "browser_enter_code", "browser_screenshot"],
+          f"browser tools ran ({calls(ev)})")
+    check("sign-in field" in outputs(ev).split(" | ")[0], "the first view points at the sign-in field")
+    first, second, third = answer(ev).split(" || ")
+    check("Filled username" in first and "Password" in first, "the first call fills the username only")
+    check("Filled password" in second and "Enter the 6 digits" in second, "the second call fills the password")
+    check("Signed in as ada" in third, "signed in after the code")
+    check([r["kind"] for r in seen] == ["credential", "verification"], f"only the forms the agent asked for ({[r['kind'] for r in seen]})")
     check(any(e["type"] == "image" for e in ev), "the screenshot is shown in the chat")
     check(len(codes) == 1 and password not in json.dumps(ev) and codes[0] not in json.dumps(ev), "no password or code in any chat event")
 
@@ -683,7 +697,7 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
                                      call("browser_type", {"ref": 2, "text": "x"}), "@say {{last}}"), on_request=lambda e: {"type": "approve"})
     check(not any(e['type'] == 'request' and e['request'].get('tool') == 'browser_type' for e in ev),
           'Smart does not prompt for browser typing')
-    check("password field" in answer(ev), "typing into a password field is refused")
+    check("password or code field" in answer(ev), "typing into a password field is refused")
 
     before = httpx.get(f"{SITE_LOCAL}/stats").json()["logins"]
     _, ev = await chat(token, script(call("browser_open", {"url": f"{SITE}/account"}), "@say {{last}}"))
@@ -693,31 +707,37 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     async with Chat(token) as ch:
         opened = json.dumps(await ch.open(cid))
         check(password not in opened and all(code not in opened for code in codes), "no secret in the stored transcript")
-    prompts = []
 
-    def choose_phone(e):
-        r = e["request"]
-        prompts.append(r["kind"])
-        if r["kind"] == "choice" and "Phone prompt" in r["options"]:
-            return {"type": "choose", "option": r["options"].index("Phone prompt")}
-        if r["kind"] == "choice" and r["options"] == ["Check sign-in"]:
-            return {"type": "choose", "option": 0}
-        return {"type": "dismiss"}
-
-    _, phone = await chat(token, script(call("browser_open", {"url": f"{SITE}/choose"}),
-                                      call("browser_login", {"purpose": "Read account details"}),
-                                      "@say {{last}}"), on_request=choose_phone)
-    check(prompts == ["choice", "choice"] and "Waiting for approval" in answer(phone),
-          "saved login offers phone approval, rechecks the page, and never asks for a code")
+    # A passkey page, then ways to verify that match no keyword: the server
+    # asks nothing on its own; the agent reads, asks and clicks.
+    seen.clear()
+    question = {"question": "How do you want to verify?", "options": ["Acme Guard 앱", "Approve on your Watch"]}
+    _, ev = await chat(token, script(
+        call("browser_open", {"url": f"{SITE}/choose"}),
+        call("browser_login", {}),
+        call("browser_login", {}),
+        call("browser_click", {"ref": 1}),
+        call("ask_user", question),
+        call("browser_click", {"ref": 1}),
+        call("browser_enter_code", {"ref": 1}),
+        "@say {{out:2}} || {{out:3}} || {{out:6}}"), on_request=sign_in)
+    passkey, methods, done = answer(ev).split(" || ")
+    check("Try another way" in passkey, "the passkey page reaches the agent as it is")
+    listed = methods.split("\nText:")[0]
+    check("Acme Guard 앱" in listed and "Approve on your Watch" in listed and "Carrier pigeon" not in listed,
+          "every available way to verify reaches the agent as an element, whatever its name")
+    check([r["kind"] for r in seen] == ["choice", "verification"] and seen[0]["options"] == question["options"],
+          f"only the agent's question and the code card ({[r['kind'] for r in seen]})")
+    check("Signed in as ada" in done, "signed in through the method the user chose")
     kinds = sorted(s["kind"] for s in (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json())
     check("login" in kinds and "browser_state" in kinds, f"the vault holds the sign-in and the saved state ({kinds})")
 
     help_script = script(call("browser_open", {"url": f"{SITE}/help"}),
-                         call("browser_request_help", {"reason": "Finish this step.", "resume": "Check status."}),
+                         call("browser_request_help", {}),
                          "@say {{last}}")
     cid, events = await chat(token, help_script)
     pending = next(e for e in events if e["type"] == "request" and e["request"]["kind"] == "browser_help")
-    check(pending["request"]["origin"] == SITE and events[-1].get("stopped") is True,
+    check(pending["request"]["origin"] == SITE and "reason" not in pending["request"] and events[-1].get("stopped") is True,
           "dismissing direct control cancels the browser without returning page data")
     url = f"{BASE}/api/conversations/{cid}/viewer/{pending['id']}"
     packet = {"public_key": [1]*32, "ciphertext": ""}

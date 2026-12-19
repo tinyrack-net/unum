@@ -1,67 +1,58 @@
-// Runs in the page. Finds the next sign-in fields to fill and marks them with
-// data-unum-login="username|password|otp". Never sees any value: browser-hub
-// types the values into the marked fields afterwards.
-(() => {
+// Runs in the page as `(login.js)(refs)`. Marks the sign-in fields of the
+// current step with data-unum-login="username|password" and returns which
+// it found. Never sees any value: browser-hub types the values afterwards.
+//
+// Only the page's structure counts (input types and autocomplete tokens),
+// never its wording, so it works the same in every language. When the page
+// does not mark a field, the agent names it by element number (`refs`).
+// Every other step (choosing a method, entering a code, approving on a
+// device) is the agent's to read and handle.
+(refs) => {
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     const s = getComputedStyle(el);
     return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none';
   };
-  const inputs = [...document.querySelectorAll('input')].filter(
-    (el) => visible(el) && !el.disabled && !el.readOnly,
-  );
-  const hint = (el) => `${el.name} ${el.id} ${el.autocomplete} ${el.placeholder} ${el.getAttribute('aria-label') || ''}`;
+  const usable = (el) => el && el.tagName === 'INPUT' && visible(el) && !el.disabled && !el.readOnly;
+  const type = (el) => (el.type || 'text').toLowerCase();
+  const tokens = (el) => (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+  const textLike = (el) => ['text', 'email', 'tel', ''].includes(type(el));
+  const byRef = (r) => (r == null ? null : document.querySelector(`[data-unum-ref="${Number(r)}"]`));
   document.querySelectorAll('[data-unum-login]').forEach((e) => e.removeAttribute('data-unum-login'));
 
-  const otp = inputs.find(
-    (el) =>
-      !el.value &&
-      (el.autocomplete === 'one-time-code' ||
-        /\b(otp|totp|2fa|mfa|one.?time|verification.?code|auth.?code)\b/i.test(hint(el)) ||
-        (/code/i.test(hint(el)) && (el.inputMode === 'numeric' || el.maxLength === 6))),
-  );
-  const password = inputs.find((el) => el !== otp && el.type === 'password' && !el.value);
-  const userLike = (el) =>
-    ['text', 'email', 'tel', ''].includes(el.type) &&
-    el !== otp &&
-    (/username|email/.test(el.autocomplete) ||
-      el.type === 'email' ||
-      /user|email|login|account|identifier|e-mail|아이디|이메일/i.test(hint(el)));
-  // The username field comes before the password field when both are there.
-  const before = (a, b) => !b || a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
-  const username = inputs.find((el) => userLike(el) && before(el, password));
+  const inputs = [...document.querySelectorAll('input')].filter(usable);
+  let password = byRef(refs && refs.password);
+  if (refs && refs.password != null && !(usable(password) && type(password) === 'password')) {
+    return { error: 'the password element is not a password field' };
+  }
+  password = password || inputs.find((el) => type(el) === 'password' && !el.value);
 
-  const marked = {};
-  const mark = (el, kind) => {
-    if (!el) return;
-    el.setAttribute('data-unum-login', kind);
-    marked[kind] = true;
-  };
+  let username = byRef(refs && refs.username);
+  if (refs && refs.username != null && !(usable(username) && textLike(username))) {
+    return { error: 'the username element is not a text field' };
+  }
+  // Fields the caller named are the whole step: never guess another one.
+  const named = refs && (refs.username != null || refs.password != null);
+  if (!username && !named) {
+    const marked = (el) =>
+      textLike(el) && (type(el) === 'email' || tokens(el).some((t) => t === 'username' || t === 'email'));
+    const scope = password ? password.form : null;
+    const before = (el) => !password || el.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING;
+    const candidates = inputs.filter((el) => textLike(el) && before(el) && (!scope || el.form === scope));
+    username =
+      candidates.find(marked) ||
+      // A form with a password field and exactly one text field before it.
+      (password && candidates.length === 1 ? candidates[0] : null);
+  }
+
+  const found = {};
   if (password) {
-    mark(password, 'password');
-    if (username && !username.value) mark(username, 'username');
-    if (otp && otp.form === password.form) mark(otp, 'otp');
-  } else if (otp) {
-    mark(otp, 'otp');
-  } else if (username && !username.value) {
-    // First step of a two-step form (username, then password).
-    mark(username, 'username');
+    password.setAttribute('data-unum-login', 'password');
+    found.password = true;
   }
-
-  // What to press afterwards: the form's submit button, or a likely button.
-  const target = document.querySelector('[data-unum-login]');
-  if (target) {
-    const scope = target.form || document;
-    const buttons = [...scope.querySelectorAll('button, input[type=submit], [role=button]')].filter(visible);
-    const submit =
-      buttons.find((b) => b.type === 'submit') ||
-      buttons.find((b) =>
-        /^(sign ?in|log ?in|next|continue|submit|verify|로그인|다음|계속|확인)$/i.test(
-          (b.innerText || b.value || '').trim(),
-        ),
-      );
-    if (submit) submit.setAttribute('data-unum-login', 'submit');
-    marked.submit = !!submit;
+  if (username && !username.value) {
+    username.setAttribute('data-unum-login', 'username');
+    found.username = true;
   }
-  return marked;
-})()
+  return found;
+}

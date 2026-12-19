@@ -35,49 +35,8 @@ abstract interface class RequestResponder {
 }
 
 /// A request from the agent in the transcript: pending, it asks; resolved,
-/// it collapses to one line.
-// Match only the built-in browser prompts. Custom questions, account names
-// and model-provided prose must retain their original text and choice index.
-extension BrowserMessages on AppLocalizations {
-  static const methodSuffix = ' needs to confirm it’s you. How would you like to verify?';
-  static const phoneStart = 'Check your phone for a sign-in from ';
-  static const phoneEnd = '. Approve only if it matches your request, then check the result here.';
-  static const pointer = 'App (pointer only). Do not enter private information. ';
-
-  String browserPrompt(String text) {
-    if (text.endsWith(methodSuffix)) {
-      return verifyMethod(text.substring(0, text.length - methodSuffix.length));
-    }
-    if (text.startsWith(phoneStart) && text.endsWith(phoneEnd)) {
-      return verifyPhone(text.substring(phoneStart.length, text.length - phoneEnd.length));
-    }
-    if (text.startsWith(pointer)) return miniAppPointerOnly(text.substring(pointer.length));
-    final account = RegExp(r'\nWhich account should I use on ([^\n]+)\?$').firstMatch(text);
-    if (account != null) return text.substring(0, account.start + 1) + verifyAccount(account[1]!);
-    final mini = RegExp(r'^Verify (.+) at (\S+) for this app only$').firstMatch(text);
-    if (mini != null) return verifyMiniApp(mini[1]!, mini[2]!);
-    return text;
-  }
-
-  String choice(ChoiceRequest request, String value) {
-    if (request.question.endsWith(methodSuffix)) {
-      return switch (value) {
-        'Authenticator app' => verifyAuthenticator,
-        'Text message' => verifyText,
-        'Email' => verifyEmail,
-        'Phone prompt' => verifyPrompt,
-        _ => value,
-      };
-    }
-    if (request.question.startsWith(phoneStart) &&
-        request.question.endsWith(phoneEnd) &&
-        value == 'Check sign-in') {
-      return verifyCheck;
-    }
-    return value;
-  }
-}
-
+/// it collapses to one line. Cards hold only the form: the agent explains in
+/// the chat what it needs and why.
 class RequestCard extends StatelessWidget {
   const RequestCard({
     required this.id,
@@ -100,12 +59,12 @@ class RequestCard extends StatelessWidget {
       final ChoiceRequest r => TRChatRequestCard(
         maxWidth: TRMeasurements.overlayWidthMd,
         icon: LucideIcons.messageCircleQuestionMark,
-        title: context.l10n.browserPrompt(r.question),
+        title: r.question,
         resolvedLabel: pending
             ? null
             : switch (state) {
                 RequestChosen(:final option) when option >= 0 && option < r.options.length =>
-                  context.l10n.choice(r, r.options[option]),
+                  r.options[option],
                 _ => _resolved(context.l10n, state),
               },
         body: Wrap(
@@ -117,7 +76,7 @@ class RequestCard extends StatelessWidget {
               TRButton(
                 appearance: TRAppearance.outline,
                 onPressed: () => responder.choose(id, i),
-                child: Text(context.l10n.choice(r, o)),
+                child: Text(o),
               ),
             TRButton(
               appearance: TRAppearance.ghost,
@@ -127,23 +86,46 @@ class RequestCard extends StatelessWidget {
           ],
         ),
       ),
+      final AccountChoiceRequest r => TRChatRequestCard(
+        icon: LucideIcons.userRound,
+        title: context.l10n.requestAccountTitle,
+        description: _host(r.origin),
+        resolvedLabel: pending
+            ? null
+            : switch (state) {
+                RequestChosen(:final option) when option >= 0 && option < r.accounts.length =>
+                  r.accounts[option],
+                _ => _resolved(context.l10n, state),
+              },
+        body: Wrap(
+          spacing: TRSpacing.small,
+          runSpacing: TRSpacing.small,
+          children: [
+            for (final (i, a) in r.accounts.indexed)
+              TRButton(
+                appearance: TRAppearance.outline,
+                onPressed: () => responder.choose(id, i),
+                child: Text(a),
+              ),
+          ],
+        ),
+        actions: [
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: () => responder.dismiss(id),
+            child: Text(context.l10n.requestNotNow),
+          ),
+        ],
+      ),
       final BrowserHelpRequest r => TRChatRequestCard(
         icon: LucideIcons.globe,
-        title: context.l10n.requestHelp(r.origin.toString()),
+        title: context.l10n.requestHelp(_host(r.origin)),
+        description: context.l10n.requestHelpPrivate,
         resolvedLabel: pending
             ? null
             : state is RequestAnswered
             ? context.l10n.requestControlReturned
             : context.l10n.chatCancelled,
-        body: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: TRSpacing.small,
-          children: [
-            TRText(context.l10n.browserPrompt(r.reason)),
-            TRText(context.l10n.requestResume(r.resume.toString()), variant: TRTextVariant.bodySm),
-            TRText(context.l10n.requestUnumIsPausedOnlyYouCanSee, variant: TRTextVariant.bodySm),
-          ],
-        ),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
@@ -276,6 +258,7 @@ class _ApprovalCard extends StatelessWidget {
           'fetch' ||
           'device_location' ||
           'browser_request_help' ||
+          'browser_enter_code' ||
           'browser_open' ||
           'browser_back' ||
           'browser_snapshot' ||
@@ -393,6 +376,13 @@ class _ApprovalCard extends StatelessWidget {
   }
 }
 
+/// The host of an origin, for the one line naming where a form goes.
+String _host(String origin) => Uri.tryParse(origin)?.host.nonEmpty ?? origin;
+
+extension on String {
+  String? get nonEmpty => isEmpty ? null : this;
+}
+
 String _resolved(AppLocalizations l, RequestState state, {bool approvals = false}) => switch (state) {
   RequestApproved() => l.requestAllowed,
   RequestDenied() => l.requestDenied,
@@ -463,13 +453,9 @@ class _VerificationCardState extends State<_VerificationCard> {
   Widget build(BuildContext context) {
     final r = widget.request;
     return TRChatRequestCard(
-      title: context.l10n.requestVerifyYourSignIn,
+      title: context.l10n.requestCodeTitle,
       icon: LucideIcons.shieldCheck,
-      description: [
-        context.l10n.browserPrompt(r.purpose),
-        context.l10n.requestVerificationCode(r.origin.toString()),
-        if (r.retry) context.l10n.requestTheSiteStillAsksForACode,
-      ].join('\n'),
+      description: _host(r.origin),
       resolvedLabel: widget.state is RequestPending
           ? null
           : widget.state is RequestAnswered
@@ -481,12 +467,6 @@ class _VerificationCardState extends State<_VerificationCard> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: TRSpacing.small,
           children: [
-            TRText(switch (r.method) {
-              'Authenticator app' => context.l10n.requestOpenYourAuthenticatorAppAndEnterThe,
-              'Text message' => context.l10n.requestEnterTheLatestCodeTheSiteSent,
-              'Email' => context.l10n.requestEnterTheLatestCodeFromTheSign,
-              _ => context.l10n.requestCheckYourAuthenticatorAppTextMessagesOr,
-            }, variant: TRTextVariant.bodySm),
             TRTextField(
               label: context.l10n.requestOneTimeCode,
               controller: _code,
@@ -496,7 +476,7 @@ class _VerificationCardState extends State<_VerificationCard> {
               enabled: !_sent,
               autofillHints: const [AutofillHints.oneTimeCode],
               errorText: _invalid ? context.l10n.requestEnterLettersOrDigits : null,
-              helperText: context.l10n.requestUsedOnceNotSavedInChatOr,
+              helperText: context.l10n.requestCodeReassurance,
               onChanged: (_) {
                 if (_invalid) setState(() => _invalid = false);
               },
@@ -610,18 +590,11 @@ class _CredentialCardState extends State<_CredentialCard> {
     final title = r.secretKind == 'login'
         ? context.l10n.requestSignInTitle(r.name.toString())
         : context.l10n.requestAccessTitle(r.name.toString());
-    final purpose = r.purpose.trim();
     return TRChatRequestCard(
       icon: LucideIcons.keyRound,
       title: title,
-      description: [
-        if (purpose.isNotEmpty && purpose != title) purpose,
-        if (r.signIn) ...[
-          context.l10n.requestVaultLogin(r.origin.toString()),
-          context.l10n.requestIfTheSiteAsksForACode,
-        ] else
-          context.l10n.requestVaultAccess(r.origin.toString()),
-      ].join('\n'),
+      // A name defaulted to the host would only repeat it.
+      description: r.name.contains(_host(r.origin)) ? null : _host(r.origin),
       resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
       resolvedIcon: widget.state is RequestStored ? LucideIcons.lockKeyhole : null,
       body: AutofillGroup(
@@ -642,6 +615,7 @@ class _CredentialCardState extends State<_CredentialCard> {
                   _ => null,
                 },
                 enabled: !_sent,
+                helperText: i == r.fields.length - 1 ? context.l10n.requestVaultReassurance : null,
                 textInputAction: i == r.fields.length - 1 ? TextInputAction.done : TextInputAction.next,
                 onEditingComplete: i == r.fields.length - 1 ? _fields[f.name]?.clearComposing : null,
                 onSubmitted: i == r.fields.length - 1 ? (_) => _submit() : null,
@@ -738,30 +712,19 @@ class _McpConnectCardState extends State<_McpConnectCard> {
     return TRChatRequestCard(
       icon: LucideIcons.plug,
       title: context.l10n.requestConnectService(r.title.toString()),
-      description: '${r.purpose}\n$host',
+      description: r.auth == 'oauth' ? '$host\n${context.l10n.requestVaultReassurance}' : host,
       resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.medium,
-        children: [
-          if (r.auth == 'token')
-            TRTextField(
+      body: r.auth == 'token'
+          ? TRTextField(
               label: context.l10n.requestAccessToken,
               controller: _token,
               obscureText: true,
               maxLines: 1,
-              helperText: context.l10n.requestSavedInTheVaultTheAssistantCan,
+              helperText: context.l10n.requestVaultReassurance,
               onEditingComplete: _token.clearComposing,
               onSubmitted: (_) => _connect(),
             )
-          else if (r.auth == 'oauth')
-            TRText(
-              context.l10n.requestSignInOpensInANewWindow,
-              variant: TRTextVariant.bodySm,
-              color: TRTextColor.muted,
-            ),
-        ],
-      ),
+          : null,
       actions: [
         TRButton(
           appearance: TRAppearance.ghost,

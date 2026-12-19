@@ -91,9 +91,8 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
                 parameters: json!({"type": "object", "properties": {
                     "title": {"type": "string", "description": "Name shown to the user, e.g. GitHub"},
                     "url": {"type": "string", "description": "The server's MCP endpoint URL"},
-                    "auth": {"type": "string", "enum": ["none", "token", "oauth"], "description": "oauth when the service offers sign-in, token for API keys"},
-                    "purpose": {"type": "string", "description": "Why you need it, in the user's language"}
-                }, "required": ["title", "url", "auth", "purpose"]}),
+                    "auth": {"type": "string", "enum": ["none", "token", "oauth"], "description": "oauth when the service offers sign-in, token for API keys"}
+                }, "required": ["title", "url", "auth"]}),
             },
         });
     }
@@ -134,7 +133,6 @@ pub async fn call(
             title: String,
             url: String,
             auth: McpAuth,
-            purpose: String,
         }
         let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
         let server = mcp
@@ -165,7 +163,6 @@ pub async fn call(
                 title: a.title.clone(),
                 url: server.url.clone(),
                 auth: server.auth,
-                purpose: a.purpose,
             })
             .await;
         return match answer {

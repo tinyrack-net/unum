@@ -67,6 +67,7 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'browser_screenshot' => (LucideIcons.camera, l.activityCaptureThePage),
     'browser_request_help' => (LucideIcons.globe, l.activityAskForHelpInTheBrowser),
     'browser_login' => (LucideIcons.keyRound, l.activitySignInToTheWebsite),
+    'browser_enter_code' => (LucideIcons.shieldCheck, l.activityEnterAVerificationCode),
     'browser_close' => (LucideIcons.globe, l.activityCloseTheBrowser),
     _ when name.startsWith('mcp__') => (LucideIcons.plug, _service(name, l)),
     _ => (LucideIcons.wrench, l.activityWorkOnYourRequest),
