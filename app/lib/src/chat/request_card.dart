@@ -75,6 +75,7 @@ class RequestCard extends StatelessWidget {
             for (final (i, o) in r.options.indexed)
               TRButton(
                 appearance: TRAppearance.outline,
+                multiline: true,
                 onPressed: () => responder.choose(id, i),
                 child: Text(o),
               ),
@@ -104,6 +105,7 @@ class RequestCard extends StatelessWidget {
             for (final (i, a) in r.accounts.indexed)
               TRButton(
                 appearance: TRAppearance.outline,
+                multiline: true,
                 onPressed: () => responder.choose(id, i),
                 child: Text(a),
               ),

@@ -333,7 +333,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
   Widget panel(BuildContext context) {
     final l = context.l10n;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final small = MediaQuery.sizeOf(context).width < 600;
+    final small = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final index = Scenario.all.indexWhere((s) => s.id == widget.scenario.id) + 1;
     final title = switch (view) {
@@ -346,18 +346,16 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
       padding: EdgeInsets.only(bottom: keyboard),
       child: Align(
         alignment: small ? Alignment.bottomCenter : Alignment.centerRight,
-        child: Material(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          elevation: 6,
-          borderRadius: const BorderRadius.all(TRRadii.large),
-          child: SizedBox(
-            width: small ? double.infinity : 420,
-            height: small ? MediaQuery.sizeOf(context).height * .9 : double.infinity,
-            child: Padding(
-              padding: const EdgeInsets.all(TRSpacing.medium),
+        child: TRSurface.overlay(
+          child: TRCard(
+            variant: TRCardVariant.elevated,
+            padding: TRCardPadding.md,
+            child: SizedBox(
+              width: small ? double.infinity : TRMeasurements.inlinePanelWidth,
+              height: double.infinity,
               child: LayoutBuilder(
                 builder: (context, box) {
-                  final compact = box.maxHeight < 440;
+                  final compact = box.maxHeight < TRMeasurements.inlinePanelWidth;
                   return Column(
                     spacing: TRSpacing.small,
                     children: [
@@ -369,14 +367,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                               icon: const Icon(LucideIcons.arrowLeft),
                               onPressed: () => show(view == _View.save ? _View.saved : _View.browse),
                             ),
-                          Expanded(
-                            child: Text(
-                              title,
-                              style: Theme.of(context).textTheme.titleMedium,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
+                          Expanded(child: TRText(title, variant: TRTextVariant.headingSm, truncate: true)),
                           if (view == _View.browse)
                             TRIconButton(
                               label: l.demoSaved,
@@ -492,14 +483,14 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
       fit: StackFit.expand,
       children: [
         ExcludeFocus(excluding: open || !ready, child: widget.child),
-        if (open) ModalBarrier(color: Colors.black38, onDismiss: toggle),
+        if (open) ModalBarrier(color: context.tinyrackTheme.scrim, onDismiss: toggle),
         if (hidden)
           Align(
             alignment: Alignment.centerRight,
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onLongPress: toggle,
-              child: const SizedBox(width: 24, height: 96),
+              child: const SizedBox(width: TRSpacing.extraLarge, height: TRMeasurements.measureSm),
             ),
           ),
         if (ready && !hidden)
@@ -526,10 +517,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                                 ),
                               );
                             },
-                            child: Material(
-                              elevation: 6,
-                              borderRadius: const BorderRadius.all(TRRadii.large),
-                              color: Theme.of(context).scaffoldBackgroundColor,
+                            child: TRSurface.overlay(
                               child: TRIconButton(
                                 uiSize: TRUiSize.xl,
                                 intent: TRIntent.primary,

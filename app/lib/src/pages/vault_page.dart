@@ -170,18 +170,11 @@ class _SecretRow extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: TRSpacing.extraSmall,
             children: [
-              Row(
-                spacing: TRSpacing.small,
-                children: [
-                  Flexible(child: TRText(s.name, truncate: true)),
-                  TRBadge(child: Text(kind)),
-                ],
-              ),
+              TRText(s.name),
               TRText(
-                '${_host(s.origin)} · $used',
+                '$kind · ${_host(s.origin)} · $used',
                 variant: TRTextVariant.bodySm,
                 color: TRTextColor.muted,
-                truncate: true,
               ),
             ],
           ),

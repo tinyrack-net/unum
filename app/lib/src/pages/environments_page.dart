@@ -417,7 +417,9 @@ class _StatusDot extends StatelessWidget {
         height: TRSpacing.small,
         decoration: BoxDecoration(color: color, shape: BoxShape.circle),
       ),
-      TRText(label, variant: TRTextVariant.caption, color: TRTextColor.muted),
+      Flexible(
+        child: TRText(label, variant: TRTextVariant.caption, color: TRTextColor.muted),
+      ),
     ],
   );
 }

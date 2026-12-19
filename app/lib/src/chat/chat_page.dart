@@ -1604,6 +1604,7 @@ class _EmptyState extends StatelessWidget {
                           LoadingSlot(
                             TRButton(
                               appearance: TRAppearance.outline,
+                              multiline: true,
                               leading: Icon(icon),
                               onPressed: null,
                               child: Text(label),
@@ -1612,6 +1613,7 @@ class _EmptyState extends StatelessWidget {
                         else
                           TRButton(
                             appearance: TRAppearance.outline,
+                            multiline: true,
                             leading: Icon(icon),
                             onPressed: () => onPick(prompt),
                             child: Text(label),
