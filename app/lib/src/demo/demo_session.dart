@@ -30,6 +30,7 @@ class DemoSession extends AppSession {
     conversations = backend.summaries.map(ConversationSummary.fromJson).toList();
   }
   final DemoBackend backend;
+  bool startPicker = false;
   bool _opened = false;
 
   void _move(AppStage next) {

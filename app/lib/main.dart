@@ -79,17 +79,21 @@ class _DemoHostState extends State<DemoHost> {
 
   void enter() {
     final live = widget.session;
-    if (!live.developer || demo != null) return;
+    if (demo != null || live.stage == AppStage.loading || (live.stage == AppStage.ready && !live.developer)) {
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
     live.device.link.connectTo(null);
     live.device.computer?.signedOut();
-    select(Scenario.all.first);
+    select(Scenario.all.first, startPicker: true);
   }
 
-  void select(Scenario? next) {
+  void select(Scenario? next, {bool startPicker = false}) {
     final old = demo;
     setState(() {
       scenario = next;
       demo = next?.create();
+      demo?.startPicker = startPicker;
       demo?.toggleDemo = () => select(null);
       demo?.mobilePreview.value = old?.mobilePreview.value ?? widget.session.mobilePreview.value;
     });
@@ -230,6 +234,7 @@ class _UnumAppState extends State<UnumApp> {
                                     child: DemoPanel(
                                       scenario: widget.scenario!,
                                       backend: (widget.session as DemoSession).backend,
+                                      startPicker: (widget.session as DemoSession).startPicker,
                                       select: widget.select!,
                                       exit: () => widget.select!(null),
                                       theme: widget.onTheme!,

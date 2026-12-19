@@ -8,9 +8,17 @@ import '../widgets.dart';
 
 /// First screen of the native apps: where is your Unum server?
 class ConnectPage extends StatefulWidget {
-  const ConnectPage({required this.onConnect, this.onLocal, this.initialUrl, this.error, super.key});
+  const ConnectPage({
+    required this.onConnect,
+    this.onDemo,
+    this.onLocal,
+    this.initialUrl,
+    this.error,
+    super.key,
+  });
 
   final Future<void> Function(String url, bool Function() current) onConnect;
+  final VoidCallback? onDemo;
   final Future<void> Function()? onLocal;
   final String? initialUrl;
   final String? error;
@@ -81,7 +89,7 @@ class _ConnectPageState extends State<ConnectPage> {
           placeholder: 'https://unum.example.com',
           controller: _url,
           keyboardType: TextInputType.url,
-          autofocus: widget.onLocal == null,
+          autofocus: widget.onLocal == null && widget.onDemo == null,
           onChanged: (_) {
             _revision++;
             if (_error != null) setState(() => _error = null);
@@ -92,6 +100,12 @@ class _ConnectPageState extends State<ConnectPage> {
         ),
       ],
       actions: [
+        if (widget.onDemo != null)
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: _busy ? null : widget.onDemo,
+            child: Text(context.l10n.demoStart),
+          ),
         TRButton(
           intent: TRIntent.primary,
           loading: _busy,

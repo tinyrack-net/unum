@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/widgets.dart';
 import 'package:unum_app/src/demo/options.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,14 +9,23 @@ import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
 
+class _OfflineSession extends AppSession {
+  @override
+  Future<void> boot() async {
+    stage = AppStage.connect;
+    notifyListeners();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({'core.token': 'live', 'developer.server': 'live'}));
   test('demo scenario manifest', () {
     final ids = Scenario.all.map((s) => s.id).toList();
     expect(ids.toSet(), hasLength(ids.length));
-    final output = Platform.environment['UNUM_DEMO_MANIFEST'] ?? '';
-    if (output.isNotEmpty) File(output).writeAsStringSync(jsonEncode(ids));
+    for (final scenario in Scenario.all) {
+      expect(Scenario.find(scenario.id), same(scenario));
+    }
   });
   test('scenario links whitelist flags and compose list states', () async {
     final s = Scenario.fromUri(
@@ -114,6 +120,53 @@ void main() {
     socket.approve('review');
     expect(await events, [isA<RequestUpdated>(), isA<TurnDone>()]);
   });
+  testWidgets('phone enters without a server, searches and reopens a named preset', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final prefs = await SharedPreferences.getInstance();
+    final live = _OfflineSession();
+    final locale = LocaleController(prefs);
+    addTearDown(live.dispose);
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(DemoHost(session: live, locale: locale));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await tester.tap(f.first);
+      await tester.pumpAndSettle();
+    }
+
+    final start = find.text('Try UI demo without a server');
+    await tap(start);
+    expect(find.text('Exit demo'), findsOneWidget);
+    await tester.enterText(
+      find.descendant(of: find.byType(TRTextField).last, matching: find.byType(EditableText)),
+      'env.empty',
+    );
+    await tester.pumpAndSettle();
+    await tap(find.text('Environments · Empty'));
+    expect(tester.widget<DemoPanel>(find.byType(DemoPanel)).scenario.id, 'env.empty');
+    await tap(find.bySemanticsLabel('UI demo mode'));
+    await tap(find.bySemanticsLabel('Saved'));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Controls'), findsOneWidget);
+    await tap(find.bySemanticsLabel('Saved'));
+    await tap(find.text('Save current screen'));
+    await tester.enterText(find.byType(EditableText).last, 'My empty list');
+    await tester.pumpAndSettle();
+    await tap(find.text('Save'));
+    expect(find.text('My empty list'), findsOneWidget);
+    await tap(find.text('Exit demo'));
+    expect(live.config, isNull);
+    await tap(start);
+    await tap(find.bySemanticsLabel('Saved'));
+    await tap(find.text('My empty list'));
+    expect(tester.widget<DemoPanel>(find.byType(DemoPanel)).scenario.id, 'env.empty');
+    expect(prefs.getString('developer.server'), 'live');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('controller switches routes, resets and returns to the original session', (tester) async {
     final prefs = await SharedPreferences.getInstance();
     final live = AppSession();
@@ -126,9 +179,12 @@ void main() {
     final first = tester.widget<UnumApp>(find.byType(UnumApp)).session;
     await tester.tap(find.bySemanticsLabel('UI demo mode').first);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('env.empty'));
+    await tester.tap(find.text('Envs').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('env.empty'));
+    final empty = find.text('Environments · Empty');
+    await tester.ensureVisible(empty);
+    await tester.pumpAndSettle();
+    await tester.tap(empty);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.widget<DemoPanel>(find.byType(DemoPanel)).scenario.id, 'env.empty');
