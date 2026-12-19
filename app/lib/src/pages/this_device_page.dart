@@ -65,26 +65,23 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
           contentMaxWidth: pageMaxWidth,
         ),
         children: [
-          const LanguagePicker(),
+          Semantics(container: true, child: const LanguagePicker()),
           ValueListenableBuilder<bool>(
             valueListenable: widget.session.groupTools,
-            builder: (context, checked, _) => Section(
-              title: context.l10n.chatGroupTools,
-              description: context.l10n.chatGroupHint,
-              trailing: TRSwitch(
-                semanticLabel: context.l10n.chatGroupTools,
-                checked: checked,
-                onCheckedChange: widget.session.setGroupTools,
-              ),
+            builder: (context, checked, _) => TRSettingsGroup(
+              children: [
+                TRNavigationRow.toggle(
+                  label: Text(context.l10n.chatGroupTools),
+                  leading: const Icon(LucideIcons.layers),
+                  checked: checked,
+                  onChanged: widget.session.setGroupTools,
+                ),
+              ],
             ),
           ),
           if (widget.session.config?.local == true) LocalServerSettings(session: widget.session),
-          TRText(
-            device.isEmpty
-                ? context.l10n.thisThisAppHasNoDeviceFeaturesHere
-                : context.l10n.deviceCapabilities(_kind().toString()),
-            color: TRTextColor.muted,
-          ),
+          if (!device.isEmpty)
+            TRText(context.l10n.deviceCapabilities(_kind().toString()), color: TRTextColor.muted),
           if (_error != null) ErrorAlert(_error!),
           if (!device.isEmpty)
             Section.list(

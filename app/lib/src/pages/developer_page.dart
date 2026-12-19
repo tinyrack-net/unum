@@ -135,38 +135,32 @@ class _DeveloperPageState extends State<DeveloperPage> {
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        Section(
-          title: l.developerOptions,
-          description: l.developerHint,
-          trailing: TRSwitch(
-            semanticLabel: l.developerOptions,
-            checked: true,
-            onCheckedChange: (_) => disable(),
+        ValueListenableBuilder(
+          valueListenable: widget.session.mobilePreview,
+          builder: (context, enabled, _) => TRSettingsGroup(
+            children: [
+              TRNavigationRow.toggle(
+                label: Text(l.developerOptions),
+                description: Text(l.developerHint),
+                checked: true,
+                onChanged: (_) => disable(),
+              ),
+              if (widget.session.toggleDemo != null)
+                TRNavigationRow.toggle(
+                  label: Text(l.demoTitle),
+                  checked: widget.session.isDemo,
+                  onChanged: (_) => widget.session.toggleDemo?.call(),
+                ),
+              if (supportsMobilePreview)
+                TRNavigationRow.toggle(
+                  label: Text(l.safeAreaTitle),
+                  description: Text(l.safeAreaHint),
+                  checked: enabled,
+                  onChanged: (value) => widget.session.mobilePreview.value = value,
+                ),
+            ],
           ),
         ),
-        if (widget.session.toggleDemo != null)
-          Section(
-            title: l.demoTitle,
-            description: l.demoHint,
-            trailing: TRSwitch(
-              semanticLabel: l.demoTitle,
-              checked: widget.session.isDemo,
-              onCheckedChange: (_) => widget.session.toggleDemo?.call(),
-            ),
-          ),
-        if (supportsMobilePreview)
-          Section(
-            title: l.safeAreaTitle,
-            description: l.safeAreaHint,
-            trailing: ValueListenableBuilder(
-              valueListenable: widget.session.mobilePreview,
-              builder: (context, enabled, _) => TRSwitch(
-                semanticLabel: l.safeAreaTitle,
-                checked: enabled,
-                onCheckedChange: (value) => widget.session.mobilePreview.value = value,
-              ),
-            ),
-          ),
         Section(
           title: l.promptInspector,
           description: l.promptInfo,

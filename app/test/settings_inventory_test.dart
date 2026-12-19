@@ -36,7 +36,7 @@ class _Api implements CoreApi {
         'name': current ? 'Browser' : 'Phone',
         'id': '$current',
         'created_at': 1,
-        'last_seen': 2,
+        'last_seen': current ? DateTime.now().millisecondsSinceEpoch ~/ 1000 : 2,
         'current': current,
       }),
   ];
@@ -123,6 +123,7 @@ void main() {
       await tester.pumpWidget(_app(AccountSettings(session: session)));
       await tester.pumpAndSettle();
       expect(find.byType(TRListCard), findsNothing);
+      expect(find.byType(TRSettingsGroup), findsNWidgets(2));
       expect(find.text('Change password'), mode == 'oidc' ? findsNothing : findsOneWidget);
       expect(find.text('Signed-in devices'), findsOneWidget);
       expect(find.text('Sign out'), findsOneWidget);
@@ -153,9 +154,17 @@ void main() {
     final rows = find.byType(TRNavigationRow);
     final first = tester.getRect(rows.first);
     final second = tester.getRect(rows.at(1));
-    expect(first.height, greaterThanOrEqualTo(48));
+    expect(first.height, 52);
+    final device = tester.getRect(rows.at(2));
+    final name = tester.getRect(find.textContaining('Browser ·'));
+    final activity = tester.getRect(find.textContaining('Active ').first);
+    // The test font can wrap a label. Only its actual line boxes may grow the row.
+    expect(device.height, closeTo((name.height + activity.height + 8).clamp(64, double.infinity), 1));
+    expect(name.top - device.top, closeTo(device.bottom - activity.bottom, 1));
+    // Older activity labels must wrap rather than collapse the tap target.
+    expect(tester.getSize(rows.at(3)).height, greaterThanOrEqualTo(64));
     expect(second.height, closeTo(first.height, 1));
-    expect(second.center.dy - first.center.dy, lessThanOrEqualTo(56));
+    expect(second.center.dy - first.center.dy, 53);
     expect(first.left, second.left);
     expect(first.right, second.right);
   });

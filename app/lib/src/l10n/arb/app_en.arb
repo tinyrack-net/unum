@@ -42,7 +42,6 @@
   "demoNameTaken": "This name is already in use.",
   "demoBack": "Back to scenarios",
   "demoTitle": "UI demo mode",
-  "demoHint": "Preview sample screens without contacting the server. Tap the floating button to open the panel or drag it to move it.",
   "demoExit": "Exit demo",
   "demoPrevious": "Previous scenario",
   "demoNext": "Next scenario",
@@ -456,7 +455,6 @@
   },
   "chatWebBrowsing": "Web browsing",
   "chatGroupTools": "Group tool calls",
-  "chatGroupHint": "Show consecutive actions together on this device.",
   "chatBranch": "Branch from here",
   "chatRegenerate": "Regenerate answer",
   "chatRepeatWarning": "Start a new chat and run this request again? Tools may repeat changes to files or external services.",
@@ -1147,6 +1145,7 @@
   "settingsOnePasswordProtectsThisServerEveryApp": "One password protects this server. Every app and browser signs in with it.",
   "settingsChangePassword": "Change password",
   "settingsSignOut": "Sign out",
+  "settingsLastActivity": "Active {active}",
   "settingsSessionActivity": "Active {active} · signed in {login}",
   "@settingsSessionActivity": {
     "placeholders": {
@@ -1276,7 +1275,6 @@
   "skillsNoFiles": "No files.",
   "skillsPath": "Path",
   "skillsRemoveFile": "Remove file",
-  "thisThisAppHasNoDeviceFeaturesHere": "Unum has no device features on this platform.",
   "deviceCapabilities": "These features are available only while Unum runs on this {kind}. Changes take effect immediately.",
   "@deviceCapabilities": {
     "placeholders": {
@@ -1719,7 +1717,7 @@
   "schedulesTitle": "Scheduled tasks",
   "schedulesRefresh": "Refresh tasks",
   "schedulesTasks": "Tasks",
-  "schedulesHint": "Run work on the server even when this device is offline. Times below are local to this device unless a time zone is shown.",
+  "schedulesHint": "Runs on the server. Times are local unless noted.",
   "schedulesDisabled": "Scheduled execution is disabled.",
   "schedulesEmpty": "No tasks to show.",
   "schedulesUnread": " · {count} new",
@@ -1738,8 +1736,7 @@
       }
     }
   },
-  "schedulesExecution": "Execution and access",
-  "schedulesExecutionHint": "Disabling execution stops new runs, not work already running. Chat access is separate. Changes from chat always need confirmation.",
+  "schedulesExecutionHint": "Turning this off stops new runs only. Changes in chat always require approval.",
   "schedulesEnable": "Run scheduled tasks",
   "schedulesAccess": "Unum access",
   "schedulesAll": "All tasks",
@@ -1791,7 +1788,6 @@
   "settingsSchedulesHint": "Manage recurring and one-time tasks",
   "providerRemoveHint": "This deletes the connection and its saved key and headers from Vault.",
   "providerDefault": "Default model",
-  "providerDefaultHint": "New chats start with this model. A chat keeps its model; if its provider is removed, it switches to this one.",
   "providerList": "Providers",
   "commonDefault": "Default",
   "setupDefaults": "Server defaults",

@@ -164,13 +164,14 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
           ],
         );
 
-  Widget rule(String key, String label, {String? description, bool readOnly = false}) {
+  Widget _selector(String key, {bool readOnly = false, bool inline = false}) {
     final p = policy!;
     final remembered = 'read:$key';
     final value = p.rules[key] ?? (readOnly ? p.rules[remembered] : null) ?? 'inherit';
-    final select = TRSelect<String>.controlled(
+    return TRSelect<String>.controlled(
       presentation: TRSelectPresentation.adaptive(context),
       enabled: !saving,
+      appearance: inline ? TRFieldAppearance.ghost : TRFieldAppearance.solid,
       items: [
         TRSelectItem(value: 'inherit', label: context.l10n.policyUseDefault),
         for (final item in _labels.entries) TRSelectItem(value: item.key, label: item.value),
@@ -185,6 +186,15 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
         save(p.change(rules: rules));
       },
     );
+  }
+
+  TRNavigationRow _setting(String key, String label) => TRNavigationRow.staticContent(
+    label: Text(label),
+    trailing: Semantics(label: label, child: _selector(key, inline: true)),
+  );
+
+  Widget rule(String key, String label, {String? description, bool readOnly = false}) {
+    final select = _selector(key, readOnly: readOnly);
     return _ruleLayout(
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -322,6 +332,7 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
               container: true,
               explicitChildNodes: true,
               child: TRCollapsible(
+                embedded: true,
                 trigger: Text(
                   p.rules.isEmpty
                       ? context.l10n.policyAdvancedPermissions
@@ -337,20 +348,24 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
                       color: TRTextColor.muted,
                     ),
                     for (final group in _groups.entries)
-                      Section.list(
-                        title: group.key,
-                        children: [for (final (key, label) in group.value) rule(key, label)],
+                      TRNavigationSection(
+                        label: Semantics(header: true, child: Text(group.key)),
+                        child: TRSettingsGroup(
+                          children: [for (final (key, label) in group.value) _setting(key, label)],
+                        ),
                       ),
                     if (others.isNotEmpty)
-                      Section.list(
-                        title: context.l10n.policyPreviousExceptions,
-                        children: [
-                          for (final key in others)
-                            rule(
-                              key,
-                              key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
-                            ),
-                        ],
+                      TRNavigationSection(
+                        label: Semantics(header: true, child: Text(context.l10n.policyPreviousExceptions)),
+                        child: TRSettingsGroup(
+                          children: [
+                            for (final key in others)
+                              _setting(
+                                key,
+                                key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
+                              ),
+                          ],
+                        ),
                       ),
                     Align(
                       alignment: AlignmentDirectional.centerStart,

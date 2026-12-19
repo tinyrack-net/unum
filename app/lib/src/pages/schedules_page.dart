@@ -217,6 +217,13 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
         title: Text(context.l10n.schedulesTitle),
         contentMaxWidth: pageMaxWidth,
         paneActions: [
+          if (selected == null)
+            TRPaneAction(
+              label: context.l10n.scheduleNew,
+              icon: LucideIcons.plus,
+              intent: TRIntent.primary,
+              onPressed: data == null ? null : () => edit(),
+            ),
           TRPaneAction(
             iconOnly: true,
             label: context.l10n.schedulesRefresh,
@@ -227,123 +234,87 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
       ),
       children: [
         if (error != null) ErrorAlert(error!),
-        if (data == null && busy) ...[
-          Section(
+        if (selected == null && (data != null || busy)) ...[
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow.toggle(
+                label: Text(context.l10n.schedulesEnable),
+                description: Text(context.l10n.schedulesExecutionHint),
+                checked: data?.enabled ?? false,
+                onChanged: data == null || busy
+                    ? null
+                    : (v) => run(() async {
+                        await api.scheduleSettings(v, data.access);
+                        await load();
+                      }),
+              ),
+            ],
+          ),
+          if (data == null)
+            LoadingRegion(child: LoadingField(label: context.l10n.schedulesAccess))
+          else
+            _select(
+              context.l10n.schedulesAccess,
+              data.access,
+              {
+                'off': context.l10n.mcpOff,
+                'read': context.l10n.commonReadOnly,
+                'read_write': context.l10n.environmentsReadWrite,
+              },
+              (v) => run(() async {
+                await api.scheduleSettings(data.enabled, v);
+                await load();
+              }),
+            ),
+
+          TRSectionHeader(
             title: context.l10n.schedulesTasks,
             description: context.l10n.schedulesHint,
-            child: LoadingRegion(
-              child: _stack([
-                _buttons([
-                  LoadingSlot(
-                    TRButton(
-                      intent: TRIntent.primary,
-                      leading: const Icon(LucideIcons.plus),
-                      onPressed: null,
-                      child: Text(context.l10n.scheduleNew),
-                    ),
-                  ),
-                  LoadingSlot(TRButton(onPressed: null, child: Text(_state(filter)))),
-                ]),
-                const LoadingRows(
-                  leading: Icon(LucideIcons.calendarClock),
-                  description: true,
-                  trailing: Icon(LucideIcons.chevronRight),
-                ),
-              ]),
+            trailing: TRSelect<String>.controlled(
+              presentation: TRSelectPresentation.adaptive(context),
+              value: filter,
+              items: [
+                for (final f in ['all', 'active', 'paused', 'completed', 'blocked'])
+                  TRSelectItem(value: f, label: _state(f)),
+              ],
+              onValueChange: (f) {
+                if (f != null) setState(() => filter = f);
+              },
             ),
           ),
-          Section(
-            title: context.l10n.schedulesExecution,
-            description: context.l10n.schedulesExecutionHint,
-            child: LoadingRegion(
-              child: _stack([
-                Row(
-                  children: [
-                    Expanded(child: Text(context.l10n.schedulesEnable)),
-                    loadingSwitch,
-                  ],
-                ),
-                LoadingField(label: context.l10n.schedulesAccess),
-              ]),
-            ),
-          ),
-        ],
-        if (data != null && selected == null) ...[
-          Section(
-            title: context.l10n.schedulesTasks,
-            description: context.l10n.schedulesHint,
-            child: _stack([
-              _buttons([
-                TRButton(
-                  intent: TRIntent.primary,
-                  leading: const Icon(LucideIcons.plus),
-                  onPressed: () => edit(),
-                  child: Text(context.l10n.scheduleNew),
-                ),
-                TRSelect<String>.controlled(
-                  presentation: TRSelectPresentation.adaptive(context),
-                  value: filter,
-                  items: [
-                    for (final f in ['all', 'active', 'paused', 'completed', 'blocked'])
-                      TRSelectItem(value: f, label: _state(f)),
-                  ],
-                  onValueChange: (f) {
-                    if (f != null) setState(() => filter = f);
-                  },
-                ),
-              ]),
-              if (!data.enabled) TRText(context.l10n.schedulesDisabled),
-              if (visible.isEmpty) TRText(context.l10n.schedulesEmpty, color: TRTextColor.muted),
-              if (visible.isNotEmpty)
-                TRNavigationGroup(
-                  children: [
-                    for (final row in visible)
-                      TRNavigationRow(
-                        leading: Icon(row.unread > 0 ? LucideIcons.bell : LucideIcons.calendarClock),
-                        label: Text(
-                          '${row.name}${row.unread > 0 ? context.l10n.schedulesUnread((row.unread).toString()) : ''}',
-                        ),
-                        description: Text(
-                          '${scheduleDescription(row.trigger)}\n${row.state == 'active' ? context.l10n.schedulesNext((_local(row.next)).toString()) : _state(row.state)}${row.last == null ? '' : ' · ${_state(row.last!)}'}',
-                        ),
-                        onPressed: () => context.go(Routes.schedule(row.id)),
-                      ),
-                  ],
-                ),
-            ]),
-          ),
-          Section(
-            title: context.l10n.schedulesExecution,
-            description: context.l10n.schedulesExecutionHint,
-            child: _stack([
-              Row(
+          if (data == null)
+            const LoadingRegion(
+              child: TRSettingsGroup(
                 children: [
-                  Expanded(child: Text(context.l10n.schedulesEnable)),
-                  TRSwitch(
-                    checked: data.enabled,
-                    semanticLabel: context.l10n.schedulesEnable,
-                    onCheckedChange: (v) => run(() async {
-                      await api.scheduleSettings(v, data.access);
-                      await load();
-                    }),
+                  TRNavigationRow.staticContent(
+                    leading: Icon(LucideIcons.calendarClock),
+                    label: LoadingLine(.5),
+                    description: LoadingLine(.7),
                   ),
                 ],
               ),
-              _select(
-                context.l10n.schedulesAccess,
-                data.access,
-                {
-                  'off': context.l10n.mcpOff,
-                  'read': context.l10n.commonReadOnly,
-                  'read_write': context.l10n.environmentsReadWrite,
-                },
-                (v) => run(() async {
-                  await api.scheduleSettings(data.enabled, v);
-                  await load();
-                }),
+            )
+          else ...[
+            if (!data.enabled) TRText(context.l10n.schedulesDisabled),
+            if (visible.isEmpty)
+              TRText(context.l10n.schedulesEmpty, color: TRTextColor.muted)
+            else
+              TRSettingsGroup(
+                children: [
+                  for (final row in visible)
+                    TRNavigationRow(
+                      leading: Icon(row.unread > 0 ? LucideIcons.bell : LucideIcons.calendarClock),
+                      label: Text(
+                        '${row.name}${row.unread > 0 ? context.l10n.schedulesUnread((row.unread).toString()) : ''}',
+                      ),
+                      description: Text(
+                        '${scheduleDescription(row.trigger)}\n${row.state == 'active' ? context.l10n.schedulesNext((_local(row.next)).toString()) : _state(row.state)}${row.last == null ? '' : ' · ${_state(row.last!)}'}',
+                      ),
+                      onPressed: () => context.go(Routes.schedule(row.id)),
+                    ),
+                ],
               ),
-            ]),
-          ),
+          ],
         ] else if (t != null) ...[
           _buttons([
             TRButton(

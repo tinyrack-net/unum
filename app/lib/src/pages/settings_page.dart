@@ -366,67 +366,66 @@ class _ModelSettingsState extends State<ModelSettings> {
   /// moves to it only when its provider is removed.
   Widget _defaultModel(LlmProviders c) {
     final p = c.providers.where((p) => p.id == c.defaultId).firstOrNull;
-    return Section(
-      title: context.l10n.providerDefault,
-      description: context.l10n.providerDefaultHint,
-      child: ModelSelect(
-        // Rebuild when providers change so new models are listed.
-        key: ValueKey(c.providers.map((p) => '${p.id}:${p.name}:${p.model}').join('|')),
-        session: widget.session,
-        label: context.l10n.providerDefault,
-        enabled: !_saving,
-        value: p == null ? null : (provider: p.id, model: p.model),
-        onChanged: (choice) => _change(() => _api.setDefaultModel(choice.provider, choice.model)),
-      ),
+    return ModelSelect(
+      key: ValueKey(c.providers.map((p) => '${p.id}:${p.name}:${p.model}').join('|')),
+      session: widget.session,
+      label: context.l10n.providerDefault,
+      enabled: !_saving,
+      value: p == null ? null : (provider: p.id, model: p.model),
+      onChanged: (choice) => _change(() => _api.setDefaultModel(choice.provider, choice.model)),
     );
   }
 
-  Widget _providers(LlmProviders c) => Section(
-    title: context.l10n.providerList,
-    child: Column(
-      spacing: TRSpacing.medium,
-      children: [
-        for (final p in c.providers)
-          Row(
-            spacing: TRSpacing.small,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TRText(p.name, weight: TRTextWeight.medium, truncate: true),
-                    TRText(
-                      p.baseUrl,
-                      color: TRTextColor.muted,
-                      variant: TRTextVariant.bodySm,
-                      truncate: true,
-                    ),
-                  ],
-                ),
+  Widget _providers(LlmProviders? c) {
+    final l = context.l10n;
+    return TRNavigationSection(
+      label: Semantics(header: true, child: Text(l.providerList)),
+      child: c == null
+          ? const LoadingRegion(
+              child: TRSettingsGroup(
+                children: [
+                  TRNavigationRow.staticContent(
+                    leading: Icon(LucideIcons.server),
+                    label: LoadingLine(.5),
+                    description: LoadingLine(.7),
+                    trailing: loadingMenu,
+                  ),
+                ],
               ),
-              if (!_saving)
-                TRMenu.icon(
-                  label: context.l10n.commonOptions((p.name).toString()),
-                  icon: const Icon(LucideIcons.ellipsis),
-                  menuChildren: [
-                    TRMenuItem(
-                      leadingIcon: const Icon(LucideIcons.pencil),
-                      onPressed: () => _edit(p),
-                      child: Text(context.l10n.providerEdit),
-                    ),
-                    if (p.id != c.defaultId)
-                      TRMenuItem(
-                        leadingIcon: const Icon(LucideIcons.trash2),
-                        onPressed: () => _remove(p),
-                        child: Text(context.l10n.commonRemove),
-                      ),
-                  ],
-                ),
-            ],
-          ),
-      ],
-    ),
-  );
+            )
+          : TRSettingsGroup(
+              children: [
+                for (final p in c.providers)
+                  TRNavigationRow(
+                    leading: const Icon(LucideIcons.server),
+                    label: Text(p.name),
+                    description: Text(p.baseUrl, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    disclosure: false,
+                    onPressed: _saving ? null : () => _edit(p),
+                    trailing: _saving
+                        ? null
+                        : TRMenu.icon(
+                            label: context.l10n.commonOptions((p.name).toString()),
+                            icon: const Icon(LucideIcons.ellipsis),
+                            menuChildren: [
+                              TRMenuItem(
+                                leadingIcon: const Icon(LucideIcons.pencil),
+                                onPressed: () => _edit(p),
+                                child: Text(context.l10n.providerEdit),
+                              ),
+                              if (p.id != c.defaultId)
+                                TRMenuItem(
+                                  leadingIcon: const Icon(LucideIcons.trash2),
+                                  onPressed: () => _remove(p),
+                                  child: Text(context.l10n.commonRemove),
+                                ),
+                            ],
+                          ),
+                  ),
+              ],
+            ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -455,28 +454,8 @@ class _ModelSettingsState extends State<ModelSettings> {
         if (connections == null && _error != null)
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         if (connections == null && _error == null) ...[
-          Section(
-            title: context.l10n.providerDefault,
-            description: context.l10n.providerDefaultHint,
-            child: LoadingRegion(child: LoadingField(label: context.l10n.providerDefault)),
-          ),
-          Section(
-            title: context.l10n.providerList,
-            child: LoadingRegion(
-              child: Column(
-                spacing: TRSpacing.medium,
-                children: [
-                  for (final width in const [.5, .32])
-                    Row(
-                      spacing: TRSpacing.small,
-                      children: [
-                        Expanded(child: Column(children: [LoadingLine(width), LoadingLine(width + .2)])),
-                      ],
-                    ),
-                ],
-              ),
-            ),
-          ),
+          LoadingRegion(child: LoadingField(label: context.l10n.providerDefault)),
+          _providers(null),
         ],
       ],
     );
@@ -550,7 +529,7 @@ class _AccountSettingsState extends State<AccountSettings> {
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        TRNavigationGroup(
+        TRSettingsGroup(
           children: [
             if (widget.session.status?.oidcOnly != true)
               TRNavigationRow(
@@ -572,13 +551,21 @@ class _AccountSettingsState extends State<AccountSettings> {
             label: Semantics(header: true, child: Text(l.settingsDevices)),
             child: sessions == null
                 ? const LoadingRegion(
-                    child: LoadingRows(leading: Icon(LucideIcons.monitor), description: true, widths: [.5]),
+                    child: TRSettingsGroup(
+                      children: [
+                        TRNavigationRow.staticContent(
+                          leading: Icon(LucideIcons.monitor),
+                          label: LoadingLine(.5),
+                          description: LoadingLine(.75),
+                        ),
+                      ],
+                    ),
                   )
-                : TRNavigationGroup(
+                : TRSettingsGroup(
                     children: [
-                      for (final s in sessions.where((s) => s.current)) _DeviceRow(session: s),
+                      for (final s in sessions.where((s) => s.current)) _deviceRow(l, s),
                       for (final s in sessions.where((s) => !s.current))
-                        _DeviceRow(session: s, onRevoke: () => _revoke(s)),
+                        _deviceRow(l, s, onRevoke: () => _revoke(s)),
                     ],
                   ),
           ),
@@ -599,48 +586,39 @@ Future<void> _guard(AppSession session, void Function(String) onError, Future<vo
   }
 }
 
-class _DeviceRow extends StatelessWidget {
-  const _DeviceRow({required this.session, this.onRevoke});
+TRNavigationRow _deviceRow(AppLocalizations l, SessionInfo s, {VoidCallback? onRevoke}) {
+  return TRNavigationRow.staticContent(
+    leading: Icon(_deviceIcon(s.name)),
+    label: Text(s.current ? '${s.name} · ${l.settingsThisDevice}' : s.name),
+    description: TRTooltip(
+      message:
+          "${s.authMethod == 'oidc' ? 'OIDC' : l.authPassword} · ${l.settingsSessionActivity(l.relativeTime(s.lastSeen), l.relativeTime(s.createdAt))}",
+      child: Text(l.settingsLastActivity(l.relativeTime(s.lastSeen))),
+    ),
+    trailing: s.current
+        ? null
+        : TRButton(
+            appearance: TRAppearance.ghost,
+            intent: TRIntent.danger,
+            onPressed: onRevoke,
+            child: Text(l.settingsRevoke),
+          ),
+  );
+}
 
-  final SessionInfo session;
-  final VoidCallback? onRevoke;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = context.l10n;
-    final s = session;
-    return TRNavigationRow.staticContent(
-      leading: Icon(_icon(s.name)),
-      label: Text(s.current ? '${s.name} · ${l.settingsThisDevice}' : s.name),
-      description: Text(
-        "${s.authMethod == 'oidc' ? 'OIDC' : l.authPassword} · ${l.settingsSessionActivity(l.relativeTime(s.lastSeen), l.relativeTime(s.createdAt))}",
-        maxLines: 4,
-      ),
-      trailing: s.current
-          ? null
-          : TRButton(
-              appearance: TRAppearance.ghost,
-              intent: TRIntent.danger,
-              onPressed: onRevoke,
-              child: Text(l.settingsRevoke),
-            ),
-    );
+IconData _deviceIcon(String name) {
+  final n = name.toLowerCase();
+  if (n.contains('browser') || n.contains('web') || n.contains('브라우저') || n.contains('ブラウザ')) {
+    return LucideIcons.globe;
   }
-
-  static IconData _icon(String name) {
-    final n = name.toLowerCase();
-    if (n.contains('browser') || n.contains('web') || n.contains('브라우저') || n.contains('ブラウザ')) {
-      return LucideIcons.globe;
-    }
-    if (n.contains('android') ||
-        n.contains('iphone') ||
-        n.contains('phone') ||
-        n.contains('휴대전화') ||
-        n.contains('スマートフォン')) {
-      return LucideIcons.smartphone;
-    }
-    return LucideIcons.monitor;
+  if (n.contains('android') ||
+      n.contains('iphone') ||
+      n.contains('phone') ||
+      n.contains('휴대전화') ||
+      n.contains('スマートフォン')) {
+    return LucideIcons.smartphone;
   }
+  return LucideIcons.monitor;
 }
 
 class _PasswordDialog extends StatefulWidget {
