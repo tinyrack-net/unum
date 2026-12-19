@@ -196,6 +196,15 @@ async def main():
                 await page.emulate_media(color_scheme=scheme)
                 await page.wait_for_timeout(250)
                 await page.screenshot(path=pathlib.Path(OUT) / f'files-{size}-{scheme}.png')
+            await host.get_by_role('button', name='Filters', exact=True).last.click()
+            await host.get_by_role('switch', name='Received', exact=True).click()
+            await host.get_by_role('switch', name='Documents', exact=True).click()
+            await host.get_by_role('button', name='Apply', exact=True).click()
+            await host.get_by_role('button', name='Received', exact=True).wait_for()
+            snapshot = await host.aria_snapshot()
+            assert 'system.txt' in snapshot and 'note.txt' not in snapshot, snapshot
+            await host.get_by_role('button', name='Reset', exact=True).click()
+            await host.get_by_role('button', name='Filters', exact=True).last.wait_for()
         await browser.close()
 
 

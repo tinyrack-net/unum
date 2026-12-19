@@ -54,8 +54,10 @@ async def main():
             try:
                 report = host.get_by_label('report.csv', exact=False).or_(host.get_by_text('report.csv', exact=False)).first
                 await report.wait_for(timeout=6000)
-                for name, choice in [('All files', 'Received'), ('Unlimited', '1 year')]:
-                    await host.get_by_role('button', name=name, exact=False).first.click(timeout=3000)
+                for name, choice in [('Filters', 'Received'), ('Unlimited', '1 year')]:
+                    if name == 'Unlimited':
+                        await host.get_by_role('button', name='File settings', exact=True).click(timeout=3000)
+                    await host.get_by_role('button', name=name, exact=False).last.click(timeout=3000)
                     option = host.get_by_text(choice, exact=True).or_(host.get_by_label(choice, exact=True)).first
                     await option.wait_for(timeout=3000)
                     for scheme in ['dark', 'light']:
@@ -67,6 +69,8 @@ async def main():
                     else:
                         await page.keyboard.press('Escape')
                     await option.wait_for(state='hidden', timeout=3000)
+                    if name == 'Unlimited':
+                        await host.get_by_role('button', name='Cancel', exact=True).click(timeout=3000)
                     assert page.url.endswith('/settings/files')
                 await report.click(timeout=4000)
                 await host.get_by_role('button', name='Source', exact=True).first.wait_for(timeout=4000)
