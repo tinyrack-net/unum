@@ -90,7 +90,29 @@ class _LoginPageState extends State<LoginPage> {
         child: AuthScaffold(
           title: context.l10n.authCheckBrowser,
           description: context.l10n.authMatchCode,
-          fields: [Text(code)],
+          fields: [
+            TRCard(
+              padding: TRCardPadding.lg,
+              child: Column(
+                spacing: TRSpacing.medium,
+                children: [
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      code,
+                      textDirection: TextDirection.ltr,
+                      style: TRTypography.resolve(context, TRTextVariant.display).copyWith(
+                        fontFamily: TRTypography.code.fontFamily,
+                        letterSpacing: TRSpacing.extraSmall,
+                        color: context.tinyrackTheme.text,
+                      ),
+                    ),
+                  ),
+                  TRBadge(variant: TRStatusVariant.info, child: Text(context.l10n.statusWaiting)),
+                ],
+              ),
+            ),
+          ],
           actions: [TRButton(onPressed: widget.onCancel, child: Text(context.l10n.commonCancel))],
         ),
       );

@@ -73,11 +73,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('1234ABCD'), findsOneWidget);
+    expect(find.text('Waiting for approval'), findsOneWidget);
     expect(find.text('Cancel'), findsOneWidget);
     expect(await tester.binding.handlePopRoute(), isTrue);
     await tester.pumpAndSettle();
     expect(session.confirmation, isNull);
     expect(find.text('1234ABCD'), findsNothing);
+    expect(find.text('Waiting for approval'), findsNothing);
     expect(find.text('Continue with Example ID'), findsOneWidget);
   });
 
