@@ -51,11 +51,12 @@ declare -A SUITES=(
   [android]='scripts/android-test.sh "$BASE"'
   [desktop-windows]='scripts/desktop-windows.sh "$BASE"'
   [desktop-linux]='UNUM_TEST_BASE="$BASE" UNUM_TEST_ROOT="$OUT/root" xvfb-run -a dbus-run-session -- app/build/linux/x64/debug/bundle/unum'
+  [ui-tour-settings-extra]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --part settings-extra'
   [ui-tour-settings]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --part settings'
 )
 # android and desktop-windows run on the Windows host (WSL2 with Windows
 # interop only); on other hosts they are skipped.
-ORDER=(android desktop-windows desktop-linux ui-subagents ui-instructions ui-context ui-models ui-flows ui-tour ui-tour-settings e2e ui-flows-phone ui-requests ui-mcp ui-browser ui-projects browser vault mcp-refresh)
+ORDER=(android desktop-windows desktop-linux ui-subagents ui-instructions ui-context ui-models ui-flows ui-tour ui-tour-settings ui-tour-settings-extra e2e ui-flows-phone ui-requests ui-mcp ui-browser ui-projects browser vault mcp-refresh)
 if (($#)); then
   # `suite*N` runs a suite N times side by side (to find flaky checks).
   ORDER=()

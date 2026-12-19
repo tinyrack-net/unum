@@ -5,6 +5,27 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+/// Classify the full viewport above the navigator, including its overlays.
+class AppDensity extends StatelessWidget {
+  const AppDensity({required this.child, super.key});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final width = TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width);
+    final phone = width == TRAdaptiveWidthClass.compact;
+    return TRUiDensityScope(
+      density: phone ? TRUiDensity.comfortable : TRUiDensity.standard,
+      controlSize: phone ? null : TRUiSize.lg,
+      child: child,
+    );
+  }
+}
+
+/// Keep secondary actions small on desktop without shrinking phone tap targets.
+TRUiSize secondaryActionSize(BuildContext context) =>
+    TRUiDensityScope.of(context) == TRUiDensity.comfortable ? TRUiSize.xl : TRUiSize.sm;
+
 /// Shared desktop limit for the workspace, excluding its horizontal insets.
 const double pageMaxWidth = 1024;
 
@@ -205,12 +226,10 @@ class PageBody extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Match the navigation pane's large controls when the panes sit side by side.
-        TRUiDensityScope(
-          controlSize: TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact
-              ? TRUiSize.sm
-              : TRUiSize.lg,
-          child: header,
-        ),
+        if (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact)
+          header
+        else
+          TRUiDensityScope(controlSize: TRUiSize.lg, child: header),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: TRSpacing.large, vertical: TRSpacing.extraLarge),

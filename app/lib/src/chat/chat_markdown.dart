@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../widgets.dart' show secondaryActionSize;
+
 /// Markdown for assistant messages, styled entirely from Tinyrack tokens.
 ///
 /// flutter_markdown_plus still reads the legacy `package:flutter/material`
@@ -182,7 +184,7 @@ class _CopyIconButtonState extends State<CopyIconButton> {
   Widget build(BuildContext context) {
     return TRIconButton(
       appearance: TRAppearance.ghost,
-      uiSize: TRUiSize.sm,
+      uiSize: secondaryActionSize(context),
       label: _copied ? context.l10n.chatCopied : widget.label ?? context.l10n.commonCopy,
       icon: Icon(_copied ? LucideIcons.check : LucideIcons.copy),
       onPressed: _copy,

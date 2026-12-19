@@ -139,7 +139,9 @@ class SettingsShell extends StatelessWidget {
           ),
         ],
       ),
-      contentPane: TRUiDensityScope(controlSize: TRUiSize.md, child: child),
+      contentPane: TRUiDensityScope.of(context) == TRUiDensity.comfortable
+          ? child
+          : TRUiDensityScope(controlSize: TRUiSize.md, child: child),
     );
   }
 }
@@ -207,7 +209,7 @@ class _SettingsBack extends StatelessWidget {
   const _SettingsBack();
   @override
   Widget build(BuildContext context) => TRIconButton(
-    uiSize: TRUiSize.sm,
+    uiSize: secondaryActionSize(context),
     appearance: TRAppearance.ghost,
     label: context.l10n.commonBack,
     icon: const Icon(LucideIcons.arrowLeft),

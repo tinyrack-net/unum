@@ -13,6 +13,7 @@ import 'src/device/desktop.dart';
 import 'src/device/window_frame.dart';
 import 'src/router.dart';
 import 'src/session.dart';
+import 'src/widgets.dart' show AppDensity;
 import 'src/device/updates.dart';
 
 Future<void> main(List<String> args) async {
@@ -85,8 +86,6 @@ class _UnumAppState extends State<UnumApp> {
       theme: TinyrackTheme.light(),
       darkTheme: TinyrackTheme.dark(),
       routerConfig: _router,
-      // One step above the design system's default: every field, select and
-      // button is lg (40 px), so rows of mixed controls keep one height.
       builder: (context, child) {
         if (currentMessages.localeName != context.l10n.localeName) {
           currentMessages = context.l10n;
@@ -104,10 +103,7 @@ class _UnumAppState extends State<UnumApp> {
             systemNavigationBarDividerColor: Colors.transparent,
             systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
           ),
-          child: TRUiDensityScope(
-            controlSize: TRUiSize.lg,
-            child: DesktopFrame(child: child!),
-          ),
+          child: AppDensity(child: DesktopFrame(child: child!)),
         );
       },
     );

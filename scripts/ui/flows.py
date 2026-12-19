@@ -224,6 +224,9 @@ async def phone(page: Page):
     await page.go_back()
     await page.wait_for_timeout(1200)
     check(path(page) == "/settings" and await phone_list(page), f"phone browser back shows the list ({path(page)})")
+    # The last category can be outside Flutter's semantics cache on a phone.
+    await page.mouse.move(195, 650)
+    await page.mouse.wheel(0, 600)
     await button(page, "Account")
     await button(page, "Back to settings")
     check(path(page) == "/settings" and await phone_list(page), f"phone in-app Back shows the list ({path(page)})")
