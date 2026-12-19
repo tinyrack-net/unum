@@ -733,10 +733,9 @@
   "environmentsAddASandboxSoTheAgentHas": "Add a sandbox so Unum has somewhere to run code.",
   "environmentsAddEnvironment": "Add environment",
   "environmentToggleHint": "Turn an environment off to pause access without disconnecting it.",
-  "environmentsOnline": "Online",
-  "environmentsStarting": "Starting",
+  "environmentsConnected": "Connected",
   "environmentsRepairing": "Repairing",
-  "environmentsOffline": "Offline",
+  "environmentsDisconnected": "Not connected",
   "environmentsComputer": "Computer",
   "environmentSandboxRuntime": "Sandbox · {runtime}",
   "@environmentSandboxRuntime": {

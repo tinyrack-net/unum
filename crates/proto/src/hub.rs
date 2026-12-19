@@ -26,8 +26,6 @@ pub struct CreateEnvResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EnvState {
-    /// Provisioned but envd has not connected yet.
-    Starting,
     Connected,
     Disconnected,
 }

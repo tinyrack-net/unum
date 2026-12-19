@@ -294,9 +294,8 @@ class _EnvCard extends StatelessWidget {
     final colors = context.tinyrackTheme;
     final isNode = env.provider == 'node';
     final (stateColor, stateLabel) = switch (env.state) {
-      'connected' => (colors.successForeground, context.l10n.environmentsOnline),
-      'starting' => (colors.warningForeground, context.l10n.environmentsStarting),
-      _ => (colors.dangerForeground, context.l10n.environmentsOffline),
+      'connected' => (colors.successForeground, context.l10n.environmentsConnected),
+      _ => (colors.textMuted, context.l10n.environmentsDisconnected),
     };
     final meta = <String>[
       if (!env.enabled) context.l10n.agentsDisabled,

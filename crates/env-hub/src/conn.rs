@@ -1,7 +1,7 @@
 //! Live envd connections.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -50,7 +50,6 @@ impl Conn {
 #[derive(Default)]
 pub struct Conns {
     conns: Mutex<HashMap<String, Arc<Conn>>>,
-    seen: Mutex<HashSet<String>>,
     next_generation: AtomicU64,
 }
 
@@ -67,7 +66,6 @@ impl Conns {
             pending: Mutex::new(HashMap::new()),
         });
         self.conns.lock().unwrap().insert(name.to_string(), conn.clone());
-        self.seen.lock().unwrap().insert(name.to_string());
         conn
     }
 
@@ -79,12 +77,8 @@ impl Conns {
         }
     }
 
-    pub fn ever_connected(&self, name: &str) -> bool {
-        self.seen.lock().unwrap().contains(name)
-    }
     pub fn forget(&self, name: &str) {
         self.conns.lock().unwrap().remove(name);
-        self.seen.lock().unwrap().remove(name);
     }
 
     pub async fn wait_connected(&self, name: &str, timeout: Duration) -> Option<Arc<Conn>> {

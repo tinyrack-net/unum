@@ -45,13 +45,7 @@ type AppState = Arc<App>;
 impl App {
     fn info(&self, rec: &EnvRecord) -> EnvInfo {
         let conn = self.conns.get(&rec.name);
-        let state = if conn.is_some() {
-            EnvState::Connected
-        } else if self.conns.ever_connected(&rec.name) {
-            EnvState::Disconnected
-        } else {
-            EnvState::Starting
-        };
+        let state = if conn.is_some() { EnvState::Connected } else { EnvState::Disconnected };
         EnvInfo {
             enabled: rec.enabled,
             display_name: rec.details.as_ref().map_or_else(|| rec.name.clone(), |d| d.display_name.clone()),

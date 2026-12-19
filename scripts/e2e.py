@@ -844,6 +844,11 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
     r = await c.post(f"{BASE}/api/envs", headers=h, json={"name": "e2e-pc", "provider": "node"})
     pairing = r.json().get("pairing_token")
     check(r.status_code == 200 and pairing, "a node environment gives a pairing token")
+    async def node_state():
+        envs = (await c.get(f"{BASE}/api/envs", headers=h)).json()
+        return next((e["state"] for e in envs if e["name"] == "e2e-pc"), None)
+
+    check(await node_state() == "disconnected", "a paired node is disconnected before its first connection")
     root = tempfile.mkdtemp(prefix="unum-e2e-")
     pathlib.Path(root, "note.txt").write_text("node-marker-77\n")
     proc = subprocess.Popen([str(envd), "--hub-url", BASE.replace("http", "ws", 1), "--name", "e2e-pc",
@@ -852,8 +857,7 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
     try:
         state = None
         for _ in range(40):
-            envs = (await c.get(f"{BASE}/api/envs", headers=h)).json()
-            state = next((e for e in envs if e["name"] == "e2e-pc"), {}).get("state")
+            state = await node_state()
             if state == "connected":
                 break
             await asyncio.sleep(0.25)
@@ -866,6 +870,11 @@ async def node_checks(c: httpx.AsyncClient, token: str, h: dict):
     finally:
         proc.terminate()
         proc.wait(5)
+        for _ in range(40):
+            if await node_state() == "disconnected":
+                break
+            await asyncio.sleep(0.05)
+        check(await node_state() == "disconnected", "a stopped node is disconnected")
         await c.delete(f"{BASE}/api/envs/e2e-pc", headers=h)
     try:
         async with websockets.connect(BASE.replace("http", "ws", 1) + "/envd/connect?name=e2e-pc",

@@ -180,6 +180,8 @@ class EnvInfo {
   final String name;
   final String provider;
   final String? os;
+
+  /// `connected` or `disconnected`, based on the current envd connection.
   final String state;
   final String? hostname;
 }
