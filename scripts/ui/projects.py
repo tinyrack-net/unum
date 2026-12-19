@@ -208,7 +208,7 @@ async def main():
         await shots(page, "03b-project-menu", sizes=("desktop",))
         await page.keyboard.press("Escape")
 
-        await send(page, "Read the rules @say {{system}}")
+        await send(page, "Read the rules @say {{project}}")
         check(await wait(page, r"British spelling", 20), "the project's AGENTS.md reaches the assistant")
         check(await wait(page, r"site · " + re.escape(env) + ":/workspace/site", 10), "the composer shows the project folder")
         await shots(page, "04-project-chat")

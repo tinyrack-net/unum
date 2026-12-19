@@ -47,6 +47,7 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
             properties["definition"] = json!({
               "type": "object",
               "properties": {
+                "project_id": {"type":["string","null"],"description":"Project UUID or null for global. Defaults to this chat on create; updates preserve scope."},
                 "name": {
                   "type": "string"
                 },
@@ -155,7 +156,7 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
             "schedule_update" => "Replace the full task definition and restart its schedule.",
             "schedule_run" => "Run once now without shifting future runs.",
             "schedule_delete" => "Remove the task and run history.",
-            "schedule_list" => "List tasks in this scope.",
+            "schedule_list" => "List all scheduled tasks, global and project.",
             "schedule_get" => "Read one task.",
             "schedule_history" => "Read recent task results.",
             "schedule_pause" => "Pause a task.",
@@ -186,7 +187,7 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
     );
     let decision = policy::decide(&turn.store.policy().await?, name, None, false, false, args);
     ensure!(decision != Decision::Deny, "Policy denies this action");
-    let tasks: Vec<_> = list(db).await?.into_iter().filter(|t| t.definition.project_id == scope).collect();
+    let tasks = list(db).await?;
     let task = if matches!(name, "schedule_list" | "schedule_create") {
         None
     } else {
@@ -201,7 +202,9 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
     let mut next = None;
     if matches!(name, "schedule_create" | "schedule_update") {
         let mut d: Definition = serde_json::from_value(args["definition"].clone())?;
-        d.project_id = scope;
+        if args["definition"].get("project_id").is_none() {
+            d.project_id = task.map_or(scope, |t| t.definition.project_id);
+        }
         next = Some(validate(turn.server, &mut d).await?);
         definition = Some(d);
     }

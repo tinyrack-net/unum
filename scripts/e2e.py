@@ -240,8 +240,7 @@ async def environment_checks(c: httpx.AsyncClient, token: str, h: dict):
 
 
 async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
-    """A project is a folder in an environment: its conversations work only
-    there, start in the folder and read its AGENTS.md and skills."""
+    """Project context adds a working folder and instructions, never a tool boundary."""
     root = "/workspace/proj-e2e"
     setup = (f"mkdir -p {root}/sub/deep {root}/.agents/skills/greet {root}/.claude/skills/other && "
              f"printf 'Always answer like a pirate. ROOT-RULE-11\\n' > {root}/AGENTS.md && "
@@ -304,8 +303,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     files = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
     assert len(files) == 1, outputs(ev)
     sent = files[0]
-    check(sent["name"] == "result.txt" and "works only in environment" in outputs(ev),
-          "delivery honors project scope and display name")
+    check(sent["name"] == "result.txt" and not [e for e in ev if e['type']=='tool_result'][-1]['ok'],
+          "unknown file host does not fall back to the project")
     async with Chat(token) as ch:
         transcript = (await ch.open(cid))["items"]
         check({"type": "assistant_attachment", "file": sent} in transcript,
@@ -324,11 +323,20 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     details = {"display_name": "개발 PC", "description": "Run test builds"}
     saved = await c.put(f"{BASE}/api/envs/{ENV}", headers=h, json=details)
     check(saved.is_success and saved.json()["name"] == ENV, "editing details preserves the pairing ID")
-    _, ev = await chat(token, script(call("env_exec", {"env": "other-env", "cmd": "pwd"}), call("env_list"),
-                                     "@say {{out:0}} || {{out:1}}"), cid)
+    _, ev = await chat(token, script(call('env_list'), '@say {{last}}'), cid)
     out = answer(ev)
-    check("works only in environment" in out.split("||")[0], "another environment is refused")
-    check(out.count('"name"') == 1 and ENV in out.split("||")[1], "env_list shows only the project environment")
+    check(ENV in out, 'default environment is listed')
+    _, runtime = await chat(token, script(call('tool_search', {'namespace':'runtime'}),
+        execute('dry_run', {'code':'return 31+11'}),execute('runtime_run', {'code':'return 400+23'}),
+        '@say done'), cid, on_request=lambda _: {'type':'approve'})
+    check('"fetch"' in outputs(runtime) and '"result":42' in outputs(runtime) and '"result":423' in outputs(runtime),
+          'project exposes HTTPS, inline JavaScript preview and live execution')
+    _, saved = await chat(token, script(execute('notes_write',{'title':'Team','content':'global-note-871','project_id':None}),'@say done'),cid,on_request=lambda _: {'type':'approve'})
+    note=json.loads(outputs(saved))
+    _, updated=await chat(token,script(execute('notes_write',{**note,'title':'Team','content':'global-note-872'}),'@say done'),cid,on_request=lambda _: {'type':'approve'})
+    check(json.loads(outputs(updated))['revision']==2,'project updates global notes without moving them')
+    _, found=await chat(token,script(execute('notes_search',{'query':'global-note-872'}),'@say {{last}}'))
+    check(json.loads(answer(found))['results'][0]['project_id'] is None,'global note location preserved')
     check(all(v in out for v in details.values()), "the agent sees the display name and purpose")
     await c.put(f"{BASE}/api/envs/{ENV}", headers=h, json={"display_name": ENV, "description": ""})
 
@@ -935,6 +943,16 @@ for line in sys.stdin:
         tool = 'envmcp__e2e-pc__fixture__echo'
         msg = script(execute(tool, {'text':'roundtrip'}), '@say {{last}}')
         try:
+            approve=lambda _: {'type':'approve'}
+            cid, cross=await chat(token,script(call('env_list'),call('env_exec',{'env':'e2e-pc','cmd':'printf cross-host-941'}),
+                call('env_read_file',{'env':'e2e-pc','path':root+'/note.txt'}),
+                call('file_send',{'env':'e2e-pc','path':root+'/note.txt','name':'cross.txt'}),'@say done'),project=project['id'],on_request=approve)
+            results=[e['output'] for e in cross if e['type']=='tool_result']
+            check({ENV,'e2e-pc'} <= {x['name'] for x in json.loads(results[0])} and 'cross-host-941' in results[1] and 'node-marker-77' in results[2], 'project lists and uses other hosts for shell and reads')
+            check(any(e['type']=='request' and e['request'].get('tool')=='env_exec' and e['request']['arguments']['env']=='e2e-pc' for e in cross), 'approval identifies the actual host')
+            file_id=next(e['file']['id'] for e in cross if e['type']=='assistant_attachment')
+            await chat(token,script(execute('file_copy',{'env':'e2e-pc','id':file_id,'path':root+'/copied.txt'}),'@say done'),cid,on_request=approve)
+            check(pathlib.Path(root,'copied.txt').read_text()=='node-marker-77\n','project sends and copies files across hosts')
             for pid in (None, project['id']):
                 _, ev = await chat(token, discover(names=[tool]), project=pid)
                 check(tool in answer(ev), 'local MCP discoverable across project boundaries')
@@ -1214,6 +1232,23 @@ async def schedule_checks(c, token, h):
           'chat confirms task creation')
     task = (await c.get(url, headers=h)).json()['tasks'][0]
     item = url + '/' + task['id']
+    project = (await c.post(BASE+'/api/projects', headers=h,
+        json={'name':'Schedule context','env':ENV,'path':'/workspace'})).raise_for_status().json()
+    try:
+        approve = lambda _: {'type':'approve'}
+        _, events = await chat(token, script(execute('schedule_list'), '@say done'),
+                               project=project['id'], on_request=approve)
+        check(task['id'] in outputs(events), 'a project lists global schedules')
+        local = {**definition, 'name':'Project reminder', 'action':{'type':'reminder','message':'local'}}
+        _, events = await chat(token, script(execute('schedule_create', {'definition':local}), '@say done'),
+                               project=project['id'], on_request=approve)
+        local_id = outputs(events)
+        _, events = await chat(token, script(execute('schedule_get', {'id':local_id}), '@say done'), on_request=approve)
+        check(project['id'] in outputs(events), 'global chat gets a project schedule')
+        _, events = await chat(token, script(execute('schedule_delete', {'id':local_id,'revision':1}), '@say done'), on_request=approve)
+        check(outputs(events)=='Done', 'global chat manages a project schedule')
+    finally:
+        await c.delete(BASE+'/api/projects/'+project['id'],headers=h)
     async def change(op, revision=1, **data):
         return await c.post(item, headers=h, json=dict(operation=op, revision=revision, **data))
     async def result(revision):

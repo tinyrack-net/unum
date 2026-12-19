@@ -58,17 +58,6 @@ fn exact_execution_is_stateless_and_cannot_escape_the_snapshot() {
     assert!(c.search(&json!({"limit":0})).is_err());
 }
 #[test]
-fn project_runs_saved_programs_only() {
-    let (c, exposed) = catalog(crate::runtime::agent_specs(true));
-    for name in ["dry_run", "runtime_run"] {
-        assert!(c.resolve(&exposed, name, r#"{"capsule":"atlas","tool":"lookup"}"#).is_ok());
-        assert!(c.resolve(&exposed, name, r#"{"code":"return 1"}"#).is_err());
-        assert!(c.resolve(&exposed, name, r#"{"capsule":"atlas","code":"return 1"}"#).is_err());
-    }
-    assert!(!c.contains("fetch"));
-}
-
-#[test]
 fn oversized_schema_is_not_silently_truncated() {
     let schema = json!({"type":"object","description":"a".repeat(13000)});
     let (c, _) = catalog(vec![spec("notes_read", "Read", schema.clone())]);

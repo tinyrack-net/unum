@@ -211,7 +211,9 @@ name and argument object without a prior search. The catalog is rebuilt from
 available tools and policy each generation. The underlying tool, not the
 wrapper, determines approvals, execution and history labels. Local MCP
 `envmcp__` names and descriptions identify where a tool
-runs. Project shell and file scope is unchanged. Service policies and approvals
+runs. A project adds instructions and skills and defaults shell and file operations to
+its folder. Explicit environment targets override that default; other hosts never
+inherit the project path. Runtime, notes and scheduling tools remain global. Service policies and approvals
 still apply. The server receives tool metadata, arguments and results over the
 existing envd connection, not launch settings. Other clients can view published
 tools under **MCP**, but cannot configure local commands through the MCP API.

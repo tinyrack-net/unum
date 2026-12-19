@@ -89,33 +89,6 @@ const TOOLS: [&str; 11] = [
 pub fn is_tool(name: &str) -> bool {
     TOOLS.contains(&name) || name.starts_with("capsule__")
 }
-/// Projects can run installed capsules (including legacy ones), not arbitrary JS or fetch.
-pub fn agent_specs(project: bool) -> Vec<ToolSpec> {
-    let mut tools = specs();
-    if project {
-        tools.retain(|s| s.function.name != "fetch");
-        for s in &mut tools {
-            let f = &mut s.function;
-            if matches!(f.name.as_str(), "runtime_run" | "dry_run") {
-                f.description = if f.name == "dry_run" {
-                    "Test a saved capsule with mock inputs only"
-                } else {
-                    "Run a saved capsule with its installed grants"
-                }
-                .into();
-                let schema = &mut f.parameters;
-                schema["required"] = json!(["capsule"]);
-                if let Some(fields) = schema["properties"].as_object_mut() {
-                    for field in ["code", "read", "write", "fetch"] {
-                        fields.remove(field);
-                    }
-                }
-            }
-        }
-    }
-    tools
-}
-
 pub fn specs() -> Vec<ToolSpec> {
     let string = json!({"type":"string"});
     let names = json!({"type":"array","items":string});

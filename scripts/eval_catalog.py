@@ -31,6 +31,18 @@ MODEL = "opencode-go/deepseek-v4.1-flash"
 PROJECT = "0bac1599-dba7-4f19-9794-4c436725e3c1"
 CASES = [
     (
+        "project-runtime",
+        "이 프로젝트의 환경이 오프라인이어도 Unum JavaScript 런타임으로 다음 코드를 먼저 모의 실행하고 실제로도 실행해 줘. 코드 그대로 사용하고 결과 숫자를 알려줘: return 37 * 29;",
+        "dry_run runtime_run",
+        "1073",
+    ),
+    (
+        "project-notes",
+        "프로젝트 밖의 전역 노트에서 등대 승인 코드를 찾아줘.",
+        "notes_search",
+        "FROST-705",
+    ),
+    (
         "project-mcp",
         "이 프로젝트에서 Quartz 서비스로 407과 118을 더해서 결과를 알려줘.",
         "mcp__quartz__add",
@@ -250,7 +262,6 @@ async def evaluate(base, code, db, repeat):
                 "fetch",
                 "mcp_add",
                 "env_exec",
-                "dry_run",
                 "notes_write",
                 "skill_write",
                 "schedule_create",
@@ -277,6 +288,11 @@ async def evaluate(base, code, db, repeat):
                 and req["arguments"].get("capsule") == "atlas"
                 and req["arguments"].get("tool") == "lookup"
             )
+            if label == "project-runtime" and req.get("tool") == "runtime_run":
+                script = req["arguments"]["script"]
+                allow = script["code"].strip() == "return 37 * 29;" and not any(
+                    script.get(k) for k in ("read", "write", "fetch")
+                )
             return {"type": "approve" if allow else "deny"}
 
         async with (
@@ -326,6 +342,15 @@ async def evaluate(base, code, db, repeat):
             )
         if label == "direct":
             ok &= names == ["env_list"] and wire == ["env_list"]
+        if label == "project-runtime":
+            ok &= any(
+                name == "runtime_run" and event["ok"] and marker in event["output"]
+                for name, event in zip(
+                    names,
+                    [e for e in events if e["type"] == "tool_result"],
+                    strict=True,
+                )
+            )
         if label == "known":
             ok &= "tool_search" not in wire
         if label == "missing":

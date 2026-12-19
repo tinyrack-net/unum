@@ -234,7 +234,7 @@ class _EditorState extends State<_Editor> {
             _select(context.l10n.scheduleAction, type, {
               'agent': context.l10n.scheduleAgent,
               'reminder': context.l10n.scheduleReminder,
-              if (project.isEmpty) 'capsule': context.l10n.commonCapsule,
+              'capsule': context.l10n.commonCapsule,
             }, (v) => update(() => type = v)),
             if (type == 'capsule') ...[
               if (capsules.isEmpty)
@@ -275,18 +275,18 @@ class _EditorState extends State<_Editor> {
                     ? context.l10n.scheduleAgentHint
                     : context.l10n.scheduleReminderHint,
               ),
-              if (updating)
-                Text(
-                  context.l10n.scheduleScopeValue(
-                    (projectMap[project] ?? context.l10n.scheduleMissingProject).toString(),
-                  ),
-                )
-              else
-                _select(context.l10n.scheduleScope, project, {
-                  ...projectMap,
-                  if (!projectMap.containsKey(project)) project: context.l10n.scheduleMissingProject,
-                }, (v) => update(() => project = v)),
             ],
+            if (updating)
+              Text(
+                context.l10n.scheduleScopeValue(
+                  (projectMap[project] ?? context.l10n.scheduleMissingProject).toString(),
+                ),
+              )
+            else
+              _select(context.l10n.scheduleScope, project, {
+                ...projectMap,
+                if (!projectMap.containsKey(project)) project: context.l10n.scheduleMissingProject,
+              }, (v) => update(() => project = v)),
           ]),
         ),
         Section(

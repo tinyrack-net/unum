@@ -24,16 +24,6 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
             )),
         ),
     };
-    if let Some(p) = &project {
-        ensure!(
-            app.hub
-                .list()
-                .await?
-                .iter()
-                .any(|e| e.name == p.env && matches!(e.state, unum_proto::hub::EnvState::Connected)),
-            "Project environment unavailable"
-        );
-    }
     let settings = app.store.llm().await?;
     let provider = settings.selected().context("Configure a default model")?;
     let conv = app.conversations.create_run(&d.name, d.project_id, true).await?;
