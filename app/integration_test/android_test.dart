@@ -19,6 +19,8 @@ import 'package:material_ui/material_ui.dart' show Row;
 import 'package:tinyrack_ui/tinyrack_ui.dart' show TRSwitch;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../test/support/decision_layout.dart';
+
 const base = String.fromEnvironment('UNUM_TEST_BASE');
 
 Future<void> _until(WidgetTester t, bool Function() ok, {int seconds = 20}) async {
@@ -30,6 +32,7 @@ Future<void> _until(WidgetTester t, bool Function() ok, {int seconds = 20}) asyn
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  decisionLayoutTests();
 
   testWidgets('location: on in This device, the assistant gets the fix', (t) async {
     expect(base, isNotEmpty);

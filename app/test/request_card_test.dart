@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import 'support/decision_layout.dart';
+
 class _Responses implements RequestResponder {
   final replies = <String>[];
   final codes = <List<int>>[];
@@ -254,6 +256,8 @@ void main() {
     expect(find.byType(EditableText), findsNWidgets(2));
   });
 
+  decisionLayoutTests();
+
   testWidgets('account choice lists the saved sign-ins and answers with the index', (tester) async {
     final request = AgentRequest.fromJson({
       'kind': 'account_choice',
@@ -261,7 +265,7 @@ void main() {
       'accounts': ['Work', 'Personal'],
     });
     final chosen = <int>[];
-    final responder = _Chooser(chosen);
+    final responder = DecisionResponder(chosen);
     await tester.pumpWidget(
       MaterialApp(
         localizationsDelegates: appDelegates,
@@ -276,12 +280,4 @@ void main() {
     await tester.tap(find.text('Personal'));
     expect(chosen, [1]);
   });
-}
-
-class _Chooser extends _Responses {
-  _Chooser(this.chosen);
-  final List<int> chosen;
-
-  @override
-  void choose(String request, int option) => chosen.add(option);
 }

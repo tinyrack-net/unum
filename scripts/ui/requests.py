@@ -14,6 +14,7 @@ screenshots of each card at desktop and phone width, dark and light.
 """
 
 import asyncio
+import json
 import pathlib
 import re
 import sys
@@ -61,15 +62,19 @@ async def send(page: Page, text: str):
     await page.keyboard.press("Enter")
 
 
-async def shots(page: Page, name: str):
+async def shots(page: Page, name: str, measure=None):
+    heights = {}
     for size, (w, h) in {"desktop": (1280, 800), "mobile": (390, 844)}.items():
         await page.set_viewport_size({"width": w, "height": h})
         for scheme in ("dark", "light"):
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(400)
             await page.screenshot(path=OUT / f"{name}-{size}-{scheme}.png")
+            if measure is not None:
+                heights[size, scheme] = (await measure.bounding_box())["height"]
     await page.set_viewport_size({"width": 1280, "height": 800})
     await page.emulate_media(color_scheme="dark")
+    return heights
 
 
 async def main():
@@ -115,11 +120,25 @@ async def main():
         await send(page, 'Ask me @call ask_user {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]} @say {{last}}')
         coffee = sem(page).get_by_role("button", name=re.compile("^[Cc]offee"))
         check(await wait(page, lambda: coffee.count()), "choice card shows the options")
-        await shots(page, "02-choice")
+        short = await shots(page, "02-choice", coffee.first)
         await coffee.first.click()
         check(await wait(page, lambda: resolved(page, "Coffee"), 30),
               "chosen card shows the answer")
         await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
+
+        # Long, otherwise identical decisions must remain distinguishable on phones.
+        prefix = "Include the external cua-driver skill pack and its nine documents in the Unum library for "
+        options = [prefix + "this project only", prefix + "all projects"]
+        question = {"question": "Where should the external skill pack be copied?", "options": options}
+        await send(page, f"Choose @call ask_user {json.dumps(question)} @say {{{{last}}}}")
+        choice = sem(page).get_by_role("button", name=options[1], exact=True)
+        check(await wait(page, lambda: choice.count(), 5), "long choices expose their full labels")
+        long = await shots(page, "02-long-choice", choice)
+        for viewport, height in long.items():
+            check(height > short[viewport], f"wrapped choice grows at {viewport}")
+        await choice.click(timeout=3000)
+        check(await wait(page, lambda: resolved(page, options[1]), 5), "long choice resolves correctly")
+        await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 5)
 
         # Credential.
         await send(page, 'Sign in @call request_credential {"name": "Example", "origin": "https://example.com", '
