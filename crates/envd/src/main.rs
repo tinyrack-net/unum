@@ -81,7 +81,7 @@ async fn run_session(args: &Args, state: &Arc<ops::State>) -> Result<()> {
     let url = format!("{}{}?name={}", args.hub_url.trim_end_matches('/'), ENVD_PATH, args.name);
     let mut request = url.into_client_request()?;
     request.headers_mut().insert("authorization", HeaderValue::from_str(&format!("Bearer {}", args.token))?);
-    let (ws, _) = tokio_tungstenite::connect_async_with_config(
+    let (ws, response) = tokio_tungstenite::connect_async_with_config(
         request,
         Some(
             tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
@@ -94,9 +94,12 @@ async fn run_session(args: &Args, state: &Arc<ops::State>) -> Result<()> {
     info!(hub = %args.hub_url, "connected");
     let (mut sink, mut stream) = ws.split();
 
+    let folders = response.headers().contains_key(unum_proto::envd::FOLDER_CAPABILITY);
     let hello = EnvdToHub::Hello(Hello {
         env_name: args.name.clone(),
         write_bytes: true,
+        create_dir: folders,
+        home: folders.then(std::env::home_dir).flatten().and_then(|p| p.into_os_string().into_string().ok()),
         envd_version: env!("CARGO_PKG_VERSION").into(),
         os: std::env::consts::OS.into(),
         hostname: hostname(),

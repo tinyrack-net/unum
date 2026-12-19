@@ -54,7 +54,7 @@ async def wait(page: Page, pattern: str, timeout=30) -> bool:
 
 
 async def shots(page: Page, name: str, sizes=("desktop", "mobile")):
-    dims = {"desktop": (1280, 860), "mobile": (390, 844)}
+    dims = {"desktop": (1280, 860), "mobile": (390, 844), "tablet": (768, 1024), "small": (360, 640)}
     for tag in sizes:
         w, h = dims[tag]
         await page.set_viewport_size({"width": w, "height": h})
@@ -122,22 +122,26 @@ async def main():
         field = sem(page).get_by_role("textbox").last
         await sem(page).get_by_role("button", name="Check system").click()
         await toggle.click()
-        await sem(page).get_by_role("button", name="New project").wait_for(state="hidden", timeout=3000)
+        await sem(page).get_by_role("button", name="Add project").wait_for(state="hidden", timeout=3000)
         await toggle.click()
-        await sem(page).get_by_role("button", name="New project").wait_for(timeout=3000)
+        await sem(page).get_by_role("button", name="Add project").wait_for(timeout=3000)
         send_button = sem(page).get_by_role("button", name="Send", exact=True)
         check(await send_button.is_enabled(), "sidebar toggle preserves the suggested draft")
         await field.click()
         await page.keyboard.press("Control+a")
         await page.keyboard.press("Backspace")
 
-        await sem(page).get_by_role("button", name="New project").click()
-        check(await wait(page, r"^New project$|A project is a folder"), "the new project dialog opens")
+        await sem(page).get_by_role("button", name="Add project").click()
+        check(await wait(page, r"^Add project$|A project is a folder"), "the new project dialog opens")
         check(await wait(page, r"^site$"), "the dialog lists folders of the sandbox")
-        await shots(page, "02-dialog", sizes=("desktop",))
+        await shots(page, "02-dialog", sizes=("desktop", "tablet", "mobile", "small"))
+        await sem(page).get_by_role("button", name="New folder", exact=True).first.click(timeout=3000)
+        check(await wait(page, r"Create and open", 3), "switches to new folder")
+        await shots(page, "02-new")
+        await sem(page).get_by_role("button", name="Existing folder", exact=True).first.click(timeout=3000)
         await sem(page).get_by_role("button", name="site", exact=True).click()
         check(await wait(page, r"^src$"), "opening a folder lists its sub-folders")
-        await sem(page).get_by_role("button", name="Create project").click()
+        await sem(page).get_by_role("button", name="Open this folder").click()
         check(await wait(page, r"I work in site"), "creating opens a new chat in the project")
         check("/p/" in page.url, f"the project chat has an address ({page.url})")
         await shots(page, "03-project-new-chat")
@@ -174,6 +178,15 @@ async def main():
         await page.keyboard.press("Escape")
         await page.set_viewport_size({"width": 1280, "height": 860})
 
+        # Creation must be exclusive: never adopt an existing folder by accident.
+        payload = {"name": "new-site", "env": env, "path": "/workspace", "create_folder": True}
+        created = c.post(f"{BASE}/api/projects", headers=h, json=payload)
+        check(created.status_code == 200 and created.json()["path"] == "/workspace/new-site",
+              "creates a child directory and registers it")
+        check(c.post(f"{BASE}/api/projects", headers=h, json={**payload, "name": "site"}).status_code == 400,
+              "new folder never reuses an existing directory")
+        check(c.post(f"{BASE}/api/projects", headers=h, json={**payload, "name": "../other"}).status_code == 400,
+              "new folder accepts one name only")
         check(not errors, f"no page errors {errors[:3]}")
         await b.close()
     print(f"{len(fails)} failure(s)")

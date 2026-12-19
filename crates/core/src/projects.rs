@@ -100,13 +100,19 @@ impl Projects {
         if name.is_empty() || name.chars().count() > 80 {
             bail!("the name must be 1 to 80 characters");
         }
-        let path = normalize_path(&req.path)?;
-        match hub
-            .op(&req.env, &Op::Stat { path: path.clone() })
-            .await
-            .context("the environment is not reachable")?
-        {
-            OpResult::Ok { value: OpValue::Stat(e) } if e.is_dir => {}
+        let parent = normalize_path(&req.path)?;
+        let (path, op) = if req.create_folder {
+            if matches!(name, "." | "..") || name.contains(['/', '\\', '\0']) {
+                bail!("invalid folder name");
+            }
+            let path = join(&parent, name);
+            (path.clone(), Op::CreateDir { path })
+        } else {
+            (parent.clone(), Op::Stat { path: parent })
+        };
+        match hub.op(&req.env, &op).await.context("the environment is not reachable")? {
+            OpResult::Ok { value: OpValue::Stat(e) } if !req.create_folder && e.is_dir => {}
+            OpResult::Ok { value: OpValue::Done } if req.create_folder => {}
             OpResult::Ok { .. } => bail!("{path} is not a folder"),
             OpResult::Err { message } => bail!("{message}"),
         }

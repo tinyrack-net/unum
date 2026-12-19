@@ -160,9 +160,13 @@ class SessionInfo {
 }
 
 class EnvInfo {
+  final String? home;
+  final bool createDir;
   final bool enabled;
   EnvInfo.fromJson(Map<String, dynamic> j)
-    : enabled = j['enabled'] as bool? ?? true,
+    : home = j['home'] as String?,
+      createDir = j['create_dir'] == true,
+      enabled = j['enabled'] as bool? ?? true,
       name = j['name'] as String,
       provider = j['provider'] as String,
       state = j['state'] as String,
@@ -608,16 +612,20 @@ class CoreApi {
     return (body as List).map((e) => Project.fromJson(e as Map<String, dynamic>)).toList();
   }
 
-  Future<Project> createProject({required String name, required String env, required String path}) async =>
-      Project.fromJson(
-        await _json(
-          _http.post(
-            config.http('/api/projects'),
-            headers: _headers,
-            body: jsonEncode({'name': name, 'env': env, 'path': path}),
-          ),
-        ) as Map<String, dynamic>,
-      );
+  Future<Project> createProject({
+    required String name,
+    required String env,
+    required String path,
+    bool createFolder = false,
+  }) async => Project.fromJson(
+    await _json(
+      _http.post(
+        config.http('/api/projects'),
+        headers: _headers,
+        body: jsonEncode({'name': name, 'env': env, 'path': path, 'create_folder': createFolder}),
+      ),
+    ) as Map<String, dynamic>,
+  );
 
   Future<Project> renameProject(String id, String name) async => Project.fromJson(
     await _json(

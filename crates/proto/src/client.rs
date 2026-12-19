@@ -512,6 +512,9 @@ pub struct Project {
 /// `POST /api/projects`, `PUT /api/projects/{id}` (name only on update).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PutProject {
+    /// With this flag path is the parent and name is one new folder.
+    #[serde(default)]
+    pub create_folder: bool,
     pub name: String,
     #[serde(default)]
     pub env: String,

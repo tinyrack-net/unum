@@ -102,6 +102,11 @@ impl State {
                 entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
                 Ok(OpValue::Dir { entries })
             }
+            Op::CreateDir { path } => {
+                // Never reuse an existing directory or implicitly create parents.
+                tokio::fs::create_dir(path).await?;
+                Ok(OpValue::Done)
+            }
             Op::Stat { path } => {
                 let meta = tokio::fs::metadata(&path).await?;
                 Ok(OpValue::Stat(DirEntry { name: path, is_dir: meta.is_dir(), size: meta.len() }))

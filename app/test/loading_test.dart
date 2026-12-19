@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
@@ -18,6 +20,8 @@ class _Session implements AppSession {
   @override
   final _Api api = _Api();
   @override
+  List<Project> get projects => [];
+  @override
   late final queries = SessionQueries(api);
 
   @override
@@ -25,6 +29,8 @@ class _Session implements AppSession {
 }
 
 class _Api implements CoreApi {
+  @override
+  CoreConfig get config => const CoreConfig(baseUrl: 'test');
   @override
   Future<int> unreadSchedules() async => 0;
 
@@ -145,29 +151,40 @@ void main() {
     expect(find.byType(TRSwitch), findsOneWidget);
   });
 
-  testWidgets('project retry replaces the form, then only the directory list is pending', (tester) async {
-    final session = _Session();
-    await tester.pumpWidget(_app(NewProjectDialog(session: session)));
-    expect(find.byType(LoadingField), findsNWidgets(3));
-    session.api.environments.single.completeError(const ApiException(500, 'Offline'));
-    await tester.pumpAndSettle();
-    expect(find.byType(TRSkeleton), findsNothing);
-    await tester.tap(find.text('Retry'));
-    await tester.pump();
-    expect(find.byType(LoadingField), findsNWidgets(3));
-    session.api.environments.last.complete([
-      EnvInfo.fromJson({'name': 'example', 'provider': 'node', 'state': 'connected', 'enabled': true}),
-    ]);
-    await tester.pump();
-    await tester.pump();
-    expect(find.byType(LoadingField), findsNothing);
-    expect(find.byType(LoadingRows), findsOneWidget);
-    expect(find.byType(TRTextField), findsNWidgets(2));
-    session.api.folders.complete(['docs']);
-    await tester.pumpAndSettle();
-    expect(find.byType(TRSkeleton), findsNothing);
-    expect(find.text('docs'), findsOneWidget);
-  });
+  for (final width in [390.0, 800.0]) {
+    testWidgets('project picker keeps actions fixed through loading, retry and tabs at $width', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(Size(width, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final session = _Session();
+      await tester.pumpWidget(_app(NewProjectDialog(session: session)));
+      final top = tester.getTopLeft(find.text('Add project'));
+      final bottom = tester.getCenter(find.text('Open this folder')).dy;
+      expect(find.byType(LoadingRows), findsOneWidget);
+      session.api.environments.single.completeError(const ApiException(500, 'Offline'));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(find.text('Open this folder')).dy, bottom);
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      session.api.environments.last.complete([
+        EnvInfo.fromJson({'name': 'example', 'provider': 'node', 'state': 'connected', 'create_dir': true}),
+      ]);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(LoadingRows), findsOneWidget);
+      session.api.folders.complete(['docs', '.hidden']);
+      await tester.pumpAndSettle();
+      expect(find.text('docs'), findsOneWidget);
+      expect(find.text('.hidden'), findsNothing);
+      expect(tester.getCenter(find.text('Open this folder')).dy, bottom);
+      await tester.tap(find.text('New folder'));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(find.text('Create and open')).dy, bottom);
+      expect(tester.getTopLeft(find.text('Add project')), top);
+    });
+  }
 
   testWidgets('transcript and navigation are static and non-interactive with reduced motion', (tester) async {
     await tester.pumpWidget(

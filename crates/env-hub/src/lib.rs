@@ -59,6 +59,8 @@ impl App {
             state,
             os: conn.as_ref().map(|c| c.hello.os.clone()),
             hostname: conn.as_ref().map(|c| c.hello.hostname.clone()),
+            home: conn.as_ref().and_then(|c| c.hello.home.clone()),
+            create_dir: conn.as_ref().is_some_and(|c| c.hello.create_dir),
         }
     }
 
@@ -156,6 +158,9 @@ impl Environments {
         if matches!(op, Op::WriteBytes { .. }) && !conn.hello.write_bytes {
             bail!("Update envd to copy binary attachments");
         }
+        if matches!(op, Op::CreateDir { .. }) && !conn.hello.create_dir {
+            bail!("Update envd to create folders");
+        }
         let timeout = match op {
             Op::Exec(e) => {
                 e.timeout_sec.unwrap_or(ExecRequest::DEFAULT_TIMEOUT_SEC).min(ExecRequest::MAX_TIMEOUT_SEC)
@@ -209,11 +214,13 @@ async fn envd_connect(
     if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
         return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid environment token".into()));
     }
-    Ok(ws.on_upgrade(move |socket| async move {
+    let mut response = ws.on_upgrade(move |socket| async move {
         if let Err(e) = envd_session(app, rec, socket).await {
             warn!("envd session ended: {e:#}");
         }
-    }))
+    });
+    response.headers_mut().insert(unum_proto::envd::FOLDER_CAPABILITY, "1".parse().unwrap());
+    Ok(response)
 }
 
 async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Result<()> {

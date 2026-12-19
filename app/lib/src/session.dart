@@ -423,8 +423,13 @@ class AppSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<Project> createProject({required String name, required String env, required String path}) async {
-    final p = await api.createProject(name: name, env: env, path: path);
+  Future<Project> createProject({
+    required String name,
+    required String env,
+    required String path,
+    bool createFolder = false,
+  }) async {
+    final p = await api.createProject(name: name, env: env, path: path, createFolder: createFolder);
     projects = [...?projects, p]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     notifyListeners();
     return p;
