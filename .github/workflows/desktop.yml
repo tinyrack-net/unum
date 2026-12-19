@@ -2,41 +2,36 @@ name: Unum desktop
 on:
   workflow_call:
     inputs:
+      platform: { type: string, required: true }
+      runner: { type: string, required: true }
+      os: { type: string, required: true }
+      arch: { type: string, required: true }
       version: { type: string, required: true }
       flutter: { type: string, required: true }
     secrets:
-      APPLE_CERTIFICATE: { required: true }
-      APPLE_CERTIFICATE_PASSWORD: { required: true }
-      APPLE_DEVELOPER_ID: { required: true }
-      APPLE_NOTARY_KEY_ID: { required: true }
-      APPLE_NOTARY_ISSUER_ID: { required: true }
-      APPLE_NOTARY_KEY_P8_BASE64: { required: true }
+      APPLE_CERTIFICATE: { required: false }
+      APPLE_CERTIFICATE_PASSWORD: { required: false }
+      APPLE_DEVELOPER_ID: { required: false }
+      APPLE_NOTARY_KEY_ID: { required: false }
+      APPLE_NOTARY_ISSUER_ID: { required: false }
+      APPLE_NOTARY_KEY_P8_BASE64: { required: false }
 permissions:
   contents: read
 
 jobs:
   package:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { platform: linux-amd64, runner: ubuntu-24.04, os: linux, arch: amd64 }
-          - { platform: linux-arm64, runner: ubuntu-24.04-arm, os: linux, arch: arm64 }
-          - { platform: windows-amd64, runner: windows-2025, os: windows, arch: amd64 }
-          - { platform: windows-arm64, runner: windows-11-arm, os: windows, arch: arm64 }
-          - { platform: darwin-arm64, runner: macos-26, os: macos, arch: arm64 }
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 75
     env:
       VERSION: ${{ inputs.version }}
-      FLUTTER_HOST_ARCH: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
+      FLUTTER_HOST_ARCH: ${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: envd-${{ matrix.platform }}
+          name: envd-${{ inputs.platform }}
           path: out/envd
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -47,14 +42,14 @@ jobs:
           path: app/build/web
       - name: Reuse tested envd from this run
         shell: bash
-        run: python scripts/release/envd.py extract ${{ matrix.platform }} "$VERSION"
+        run: python scripts/release/envd.py extract ${{ inputs.platform }} "$VERSION"
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev libmpv-dev libepoxy-dev liblzma-dev squashfs-tools
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: server-${{ matrix.platform }}
+          name: server-${{ inputs.platform }}
           path: out/server
       - name: Restore native server executable permissions and path
         shell: bash
@@ -79,7 +74,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           path: .flutter-sdk/bin/cache
-          key: desktop-flutter-${{ matrix.platform }}-${{ inputs.flutter }}
+          key: desktop-flutter-${{ inputs.platform }}-${{ inputs.flutter }}
       - name: Configure Flutter
         shell: bash
         run: |
@@ -90,13 +85,13 @@ jobs:
         working-directory: app
         run: |
           flutter pub get --enforce-lockfile
-          flutter build ${{ matrix.os }} --release --dart-define=UNUM_DISTRIBUTION=github --no-pub ${{ runner.os == 'Windows' && '--verbose' || '' }}
+          flutter build ${{ inputs.os }} --release --dart-define=UNUM_DISTRIBUTION=github --no-pub ${{ runner.os == 'Windows' && '--verbose' || '' }}
       - if: runner.os == 'Linux'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/release/linux.sh ${{ matrix.arch }}
+        run: bash scripts/release/linux.sh ${{ inputs.arch }}
       - if: runner.os == 'Windows'
-        run: ./scripts/release/windows.ps1 -Arch ${{ matrix.arch }}
+        run: ./scripts/release/windows.ps1 -Arch ${{ inputs.arch }}
       - name: Sign and notarize Developer ID disk image
         if: runner.os == 'macOS'
         env:
@@ -109,7 +104,7 @@ jobs:
         run: bash scripts/release/macos.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: desktop-${{ matrix.platform }}
+          name: desktop-${{ inputs.platform }}
           path: out/desktop/*
           if-no-files-found: error
           compression-level: 0

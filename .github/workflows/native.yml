@@ -1,0 +1,64 @@
+name: Unum native binaries
+on:
+  workflow_call:
+    inputs:
+      platform: { type: string, required: true }
+      runner: { type: string, required: true }
+      version: { type: string, required: true }
+      package: { type: boolean, required: true }
+permissions:
+  contents: read
+
+jobs:
+  server:
+    if: inputs.package
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: ${{ inputs.platform }}
+      - name: Build native unum-server (including the JavaScript worker)
+        run: python scripts/release/desktop.py build ${{ inputs.platform }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: server-${{ inputs.platform }}
+          path: ${{ env.UNUM_SERVER }}
+          if-no-files-found: error
+          retention-days: 2
+
+  envd:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: ${{ inputs.platform }}
+      - name: Build and test the archived daemon
+        env:
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: python scripts/release/envd.py build ${{ inputs.platform }} "$VERSION"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: envd-${{ inputs.platform }}
+          path: out/envd/envd-*.*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

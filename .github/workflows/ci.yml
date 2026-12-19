@@ -185,85 +185,114 @@ jobs:
           REVISION: ${{ github.sha }}
         run: bash scripts/release/images.sh publish
 
-  server:
-    needs: version
-    if: needs.version.outputs.package == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { platform: linux-amd64, runner: ubuntu-24.04 }
-          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
-          - { platform: darwin-arm64, runner: macos-26 }
-          - { platform: windows-amd64, runner: windows-2025 }
-          - { platform: windows-arm64, runner: windows-11-arm }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.13'
-      - run: rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: ${{ matrix.platform }}
-      - name: Build native unum-server (including the JavaScript worker)
-        run: python scripts/release/desktop.py build ${{ matrix.platform }}
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: server-${{ matrix.platform }}
-          path: ${{ env.UNUM_SERVER }}
-          if-no-files-found: error
-          retention-days: 2
-
-  envd:
+  # Independent chains avoid a matrix-wide barrier before desktop packaging.
+  native-linux-amd64:
     needs: version
     if: github.event_name != 'pull_request' && github.event_name != 'release'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { platform: linux-amd64, runner: ubuntu-24.04 }
-          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
-          - { platform: darwin-arm64, runner: macos-26 }
-          - { platform: windows-amd64, runner: windows-2025 }
-          - { platform: windows-arm64, runner: windows-11-arm }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.13'
-      - run: rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: ${{ matrix.platform }}
-      - name: Build and test the archived daemon
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        shell: bash
-        run: python scripts/release/envd.py build ${{ matrix.platform }} "$VERSION"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: envd-${{ matrix.platform }}
-          path: out/envd/envd-*.*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
+    uses: ./.github/workflows/native.yml
+    with:
+      platform: linux-amd64
+      runner: ubuntu-24.04
+      version: ${{ needs.version.outputs.version }}
+      package: ${{ needs.version.outputs.package == 'true' }}
 
-  desktop:
+  desktop-linux-amd64:
+    needs: [version, native-linux-amd64, web, flutter, rust]
     if: needs.version.outputs.package == 'true'
-    needs: [version, envd, server, web, flutter, rust]
     uses: ./.github/workflows/desktop.yml
     with:
+      platform: linux-amd64
+      runner: ubuntu-24.04
+      os: linux
+      arch: amd64
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+
+  native-linux-arm64:
+    needs: version
+    if: github.event_name != 'pull_request' && github.event_name != 'release'
+    uses: ./.github/workflows/native.yml
+    with:
+      platform: linux-arm64
+      runner: ubuntu-24.04-arm
+      version: ${{ needs.version.outputs.version }}
+      package: ${{ needs.version.outputs.package == 'true' }}
+
+  desktop-linux-arm64:
+    needs: [version, native-linux-arm64, web, flutter, rust]
+    if: needs.version.outputs.package == 'true'
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: linux-arm64
+      runner: ubuntu-24.04-arm
+      os: linux
+      arch: arm64
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+
+  native-windows-amd64:
+    needs: version
+    if: github.event_name != 'pull_request' && github.event_name != 'release'
+    uses: ./.github/workflows/native.yml
+    with:
+      platform: windows-amd64
+      runner: windows-2025
+      version: ${{ needs.version.outputs.version }}
+      package: ${{ needs.version.outputs.package == 'true' }}
+
+  desktop-windows-amd64:
+    needs: [version, native-windows-amd64, web, flutter, rust]
+    if: needs.version.outputs.package == 'true'
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: windows-amd64
+      runner: windows-2025
+      os: windows
+      arch: amd64
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+
+  native-windows-arm64:
+    needs: version
+    if: github.event_name != 'pull_request' && github.event_name != 'release'
+    uses: ./.github/workflows/native.yml
+    with:
+      platform: windows-arm64
+      runner: windows-11-arm
+      version: ${{ needs.version.outputs.version }}
+      package: ${{ needs.version.outputs.package == 'true' }}
+
+  desktop-windows-arm64:
+    needs: [version, native-windows-arm64, web, flutter, rust]
+    if: needs.version.outputs.package == 'true'
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: windows-arm64
+      runner: windows-11-arm
+      os: windows
+      arch: arm64
+      version: ${{ needs.version.outputs.version }}
+      flutter: ${{ needs.version.outputs.flutter }}
+
+  native-darwin-arm64:
+    needs: version
+    if: github.event_name != 'pull_request' && github.event_name != 'release'
+    uses: ./.github/workflows/native.yml
+    with:
+      platform: darwin-arm64
+      runner: macos-26
+      version: ${{ needs.version.outputs.version }}
+      package: ${{ needs.version.outputs.package == 'true' }}
+
+  desktop-darwin-arm64:
+    needs: [version, native-darwin-arm64, web, flutter, rust]
+    if: needs.version.outputs.package == 'true'
+    uses: ./.github/workflows/desktop.yml
+    with:
+      platform: darwin-arm64
+      runner: macos-26
+      os: macos
+      arch: arm64
       version: ${{ needs.version.outputs.version }}
       flutter: ${{ needs.version.outputs.flutter }}
     secrets:
@@ -294,7 +323,15 @@ jobs:
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
   installation-bundles:
-    needs: [publish-preview, envd, desktop, mobile, sign-android]
+    needs:
+      - publish-preview
+      - mobile
+      - sign-android
+      - desktop-linux-amd64
+      - desktop-linux-arm64
+      - desktop-windows-amd64
+      - desktop-windows-arm64
+      - desktop-darwin-arm64
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
