@@ -32,6 +32,7 @@ Placeholders in TEXT and in call arguments:
     {{tools}}          names of the tools offered in this request
     {{prev}}           the assistant's last answer before this user message
     {{system}}         the system prompt
+    {{project}}        only the project instructions from the system prompt
     @say CHECK_INSTRUCTIONS      check the instruction marker in this request
     {{out:N}}          output of the N-th tool call of this turn (from 0)
 
@@ -106,6 +107,8 @@ def plan(body: dict) -> tuple[str, list, dict]:
 def fill(s: str, ctx: dict, breaks: bool = True) -> str:
     def sub(m):
         key = m.group(1)
+        if key == "project":
+            return ctx["system"].partition("<project_instructions>")[2].partition("</project_instructions>")[0].strip()
         if key.startswith("out:"):
             outs, n = ctx.get("outs", []), int(key[4:])
             return outs[n] if n < len(outs) else ""

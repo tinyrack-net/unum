@@ -64,7 +64,7 @@ extension LocalizedMessages on AppLocalizations {
     "Invalid timeout or grace period" => errorTimeout,
     "Project unavailable" => errorScope,
     "Invalid model" => errorModel,
-    "Capsules require global scope and JSON object arguments" => errorCapsuleScope,
+    "Capsules require JSON object arguments" => errorCapsuleScope,
     "Enter instructions (up to 32 KiB)" => errorTaskInstructions,
     "Capsule changed. Review its new version first." => errorCapsuleChanged,
     "Task changed. Refresh and try again." => errorTaskChanged,

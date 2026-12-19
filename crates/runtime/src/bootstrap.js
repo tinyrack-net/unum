@@ -1,11 +1,22 @@
 (async () => {
-  const { inputs, responses, args, storage: state } = JSON.parse(snapshot);
+  const { inputs, responses, tool_results, args, storage: state } = JSON.parse(snapshot);
   const outputs = Object.create(null), binary = Object.create(null);
   function call(frame) {
     const reply = JSON.parse(hostCall(JSON.stringify(frame)) || 'null');
     if (!reply || reply.error) throw Error(reply?.error || 'Host disconnected');
     return reply;
   }
+  function invoke(name, frame) {
+    trace.push('tool ' + name);
+    if (typeof hostCall !== 'undefined') return call(frame).value;
+    if (!Object.hasOwn(tool_results, name) || !tool_results[name].length)
+      throw Error('Missing tool fixture: ' + name);
+    return tool_results[name].shift();
+  }
+  const tools = {
+    async search(query = {}) { return invoke('tool_search', {search: query}); },
+    async call(name, args = {}) { return invoke(name, {tool: {name, arguments: args}}); },
+  };
   function decode(data) {
     const values=decodeBytes(data);
     if (!values) throw Error('Invalid base64');

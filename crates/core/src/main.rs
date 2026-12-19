@@ -4,6 +4,7 @@ mod agent;
 mod api;
 mod attachments;
 mod browser;
+mod catalog;
 mod chat;
 mod context;
 mod db;

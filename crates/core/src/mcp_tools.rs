@@ -5,7 +5,10 @@
 //! when Settings allows it; the user still connects it (sign-in or token) in
 //! a request card, so the agent never handles the credential.
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -26,10 +29,10 @@ pub struct McpTurn {
     pub access: McpAccess,
     pub local: HashMap<String, local::Route>,
     /// Tool name -> (server, remote tool name).
-    pub routes: HashMap<String, (McpServer, String)>,
+    pub routes: HashMap<String, (Arc<McpServer>, String)>,
     pub specs: Vec<ToolSpec>,
     /// Read-only MCP tools, for the default policy.
-    pub read_only: Vec<String>,
+    pub read_only: HashSet<String>,
 }
 
 mod local;
@@ -37,7 +40,7 @@ mod local;
 pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
     let mut routes = HashMap::new();
     let mut specs = Vec::new();
-    let mut read_only = Vec::new();
+    let mut read_only = HashSet::new();
     let servers: Vec<_> = mcp
         .list()
         .await
@@ -52,6 +55,8 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
         }
     }
     for s in servers {
+        // A server includes its complete tool list. Share it across routes.
+        let s = Arc::new(s);
         let schemas = mcp.schemas(&s).await;
         for t in &s.tools {
             let name = tool_name(&s.name, &t.name);
@@ -70,7 +75,7 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
                 function: FunctionSpec { name: name.clone(), description, parameters: schema },
             });
             if t.read_only {
-                read_only.push(name.clone());
+                read_only.insert(name.clone());
             }
             routes.insert(name, (s.clone(), t.name.clone()));
         }
@@ -90,32 +95,6 @@ pub async fn prepare(mcp: &Mcp, access: McpAccess) -> McpTurn {
         });
     }
     McpTurn { local: HashMap::new(), access, routes, specs, read_only }
-}
-
-/// Lines for the system prompt.
-pub fn prompt_section(turn: &McpTurn) -> String {
-    let mut servers: Vec<&str> = turn.routes.values().map(|(s, _)| s.title.as_str()).collect();
-    servers.sort();
-    servers.dedup();
-    let mut s = String::new();
-    if !servers.is_empty() {
-        s += &format!(
-            "\n\nConnected services (MCP): {}. Their tools are named mcp__<service>__<tool>.\n",
-            servers.join(", ")
-        );
-    }
-    if !turn.local.is_empty() {
-        let services: std::collections::BTreeSet<_> =
-            turn.local.values().map(|r| format!("{}: {}", r.env, r.server)).collect();
-        s += &format!(
-            "\nEnvironment MCP services (environment: service): {}. Each envmcp__ tool runs in its named environment; paths belong there.\n",
-            services.into_iter().collect::<Vec<_>>().join(", ")
-        );
-    }
-    if turn.access == McpAccess::Manage {
-        s += "\nYou can add a remote MCP server with mcp_add when a task needs a service that offers one.\n";
-    }
-    s
 }
 
 pub async fn call(
@@ -216,7 +195,7 @@ pub async fn call(
         || live.tools != server.tools
         || !turn.specs.iter().any(|spec| spec.function.name == name && spec.function.parameters == schema)
     {
-        bail!("Service changed; use the refreshed tool list");
+        bail!("SCHEMA_CHANGED: service changed; use tool_search before retrying");
     }
     mcp.call_tool(&live, tool, args.clone(), Some(conv)).await
 }

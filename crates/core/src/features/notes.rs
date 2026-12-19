@@ -24,18 +24,30 @@ impl Notes<'_> {
         self.project.map(|p| p.to_string()).unwrap_or_default()
     }
     pub async fn read(&self, id: Uuid) -> Result<Option<Note>> {
-        sqlx::query("SELECT * FROM notes WHERE id=$1 AND (project_id IS NULL OR project_id=$2)")
+        self.read_filtered(id, Some(self.scope())).await
+    }
+    pub(super) async fn read_any(&self, id: Uuid) -> Result<Option<Note>> {
+        self.read_filtered(id, None).await
+    }
+    async fn read_filtered(&self, id: Uuid, scope: Option<String>) -> Result<Option<Note>> {
+        sqlx::query("SELECT * FROM notes WHERE id=$1 AND (CAST($2 AS TEXT) IS NULL OR project_id IS NULL OR project_id=$2)")
             .bind(id.to_string())
-            .bind(self.scope())
+            .bind(scope)
             .fetch_optional(&self.db.pool)
             .await?
             .map(note)
             .transpose()
     }
     pub async fn search(&self, q: SearchNotes) -> Result<Hits> {
+        self.search_filtered(q, Some(self.scope())).await
+    }
+    pub(super) async fn search_all(&self, q: SearchNotes) -> Result<Hits> {
+        self.search_filtered(q, None).await
+    }
+    async fn search_filtered(&self, q: SearchNotes, scope: Option<String>) -> Result<Hits> {
         let limit = q.limit.unwrap_or(10).clamp(1, 50) as usize;
         let mut sql = String::from(
-            "SELECT id,project_id,title,substr(content,1,180) AS excerpt,updated_at FROM notes WHERE (project_id IS NULL OR project_id=$1)",
+            "SELECT id,project_id,title,substr(content,1,180) AS excerpt,updated_at FROM notes WHERE (CAST($1 AS TEXT) IS NULL OR project_id IS NULL OR project_id=$1)",
         );
         let terms: Vec<_> = q.query.split_whitespace().collect();
         ensure!(terms.len() <= 12 && q.query.len() <= 512, "search query too long");
@@ -54,7 +66,7 @@ impl Notes<'_> {
         }
         sql.push_str(&format!("updated_at DESC,id LIMIT {} OFFSET {}", limit + 1, q.offset));
         // Only numeric placeholder indexes, bounded numeric pagination and static SQL are interpolated.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(self.scope());
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(scope);
         for p in patterns {
             query = query.bind(p);
         }

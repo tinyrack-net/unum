@@ -33,6 +33,8 @@ pub struct Grant {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Frame {
+    Search(serde_json::Value),
+    Tool { name: String, arguments: serde_json::Value },
     Fetch(Fetch),
     Read { name: String, offset: u64, length: u64 },
 }
@@ -73,6 +75,8 @@ pub struct Execution {
     pub tests: String,
     #[serde(default)]
     pub responses: BTreeMap<String, FetchResult>,
+    #[serde(default)]
+    pub tool_results: BTreeMap<String, Vec<serde_json::Value>>,
     #[serde(default)]
     pub args: serde_json::Value,
     #[serde(default)]

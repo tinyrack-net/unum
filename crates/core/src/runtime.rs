@@ -1,5 +1,5 @@
 use crate::{
-    agent::Turn,
+    agent::{CodeHost, Turn},
     chat::Answer,
     llm::{FunctionSpec, ToolSpec},
     policy::Decision,
@@ -94,11 +94,13 @@ pub fn specs() -> Vec<ToolSpec> {
     let names = json!({"type":"array","items":string});
     let request = json!({"type":"object","properties":{"url":string,"credential":string},"required":["url"],"additionalProperties":false});
     let mut run = json!({"code":string,"read":names,"write":names,"fetch":{"type":"array","items":request},"args":{"type":"object"}});
+    run["calls"] = json!({"type":"array","items":string,"maxItems":32,"description":"Exact tool names allowed in tools.call(name, args). Declare before running inline code; saved capsules use their manifest."});
     run["tests"] = string.clone();
     run["tool"] = string.clone();
     run["capsule"] = string.clone();
 
     let mut dry = run.clone();
+    dry["tool_results"] = json!({"type":"object","additionalProperties":{"type":"array"},"description":"Mock return queues keyed by exact tool name (tool_search for tools.search). One value per call."});
     dry["inputs"] = json!({"type":"object","additionalProperties":string});
     dry["responses"] = json!({"type":"object","additionalProperties":{"type":"object","properties":{"status":{"type":"integer"},"body":string},"required":["status","body"]}});
     dry["storage"] = json!({"type":"object"});
@@ -114,7 +116,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["url"],
         ),
         (
-            "Run a plain JavaScript async function body (code) or saved capsule (capsule). Read runtime skill first.",
+            "Run JavaScript code mode or a saved capsule. Inline: declare calls and use await tools.call(name,args). Read runtime skill first.",
             run,
             vec![],
         ),
@@ -157,6 +159,8 @@ struct Script {
     read: Vec<String>,
     write: Vec<String>,
     fetch: Vec<Grant>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    calls: Vec<String>,
     args: Value,
 }
 #[derive(Serialize, Deserialize)]
@@ -175,8 +179,11 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<()> {
         "runtime_run" => {
             let s = &arguments["script"];
             format!(
-                "Read: {} · Write: {} · HTTPS scopes: {}. GET/HEAD may run within scope. Other methods may require separate approval.",
-                s["read"], s["write"], s["fetch"]
+                "Read: {} · Write: {} · HTTPS scopes: {} · Tools: {}. GET/HEAD may run within scope. Other methods may require separate approval.",
+                s["read"],
+                s["write"],
+                s["fetch"],
+                s.get("calls").unwrap_or(&json!([]))
             )
         }
         "fetch" => format!(
@@ -210,15 +217,21 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<()> {
 fn field<'a>(args: &'a Value, k: &str) -> Result<&'a str> {
     args[k].as_str().context("missing string argument")
 }
-pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
+pub(crate) async fn call(
+    host: &mut CodeHost<'_>,
+    turn: &Turn<'_>,
+    name: &str,
+    args: &Value,
+) -> Result<String> {
     if let Some((capsule, tool)) = name.strip_prefix("capsule__").and_then(|s| s.split_once("__")) {
         let ask = allowed(turn, "runtime_run").await? == Decision::Ask;
-        return run(turn, "runtime_run", json!({"capsule":capsule,"tool":tool,"args":args}), ask, None).await;
+        return run(host, turn, "runtime_run", json!({"capsule":capsule,"tool":tool,"args":args}), ask, None)
+            .await;
     }
     let mut ask = allowed(turn, name).await? == Decision::Ask;
     let r = turn.runtime;
     if matches!(name, "runtime_run" | "dry_run") {
-        return run(turn, name, args.clone(), ask, None).await;
+        return run(host, turn, name, args.clone(), ask, None).await;
     }
     // A download also needs permission to write its destination.
     if name == "fetch" && args.get("save_to").is_some() {
@@ -269,7 +282,7 @@ async fn input_path(turn: &Turn<'_>, name: &str) -> Result<Path> {
     Ok(crate::attachments::key(file.id))
 }
 
-async fn exchange(turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output> {
+async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output> {
     // Never trust a guest's trace when deciding if a request can transmit private inputs.
     let mut sensitive = !s.read.is_empty() || !req.storage.is_empty();
     let mut worker = Worker::start(req).await?;
@@ -279,6 +292,13 @@ async fn exchange(turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output>
             WorkerMessage::Call(frame) => frame,
         };
         let reply = match frame {
+            Frame::Search(query) => json!({"value":host.search(&query)?}),
+            Frame::Tool { name, arguments } => {
+                ensure!(s.calls.contains(&name), "undeclared tool: {name}; declare exact names in calls");
+                sensitive = true;
+                let value = Box::pin(host.invoke(&name, arguments)).await?;
+                json!({"value":value})
+            }
             Frame::Read { name, offset, length } => {
                 ensure!(s.read.contains(&name) && length <= 512 * 1024, "unapproved file or invalid length");
                 let path = input_path(turn, &name).await?;
@@ -340,7 +360,8 @@ pub fn script_digest(script: &Value) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(script.to_string()))
 }
-pub async fn scheduled(
+pub(crate) async fn scheduled(
+    host: &mut CodeHost<'_>,
     turn: &Turn<'_>,
     name: &str,
     tool: Option<String>,
@@ -348,9 +369,10 @@ pub async fn scheduled(
     digest: &str,
 ) -> Result<String> {
     let ask = allowed(turn, "runtime_run").await? == Decision::Ask;
-    run(turn, "runtime_run", json!({"capsule":name,"tool":tool,"args":args}), ask, Some(digest)).await
+    run(host, turn, "runtime_run", json!({"capsule":name,"tool":tool,"args":args}), ask, Some(digest)).await
 }
 async fn run(
+    host: &mut CodeHost<'_>,
     turn: &Turn<'_>,
     name: &str,
     mut data: Value,
@@ -366,7 +388,7 @@ async fn run(
     // Extract fixtures before resolving saved code. Never copy live grants or state into a simulation.
     let mock = if dry {
         let mut fixtures = json!({"code":""});
-        for k in ["inputs", "responses", "storage", "tests"] {
+        for k in ["inputs", "responses", "storage", "tests", "tool_results"] {
             if let Some(v) = obj.remove(k) {
                 fixtures[k] = v;
             }
@@ -390,15 +412,24 @@ async fn run(
             }
             modules = snapshot.modules();
         }
-        if let Some(expected) = digest {
-            ensure!(
-                snapshot.digest(selected.as_deref())? == expected,
-                "Capsule changed. Review and save the task again."
-            );
-        }
         original = Some(snapshot.generation.clone());
         ensure!(obj.keys().all(|k| k == "args"), "cannot change installed grants");
         let script = snapshot.script(selected.as_deref(), obj.get("args").unwrap_or(&json!({})), false)?;
+        if let Some(expected) = digest {
+            let (actual, pins) = r.review(&snapshot, selected.as_deref(), &script).await?;
+            ensure!(actual == expected, "Capsule changed. Review and save the task again.");
+            host.pins = Some(pins);
+        } else if let Some(pins) = &host.pins {
+            let key = format!(
+                "capsule__{}__{}",
+                name.as_str().context("capsule name")?,
+                selected.as_deref().context("missing tool")?
+            );
+            ensure!(
+                pins.get(&key) == Some(&snapshot.digest(selected.as_deref())?),
+                "Capsule changed. Review and save the task again."
+            );
+        }
         Capsule { script, storage: snapshot.storage }
     } else {
         ensure!(
@@ -413,7 +444,8 @@ async fn run(
             && s.code.len() <= 128 * 1024
             && s.read.len() <= 8
             && s.write.len() <= 8
-            && s.fetch.len() <= 4,
+            && s.fetch.len() <= 4
+            && s.calls.len() <= 32,
         "invalid script or too many grants"
     );
     if let Some(mut req) = mock {
@@ -433,6 +465,10 @@ async fn run(
             && out.tests.iter().all(|t| t.error.is_none())
             && (!has_tests || !out.tests.is_empty());
         return Ok(json!({"dry_run":true,"ok":ok,"output":out}).to_string());
+    }
+    host.validate(&s.calls)?;
+    if let Some(name) = capsule_name.as_ref().and_then(Value::as_str) {
+        host.enter(name)?;
     }
     for (used, tool) in [
         (!s.read.is_empty(), "file_read"),
@@ -465,6 +501,7 @@ async fn run(
         args: args.clone(),
         storage: std::mem::take(&mut capsule.storage),
         responses: Default::default(),
+        tool_results: Default::default(),
     };
     for name in &s.read {
         let path = input_path(turn, name).await?;
@@ -476,7 +513,7 @@ async fn run(
         }
     }
     ensure!(serde_json::to_vec(&req)?.len() <= 2 * 1024 * 1024, "snapshot too large");
-    let out = tokio::time::timeout(std::time::Duration::from_secs(145), exchange(turn, req, s))
+    let out = tokio::time::timeout(std::time::Duration::from_secs(145), exchange(host, turn, req, s))
         .await
         .map_err(|_| {
             turn.conv.cancel_requests();

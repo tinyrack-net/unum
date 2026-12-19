@@ -59,6 +59,8 @@ async fn scopes_and_revisions() -> Result<()> {
     assert!(local.read(g.id).await?.is_some());
     assert!(local.write(write(Some(g.id))).await?.is_none());
     assert!(global.read(n.id).await?.is_none());
+    assert_eq!(global.read_any(n.id).await?.unwrap().project_id, Some(id));
+    assert_eq!(other.search_all(SearchNotes::default()).await?.results.len(), 2);
     assert!(other.read(n.id).await?.is_none());
     assert!(!other.delete(n.id, 1).await?);
     assert!(other.write(write(Some(n.id))).await?.is_none());

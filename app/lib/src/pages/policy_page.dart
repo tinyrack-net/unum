@@ -81,8 +81,8 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
       ('capsule_delete_file', '${context.l10n.commonCapsule} · ${context.l10n.skillsRemoveFile}'),
       ('capsule_validate', context.l10n.activityTestCapsule),
       ('capsule__*', context.l10n.capsuleTools),
-      ('runtime_run', context.l10n.activityRunTheTask),
-      ('dry_run', context.l10n.activityTryATestRun),
+      ('runtime_run', context.l10n.activityRunCode),
+      ('dry_run', context.l10n.activityTestCode),
     ],
     context.l10n.notesTitle: [
       ('notes_search', context.l10n.activitySearchNotes),

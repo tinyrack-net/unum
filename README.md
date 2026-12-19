@@ -204,9 +204,25 @@ line. Optional fields include `cwd` and `enabled`. Native environments also acce
 Streamable HTTP (`{"url":"http://localhost:8000/mcp"}`); WSL supports stdio only.
 Use the switch to disable a server or the menu to edit, delete or reload tools.
 
-Enabled tools are **global**, including in projects. The model receives the
-input schemas directly; `envmcp__` names and descriptions identify where a tool
-runs. Project shell and file scope is unchanged. Service policies and approvals
+Code mode uses the same disposable worker and catalog. Inline programs and each
+capsule tool declare an exact `calls` list. Use `await tools.call(name, args)` (in a
+capsule: `ctx.tools.call`) or `tools.search(filters)`. The parent checks each target,
+including project defaults, approvals and delegated restrictions. Nested results
+stay out of model history unless the program returns or logs them. Calls execute
+serially and are not transactional. A run allows 32 searches/calls across up to
+four capsule levels; cycles are rejected. Dry runs consume only `tool_results`
+queues and cannot request live access.
+
+Enabled MCP services, skills and capsules are **global**, including in projects.
+Core tools are offered directly. For other tools, Unum sends a bounded namespace
+index; `tool_search` returns names and schemas, and `tool_execute` accepts an exact
+name and argument object without a prior search. The catalog is rebuilt from
+available tools and policy each generation. The underlying tool, not the
+wrapper, determines approvals, execution and history labels. Local MCP
+`envmcp__` names and descriptions identify where a tool
+runs. A project adds instructions and skills and defaults shell and file operations to
+its folder. Explicit environment targets override that default; other hosts never
+inherit the project path. Runtime, notes and scheduling tools remain global. Service policies and approvals
 still apply. The server receives tool metadata, arguments and results over the
 existing envd connection, not launch settings. Other clients can view published
 tools under **MCP**, but cannot configure local commands through the MCP API.
@@ -391,6 +407,14 @@ then starts one isolated stack per suite (API end-to-end, vault, browser,
 MCP, and Playwright UI suites) and runs them side by side. No real LLM is
 called: `scripts/mock_llm.py` answers with scripts written into each chat
 message. See AGENTS.md.
+
+For a separate, **billable** discovery behavior evaluation, set the Bifrost
+LLM settings in the ignored `deploy/.env` (model `opencode-go/deepseek-v4.1-flash`),
+then run `cargo build -p unum-core` and `uv run scripts/eval_catalog.py --live --repeat 2`.
+This runs a disposable loopback server, synthetic skills, project, notes and
+capsule, and a local MCP fixture. It checks actual provider calls and results,
+not only final answers. Add `--distractors 1000` to test a crowded service.
+No live environment or browser is paired.
 
 ### gVisor
 

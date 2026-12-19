@@ -72,6 +72,14 @@ def call(tool: str, args: dict | None = None) -> str:
     return f"@call {tool} {json.dumps(args or {})}"
 
 
+def execute(name, args=None):
+    return call('tool_execute', {'name':name, 'arguments':args or {}})
+
+
+def discover(**filters):
+    return script(call('tool_search', filters), '@say {{last}}')
+
+
 class Chat:
     """One chat socket. `turn` sends a message and answers requests with
     `on_request(event) -> response` until the turn ends."""
@@ -232,8 +240,7 @@ async def environment_checks(c: httpx.AsyncClient, token: str, h: dict):
 
 
 async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
-    """A project is a folder in an environment: its conversations work only
-    there, start in the folder and read its AGENTS.md and skills."""
+    """Project context adds a working folder and instructions, never a tool boundary."""
     root = "/workspace/proj-e2e"
     setup = (f"mkdir -p {root}/sub/deep {root}/.agents/skills/greet {root}/.claude/skills/other && "
              f"printf 'Always answer like a pirate. ROOT-RULE-11\\n' > {root}/AGENTS.md && "
@@ -251,6 +258,11 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     r = await c.post(f"{BASE}/api/projects", headers=h, json={"name": "Pirates", "env": ENV, "path": root + "/"})
     check(r.status_code == 200, f"project created ({r.status_code} {r.text[:120]})")
     proj = r.json()
+    _, catalog = await chat(token, script(call('tool_search', {'namespace':'capsule'}),
+        execute('capsule_list'), call('skill_read', {'name':'runtime'}), '@say done'),
+        project=proj['id'], on_request=lambda _: {'type':'approve'})
+    check('capsule_create' in outputs(catalog) and calls(catalog)==['tool_search','capsule_list','skill_read']
+          and all(e['ok'] for e in catalog if e['type']=='tool_result'), 'project can discover capsules and use global tools')
     check(proj["path"] == root, "the path is normalized")
     dup = await c.post(f"{BASE}/api/projects", headers=h, json={"name": "Again", "env": ENV, "path": root})
     check(dup.status_code == 400 and "already" in dup.text, "a folder is one project")
@@ -291,8 +303,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     files = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
     assert len(files) == 1, outputs(ev)
     sent = files[0]
-    check(sent["name"] == "result.txt" and "works only in environment" in outputs(ev),
-          "delivery honors project scope and display name")
+    check(sent["name"] == "result.txt" and not [e for e in ev if e['type']=='tool_result'][-1]['ok'],
+          "unknown file host does not fall back to the project")
     async with Chat(token) as ch:
         transcript = (await ch.open(cid))["items"]
         check({"type": "assistant_attachment", "file": sent} in transcript,
@@ -311,11 +323,22 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     details = {"display_name": "개발 PC", "description": "Run test builds"}
     saved = await c.put(f"{BASE}/api/envs/{ENV}", headers=h, json=details)
     check(saved.is_success and saved.json()["name"] == ENV, "editing details preserves the pairing ID")
-    _, ev = await chat(token, script(call("env_exec", {"env": "other-env", "cmd": "pwd"}), call("env_list"),
-                                     "@say {{out:0}} || {{out:1}}"), cid)
+    _, ev = await chat(token, script(call('env_list'), '@say {{last}}'), cid)
     out = answer(ev)
-    check("works only in environment" in out.split("||")[0], "another environment is refused")
-    check(out.count('"name"') == 1 and ENV in out.split("||")[1], "env_list shows only the project environment")
+    check(ENV in out, 'default environment is listed')
+    _, runtime = await chat(token, script(call('tool_search', {'namespace':'runtime'}),
+        execute('dry_run', {'code':'return 31+11'}),execute('runtime_run', {'code':'return 400+23'}),
+        '@say done'), cid, on_request=lambda _: {'type':'approve'})
+    check('"fetch"' in outputs(runtime) and '"result":42' in outputs(runtime) and '"result":423' in outputs(runtime),
+          'project exposes HTTPS, inline JavaScript preview and live execution')
+    _, nested = await chat(token,script(execute('runtime_run',{'calls':['env_exec'],'code':"return await tools.call('env_exec',{cmd:'pwd'})"}),'@say done'),cid,on_request=lambda _: {'type':'approve'})
+    check(any(e['type']=='tool_call' and e['name']=='env_exec' and e['arguments'].get('env')==ENV for e in nested) and '/workspace/' in outputs(nested),'code inherits project shell defaults')
+    _, saved = await chat(token, script(execute('notes_write',{'title':'Team','content':'global-note-871','project_id':None}),'@say done'),cid,on_request=lambda _: {'type':'approve'})
+    note=json.loads(outputs(saved))
+    _, updated=await chat(token,script(execute('notes_write',{**note,'title':'Team','content':'global-note-872'}),'@say done'),cid,on_request=lambda _: {'type':'approve'})
+    check(json.loads(outputs(updated))['revision']==2,'project updates global notes without moving them')
+    _, found=await chat(token,script(execute('notes_search',{'query':'global-note-872'}),'@say {{last}}'))
+    check(json.loads(answer(found))['results'][0]['project_id'] is None,'global note location preserved')
     check(all(v in out for v in details.values()), "the agent sees the display name and purpose")
     await c.put(f"{BASE}/api/envs/{ENV}", headers=h, json={"display_name": ENV, "description": ""})
 
@@ -455,6 +478,13 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     _, ev = await chat(token, live)
     check(not requests(ev) and 'policy denies file_send' in outputs(ev), 'denied grant blocks execution before asking')
     (await c.delete(f'{BASE}/api/files/{sent_id}', headers=h)).raise_for_status()
+    nested = script(execute('runtime_run', {'calls':['env_list'], 'code':"return (await tools.call('env_list')).length"}), '@say done')
+    await save('auto', {'env_list':'ask'})
+    _, ev = await chat(token, nested, on_request=lambda _: {'type':'deny'})
+    check([r['tool'] for r in requests(ev)] == ['env_list'] and 'denied running env_list' in outputs(ev), 'code execution approval never replaces nested permission')
+    await save('auto', {'env_list':'deny'})
+    _, ev = await chat(token, nested)
+    check(calls(ev)==['runtime_run'] and 'TOOL_NOT_FOUND' in outputs(ev), 'code cannot access a denied tool')
     await save('auto', {'env_write_file': 'deny'})
     _, ev = await chat(token, write)
     check('does not allow' in outputs(ev), 'deny overrides Auto')
@@ -500,6 +530,17 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     async def invoke(tool, args):
         _, events = await chat(token, script(call(tool, args), "@say done"), cid, on_request=lambda e: {"type": "approve"})
         return outputs(events)
+    program = "const a=await tools.call('env_list');return a.map(x=>x.name).join(',')"
+    fixture = {'code':program, 'calls':['env_list'], 'tool_results':{'env_list':[[{'name':'mock-host'}]]}}
+    _, ev = await chat(token,script(execute('dry_run',fixture),'@say done'),cid)
+    check(calls(ev)==['dry_run'] and 'mock-host' in outputs(ev), 'code tests use only mock tool queues')
+    check('Missing tool fixture' in await invoke('dry_run',{'code':program}), 'missing fixture fails closed')
+    check('undeclared tool' in await invoke('runtime_run',{'code':program}), 'code requires exact target grants')
+    check('not callable' in await invoke('runtime_run',{'calls':['tool_execute'],'code':'return 1'}),'code cannot nest tool wrappers')
+    check('call limit' in await invoke('runtime_run',{'code':"for(let i=0;i<33;i++) await tools.search({})"}), 'code search shares a bounded budget')
+    check('notes_search' in await invoke('runtime_run',{'code':"return (await tools.search({names:['notes_search']})).matches[0].name"}), 'code searches current catalog')
+    _, ev = await chat(token,script(execute('runtime_run',{'calls':['env_list'],'code':program}),'@say {{last}}'),cid,on_request=lambda _: {'type':'approve'})
+    check(calls(ev)==['runtime_run','env_list'] and ENV in answer(ev) and outputs(ev).startswith('OK | '), 'only aggregate reaches provider; nested activity is visible')
     check('revision' in await invoke('capsule_create', {'capsule':'count'}), 'create capsule')
     async def write(path, content):
         check('revision' in await invoke('capsule_write',dict(capsule='count',path=path,content=content)),path)
@@ -508,10 +549,13 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
         "const n=inc(await storage.get('n')??0); await storage.set('n',n); "
         "await files.writeText('sample.txt', (await files.readText('"+fid+"'))+n);return n;} "
         "export async function current(_, {storage}) {return storage.get('n')}")
+    await write('relay.js', "export default async (_,ctx)=> (await ctx.tools.call('env_list')).map(e=>e.name); export async function loop(_,ctx){return ctx.tools.call('capsule__count__loop')}")
     await write('tests.js', "test('count',()=>assert(result===1))")
     base=dict(entry='./tools/count.js',description='count',inputSchema={'type':'object'})
     await write('capsule.json',json.dumps(dict(tools={'inc':dict(base,read=[fid],write=['sample.txt'],tests='tests.js'),
-        'current':{**base,'export':'current'}, 'denied':base})))
+        'current':{**base,'export':'current'}, 'denied':base,
+        'relay':dict(base,entry='relay.js',calls=['env_list']),
+        'loop':{**base,'entry':'relay.js','export':'loop','calls':['capsule__count__loop']}})))
     check('"ok":true' in await invoke('capsule_validate',{'capsule':'count'}),'validate modules')
     dry = await invoke('dry_run', {'capsule':'count','tool':'inc','inputs':{fid:'mock'}})
     check('"ok":true' in dry and 'mock1' in dry, f"preview output and tests: {dry[:350]}")
@@ -519,6 +563,9 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check('"result":1' in await invoke('capsule__count__inc', {}), 'dry run cannot commit capsule state')
     check('"result":2' in await invoke('runtime_run', {'capsule':'count','tool':'inc'}), 'live capsule persists its state')
     check('"result":2' in await invoke('capsule__count__current', {}), 'tools share state')
+    check(ENV in await invoke('runtime_run', {'calls':['capsule__count__relay'],'code':"return (await tools.call('capsule__count__relay')).result"}), 'inline code calls capsule with independent nested grants')
+    check('recursive capsule' in await invoke('capsule__count__loop',{}), 'capsule recursion stops in parent')
+    check('cannot change installed grants' in await invoke('runtime_run',{'capsule':'count','tool':'relay','calls':['file_send']}), 'cannot inject grants into saved capsule')
     check('Missing file grant' in await invoke('capsule__count__denied', {}), 'tools do not share grants')
     history = (await c.get(f'{BASE}/api/files',headers=h)).json()['transfers']
     ids = [x['file']['id'] for x in history if x['conversation']==cid]
@@ -580,7 +627,7 @@ async def skill_checks(c: httpx.AsyncClient, token: str, h: dict):
     check((await c.get(f"{BASE}/api/settings/skills", headers=h)).json()["access"] == "read_write",
           "skill writing is available by default")
     await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read"})
-    _, ev = await chat(token, "@say {{tools}}")
+    _, ev = await chat(token, discover(namespace='skills'))
     check("skill_write" not in answer(ev), "read-only: no skill_write tool")
     await c.put(f"{BASE}/api/settings/skills", headers=h, json={"access": "read_write"})
     _, ev = await chat(token, script(
@@ -606,10 +653,18 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(bool(modern) and modern[-1]["headers"].get("mcp-protocol-version") == "2026-07-28"
           and "mcp-session-id" not in modern[-1]["headers"], "modern requests carry the version header and no session")
     cid, ev = await chat(token, "@say {{tools}}")
+    exposed = answer(ev).split(',')
+    check({'tool_search','tool_execute','skill_read','ask_user','env_exec'} <= set(exposed)
+          and not any(n.startswith(('mcp__','capsule_', 'notes_', 'browser_')) for n in exposed), 'only core tools offered directly')
+    _, ev = await chat(token, discover(namespace='mcp.open', detail='summary'), cid)
     check("mcp__open__late" not in answer(ev), "new tool not advertised before registration")
     (await c.post(f"{MCP_LOCAL}/debug/enable-tool")).raise_for_status()
-    _, ev = await chat(token, "@say {{tools}}", cid)
+    _, ev = await chat(token, discover(namespace='mcp.open', detail='summary'), cid)
     check("mcp__open__late" in answer(ev), "same chat discovers remote tool without manual refresh")
+    _, ev = await chat(token, script(execute('mcp__open__add', {'a':4}),
+        execute('mcp__open__add', {'a':4,'b':8}), '@say {{last}}'), on_request=lambda _: {'type':'approve'})
+    check('INVALID_ARGUMENTS' in outputs(ev) and '12' in answer(ev) and calls(ev)[-1]=='mcp__open__add',
+          'unsearched call recovers from bad schema and emits actual tool')
     lg = await add({"title": "Legacy", "url": f"{MCP_URL}/legacy/mcp", "auth": "none"})
     check(lg["status"] == "connected" and len(lg["tools"]) >= 4, "legacy server falls back to initialize")
 
@@ -678,10 +733,10 @@ async def mcp_checks(c: httpx.AsyncClient, token: str, h: dict):
     await asyncio.gather(elicit("open"), elicit("legacy"))
 
     # mcp_add needs permission, then shows a connect card.
-    _, ev = await chat(token, "@say {{tools}}")
+    _, ev = await chat(token, discover(namespace='mcp'))
     check("mcp_add" in answer(ev), "service management is available by default")
     await c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "use"})
-    _, ev = await chat(token, "@say {{tools}}")
+    _, ev = await chat(token, discover(namespace='mcp'))
     check("mcp_add" not in answer(ev), "explicit use-only access hides service management")
     await c.put(f"{BASE}/api/settings/mcp", headers=h, json={"access": "manage"})
 
@@ -801,7 +856,7 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
     url = BASE.replace("http", "ws", 1) + f"/devices/ws?token={phone}"
     loc = {"name": "location", "description": "Current location of the device",
            "parameters": {"type": "object", "properties": {"accuracy": {"type": "string"}}}}
-    _, ev = await chat(token, "@say {{tools}}")
+    _, ev = await chat(token, discover(namespace='devices'))
     check("device_location" not in answer(ev), "no device tool while no device is online")
     async with websockets.connect(url) as dev:
         await dev.send(json.dumps({"type": "hello", "platform": "android", "app_version": "e2e", "tools": [loc]}))
@@ -831,7 +886,7 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
         # The user turns it off on the device.
         await dev.send(json.dumps({"type": "tools", "tools": []}))
         await asyncio.sleep(0.2)
-        _, ev = await chat(token, "@say {{tools}}")
+        _, ev = await chat(token, discover(namespace='devices'))
         check("device_location" not in answer(ev), "a capability turned off disappears")
         _, ev = await chat(token, script(call("device_location", {"device": "Test Phone"}), "@say {{last}}"))
         check("turned it off" in answer(ev) or "unknown" in answer(ev).lower() or "not" in answer(ev),
@@ -851,7 +906,7 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
         check(closed, "revoking the session closes the device socket")
     await asyncio.sleep(0.2)
     check((await c.get(f"{BASE}/api/devices", headers=h)).json() == [], "an offline device is gone")
-    _, ev = await chat(token, "@say {{tools}}")
+    _, ev = await chat(token, discover(namespace='devices'))
     check("device_location" not in answer(ev), "an offline device's tools are gone")
     try:
         async with websockets.connect(url) as dev:
@@ -912,11 +967,21 @@ for line in sys.stdin:
         project = (await c.post(f'{BASE}/api/projects', headers=h,
                                 json={'name':'Cross MCP','env':ENV,'path':'/workspace'})).raise_for_status().json()
         tool = 'envmcp__e2e-pc__fixture__echo'
-        msg = script(call(tool, {'text':'roundtrip'}), '@say {{last}}')
+        msg = script(execute(tool, {'text':'roundtrip'}), '@say {{last}}')
         try:
+            approve=lambda _: {'type':'approve'}
+            cid, cross=await chat(token,script(call('env_list'),call('env_exec',{'env':'e2e-pc','cmd':'printf cross-host-941'}),
+                call('env_read_file',{'env':'e2e-pc','path':root+'/note.txt'}),
+                call('file_send',{'env':'e2e-pc','path':root+'/note.txt','name':'cross.txt'}),'@say done'),project=project['id'],on_request=approve)
+            results=[e['output'] for e in cross if e['type']=='tool_result']
+            check({ENV,'e2e-pc'} <= {x['name'] for x in json.loads(results[0])} and 'cross-host-941' in results[1] and 'node-marker-77' in results[2], 'project lists and uses other hosts for shell and reads')
+            check(any(e['type']=='request' and e['request'].get('tool')=='env_exec' and e['request']['arguments']['env']=='e2e-pc' for e in cross), 'approval identifies the actual host')
+            file_id=next(e['file']['id'] for e in cross if e['type']=='assistant_attachment')
+            await chat(token,script(execute('file_copy',{'env':'e2e-pc','id':file_id,'path':root+'/copied.txt'}),'@say done'),cid,on_request=approve)
+            check(pathlib.Path(root,'copied.txt').read_text()=='node-marker-77\n','project sends and copies files across hosts')
             for pid in (None, project['id']):
-                _, ev = await chat(token, '@say {{tools}}', project=pid)
-                check(tool in answer(ev), 'local MCP exposed directly across project boundaries')
+                _, ev = await chat(token, discover(names=[tool]), project=pid)
+                check(tool in answer(ev), 'local MCP discoverable across project boundaries')
                 _, ev = await chat(token, msg, project=pid, on_request=lambda _: {'type':'deny'})
                 check('denied' in answer(ev) and 'pc-result' not in answer(ev), 'local MCP denial enforced')
                 _, ev = await chat(token, msg, project=pid, on_request=lambda _: {'type':'approve'})
@@ -1115,7 +1180,7 @@ async def subagent_checks(c, token, h):
         skill = (await c.post(BASE+'/api/skills', headers=h, json={'name':'delegate-note','description':'Delegation test','body':'allowed-marker','files':[]})).raise_for_status().json()
         server = (await c.post(BASE+'/api/mcp', headers=h, json={'title':'Delegated','url':MCP_URL+'/open/mcp','auth':'none'})).raise_for_status().json()
         try:
-            tasks = [script(call('skill_read', {'name':'delegate-note'}),'@say ok'),script(call('mcp__delegated__echo',{'text':'test-allowed'}),'@say ok')]
+            tasks = [script(call('skill_read', {'name':'delegate-note'}),'@say ok'),script(execute('mcp__delegated__echo',{'text':'test-allowed'}),'@say ok')]
             _, ev = await chat(token, script(delegate(*tasks), '@say done'), on_request=approve)
             runs = [e['run'] for e in ev if e['type']=='subagent' and e['run']['status']=='completed']
             logs = str([r['activity'][0]['output'] for r in runs])
@@ -1128,7 +1193,7 @@ async def subagent_checks(c, token, h):
         _, ev = await chat(token, script(delegate(call('notes_search')), '@say done'), on_request=approve)
         check('limit_reached' in outputs(ev), 'child stops at step cap')
         await configure(max_steps=20)
-        cid, ev = await chat(token, script(delegate(script(call('subagent_run'), '@say safe'), script(call('notes_write', {'title':'Inherited','content':'child write'}), '@say safe')), '@say done'), on_request=approve)
+        cid, ev = await chat(token, script(delegate(script(execute('subagent_run'), '@say safe'), script(execute('notes_write', {'title':'Inherited','content':'child write'}), '@say safe')), '@say done'), on_request=approve)
         runs = [e['run'] for e in ev if e['type'] == 'subagent' and e['run']['status'] == 'completed']
         check(len(runs) == 2 and [r['activity'][0]['ok'] for r in sorted(runs, key=lambda r:r['task']['title'])] == [False, True] and calls(ev) == ['subagent_run'], 'recursion blocked and write inherited')
         async with Chat(token) as ch:
@@ -1193,6 +1258,23 @@ async def schedule_checks(c, token, h):
           'chat confirms task creation')
     task = (await c.get(url, headers=h)).json()['tasks'][0]
     item = url + '/' + task['id']
+    project = (await c.post(BASE+'/api/projects', headers=h,
+        json={'name':'Schedule context','env':ENV,'path':'/workspace'})).raise_for_status().json()
+    try:
+        approve = lambda _: {'type':'approve'}
+        _, events = await chat(token, script(execute('schedule_list'), '@say done'),
+                               project=project['id'], on_request=approve)
+        check(task['id'] in outputs(events), 'a project lists global schedules')
+        local = {**definition, 'name':'Project reminder', 'action':{'type':'reminder','message':'local'}}
+        _, events = await chat(token, script(execute('schedule_create', {'definition':local}), '@say done'),
+                               project=project['id'], on_request=approve)
+        local_id = outputs(events)
+        _, events = await chat(token, script(execute('schedule_get', {'id':local_id}), '@say done'), on_request=approve)
+        check(project['id'] in outputs(events), 'global chat gets a project schedule')
+        _, events = await chat(token, script(execute('schedule_delete', {'id':local_id,'revision':1}), '@say done'), on_request=approve)
+        check(outputs(events)=='Done', 'global chat manages a project schedule')
+    finally:
+        await c.delete(BASE+'/api/projects/'+project['id'],headers=h)
     async def change(op, revision=1, **data):
         return await c.post(item, headers=h, json=dict(operation=op, revision=revision, **data))
     async def result(revision):
@@ -1227,10 +1309,10 @@ async def schedule_checks(c, token, h):
         commands=[]
         if value == 42:
             commands.append(call('capsule_create',dict(capsule=name)))
-            manifest=dict(tools=dict(run=dict(entry='main.js',description='run',inputSchema={'type':'object'})))
+            manifest=dict(tools=dict(run=dict(entry='main.js',description='run',inputSchema={'type':'object'},calls=['env_list'])))
             for path,content in [('capsule.json',json.dumps(manifest)),('main.js',"export {default} from './shared.js'")]:
                 commands.append(call('capsule_write',dict(capsule=name,path=path,content=content)))
-        commands.append(call('capsule_write',dict(capsule=name,path='shared.js',content=f'export default () => {value};')))
+        commands.append(call('capsule_write',dict(capsule=name,path='shared.js',content=f'export default async (_,ctx) => Array.isArray(await ctx.tools.call("env_list")) ? {value} : -1;')))
         _, events = await chat(token, script(*commands, '@say done'), on_request=lambda _: {'type':'approve'})
         check('revision' in outputs(events), 'write scheduled capsule')
     await install(42)
@@ -1261,7 +1343,7 @@ async def note_checks(c, token, h):
     async def access(level):
         (await c.patch(settings, headers=h, json={'notes':level})).raise_for_status()
     async def prompt():
-        return answer((await chat(token, '@say {{tools}} {{system}}'))[1])
+        return answer((await chat(token, script(call('tool_search', {'namespace':'notes'}), '@say {{last}} {{system}}')))[1])
     url = BASE + '/api/notes'
     text = await prompt()
     check(all(name in text for name in ('notes_search', 'notes_read', 'notes_write', 'Persistent notes')),
@@ -1279,8 +1361,8 @@ async def note_checks(c, token, h):
     await access('off')
     text = await prompt()
     check('notes_' not in text and 'Persistent notes' not in text, 'explicit off removes tools and instructions')
-    _, events = await chat(token, script(call('notes_read', {'id':note}), '@say {{last}}'))
-    check('marker-345' not in outputs(events), 'disabled route rejects direct call')
+    _, events = await chat(token, script(execute('notes_read', {'id':note}), '@say {{last}}'))
+    check('TOOL_NOT_FOUND' in outputs(events) and 'marker-345' not in outputs(events), 'disabled route rejects wrapped call')
     update = {'title':'Changed','id':note,'content':'New text','revision':1}
     check((await c.post(url, headers=h, json=update)).status_code==200, 'owner edits while disabled')
     check((await c.post(url, headers=h, json=update)).status_code==409, 'stale update rejected')

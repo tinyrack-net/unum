@@ -553,7 +553,7 @@ pub struct ConversationSummary {
 }
 
 /// A folder in an environment the agent works in (`GET /api/projects`).
-/// Its conversations use only that environment, start in the folder, and
+/// Its conversations default to that environment and folder, and
 /// read the folder's AGENTS.md and skills.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {

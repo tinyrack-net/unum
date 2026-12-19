@@ -153,6 +153,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
         ('read', l.sourceRead),
         ('write', l.sourceWrite),
         ('fetch', l.sourceNetwork),
+        ('calls', l.capsuleTools),
       ]) {
         if (def[key] case final List values) {
           for (final value in values) {

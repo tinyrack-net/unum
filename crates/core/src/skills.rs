@@ -24,7 +24,7 @@ fn builtins() -> impl Iterator<Item = Skill> {
         (
             1,
             "runtime",
-            "Run or debug JavaScript without a development environment.",
+            "Code mode: compose tools, filter data, run or test JavaScript.",
             include_str!("../skills/runtime.md"),
         ),
         (

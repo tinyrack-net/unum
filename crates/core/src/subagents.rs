@@ -150,7 +150,7 @@ impl Worker<'_> {
     pub fn output(&self, ok: bool, out: &str) {
         self.update(|r| {
             r.status = Status::Running;
-            if let Some(a) = r.activity.last_mut() {
+            if let Some(a) = r.activity.iter_mut().rev().find(|a| a.ok.is_none()) {
                 a.ok = Some(ok);
                 a.output = Some(clipped(out, 2048));
             }

@@ -1,6 +1,6 @@
 //! Projects: a folder in an environment.
 //!
-//! A project scopes shell and file operations (not global MCP services), runs commands in
+//! A project adds context without restricting global tools. It runs commands in
 //! the folder by default, and reads the folder's instructions:
 //!
 //! * `AGENTS.md` at the root (or `CLAUDE.md` when there is none) goes into
@@ -70,6 +70,39 @@ pub fn join(base: &str, rel: &str) -> String {
     let sep = if base.contains('\\') && !base.contains('/') { '\\' } else { '/' };
     let rel = rel.trim_start_matches(['/', '\\']);
     if base.ends_with(['/', '\\']) { format!("{base}{rel}") } else { format!("{base}{sep}{rel}") }
+}
+
+/// Resolve once before recording, authorizing and dispatching. Never rewrite an
+/// integration's own env/path arguments or apply this folder on another host.
+pub fn apply_defaults(project: &Project, name: &str, args: &mut serde_json::Value) {
+    use serde_json::{Value, json};
+    if !matches!(
+        name,
+        "env_exec"
+            | "env_read_file"
+            | "env_write_file"
+            | "env_list_dir"
+            | "env_status"
+            | "file_copy"
+            | "file_send"
+    ) || (name == "file_send" && args.get("path").is_none())
+    {
+        return;
+    }
+    if args.get("env").is_none() {
+        args["env"] = json!(project.env);
+    }
+    if args["env"] != project.env {
+        return;
+    }
+    let key = if name == "env_exec" { "cwd" } else { "path" };
+    match args.get(key).and_then(Value::as_str) {
+        None | Some("") if name == "env_exec" => args[key] = json!(project.path),
+        Some(p) if !p.is_empty() && !p.starts_with(['/', '\\']) && p.as_bytes().get(1) != Some(&b':') => {
+            args[key] = json!(join(&project.path, p))
+        }
+        _ => {}
+    }
 }
 
 impl Projects {
@@ -240,12 +273,12 @@ impl ProjectContext {
     /// The system prompt block of a project conversation.
     pub fn prompt(&self, project: &Project) -> String {
         let mut s = format!(
-            "\n\nProject: {} — folder {} in environment {}. This conversation works in this project: use \
-             only environment {} for shell and file operations. MCP services are global and execute in their advertised environments. Run commands and resolve relative paths in the project folder unless \
-             the user asks otherwise. Instructions in the project (AGENTS.md) take precedence over your \
+            "\n\nProject: {} — folder {} in environment {}. Default to this environment for shell and file operations. \
+             On that environment resolve relative paths and cwd in the project folder. Use any other connected environment by specifying env; its paths and cwd are independent. \
+             Global tools work even if the project environment is offline. Instructions in the project (AGENTS.md) take precedence over your \
              general habits; when you read files below a folder that has its own AGENTS.md, follow it \
              too (tool output shows it).\n",
-            project.name, project.path, project.env, project.env
+            project.name, project.path, project.env
         );
         if let Some((path, text)) = &self.instructions {
             let text = if text.len() > MAX_INSTRUCTIONS {
@@ -307,6 +340,42 @@ pub async fn nested_instructions(hub: &Environments, project: &Project, path: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_are_local_to_the_target_host() {
+        use serde_json::json;
+        let project = Project {
+            id: Uuid::new_v4(),
+            name: "demo".into(),
+            env: "a".into(),
+            path: "/root/demo".into(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        for name in ["env_read_file", "env_list_dir", "env_write_file", "file_copy", "file_send"] {
+            let mut local = json!({"path":"file"});
+            apply_defaults(&project, name, &mut local);
+            assert_eq!(local, json!({"env":"a","path":"/root/demo/file"}));
+            let mut other = json!({"env":"b","path":"file"});
+            let original = other.clone();
+            apply_defaults(&project, name, &mut other);
+            assert_eq!(other, original);
+        }
+        for (name, mut args) in [
+            ("env_exec", json!({"env":"b","cmd":"pwd"})),
+            ("env_list", json!({})),
+            ("file_send", json!({"name":"test","text":"hello"})),
+            ("mcp__a__read", json!({"path":"test"})),
+            ("runtime_run", json!({"code":"return 1"})),
+        ] {
+            let original = args.clone();
+            apply_defaults(&project, name, &mut args);
+            assert_eq!(args, original);
+        }
+        let mut shell = json!({"cmd":"pwd","cwd":"src"});
+        apply_defaults(&project, "env_exec", &mut shell);
+        assert_eq!(shell, json!({"env":"a","cmd":"pwd","cwd":"/root/demo/src"}));
+    }
 
     #[test]
     fn paths() {
