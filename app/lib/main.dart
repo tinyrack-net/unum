@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:marionette_flutter/marionette_flutter.dart';
 import 'package:go_router/go_router.dart';
@@ -93,9 +94,20 @@ class _UnumAppState extends State<UnumApp> {
             tray.refreshLanguage();
           }
         }
-        return TRUiDensityScope(
-          controlSize: TRUiSize.lg,
-          child: DesktopFrame(child: child!),
+        // Routes paint their own surfaces through the system bars. Keep the
+        // navigator full-screen so drawers and modal barriers cover them too.
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(
+            statusBarColor: Colors.transparent,
+            systemNavigationBarColor: Colors.transparent,
+            systemNavigationBarDividerColor: Colors.transparent,
+            systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+          ),
+          child: TRUiDensityScope(
+            controlSize: TRUiSize.lg,
+            child: DesktopFrame(child: child!),
+          ),
         );
       },
     );

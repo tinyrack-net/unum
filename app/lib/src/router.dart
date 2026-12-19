@@ -217,16 +217,23 @@ GoRouter buildRouter(AppSession session) {
       GoRoute(
         path: Routes.login,
         pageBuilder: (context, state) => NoTransitionPage(
-          child: LoginPage(
-            config: session.config!,
-            status: session.status!,
-            onSignedIn: session.signedIn,
-            onOidc: session.signInOidc,
-            onCancel: session.cancelOidc,
-            confirmation: session.confirmation,
-            signedOut: session.signedOut,
-            oidcError: session.error,
-            onChangeServer: session.canChangeServer ? session.changeServer : null,
+          // Approval, cancellation and exchange errors share the same route.
+          child: ListenableBuilder(
+            listenable: session,
+            builder: (context, _) {
+              if (session.stage != AppStage.login) return const SizedBox.shrink();
+              return LoginPage(
+                config: session.config!,
+                status: session.status!,
+                onSignedIn: session.signedIn,
+                onOidc: session.signInOidc,
+                onCancel: session.cancelOidc,
+                confirmation: session.confirmation,
+                signedOut: session.signedOut,
+                oidcError: session.error,
+                onChangeServer: session.canChangeServer ? session.changeServer : null,
+              );
+            },
           ),
         ),
       ),
@@ -322,16 +329,18 @@ class _Unreachable extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    body: Center(
-      child: Padding(
-        padding: const EdgeInsets.all(TRSpacing.extraLarge),
-        child: TRAlert(
-          variant: TRStatusVariant.danger,
-          title: Text(context.l10n.routerCannotReachTheServer),
-          description: Text(session.error ?? ''),
-          actions: [
-            TRButton(onPressed: () => session.open(session.config!), child: Text(context.l10n.routerRetry)),
-          ],
+    body: SafeArea(
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(TRSpacing.extraLarge),
+          child: TRAlert(
+            variant: TRStatusVariant.danger,
+            title: Text(context.l10n.routerCannotReachTheServer),
+            description: Text(session.error ?? ''),
+            actions: [
+              TRButton(onPressed: () => session.open(session.config!), child: Text(context.l10n.routerRetry)),
+            ],
+          ),
         ),
       ),
     ),

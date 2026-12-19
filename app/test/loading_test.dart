@@ -22,6 +22,9 @@ class _Session implements AppSession {
 }
 
 class _Api implements CoreApi {
+  @override
+  Future<int> unreadSchedules() async => 0;
+
   final files = <Completer<List<String>>>[];
   final access = Completer<String>();
   final rows = Completer<List<SkillSummary>>();
@@ -66,6 +69,35 @@ Widget _app(Widget child, {bool reduceMotion = false}) => MaterialApp(
 );
 
 void main() {
+  testWidgets('phone chat and settings keep system bars outside the routed content', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.padding = const FakeViewPadding(top: 46, bottom: 24);
+    addTearDown(tester.view.reset);
+    final session = _Session();
+    for (final path in ['/', '/settings']) {
+      const key = Key('routed-content');
+      await tester.pumpWidget(
+        _app(
+          HomeShell(
+            session: session,
+            location: path,
+            child: path == '/'
+                ? const ChatBootLoading(key: key, conversation: false)
+                : const SizedBox.expand(key: key),
+          ),
+          reduceMotion: true,
+        ),
+      );
+      expect(tester.getRect(find.byKey(key)), const Rect.fromLTRB(0, 46, 390, 820));
+      if (path == '/') {
+        expect(tester.getTopLeft(find.byType(TRPaneHeader)).dy, 46);
+        expect(tester.getBottomRight(find.byType(LoadingField)).dy, lessThan(820));
+      }
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('pending files reserve the real rows; refresh keeps data until empty response', (tester) async {
     final session = _Session();
     await tester.pumpWidget(_app(FilesSettings(session: session)));

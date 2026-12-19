@@ -2,7 +2,11 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/pages/login_page.dart';
 import 'package:unum_app/src/pages/setup_page.dart';
+import 'package:unum_app/src/router.dart';
+import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -15,7 +19,65 @@ ServerStatus status(bool configured, [String? mode]) => ServerStatus.fromJson({
   'llm_defaults': {'presets': [], 'base_url': '', 'model': '', 'has_key': false},
 });
 
+class _ExchangeSession extends AppSession {
+  _ExchangeSession(this.api);
+
+  @override
+  final CoreApi api;
+  String? receivedToken;
+
+  @override
+  Future<void> signedIn(String token) async {
+    receivedToken = token;
+  }
+}
+
 void main() {
+  testWidgets('native approval survives a dropped connection and pending response', (tester) async {
+    var calls = 0;
+    final client = MockClient((_) async {
+      return switch (++calls) {
+        1 => throw http.ClientException('connection closed'),
+        2 => http.Response('{"status":"pending"}', 200),
+        _ => http.Response('{"status":"signed_in","token":"test-token"}', 200),
+      };
+    });
+    final session = _ExchangeSession(CoreApi(config, client: client));
+    final login = session.signInOidc(proof: {'transaction_id': 'test', 'verifier': 'test'});
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(session.receivedToken, isNull);
+    await tester.pump(const Duration(seconds: 1));
+    await login;
+    expect(session.error, isNull, reason: 'exchange calls: $calls');
+    expect(session.receivedToken, 'test-token');
+    expect(calls, 3);
+  });
+
+  testWidgets('cancel browser approval without leaving the login route', (tester) async {
+    final session = AppSession()
+      ..config = config
+      ..status = status(true, 'oidc')
+      ..stage = AppStage.login
+      ..confirmation = '1234ABCD';
+    final router = buildRouter(session);
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      MaterialApp.router(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        routerConfig: router,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1234ABCD'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(session.confirmation, isNull);
+    expect(find.text('1234ABCD'), findsNothing);
+    expect(find.text('Continue with Example ID'), findsOneWidget);
+  });
+
   for (final mode in ['mixed', 'oidc']) {
     testWidgets('login controls respect $mode', (tester) async {
       var started = false;

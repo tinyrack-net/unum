@@ -224,8 +224,19 @@ class AppSession extends ChangeNotifier {
         _set(AppStage.login);
       }
       if (!proof.containsKey('verifier')) throw ApiException(403, currentMessages.authExpired);
+      var failures = 0;
       while (attempt == _attempt) {
-        final result = await client.oidc('exchange', proof);
+        final Map<String, dynamic> result;
+        try {
+          final exchange = client.oidc('exchange', proof);
+          result = kIsWeb ? await exchange : await exchange.timeout(const Duration(seconds: 10));
+          failures = 0;
+        } on ApiException catch (e) {
+          // Switching to the browser can interrupt a native connection.
+          if (kIsWeb || e.status != 0 || ++failures > 2) rethrow;
+          await Future<void>.delayed(const Duration(seconds: 1));
+          continue;
+        }
         if (attempt != _attempt) return;
         switch (result['status']) {
           case 'pending':
