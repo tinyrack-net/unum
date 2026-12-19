@@ -19,11 +19,8 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'capsule_edit' ||
     'capsule_delete_file' => (LucideIcons.layers, l.activityEditCapsule),
     _ when name.startsWith('capsule__') => (LucideIcons.play, l.activityRunCapsule),
-    'dry_run' => (
-      LucideIcons.circleCheck,
-      a['capsule'] != null || a['tests'] != null ? l.activityTestCapsule : l.activityTryATestRun,
-    ),
-    'runtime_run' => (LucideIcons.play, a['capsule'] != null ? l.activityRunCapsule : l.activityRunTheTask),
+    'dry_run' => (LucideIcons.circleCheck, a['capsule'] != null ? l.activityTestCapsule : l.activityTestCode),
+    'runtime_run' => (LucideIcons.play, a['capsule'] != null ? l.activityRunCapsule : l.activityRunCode),
     'file_copy' => (LucideIcons.copy, l.filesCopy),
     'file_list' => (LucideIcons.folderOpen, l.activityFindSharedFiles),
     'file_read' => (LucideIcons.fileText, l.activityReadASharedFile),
@@ -133,8 +130,8 @@ String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? me
     TurnPhase.reasoning => l.chatThinking,
     TurnPhase.generating => switch (activity.tool) {
       'capsule_create' || 'capsule_edit' || 'capsule_write' => l.activityPreparingCapsule,
-      'dry_run' => l.activityPreparingATestRun,
-      'runtime_run' => l.activityPreparingTheTask,
+      'dry_run' => l.activityPreparingCodeTest,
+      'runtime_run' => l.activityPreparingCodeRun,
       'env_write_file' || 'file_send' => l.activityPreparingFileContents,
       'ask_user' => l.activityPreparingAQuestion,
       _ => l.activityPreparingTheNextAction,

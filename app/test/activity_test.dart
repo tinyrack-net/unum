@@ -19,7 +19,9 @@ void main() {
   });
 
   test('labels explain capsule actions without leaking tool arguments', () {
-    expect(describeAction('dry_run', {'tests': 'private'}).label, 'Test the capsule');
+    expect(describeAction('dry_run', {'code': 'private', 'tests': 'private'}).label, 'Test code');
+    expect(describeAction('runtime_run', {'code': 'private'}).label, 'Run code');
+    expect(describeAction('dry_run', {'capsule': 'private'}).label, 'Test the capsule');
     expect(describeAction('runtime_run', {'capsule': 'private'}).label, 'Run the capsule');
     expect(describeAction('mcp__github__list_issues', {}).label, 'Check issues on GitHub');
     expect(describeAction('mcp__shop__internal_method', {}).label, 'Use Shop');
