@@ -500,6 +500,7 @@ class _VerificationCardState extends State<_VerificationCard> {
               onChanged: (_) {
                 if (_invalid) setState(() => _invalid = false);
               },
+              onEditingComplete: _code.clearComposing,
               onSubmitted: (_) => _submit(),
             ),
           ],
@@ -641,6 +642,8 @@ class _CredentialCardState extends State<_CredentialCard> {
                   _ => null,
                 },
                 enabled: !_sent,
+                textInputAction: i == r.fields.length - 1 ? TextInputAction.done : TextInputAction.next,
+                onEditingComplete: i == r.fields.length - 1 ? _fields[f.name]?.clearComposing : null,
                 onSubmitted: i == r.fields.length - 1 ? (_) => _submit() : null,
               ),
             if (_error != null) TRText(_error!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
@@ -748,6 +751,7 @@ class _McpConnectCardState extends State<_McpConnectCard> {
               obscureText: true,
               maxLines: 1,
               helperText: context.l10n.requestSavedInTheVaultTheAssistantCan,
+              onEditingComplete: _token.clearComposing,
               onSubmitted: (_) => _connect(),
             )
           else if (r.auth == 'oauth')

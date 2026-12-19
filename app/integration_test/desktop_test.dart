@@ -92,16 +92,10 @@ void main() {
     // Whatever happens, do not leave envd running.
     addTearDown(() => session.device.computer?.stop());
     await t.pumpWidget(UnumApp(session: session..boot()));
-    await _until(t, () => session.stage == AppStage.computer);
-    expect(session.stage, AppStage.computer);
+    await _until(t, () => session.stage == AppStage.ready);
     await t.pumpAndSettle();
     final computer = session.device.computer!;
     expect(computer.enabled, isFalse);
-    await t.tap(find.byType(TRSwitch));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Continue'));
-    await _until(t, () => session.stage == AppStage.ready);
-    expect(session.stage, AppStage.ready);
 
     // The device connection comes up with the tray feature on by default
     // (no capabilities are tools on desktop yet).
@@ -128,6 +122,10 @@ void main() {
 
     expect(find.byType(TRSwitch), findsNWidgets(3));
     expect(find.text('Add folder'), findsNothing);
+    final toggle = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == 'Use this computer');
+    await t.ensureVisible(toggle);
+    await t.tap(toggle);
+    await _until(t, () => computer.name != null);
     final name = computer.name!;
     await _until(t, () => computer.state == EnvdState.running, seconds: 30);
     expect(computer.state, EnvdState.running, reason: computer.log.join('\n'));
@@ -201,13 +199,11 @@ void main() {
     for (final f in [find.byType(EditableText).first, find.byType(EditableText).last]) {
       await t.enterText(f, 'desktop-test-only');
     }
-    for (final label in ['Continue', 'Continue', 'Finish setup']) {
+    for (final label in ['Continue', 'Finish setup']) {
       await t.tap(find.text(label));
       await t.pumpAndSettle();
     }
-    await _until(t, () => session.stage == AppStage.computer);
-    expect(session.stage, AppStage.computer);
-    await session.chooseComputer(false);
+    await _until(t, () => session.stage == AppStage.ready);
     expect(session.stage, AppStage.ready);
     expect(session.device.computer!.state, EnvdState.off);
     await session.configureServer(false, 'http://127.0.0.1:9222');

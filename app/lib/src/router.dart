@@ -10,10 +10,34 @@ import 'pages/home_shell.dart';
 import 'pages/login_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/setup_page.dart';
-import 'pages/this_device_page.dart';
 import 'session.dart';
 import 'widgets.dart';
 import 'loading.dart';
+
+// Predictive back paints both routes at once. The shell's background sits
+// behind both, so each page needs its own surface inside the transition.
+MaterialPage<void> settingsPage(
+  BuildContext context, {
+  required LocalKey key,
+  required Widget child,
+  bool isIndex = false,
+}) => MaterialPage<void>(
+  key: key,
+  child: ColoredBox(
+    color: Theme.of(context).scaffoldBackgroundColor,
+    // The settings navigator replaces the chat branch, so its first route
+    // has nothing to pop. Leave detail routes to the native back gesture.
+    child: isIndex
+        ? PopScope<void>(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) HomeShell.leaveSettings(context);
+            },
+            child: child,
+          )
+        : child,
+  ),
+);
 
 class _BootLoading extends StatelessWidget {
   const _BootLoading({required this.session, required this.destination});
@@ -117,7 +141,6 @@ abstract final class Routes {
   static const connect = '/connect';
   static const setup = '/setup';
   static const login = '/login';
-  static const computer = '/computer';
   static const loading = '/loading';
 }
 
@@ -130,13 +153,12 @@ GoRouter buildRouter(AppSession session) {
     redirect: (context, state) {
       final uri = state.uri;
       final path = uri.path;
-      const boot = {Routes.loading, Routes.connect, Routes.setup, Routes.login, Routes.computer};
+      const boot = {Routes.loading, Routes.connect, Routes.setup, Routes.login};
       final target = switch (session.stage) {
         AppStage.loading => Routes.loading,
         AppStage.connect || AppStage.unreachable => Routes.connect,
         AppStage.setup => Routes.setup,
         AppStage.login => Routes.login,
-        AppStage.computer => Routes.computer,
         AppStage.ready => null,
       };
       if (target != null) {
@@ -174,10 +196,6 @@ GoRouter buildRouter(AppSession session) {
           : Routes.chat;
     },
     routes: [
-      GoRoute(
-        path: Routes.computer,
-        pageBuilder: (context, state) => NoTransitionPage(child: ComputerOnboarding(session: session)),
-      ),
       GoRoute(
         path: Routes.loading,
         pageBuilder: (context, state) => NoTransitionPage(
@@ -280,8 +298,10 @@ GoRouter buildRouter(AppSession session) {
             routes: [
               GoRoute(
                 path: Routes.settings,
-                pageBuilder: (context, state) => MaterialPage(
+                pageBuilder: (context, state) => settingsPage(
+                  context,
                   key: const ValueKey('settings-index'),
+                  isIndex: true,
                   child: SettingsIndexPage(session: session),
                 ),
                 routes: [
@@ -289,7 +309,8 @@ GoRouter buildRouter(AppSession session) {
                   // category.
                   GoRoute(
                     path: 'skills/:id',
-                    pageBuilder: (context, state) => MaterialPage(
+                    pageBuilder: (context, state) => settingsPage(
+                      context,
                       key: ValueKey('skill-${state.pathParameters['id']}'),
                       child: SkillEditorPage(session: session, id: state.pathParameters['id']!),
                     ),
@@ -306,7 +327,8 @@ GoRouter buildRouter(AppSession session) {
                         : null,
                     pageBuilder: (context, state) {
                       final category = SettingsCategory.parse(state.pathParameters['category'])!;
-                      return MaterialPage(
+                      return settingsPage(
+                        context,
                         key: ValueKey('settings-${category.name}'),
                         child: SettingsCategoryPage(session: session, category: category),
                       );

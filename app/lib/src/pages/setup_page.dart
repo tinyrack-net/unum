@@ -7,39 +7,8 @@ import '../settings.dart';
 import '../widgets.dart';
 import '../chat/chat_markdown.dart';
 import 'llm_fields.dart';
-import 'policy_page.dart';
 
-class _Summary extends StatelessWidget {
-  const _Summary({required this.rows});
-
-  final List<(String, String)> rows;
-
-  @override
-  Widget build(BuildContext context) {
-    return TRCard(
-      padding: TRCardPadding.md,
-      child: Column(
-        spacing: TRSpacing.small,
-        children: [
-          for (final (k, v) in rows)
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: TRSpacing.medium,
-              children: [
-                SizedBox(
-                  width: 64,
-                  child: TRText(k, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-                ),
-                Expanded(child: TRText(v, variant: TRTextVariant.bodySm)),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-/// First-run setup: code, password, model, review.
+/// First-run setup: proof of ownership, password and optional model.
 class SetupPage extends StatefulWidget {
   const SetupPage({
     required this.config,
@@ -64,8 +33,8 @@ class SetupPage extends StatefulWidget {
 
 class _SetupPageState extends State<SetupPage> {
   late final int _first = widget.localCode == null ? 0 : 1;
-  late int _step = _first;
-  String _permissionMode = 'auto';
+  late int _step = _steps.first;
+  late final _steps = [if (_first == 0) 0, if (!widget.status.oidcOnly) 1, 2];
   // `?setup_code=...` in the page URL pre-fills the code, so a link from the
   // operator opens setup ready to continue.
   late final _code = TextEditingController(
@@ -88,8 +57,7 @@ class _SetupPageState extends State<SetupPage> {
   List<String> get _titles => [
     context.l10n.setupWelcome,
     context.l10n.setupPassword,
-    context.l10n.modelChoose,
-    context.l10n.setupReview,
+    context.l10n.setupModel,
   ];
 
   void _clearError(String _) {
@@ -114,26 +82,18 @@ class _SetupPageState extends State<SetupPage> {
           setState(() => _error = context.l10n.setupNoCode);
           return;
         }
-        // Validate the code by asking the server for models.
+        final code = _code.text;
         setState(() => _busy = true);
         try {
-          await _llm.loadModels(_api, setupCode: _code.text);
+          await _api.checkSetup(code);
+          if (mounted && code == _code.text) setState(() => _step = _steps[1]);
         } on ApiException catch (e) {
-          if (!mounted) return;
-          if (e.status != 502 && e.status != 504) {
-            setState(() {
-              _busy = false;
-              _error = e.status == 403 ? context.l10n.setupBadCode : e.message;
-            });
-            return;
+          if (mounted && code == _code.text) {
+            setState(() => _error = e.status == 403 ? context.l10n.setupBadCode : e.message);
           }
-          // Wrong LLM settings are fixed on the model step.
+        } finally {
+          if (mounted) setState(() => _busy = false);
         }
-        if (!mounted) return;
-        setState(() {
-          _busy = false;
-          _step = widget.status.oidcOnly ? 2 : 1;
-        });
       case 1:
         if (_password.text.length < 8) {
           setState(() => _error = context.l10n.setupShort);
@@ -153,28 +113,21 @@ class _SetupPageState extends State<SetupPage> {
           setState(() => _error = context.l10n.setupNoModel);
           return;
         }
-        try {
-          _llm.provider;
-        } on ApiException catch (e) {
-          setState(() => _error = e.message);
-          return;
-        }
-        setState(() => _step = 3);
-      case 3:
         await _finish();
     }
   }
 
-  Future<void> _finish() async {
+  Future<void> _finish({bool skip = false}) async {
+    if (_busy) return;
+    _error = null;
     setState(() => _busy = true);
     try {
       final token = await _api.setup(
         setupCode: _code.text,
-        permissionMode: _permissionMode,
         password: widget.status.oidcOnly ? '' : _password.text,
-        useServerKey: _llm.useServerKey,
+        useServerKey: !skip && _llm.useServerKey,
         deviceName: defaultDeviceName(context.l10n),
-        provider: _llm.provider,
+        provider: skip ? null : _llm.provider,
       );
       if (mounted) widget.onDone(token);
     } on ApiException catch (e) {
@@ -187,30 +140,33 @@ class _SetupPageState extends State<SetupPage> {
   @override
   Widget build(BuildContext context) {
     return AuthScaffold(
-      maxWidth: 720,
-      step: widget.status.oidcOnly
-          ? (_step == 0 ? 0 : _step - 1, 3)
-          : (_step - _first, _titles.length - _first),
+      step: (_steps.indexOf(_step), _steps.length),
       title: _titles[_step],
       description: _descriptions[_step],
       fields: [..._body(), if (_step >= 2 && _error != null) ErrorAlert(_error!)],
       actions: [
-        if (_step == _first && widget.onChangeServer != null)
+        if (_step == _steps.first && widget.onChangeServer != null)
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: _busy ? null : widget.onChangeServer,
             child: Text(context.l10n.authChangeServer),
           ),
-        if (_step > _first)
+        if (_step != _steps.first)
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: _busy
                 ? null
                 : () => setState(() {
                     _error = null;
-                    _step -= widget.status.oidcOnly && _step == 2 ? 2 : 1;
+                    _step = _steps[_steps.indexOf(_step) - 1];
                   }),
             child: Text(context.l10n.commonBack),
+          ),
+        if (_step == 2)
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: _busy ? null : () => _finish(skip: true),
+            child: Text(context.l10n.setupLater),
           ),
         ListenableBuilder(
           listenable: _llm,
@@ -229,7 +185,6 @@ class _SetupPageState extends State<SetupPage> {
     context.l10n.setupWelcomeHint,
     context.l10n.setupPasswordHint,
     context.l10n.setupProviderHint,
-    context.l10n.setupReviewHint,
   ];
 
   List<Widget> _body() => switch (_step) {
@@ -239,7 +194,7 @@ class _SetupPageState extends State<SetupPage> {
         label: context.l10n.setupCode,
         helperText: context.l10n.setupLogs,
         errorText: _error,
-        readOnly: _busy,
+        onEditingComplete: _code.clearComposing,
         onChanged: _clearError,
         placeholder: 'ABCD-EFGH',
         controller: _code,
@@ -272,6 +227,7 @@ class _SetupPageState extends State<SetupPage> {
       TRTextField(
         label: context.l10n.setupConfirm,
         controller: _confirm,
+        onEditingComplete: _confirm.clearComposing,
         helperText: context.l10n.setupRepeat,
         errorText: _password.text.length >= 8 ? _error : null,
         onChanged: _clearError,
@@ -279,7 +235,7 @@ class _SetupPageState extends State<SetupPage> {
         onSubmitted: (_) => _next(),
       ),
     ],
-    2 => [
+    _ => [
       if (widget.status.llmDefaults.presets.isNotEmpty)
         TRSelect<String>.controlled(
           label: context.l10n.modelProvider,
@@ -306,27 +262,7 @@ class _SetupPageState extends State<SetupPage> {
         ),
       if (_llm.preset?.id == 'opencode-go')
         TRText(context.l10n.providerSessionHeader, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-      LlmFields(controller: _llm, api: _api, setupCode: _code.text),
-    ],
-    _ => [
-      TRText(context.l10n.policyWhenShouldUnumAsk, variant: TRTextVariant.headingSm),
-      PermissionModePicker(
-        value: _permissionMode,
-        disabled: _busy,
-        onChanged: (v) => setState(() => _permissionMode = v),
-      ),
-      _Summary(
-        rows: [
-          (
-            context.l10n.modelProvider,
-            _llm.preset?.id == 'custom'
-                ? context.l10n.settingsOpenAICompatibleProvider
-                : _llm.preset?.name ?? context.l10n.setupDefaults,
-          ),
-          (context.l10n.modelName, _llm.model.text),
-          ('API', _llm.baseUrl.text),
-        ],
-      ),
+      LlmFields(controller: _llm, api: _api, setupCode: _code.text, onChanged: () => _clearError('')),
     ],
   };
 }

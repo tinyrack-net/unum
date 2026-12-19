@@ -185,6 +185,7 @@ async fn save(app: &App, id: Option<Uuid>, input: PutLlmProvider) -> ApiResult<L
     let old = match slot {
         Some(slot) => std::mem::replace(slot, p).credential,
         None => {
+            c.default_id.get_or_insert(p.id);
             c.providers.push(p);
             None
         }
@@ -204,7 +205,7 @@ pub(super) async fn remove(
 ) -> ApiResult<LlmProviders> {
     let _guard = app.store.llm_lock.lock().await;
     let mut c = app.store.llm().await?;
-    if id == c.default_id {
+    if Some(id) == c.default_id {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "choose a default model from another provider first",
@@ -231,7 +232,7 @@ pub(super) async fn select(
     let mut c = app.store.llm().await?;
     let p = c.providers.iter_mut().find(|p| p.id == id).ok_or_else(missing)?;
     p.model = model.to_owned();
-    c.default_id = id;
+    c.default_id = Some(id);
     app.store.set_llm(&c).await?;
     Ok(Json(view(&c)))
 }

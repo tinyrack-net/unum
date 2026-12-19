@@ -249,6 +249,7 @@ class _NotesPageState extends State<NotesPage> {
                 TRTextField(
                   label: context.l10n.notesSearch,
                   controller: search,
+                  onEditingComplete: search.clearComposing,
                   onSubmitted: (_) => run(load),
                 ),
                 Wrap(

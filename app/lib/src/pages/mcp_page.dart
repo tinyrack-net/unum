@@ -578,6 +578,7 @@ class _TokenDialogState extends State<_TokenDialog> {
           maxLines: 1,
           autofocus: true,
           helperText: context.l10n.mcpSavedInTheVaultItIsNever,
+          onEditingComplete: _token.clearComposing,
           onSubmitted: (_) => _submit(),
         ),
         if (_error != null) ErrorAlert(_error!),

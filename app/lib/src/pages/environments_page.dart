@@ -412,6 +412,7 @@ class _CreateDialogState extends State<_CreateDialog> {
             errorText: _nameError,
             autofocus: true,
             onChanged: (_) => setState(() => _nameError = null),
+            onEditingComplete: _name.clearComposing,
             onSubmitted: (_) => _submit(),
           ),
         ],

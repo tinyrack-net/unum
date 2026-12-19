@@ -474,7 +474,11 @@ class _ModelSettingsState extends State<ModelSettings> {
       ),
       children: [
         if (_error != null) ErrorAlert(_error!),
-        if (connections != null) ...[_defaultModel(connections), _providers(connections)],
+        if (connections != null && connections.providers.isEmpty) TRText(context.l10n.setupChatHint),
+        if (connections != null && connections.providers.isNotEmpty) ...[
+          _defaultModel(connections),
+          _providers(connections),
+        ],
         if (connections == null && _error != null)
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         if (connections == null && _error == null) ...[
@@ -766,6 +770,7 @@ class _PasswordDialogState extends State<_PasswordDialog> {
             helperText: context.l10n.setupLength,
             controller: _next,
             obscureText: true,
+            onEditingComplete: _next.clearComposing,
             onSubmitted: (_) => _submit(),
           ),
           if (_error != null) ErrorAlert(_error!),

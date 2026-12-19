@@ -39,12 +39,12 @@ pub struct Provider {
 #[serde(deny_unknown_fields)]
 pub struct Connections {
     pub providers: Vec<Provider>,
-    pub default_id: Uuid,
+    pub default_id: Option<Uuid>,
 }
 
 impl Connections {
     pub fn selected(&self) -> Option<&Provider> {
-        self.providers.iter().find(|p| p.id == self.default_id)
+        self.providers.iter().find(|p| Some(p.id) == self.default_id)
     }
 
     /// Where a conversation's next turn goes: its saved model while that
@@ -137,7 +137,10 @@ impl Store {
 
     pub async fn llm(&self) -> Result<Connections> {
         let settings = self.get::<Connections>(LLM).await?.context("LLM not configured")?;
-        anyhow::ensure!(settings.selected().is_some(), "missing default provider");
+        anyhow::ensure!(
+            (settings.providers.is_empty() && settings.default_id.is_none()) || settings.selected().is_some(),
+            "missing default provider"
+        );
         Ok(settings)
     }
 

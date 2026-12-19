@@ -6,8 +6,10 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/pages/policy_page.dart';
 import 'package:unum_app/src/pages/instructions_page.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
+import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -78,6 +80,84 @@ class _Api implements CoreApi {
 }
 
 void main() {
+  testWidgets('system back goes from detail to settings to chat instead of exiting', (tester) async {
+    final router = GoRouter(
+      initialLocation: '/settings/notes',
+      routes: [
+        GoRoute(path: Routes.chat, builder: (_, _) => const Text('chat')),
+        ShellRoute(
+          builder: (_, _, child) => child,
+          routes: [
+            GoRoute(
+              path: Routes.settings,
+              pageBuilder: (context, state) =>
+                  settingsPage(context, key: state.pageKey, isIndex: true, child: const Text('index')),
+              routes: [
+                GoRoute(
+                  path: 'notes',
+                  pageBuilder: (context, state) =>
+                      settingsPage(context, key: state.pageKey, child: const Text('notes')),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+    await tester.pumpAndSettle();
+    expect(find.text('notes'), findsOneWidget);
+    for (final page in ['index', 'chat']) {
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.text(page), findsOneWidget);
+    }
+    expect(await router.routerDelegate.popRoute(), isFalse);
+  });
+
+  for (final theme in [TinyrackTheme.light(), TinyrackTheme.dark()]) {
+    testWidgets('settings pages stay opaque during predictive back (${theme.brightness})', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const index = ValueKey('index');
+      const detail = ValueKey('detail');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme.copyWith(platform: TargetPlatform.android),
+          home: Builder(
+            builder: (context) => Navigator(
+              pages: [
+                for (final key in [index, detail])
+                  settingsPage(
+                    context,
+                    key: key,
+                    child: SizedBox(key: key),
+                  ),
+              ],
+              onDidRemovePage: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final route = ModalRoute.of(tester.element(find.byKey(detail)))!;
+      route.handleStartBackGesture();
+      route.handleUpdateBackGestureProgress(progress: 0.5);
+      await tester.pump();
+      for (final key in [index, detail]) {
+        final surface = find.ancestor(of: find.byKey(key), matching: find.byType(ColoredBox)).first;
+        final color = tester.widget<ColoredBox>(surface).color;
+        expect(color, theme.scaffoldBackgroundColor);
+        expect(color.a, 1.0);
+        expect(tester.getSize(surface), const Size(390, 844));
+      }
+      route.handleCancelBackGesture();
+      await tester.pumpAndSettle();
+      expect(find.byKey(detail), findsOneWidget);
+    });
+  }
+
   testWidgets('split settings headers share a divider and title centre', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));

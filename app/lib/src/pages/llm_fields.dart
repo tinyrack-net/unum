@@ -22,7 +22,7 @@ class LlmFieldsController extends ChangeNotifier {
   final bool serverHasKey;
   LlmPreset? preset;
   final headers = <ProviderHeader>[];
-  bool manual = false;
+  bool manual = true;
   int _revision = 0;
 
   bool get useServerKey =>
@@ -44,6 +44,7 @@ class LlmFieldsController extends ChangeNotifier {
 
   void invalidate() {
     _revision++;
+    manual = true;
     models = const [];
     error = null;
     notifyListeners();
@@ -58,7 +59,6 @@ class LlmFieldsController extends ChangeNotifier {
     headers.clear();
     baseUrl.text = next?.baseUrl ?? defaults.baseUrl;
     model.text = next == null ? defaults.model : '';
-    manual = next != null;
     invalidate();
   }
 
@@ -105,11 +105,18 @@ class LlmFieldsController extends ChangeNotifier {
 }
 
 class LlmFields extends StatefulWidget {
-  const LlmFields({required this.controller, required this.api, required this.setupCode, super.key});
+  const LlmFields({
+    required this.controller,
+    required this.api,
+    required this.setupCode,
+    required this.onChanged,
+    super.key,
+  });
 
   final LlmFieldsController controller;
   final CoreApi api;
   final String setupCode;
+  final VoidCallback onChanged;
 
   @override
   State<LlmFields> createState() => _LlmFieldsState();
@@ -132,6 +139,11 @@ class _LlmFieldsState extends State<LlmFields> {
 
   void _changed() => setState(() {});
 
+  void _invalidate() {
+    c.invalidate();
+    widget.onChanged();
+  }
+
   Future<void> _load() async {
     if (!mounted || c.loading) return;
     try {
@@ -152,33 +164,50 @@ class _LlmFieldsState extends State<LlmFields> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: TRSpacing.large,
       children: [
-        TRTextField(
-          label: context.l10n.modelUrl,
-          controller: c.baseUrl,
-          keyboardType: TextInputType.url,
-          onChanged: (_) {
-            c.apiKey.clear();
-            for (final h in c.headers) {
-              h.value.clear();
-            }
-            c.invalidate();
-          },
+        TRCollapsible(
+          key: ValueKey(c.preset?.id),
+          defaultOpen: c.baseUrl.text.isEmpty || c.preset?.id == 'custom',
+          trigger: Text(c.preset == null ? context.l10n.modelUrl : context.l10n.setupAdvanced),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: TRSpacing.medium,
+            children: [
+              TRTextField(
+                label: context.l10n.modelUrl,
+                controller: c.baseUrl,
+                keyboardType: TextInputType.url,
+                onChanged: (_) {
+                  c.apiKey.clear();
+                  for (final h in c.headers) {
+                    h.value.clear();
+                  }
+                  _invalidate();
+                },
+              ),
+
+              if (c.preset != null) ProviderHeaders(headers: c.headers, busy: false, onChanged: _invalidate),
+            ],
+          ),
         ),
         TRTextField(
           label: context.l10n.modelKey,
           controller: c.apiKey,
           obscureText: true,
-          onChanged: (_) => c.invalidate(),
+          onChanged: (_) => _invalidate(),
           placeholder: c.useServerKey ? context.l10n.modelServerKey : context.l10n.modelEnterKey,
         ),
-        if (c.preset != null) ProviderHeaders(headers: c.headers, busy: false, onChanged: c.invalidate),
+
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           spacing: TRSpacing.small,
           children: [
             Expanded(
               child: c.manual
-                  ? TRTextField(label: context.l10n.modelIdentifier, controller: c.model)
+                  ? TRTextField(
+                      label: context.l10n.modelIdentifier,
+                      controller: c.model,
+                      onChanged: (_) => widget.onChanged(),
+                    )
                   : c.loading && models.isEmpty
                   ? LoadingRegion(child: LoadingField(label: context.l10n.modelName))
                   : TRSelect<String>.controlled(
@@ -197,7 +226,10 @@ class _LlmFieldsState extends State<LlmFields> {
                           : const TRSelectPresentation.layer(),
                       items: [for (final m in models) TRSelectItem(value: m, label: m)],
                       onValueChange: (v) {
-                        if (v != null) setState(() => c.model.text = v);
+                        if (v != null) {
+                          setState(() => c.model.text = v);
+                          widget.onChanged();
+                        }
                       },
                     ),
             ),
@@ -217,11 +249,13 @@ class _LlmFieldsState extends State<LlmFields> {
             ),
           ],
         ),
+        if (c.error == null && c.manual)
+          TRText(context.l10n.setupModelHint, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
         if (c.error != null)
           TRAlert(
             variant: TRStatusVariant.warning,
             title: Text(context.l10n.modelFailed),
-            description: Text(c.error!),
+            description: Text(context.l10n.errorModelList),
           ),
       ],
     );

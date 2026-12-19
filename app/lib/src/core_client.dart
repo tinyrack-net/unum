@@ -107,12 +107,12 @@ class LlmProviderView {
 
 class LlmProviders {
   LlmProviders.fromJson(Map<String, dynamic> j)
-    : defaultId = j['default_id'] as String,
+    : defaultId = j['default_id'] as String?,
       presets = (j['presets'] as List).map((e) => LlmPreset.fromJson(e as Map<String, dynamic>)).toList(),
       providers = (j['providers'] as List)
           .map((e) => LlmProviderView.fromJson(e as Map<String, dynamic>))
           .toList();
-  final String defaultId;
+  final String? defaultId;
   final List<LlmPreset> presets;
   final List<LlmProviderView> providers;
 }
@@ -384,12 +384,22 @@ class CoreApi {
     return (body as List).cast<String>();
   }
 
+  Future<void> checkSetup(String code) async {
+    await _json(
+      _http.post(
+        config.http('/api/setup/check'),
+        headers: _headers,
+        body: jsonEncode({'setup_code': code, 'setup_ticket': ?setupTicket}),
+      ),
+    );
+  }
+
   /// Returns the session token.
   Future<String> setup({
     String permissionMode = 'auto',
     required String setupCode,
     required String password,
-    required PutLlmProvider provider,
+    PutLlmProvider? provider,
     required bool useServerKey,
     required String deviceName,
   }) async {
@@ -402,7 +412,7 @@ class CoreApi {
           'permission_mode': permissionMode,
           'setup_ticket': ?setupTicket,
           'password': password,
-          'provider': provider.toJson(),
+          'provider': ?provider?.toJson(),
           'use_server_key': useServerKey,
           'device_name': deviceName,
         }),
