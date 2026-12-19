@@ -18,10 +18,8 @@ import e2e
 BASE, CODE, OUT = sys.argv[1:4]
 
 
-def normalized(prompt):
-    # The scheduling hint intentionally includes a fresh UTC timestamp on every build.
-    return [(part['name'], re.sub(r'Server time: [^ ]+ ', 'Server time: CLOCK ', part['text']))
-            for part in prompt['sections']]
+def normalized(text):
+    return re.sub(r'Server time: [^ ]+ ', 'Server time: CLOCK ', text)
 
 
 async def main():
@@ -41,39 +39,31 @@ async def main():
         for size, status in [(16000, 200), (16001, 400)]:
             assert (await c.put(key, json={**default, 'content': '🍎' * size})).status_code == status
         await c.put(key, json=default)
-        cid, _ = await e2e.chat(token, '@say Hello')
-        path = f'conversations/{cid}/prompt'
+        path = 'diagnostics/prompt'
         assert (await c.get(path)).status_code == 403
-        assert (await c.get(path + '/preview')).status_code == 403
         assert (await c.put('diagnostics', headers={'authorization': ''}, json={'enabled': True})).status_code == 401
         await c.put('diagnostics', json={'enabled': True})
-        assert (await c.get(path)).json() is None
-        assert (await c.get('conversations/00000000-0000-0000-0000-000000000000/prompt')).status_code == 404
+        assert (await c.get(path, headers=second)).status_code == 403
         before = (await c.get('conversations')).json()
-        baseline = (await c.get(path + '/preview')).raise_for_status().json()
-        assert before == (await c.get('conversations')).json()
+        assert not before
+        result = (await c.get(path)).raise_for_status()
+        assert result.headers['cache-control'] == 'no-store'
+        baseline = normalized(result.json()['text'])
+        assert baseline
         value = {'enabled': True, 'content': 'Answer concisely.\n한글 日本語'}
         await c.put(key, json=value)
         assert (await c.get(key, headers=second)).json() == value
-        _, reply = await e2e.chat(token, '@say {{system}}', cid)
-        result = await c.get(path)
-        assert result.headers['cache-control'] == 'no-store'
-        data = result.json()
-        raw = ''.join(s['text'] for s in data['sections'])
-        assert raw == e2e.answer(reply)
-        assert value['content'] in raw and data['characters'] == len(raw) and data['tokens'] > baseline['tokens']
-        assert normalized(data) == normalized((await c.get(path + '/preview')).json())
-        await c.put('diagnostics', headers=second, json={'enabled': True})
-        assert (await c.get(path, headers=second)).json() is None
-        await c.post('auth/logout', headers=second)
-        assert (await c.get(path, headers=second)).status_code == 401
+        assert normalized((await c.get(path)).json()['text']) == baseline
+        assert value['content'] not in baseline
+        assert before == (await c.get('conversations')).json()
+        cid, reply = await e2e.chat(token, '@say {{system}}')
+        assert value['content'] in e2e.answer(reply)
         await c.put(key, json={**value, 'enabled': False})
         assert (await c.get(key)).json()['content'] == value['content']
-        assert normalized((await c.get(path + '/preview')).json()) == normalized(baseline)
-        assert (await c.get(path)).json() == data
-        await c.put('diagnostics', json={'enabled': False})
-        await c.put('diagnostics', json={'enabled': True})
-        assert (await c.get(path)).json() is None
+        _, reply = await e2e.chat(token, '@say {{system}}', cid)
+        assert normalized(e2e.answer(reply)) == baseline
+        await c.post('auth/logout', headers=second)
+        assert (await c.get(path, headers=second)).status_code == 401
         # Pause between two main generations. A settings change cannot affect the second one.
         await c.put(key, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
         async with e2e.Chat(token) as chat:
@@ -133,25 +123,14 @@ async def main():
                     await host.get_by_text(hint, exact=True).or_(host.get_by_label(hint)).first.wait_for()
                     await version.click()
                 await host.get_by_role('button', name='Developer options').first.wait_for()
-                await e2e.chat(token, '@say Captured', cid)
-                await visit('/c/' + cid)
-                await host.get_by_role('button', name='Options for @say Hello').first.click()
-                await host.get_by_text('System prompt inspector', exact=True).first.click()
-                await page.wait_for_url('**/settings/developer?conversation=' + cid)
-                await host.get_by_role('button', name='Current preview').wait_for()
-                await host.get_by_role('button', name='Base rules').first.wait_for()
-                await capture('actual')
-                await host.get_by_role('button', name='Current preview').click()
-                await host.get_by_role('button', name='Base rules').first.wait_for()
+                await host.get_by_role('button', name='Developer options').first.click()
+                await page.wait_for_url('**/settings/developer')
+                refresh = host.get_by_role('button', name='Refresh preview')
+                await host.get_by_role('button', name='Copy', exact=True).first.wait_for()
+                async with page.expect_response(lambda r: r.url.endswith('/api/' + path)) as response:
+                    await refresh.click()
+                assert (await response.value).ok
                 await capture('preview')
-                await host.get_by_role('button', name='Base rules').first.click()
-                await host.get_by_role('button', name='Base rules').first.click()
-                search = host.get_by_role('textbox').and_(host.locator(':not([disabled])')).last
-                await search.click()
-                await page.wait_for_timeout(200)
-                await page.keyboard.type('concisely')
-                await host.get_by_text('Matches: 1', exact=True).or_(host.get_by_label('Matches: 1')).first.wait_for()
-                await capture('search')
                 await host.get_by_role('switch', name='Developer options').click()
                 await page.wait_for_url('**/settings')
                 assert (await c.get(path)).status_code == 403

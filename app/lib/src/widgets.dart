@@ -317,6 +317,23 @@ class Section extends StatelessWidget {
   }
 }
 
-/// Shows a short confirmation at the bottom of the screen.
-void snack(BuildContext context, String message) =>
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
+/// One region above the navigator, shared by routes, dialogs and background checks.
+class AppToasts extends InheritedWidget {
+  const AppToasts({required this.controller, required super.child, super.key});
+  final TRToastController controller;
+
+  @override
+  bool updateShouldNotify(AppToasts oldWidget) => oldWidget.controller != controller;
+}
+
+void snack(BuildContext context, String message, {String? id, bool error = false, Widget? action}) {
+  context.getInheritedWidgetOfExactType<AppToasts>()?.controller.show(
+    TRToastData(
+      id: id ?? message,
+      title: Text(message),
+      action: action,
+      variant: error ? TRStatusVariant.danger : TRStatusVariant.neutral,
+      duration: Duration(seconds: error ? 5 : 3),
+    ),
+  );
+}

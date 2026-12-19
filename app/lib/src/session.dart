@@ -31,6 +31,7 @@ class AppSession extends ChangeNotifier {
 
   final SettingsStore _store;
   bool developer = false;
+  final mobilePreview = ValueNotifier(false);
   static const _developerKey = 'developer.server';
   Future<void> setDeveloper(bool enabled) async {
     final c = config!;
@@ -42,12 +43,14 @@ class AppSession extends ChangeNotifier {
     } else {
       await prefs.remove(_developerKey);
     }
+    if (!enabled) mobilePreview.value = false;
     developer = enabled;
     notifyListeners();
   }
 
   Future<void> _forgetDeveloper() async {
     developer = false;
+    mobilePreview.value = false;
     await (await SharedPreferences.getInstance()).remove(_developerKey);
   }
 
@@ -71,6 +74,7 @@ class AppSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    mobilePreview.dispose();
     _queries?.dispose();
     _queries = null;
     super.dispose();

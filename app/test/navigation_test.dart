@@ -31,6 +31,7 @@ class _Session extends AppSession {
     client: MockClient((r) async {
       final Object data = switch (r.url.path) {
         '/api/schedules/unread' => 0,
+        '/api/diagnostics/prompt' => {'text': 'New chat preview'},
         '/api/settings/providers' => {'providers': [], 'presets': []},
         '/api/settings/instructions' => {'enabled': true, 'content': ''},
         '/api/settings/skills' => {'access': 'read'},

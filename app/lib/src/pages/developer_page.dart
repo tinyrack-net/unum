@@ -5,6 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../device/mobile_preview.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
 import '../widgets.dart';
@@ -20,105 +21,93 @@ class _VersionButtonState extends State<VersionButton> {
   final info = PackageInfo.fromPlatform();
   final clock = Stopwatch();
   int taps = 0;
-  String? error;
   Future<void> tap() async {
-    if (widget.session.developer || taps == 5) return;
+    const id = 'developer-taps';
+    final l = context.l10n;
+    if (widget.session.developer) {
+      snack(context, l.developerAlready, id: id);
+      return;
+    }
+    if (taps == 5) return;
     if (clock.elapsed > const Duration(seconds: 2)) taps = 0;
     clock
       ..reset()
       ..start();
-    setState(() {
-      taps++;
-      error = null;
-    });
-    if (taps < 5) return;
+    taps++;
+    if (taps < 5) {
+      if (taps >= 3) snack(context, l.developerTaps(5 - taps), id: id);
+      return;
+    }
     try {
       await widget.session.setDeveloper(true);
+      if (mounted) snack(context, l.developerEnabled, id: id);
     } on ApiException catch (e) {
       if (e.unauthorized) {
         await widget.session.unauthorized();
-      } else {
-        error = e.message;
+      } else if (mounted) {
+        snack(context, e.message, id: id, error: true);
       }
     } finally {
-      if (mounted) setState(() => taps = 0);
+      taps = 0;
     }
   }
 
   @override
   Widget build(BuildContext context) => FutureBuilder(
     future: info,
-    builder: (context, snapshot) => Column(
-      children: [
-        TRNavigationRow(
-          leading: const Icon(LucideIcons.tag),
-          label: Text(context.l10n.appVersionLabel),
-          trailing: TRText(snapshot.data?.version ?? '…', color: TRTextColor.muted),
-          disclosure: false,
-          onPressed: tap,
-        ),
-        if (taps == 3 || taps == 4)
-          Semantics(liveRegion: true, child: TRText(context.l10n.developerTaps(5 - taps))),
-        if (error != null) ErrorAlert(error!),
-      ],
+    builder: (context, snapshot) => TRNavigationRow(
+      leading: const Icon(LucideIcons.tag),
+      label: Text(context.l10n.appVersionLabel),
+      trailing: TRText(snapshot.data?.version ?? '…', color: TRTextColor.muted),
+      disclosure: false,
+      onPressed: tap,
     ),
   );
 }
 
 class DeveloperPage extends StatefulWidget {
-  const DeveloperPage({required this.session, this.leading, this.initialId, super.key});
+  const DeveloperPage({required this.session, this.leading, super.key});
   final AppSession session;
   final Widget? leading;
-  final String? initialId;
   @override
   State<DeveloperPage> createState() => _DeveloperPageState();
 }
 
 class _DeveloperPageState extends State<DeveloperPage> {
-  String? id, error;
-  bool busy = false, preview = false;
-  SystemPrompt? prompt;
-  int generation = 0;
+  String? prompt, error;
+  bool busy = false;
   @override
   void initState() {
     super.initState();
-    select(widget.initialId);
+    if (widget.session.developer) load();
   }
 
-  @override
-  void didUpdateWidget(DeveloperPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialId != widget.initialId) select(widget.initialId);
-  }
-
-  void select(String? value) {
-    id = widget.session.conversations?.any((c) => c.id == value) == true ? value : null;
-    preview = false;
-    prompt = null;
-    generation++;
-    busy = false;
-    if (id != null) load(false);
-  }
-
-  Future<void> load(bool current) async {
-    final ticket = ++generation;
+  Future<void> load() async {
+    if (busy) return;
     setState(() {
       busy = true;
-      preview = current;
-      prompt = null;
       error = null;
     });
     try {
-      final result = await widget.session.api.prompt(id!, preview: current);
-      if (ticket == generation) prompt = result;
+      final result = await widget.session.api.previewPrompt();
+      if (mounted) prompt = result;
     } on ApiException catch (e) {
       if (e.unauthorized) {
         await widget.session.unauthorized();
-      } else if (ticket == generation) {
+      } else if (mounted) {
         error = e.message;
       }
     } finally {
-      if (mounted && ticket == generation) setState(() => busy = false);
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> copy(String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) snack(context, context.l10n.chatCopied);
+    } on PlatformException {
+      if (mounted) snack(context, context.l10n.copyFailed, error: true);
     }
   }
 
@@ -137,7 +126,6 @@ class _DeveloperPageState extends State<DeveloperPage> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final chats = widget.session.conversations ?? [];
     if (!widget.session.developer) return const SizedBox.shrink();
     return PageBody(
       header: TRPaneHeader(
@@ -155,138 +143,46 @@ class _DeveloperPageState extends State<DeveloperPage> {
             onCheckedChange: (_) => disable(),
           ),
         ),
+        if (supportsMobilePreview)
+          Section(
+            title: l.safeAreaTitle,
+            description: l.safeAreaHint,
+            trailing: ValueListenableBuilder(
+              valueListenable: widget.session.mobilePreview,
+              builder: (context, enabled, _) => TRSwitch(
+                semanticLabel: l.safeAreaTitle,
+                checked: enabled,
+                onCheckedChange: (value) => widget.session.mobilePreview.value = value,
+              ),
+            ),
+          ),
         Section(
           title: l.promptInspector,
           description: l.promptInfo,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.medium,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              TRSelect<String>.controlled(
-                value: id,
-                placeholder: l.promptChoose,
-                enabled: chats.isNotEmpty,
-                searchable: true,
-                items: [for (final c in chats) TRSelectItem(value: c.id, label: c.title)],
-                onValueChange: select,
+              TRIconButton(
+                label: l.promptRefresh,
+                icon: const Icon(LucideIcons.refreshCw),
+                onPressed: busy ? null : load,
               ),
-              if (chats.isEmpty) TRText(l.homeNoConversationsYet),
-              if (id != null)
-                Wrap(
-                  spacing: TRSpacing.small,
-                  runSpacing: TRSpacing.small,
-                  children: [
-                    for (final current in [false, true])
-                      TRButton(
-                        appearance: preview == current ? TRAppearance.solid : TRAppearance.ghost,
-                        onPressed: busy ? null : () => load(current),
-                        child: Text(current ? l.promptPreview : l.promptLast),
-                      ),
-                  ],
-                ),
-              if (error != null) ErrorAlert(error!),
-              if (id != null && !busy && error == null && prompt == null) TRText(l.promptMissing),
-            ],
-          ),
-        ),
-        if (prompt case final p?) _PromptView(prompt: p, preview: preview),
-      ],
-    );
-  }
-}
-
-class _PromptView extends StatefulWidget {
-  const _PromptView({required this.prompt, required this.preview});
-  final SystemPrompt prompt;
-  final bool preview;
-  @override
-  State<_PromptView> createState() => _PromptViewState();
-}
-
-class _PromptViewState extends State<_PromptView> {
-  String query = '';
-  String label(AppLocalizations l, String name) => switch (name) {
-    'base' => l.promptBase,
-    'project' => l.promptProject,
-    'devices' => l.settingsDevices,
-    'browser' => l.promptBrowser,
-    'skills' => l.settingsSkills,
-    'mcp' => l.settingsMcp,
-    'features' => l.settingsFeatures,
-    'schedule' => l.schedulesTitle,
-    'custom' => l.customInstructions,
-    'delegation' => l.settingsSubagents,
-    _ => name,
-  };
-  @override
-  Widget build(BuildContext context) {
-    final l = context.l10n;
-    final p = widget.prompt;
-    final raw = p.raw;
-    final matches = query.isEmpty
-        ? <RegExpMatch>[]
-        : RegExp(RegExp.escape(query), caseSensitive: false, unicode: true).allMatches(raw).toList();
-    final spans = <InlineSpan>[];
-    int offset = 0;
-    for (final m in matches) {
-      spans.add(TextSpan(text: raw.substring(offset, m.start)));
-      spans.add(
-        TextSpan(
-          text: m[0],
-          style: const TextStyle(
-            decoration: TextDecoration.underline,
-            fontWeight: FontWeight.bold,
-            backgroundColor: Color(0x66ffbe24),
-          ),
-        ),
-      );
-      offset = m.end;
-    }
-    spans.add(TextSpan(text: raw.substring(offset)));
-    const mono = TextStyle(fontFamily: 'monospace');
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.large,
-      children: [
-        Section(
-          title: widget.preview ? l.promptPreview : l.promptLast,
-          description:
-              '${p.timestamp.toString().split('.').first} · ${p.model} · ${p.project ?? l.notesGlobal}\n${l.promptStats(p.characters, p.tokens)}',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final s in p.sections)
-                TRCollapsible(
-                  trigger: Text(label(l, s.name)),
-                  content: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TRIconButton(
-                        label: l.commonCopy,
-                        icon: const Icon(LucideIcons.copy),
-                        onPressed: () => Clipboard.setData(ClipboardData(text: s.text)),
-                      ),
-                      SelectableText(s.text, style: mono),
-                    ],
-                  ),
+              if (prompt case final text?)
+                TRIconButton(
+                  label: l.commonCopy,
+                  icon: const Icon(LucideIcons.copy),
+                  onPressed: () => copy(text),
                 ),
             ],
-          ),
-        ),
-        Section(
-          title: l.promptRaw,
-          trailing: TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Clipboard.setData(ClipboardData(text: raw)),
-            child: Text(l.promptCopyAll),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: TRSpacing.medium,
             children: [
-              TRTextField(label: l.commonSearch, onChanged: (v) => setState(() => query = v)),
-              if (query.isNotEmpty) TRText(l.promptMatches(matches.length)),
-              SelectableText.rich(TextSpan(style: mono, children: spans)),
+              if (error != null) ErrorAlert(error!),
+              if (busy) const Center(child: TRSpinner()),
+              if (prompt case final text?)
+                SelectableText(text, style: const TextStyle(fontFamily: 'monospace')),
             ],
           ),
         ),

@@ -168,8 +168,7 @@ class SettingsCategoryList extends StatelessWidget {
         for (final group in _SettingsGroup.values)
           TRNavigationSection(
             label: Semantics(header: true, child: Text(group.label(context.l10n))),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            child: TRNavigationGroup(
               children: [
                 for (final c in SettingsCategory.values.where(
                   (c) => c._group == group && (c != SettingsCategory.developer || session.developer),
@@ -268,11 +267,7 @@ class SettingsCategoryPage extends StatelessWidget {
     final leading = compact ? SettingsUp(label: context.l10n.settingsBackToSettings) : null;
     return switch (category) {
       SettingsCategory.instructions => InstructionsPage(session: session, leading: leading),
-      SettingsCategory.developer => DeveloperPage(
-        session: session,
-        leading: leading,
-        initialId: GoRouterState.of(context).uri.queryParameters['conversation'],
-      ),
+      SettingsCategory.developer => DeveloperPage(session: session, leading: leading),
       SettingsCategory.model => ModelSettings(session: session, leading: leading),
       SettingsCategory.environments => EnvironmentsPage(
         session: session,
