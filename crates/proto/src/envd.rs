@@ -11,6 +11,7 @@ use uuid::Uuid;
 /// Query parameters of the envd WebSocket endpoint.
 pub const ENVD_PATH: &str = "/envd/connect";
 /// Older hubs reject unknown Hello fields. Opt in during the WebSocket upgrade.
+pub const SEARCH_CAPABILITY: &str = "x-unum-folder-search";
 pub const FOLDER_CAPABILITY: &str = "x-unum-project-folders";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +23,8 @@ pub struct Hello {
     pub write_bytes: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create_dir: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub search_dirs: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
     pub os: String,
@@ -49,6 +52,7 @@ pub enum Op {
     ReadFile { path: String, max_bytes: Option<u64> },
     WriteFile { path: String, content: String },
     ListDir { path: String },
+    SearchDirs { root: String, query: String, hidden: bool, cursor: Option<Uuid> },
     Stat { path: String },
     CreateDir { path: String },
     Status,
@@ -88,6 +92,7 @@ pub enum OpValue {
     Exec(ExecResult),
     File { content: String, truncated: bool },
     Dir { entries: Vec<DirEntry> },
+    Search(DirectoryPage),
     Stat(DirEntry),
     Status(EnvdStatus),
     Done,
@@ -105,7 +110,16 @@ pub struct ExecResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectoryPage {
+    pub paths: Vec<String>,
+    pub cursor: Option<Uuid>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirEntry {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     pub name: String,
     pub is_dir: bool,
     pub size: u64,

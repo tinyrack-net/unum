@@ -115,6 +115,7 @@ pub fn router(app: AppState) -> Router {
         .route("/envs/{name}", delete(delete_env).put(set_env_details))
         .route("/envs/{name}/enabled", axum::routing::put(set_env_enabled))
         .route("/envs/{name}/dir", get(list_env_dir))
+        .route("/envs/{name}/search-dirs", get(search_env_dirs))
         // An unknown API path is an error, not the web client.
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") });
     Router::new()
@@ -470,6 +471,39 @@ async fn delete_env(
 #[derive(serde::Deserialize)]
 struct DirQuery {
     path: String,
+}
+
+#[derive(serde::Deserialize)]
+struct FolderSearch {
+    query: String,
+    hidden: bool,
+    cursor: Option<Uuid>,
+}
+
+async fn search_env_dirs(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<FolderSearch>,
+) -> ApiResult<unum_proto::envd::DirectoryPage> {
+    use unum_proto::{
+        envd::{Op, OpResult, OpValue},
+        hub::ProviderKind,
+    };
+    let env = app.hub.get(&name).await?;
+    let root = match env.provider {
+        ProviderKind::Sandbox => "/workspace".to_owned(),
+        ProviderKind::Node => env
+            .home
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Home folder unavailable; check envd"))?,
+    };
+    let op = Op::SearchDirs { root, query: q.query, hidden: q.hidden, cursor: q.cursor };
+    match app.hub.op(&name, &op).await? {
+        OpResult::Ok { value: OpValue::Search(page) } => Ok(Json(page)),
+        OpResult::Ok { .. } => Err(ApiError::new(StatusCode::BAD_GATEWAY, "unexpected answer")),
+        OpResult::Err { message } => Err(ApiError::new(StatusCode::BAD_REQUEST, message)),
+    }
 }
 
 /// Folders of a directory in an environment, for choosing a project folder.

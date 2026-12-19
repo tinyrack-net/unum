@@ -172,6 +172,9 @@ impl Environments {
         if matches!(op, Op::CreateDir { .. }) && !conn.hello.create_dir {
             bail!("Update envd to create folders");
         }
+        if matches!(op, Op::SearchDirs { .. }) && !conn.hello.search_dirs {
+            bail!("Update envd to search folders");
+        }
         let timeout = match op {
             Op::Exec(e) => {
                 e.timeout_sec.unwrap_or(ExecRequest::DEFAULT_TIMEOUT_SEC).min(ExecRequest::MAX_TIMEOUT_SEC)
@@ -231,6 +234,7 @@ async fn envd_connect(
         }
     });
     response.headers_mut().insert(unum_proto::envd::FOLDER_CAPABILITY, "1".parse().unwrap());
+    response.headers_mut().insert(unum_proto::envd::SEARCH_CAPABILITY, "1".parse().unwrap());
     Ok(response)
 }
 

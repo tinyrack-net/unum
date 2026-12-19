@@ -640,15 +640,38 @@ class CoreApi {
   Future<void> deleteProject(String id) =>
       _json(_http.delete(config.http('/api/projects/$id'), headers: _headers));
 
+  Future<({List<String> paths, String? cursor, bool truncated})> searchDirs(
+    String env,
+    String query,
+    bool hidden,
+    String? cursor,
+  ) async {
+    final body = await _json(
+      _http.get(
+        config
+            .http('/api/envs/$env/search-dirs')
+            .replace(queryParameters: {'query': query, 'hidden': '$hidden', 'cursor': ?cursor}),
+        headers: _headers,
+      ),
+    ) as Map<String, dynamic>;
+    return (
+      paths: (body['paths'] as List).cast<String>(),
+      cursor: body['cursor'] as String?,
+      truncated: body['truncated'] == true,
+    );
+  }
+
   /// Sub-folders of [path] in an environment (for choosing a project folder).
-  Future<List<String>> envDirs(String env, String path) async {
+  Future<List<String>> envDirs(String env, String path, {Set<String>? hiddenNames}) async {
     final body = await _json(
       _http.get(
         config.http('/api/envs/$env/dir').replace(queryParameters: {'path': path}),
         headers: _headers,
       ),
     );
-    return [for (final e in body as List) (e as Map<String, dynamic>)['name'] as String];
+    final entries = (body as List).cast<Map<String, dynamic>>();
+    hiddenNames?.addAll(entries.where((e) => e['hidden'] == true).map((e) => e['name'] as String));
+    return [for (final e in entries) e['name'] as String];
   }
 
   // Settings -------------------------------------------------------------------

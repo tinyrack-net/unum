@@ -3,6 +3,7 @@
 //! Running envd grants the paired server shell and file access as this OS user.
 
 mod ops;
+mod search;
 
 use std::{sync::Arc, time::Duration};
 
@@ -99,6 +100,7 @@ async fn run_session(args: &Args, state: &Arc<ops::State>) -> Result<()> {
         env_name: args.name.clone(),
         write_bytes: true,
         create_dir: folders,
+        search_dirs: response.headers().contains_key(unum_proto::envd::SEARCH_CAPABILITY),
         home: folders.then(std::env::home_dir).flatten().and_then(|p| p.into_os_string().into_string().ok()),
         envd_version: env!("CARGO_PKG_VERSION").into(),
         os: std::env::consts::OS.into(),

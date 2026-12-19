@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:unum_app/src/chat/chat_page.dart';
@@ -41,6 +44,17 @@ class _Api implements CoreApi {
   final rows = Completer<List<SkillSummary>>();
   final environments = <Completer<List<EnvInfo>>>[];
   final folders = Completer<List<String>>();
+  final searches = <String>[];
+  @override
+  Future<({List<String> paths, String? cursor, bool truncated})> searchDirs(
+    String env,
+    String query,
+    bool hidden,
+    String? cursor,
+  ) async {
+    searches.add(query);
+    return (paths: ['/work/docs-old', '/work/docs'], cursor: null, truncated: false);
+  }
 
   @override
   Future<List<EnvInfo>> envs() {
@@ -49,7 +63,7 @@ class _Api implements CoreApi {
   }
 
   @override
-  Future<List<String>> envDirs(String env, String path) => folders.future;
+  Future<List<String>> envDirs(String env, String path, {Set<String>? hiddenNames}) => folders.future;
 
   @override
   Future<List<String>> sharedFiles() {
@@ -154,7 +168,7 @@ void main() {
   });
 
   for (final width in [390.0, 800.0]) {
-    testWidgets('project picker keeps actions fixed through loading, retry and tabs at $width', (
+    testWidgets('project picker keeps actions fixed through loading, retry and inline creation at $width', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
@@ -181,7 +195,30 @@ void main() {
       expect(find.text('docs'), findsOneWidget);
       expect(find.text('.hidden'), findsNothing);
       expect(tester.getCenter(find.text('Open this folder')).dy, bottom);
-      await tester.tap(find.text('New folder'));
+      // Check the composed picker as well as the shared component metrics.
+      final axis = tester.getCenter(find.byIcon(LucideIcons.folder)).dx;
+      for (final icon in [LucideIcons.folderOpen, LucideIcons.arrowLeft, LucideIcons.search]) {
+        expect(tester.getCenter(find.byIcon(icon)).dx, axis);
+      }
+      expect(tester.getTopLeft(find.text('docs')).dx, tester.getTopLeft(find.text('/').last).dx);
+      final input = find.descendant(
+        of: find.byKey(const ValueKey('folder-search')),
+        matching: find.byType(EditableText),
+      );
+      await tester.enterText(input, 'do');
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.enterText(input, 'docs');
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pumpAndSettle();
+      expect(session.api.searches, ['docs']);
+      expect(
+        tester.getTopLeft(find.text('docs', findRichText: true).last).dy,
+        lessThan(tester.getTopLeft(find.text('docs-old', findRichText: true)).dy),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('docs-old', findRichText: true), findsNothing);
+      await tester.tap(find.bySemanticsLabel('New folder').first);
       await tester.pumpAndSettle();
       expect(tester.getCenter(find.text('Create and open')).dy, bottom);
       expect(tester.getTopLeft(find.text('Add project')), top);
