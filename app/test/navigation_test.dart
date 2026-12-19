@@ -80,8 +80,12 @@ class _Session extends AppSession {
 void main() {
   for (final width in [390.0, 1280.0]) {
     testWidgets('production router: every category and detail at $width', (t) async {
-      await t.binding.setSurfaceSize(Size(width, 844));
-      addTearDown(() => t.binding.setSurfaceSize(null));
+      // Match MediaQuery and layout constraints. setSurfaceSize alone leaves
+      // the desktop sidebar active inside a phone-sized render surface.
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
       final session = _Session()
         ..stage = AppStage.ready
         ..developer = true
@@ -161,6 +165,7 @@ void main() {
       }
       await back('/settings');
       await back('/');
+      expect(t.getSize(find.byType(TRAppShellMain).last).width, width < 600 ? width : lessThan(width));
       for (final origin in ['/c/example', '/p/example']) {
         router.go(origin);
         await t.pump();

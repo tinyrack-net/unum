@@ -60,16 +60,12 @@ class AppSession extends ChangeNotifier {
     if (identical(value, _config)) return;
     _queries?.dispose();
     _queries = null;
+    _api = null;
     _config = value;
   }
 
   SessionQueries? _queries;
-  SessionQueries get queries {
-    if (_queries case final q?) return q;
-    late final SessionQueries next;
-    next = SessionQueries(CoreApi(config!, onMutation: (uri) => next.mutation(uri)));
-    return _queries = next;
-  }
+  SessionQueries get queries => _queries ??= SessionQueries(api);
 
   @override
   void dispose() {
@@ -92,7 +88,16 @@ class AppSession extends ChangeNotifier {
 
   Project? project(String? id) => id == null ? null : projects?.where((p) => p.id == id).firstOrNull;
 
-  CoreApi get api => queries.api;
+  CoreApi? _api;
+  CoreApi get api {
+    final current = config!;
+    return _api ??= CoreApi(
+      current,
+      onMutation: (uri) {
+        if (identical(config, current)) _queries?.mutation(uri);
+      },
+    );
+  }
 
   /// Picks the server (stored, the page origin on the web, or ask) and
   /// checks what it needs.
