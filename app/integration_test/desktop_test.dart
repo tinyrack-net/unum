@@ -120,7 +120,9 @@ void main() {
       reason: 'envd is bundled next to the app (${ThisComputer.envdPath})',
     );
 
-    expect(find.byType(TRSwitch), findsNWidgets(3));
+    for (final label in ['Keep running in the tray', 'Start when I sign in', 'Use this computer']) {
+      expect(find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == label), findsOneWidget);
+    }
     expect(find.text('Add folder'), findsNothing);
     final toggle = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == 'Use this computer');
     await t.ensureVisible(toggle);
