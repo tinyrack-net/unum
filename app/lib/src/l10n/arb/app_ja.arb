@@ -104,6 +104,7 @@
   "settingsThisDevice": "このデバイス",
   "settingsThisDeviceHint": "言語とこのデバイスで使う機能を設定",
   "settingsAbout": "アプリ情報",
+  "settingsAboutHint": "バージョン、更新、サーバーアドレス",
   "settingsPolicy": "権限",
   "settingsPolicyHint": "承認が必要な操作を選択",
   "settingsVault": "保管庫",

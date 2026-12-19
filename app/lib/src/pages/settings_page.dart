@@ -57,7 +57,8 @@ enum SettingsCategory {
   policy(_SettingsGroup.security, LucideIcons.shieldCheck),
   devices(_SettingsGroup.security, LucideIcons.monitorSmartphone),
   account(_SettingsGroup.security, LucideIcons.userRound),
-  developer(_SettingsGroup.security, LucideIcons.code);
+  developer(_SettingsGroup.security, LucideIcons.code),
+  about(_SettingsGroup.security, LucideIcons.info);
 
   const SettingsCategory(this._group, this.icon);
   final _SettingsGroup _group;
@@ -79,6 +80,7 @@ enum SettingsCategory {
     SettingsCategory.policy => l.settingsPolicy,
     SettingsCategory.devices => l.settingsDevices,
     SettingsCategory.account => l.settingsAccount,
+    SettingsCategory.about => l.settingsAbout,
   };
   String description(AppLocalizations l) => switch (this) {
     SettingsCategory.instructions => l.instructionsHint,
@@ -97,6 +99,7 @@ enum SettingsCategory {
     SettingsCategory.policy => l.settingsPolicyHint,
     SettingsCategory.devices => l.settingsDevicesHint,
     SettingsCategory.account => l.settingsAccountHint,
+    SettingsCategory.about => l.settingsAboutHint,
   };
 
   /// Path segment: `this-device` for [thisDevice].
@@ -185,21 +188,6 @@ class SettingsCategoryList extends StatelessWidget {
               ],
             ),
           ),
-        TRNavigationSection(
-          label: Semantics(header: true, child: Text(context.l10n.settingsAbout)),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              VersionButton(session: session),
-              if (updatesEnabled)
-                TRButton(
-                  appearance: TRAppearance.ghost,
-                  onPressed: () => checkUpdates(context, session.device, manual: true),
-                  child: Text(context.l10n.updateCheck),
-                ),
-            ],
-          ),
-        ),
       ],
     ),
   );
@@ -301,6 +289,23 @@ class SettingsCategoryPage extends StatelessWidget {
       SettingsCategory.policy => PolicySettings(session: session, leading: leading),
       SettingsCategory.thisDevice => ThisDeviceSettings(session: session, leading: leading),
       SettingsCategory.devices => DeviceSettings(session: session, leading: leading),
+      SettingsCategory.about => PageBody(
+        header: TRPaneHeader(
+          leading: leading,
+          title: Text(context.l10n.settingsAbout),
+          contentMaxWidth: pageMaxWidth,
+        ),
+        children: [
+          VersionButton(session: session),
+          if (updatesEnabled)
+            TRButton(
+              appearance: TRAppearance.ghost,
+              onPressed: () => checkUpdates(context, session.device, manual: true),
+              child: Text(context.l10n.updateCheck),
+            ),
+          if (session.config case final config?) TRText(CoreConfig.normalize(config.baseUrl)),
+        ],
+      ),
       SettingsCategory.account => AccountSettings(session: session, leading: leading),
     };
   }

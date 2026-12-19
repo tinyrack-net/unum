@@ -164,7 +164,7 @@ async def settings_extra(page: Page):
     await click(page, "Settings", exact=True)
     for label, slug in [("Custom instructions", "instructions"), ("Skills", "skills"),
                         ("MCP services", "mcp"), ("Subagents", "subagents"),
-                        ("Files", "files"), ("This device", "this-device")]:
+                        ("Files", "files"), ("This device", "this-device"), ("About", "about")]:
         await click(page, label, exact=True)
         await shot(page, f"11c-settings-{slug}")
         if slug == "skills":

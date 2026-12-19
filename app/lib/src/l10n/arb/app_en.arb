@@ -106,6 +106,7 @@
   "settingsThisDevice": "This device",
   "settingsThisDeviceHint": "Language and device capabilities",
   "settingsAbout": "About",
+  "settingsAboutHint": "App version, updates and server address",
   "settingsPolicy": "Permissions",
   "settingsPolicyHint": "Choose which actions need approval",
   "settingsVault": "Vault",

@@ -11,7 +11,6 @@ import '../loading.dart';
 import '../widgets.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
-import '../settings.dart';
 import 'project_dialog.dart';
 
 /// Signed-in chrome: the main sidebar (new chat, conversations, settings at
@@ -394,16 +393,6 @@ class _Sidebar extends StatelessWidget {
                 selected: inSettings,
                 onPressed: () => onGo(Routes.settings),
               ),
-              if (webOrigin() == null && session.config != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
-                  child: TRText(
-                    CoreConfig.normalize(session.config!.baseUrl),
-                    variant: TRTextVariant.caption,
-                    color: TRTextColor.muted,
-                    truncate: true,
-                  ),
-                ),
             ],
           ),
         ),
