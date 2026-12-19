@@ -123,7 +123,7 @@ class _FilesState extends State<FilesSettings> {
       if (error != null) ErrorAlert(error!),
       Section(
         title: context.l10n.filesSharedFiles,
-        description: context.l10n.filesAvailableToTheAssistantWithYourApproval,
+        description: context.l10n.filesAccessHint,
         child: TRNavigationGroup(
           children: [
             if (busy && names == null)

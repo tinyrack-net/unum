@@ -21,7 +21,7 @@
   "developerHint": "Use developer tools on this device for this server.",
   "developerTaps": "{count} more taps to enable developer options",
   "updateTitle": "Unum {version} is available",
-  "updatePrompt": "Update the app now?",
+  "updatePrompt": "Update Unum now?",
   "updateDesktopPrompt": "Unum will close during installation.",
   "updateHostPrompt": "Unum and the local server will stop during installation.",
   "updateLater": "Not now",
@@ -35,7 +35,7 @@
   "updatePreparing": "Preparing to install…",
   "updateAllow": "Allow installs from Unum, then check for updates again.",
   "updateManaged": "Updates are managed outside Unum.",
-  "appVersionLabel": "App version",
+  "appVersionLabel": "Unum version",
   "promptInspector": "System prompt inspector",
   "promptInfo": "Preview for a new general chat, excluding custom instructions and user messages.",
   "commandBudget": "{model} · estimated {used} / {limit} tokens\nSystem & tools: {system} · History: {history} (summary: {summary})\nAuto compact at {threshold} history tokens",
@@ -55,9 +55,9 @@
   "errorTimeout": "Invalid timeout or grace period",
   "errorScope": "Project unavailable",
   "errorModel": "Invalid model",
-  "errorAppScope": "Apps require global scope and JSON object arguments",
+  "errorCapsuleScope": "Capsules require global scope and JSON object arguments",
   "errorTaskInstructions": "Enter instructions (up to 32 KiB)",
-  "errorAppChanged": "App changed. Review its new version first.",
+  "errorCapsuleChanged": "Capsule changed. Review its new version first.",
   "errorTaskChanged": "Task changed. Refresh and try again.",
   "errorTaskDuplicate": "Duplicate this task to change its scope",
   "errorStopFirst": "Stop the current run first",
@@ -92,15 +92,15 @@
   "statusAttention": "Needs attention",
   "@authContinueWith": {"placeholders": {"provider": {"type": "String"}}},
   "statusWaiting": "Waiting for approval",
-  "settingsAssistant": "Assistant",
+  "settingsUnum": "Unum",
   "settingsWorkspace": "Workspace",
   "settingsSecurity": "Access & security",
   "settingsModel": "Language model",
   "settingsModelHint": "Providers and default model",
-  "settingsApps": "Apps",
-  "settingsAppsHint": "Manage apps created by your assistant",
+  "settingsCapsules": "Capsules",
+  "settingsCapsulesHint": "Manage capsules created by Unum",
   "settingsFiles": "Files",
-  "settingsFilesHint": "Files shared with the assistant",
+  "settingsFilesHint": "Files shared with Unum",
   "settingsSkills": "Skills",
   "settingsSkillsHint": "Manage reusable instructions",
   "settingsMcp": "MCP services",
@@ -110,7 +110,7 @@
   "settingsThisDevice": "This device",
   "settingsThisDeviceHint": "Language and device capabilities",
   "settingsAbout": "About",
-  "settingsAboutHint": "App version, updates and server address",
+  "settingsAboutHint": "Unum version, updates and server address",
   "settingsPolicy": "Permissions",
   "settingsPolicyHint": "Choose which actions need approval",
   "settingsVault": "Vault",
@@ -216,11 +216,7 @@
   "modelLoad": "Load models",
   "modelReload": "Reload models",
   "modelFailed": "Could not load models",
-  "activityCheckInstalledMiniApps": "Check installed mini-apps",
-  "activitySaveTheMiniApp": "Save the mini-app",
-  "activityTestTheMiniApp": "Test the mini-app",
   "activityTryATestRun": "Try a test run",
-  "activityRunTheMiniApp": "Run the mini-app",
   "activityRunTheTask": "Run the task",
   "activityFindSharedFiles": "Find shared files",
   "activityReadASharedFile": "Read a shared file",
@@ -238,7 +234,6 @@
   "activityBackUpTheWorkspace": "Back up the workspace",
   "activityRepairTheWorkspace": "Repair the workspace",
   "activityConnectAService": "Connect a service",
-  "activityReviewTheMiniAppGuide": "Review the mini-app guide",
   "activityReviewTaskInstructions": "Review task instructions",
   "activityInstallASkill": "Install a skill",
   "activitySaveASkill": "Save a skill",
@@ -301,7 +296,6 @@
   "activityWaitingForAResponse": "Waiting for a response…",
   "activityReviewingYourRequest": "Reviewing your request…",
   "activityConsideringTheNextStep": "Considering the next step…",
-  "activityPreparingTheMiniApp": "Preparing the mini-app…",
   "activityPreparingATestRun": "Preparing a test run…",
   "activityPreparingTheTask": "Preparing the task…",
   "activityPreparingFileContents": "Preparing file contents…",
@@ -396,7 +390,6 @@
     }
   },
   "chatWebBrowsing": "Web browsing",
-  "chatMiniApp": "Mini-app",
   "chatGroupTools": "Group tool calls",
   "chatGroupHint": "Show consecutive actions together on this device.",
   "chatBranch": "Branch from here",
@@ -474,7 +467,7 @@
   "requestDecline": "Decline",
   "requestOpenPage": "Open page",
   "requestIMDone": "I'm done",
-  "requestUnsupported": "The agent asked for something this app cannot show ({kind}).",
+  "requestUnsupported": "This version of Unum cannot display the requested item ({kind}).",
   "@requestUnsupported": {
     "placeholders": {
       "kind": {
@@ -529,7 +522,7 @@
   "requestAllowed": "Allowed",
   "requestDenied": "Denied",
   "requestAnswered": "Answered",
-  "requestSavedToTheVault": "Saved to the vault",
+  "requestSavedToTheVault": "Saved to Vault",
   "requestConnected": "Connected",
   "requestSkipped": "Skipped",
   "requestCodeSent": "Code sent",
@@ -570,7 +563,7 @@
     }
   },
   "requestSaveSignIn": "Save & fill",
-  "requestSaveToVault": "Save to vault",
+  "requestSaveToVault": "Save to Vault",
   "requestTheTokenWasNotAccepted": "The token was not accepted.",
   "requestTheServiceDidNotAnswer": "The service did not answer.",
   "requestConnectService": "Connect {name}",
@@ -638,7 +631,7 @@
     }
   },
   "desktopKeepRunningInTheTray": "Keep running in the tray",
-  "desktopClosingTheWindowKeepsUnumInThe": "Closing the window keeps Unum in the system tray, so this computer stays available to the assistant.",
+  "desktopClosingTheWindowKeepsUnumInThe": "Unum keeps running in the system tray and can still use this computer after you close the window.",
   "desktopOpenUnum": "Open Unum",
   "desktopQuit": "Quit",
   "desktopStartWhenISignIn": "Start when I sign in",
@@ -654,7 +647,7 @@
     }
   },
   "locationLocation": "Location",
-  "locationTheAssistantMayAskWhereThisDevice": "The assistant may ask where this device is, while the app is open.",
+  "locationAccessHint": "Unum can request this device’s location only while open.",
   "locationLocationServicesAreOffOnThisDevice": "Location services are off on this device.",
   "locationLocationPermissionIsBlockedAllowItFor": "Location permission is blocked. Allow it for Unum in the system settings.",
   "thisTheServerDidNotReturnAPairing": "The server did not return a pairing token.",
@@ -668,7 +661,7 @@
   },
   "thisUseThisComputer": "Use this computer",
   "computerOnboarding": "Allow access to this computer?",
-  "computerFullAccess": "While Unum runs, the assistant can read, change and delete files in all folders your account can access and run commands as you. Turn this off in Settings → This device.",
+  "computerFullAccess": "While running, Unum can read, change and delete files in all folders your account can access and run commands as you. Turn this off in Settings → This device.",
   "thisThisBuildOfUnumDoesNotInclude": "This build of Unum does not include envd.",
   "windowMinimize": "Minimize",
   "windowRestore": "Restore",
@@ -676,8 +669,8 @@
   "windowClose": "Close",
   "mcpCouldNotOpenTheSignInPage": "Could not open the sign-in page.",
   "mcpTheSignInDidNotFinishTry": "The sign-in did not finish. Try again.",
-  "appsConfirmAction": "{action}: {name}?",
-  "@appsConfirmAction": {
+  "capsulesConfirmAction": "{action}: {name}?",
+  "@capsulesConfirmAction": {
     "placeholders": {
       "action": {
         "type": "String"
@@ -687,25 +680,25 @@
       }
     }
   },
-  "appsResetData": "Reset data",
-  "appsThisPermanentlyClearsTheAppSPrivate": "This permanently clears the app’s private data and run history. Shared files are kept.",
-  "appsTheCodeTestsAndPrivateDataWill": "The code, tests and private data will be deleted. Shared files are kept.",
-  "appsRefreshApps": "Refresh apps",
-  "appsInstalledApps": "Installed apps",
-  "appsAskTheAssistantToCreateAndTest": "Ask the assistant to create and test a JavaScript app. Live runs follow your permission settings.",
-  "appsNoMiniAppsInstalled": "No apps installed.",
-  "appsPrivateStorage": "Private storage: {count} keys",
-  "@appsPrivateStorage": {
+  "capsulesResetData": "Reset data",
+  "capsulesResetWarning": "This permanently clears the capsule’s private data and run history. Shared files are kept.",
+  "capsulesTheCodeTestsAndPrivateDataWill": "The code, tests and private data will be deleted. Shared files are kept.",
+  "capsulesRefresh": "Refresh capsules",
+  "capsulesInstalled": "Installed capsules",
+  "capsulesIntroduction": "Capsules are JavaScript programs that run in Unum. Ask Unum to create and test one. Live runs follow your permission settings.",
+  "capsulesEmpty": "No capsules installed.",
+  "capsulesPrivateStorage": "Private storage: {count} keys",
+  "@capsulesPrivateStorage": {
     "placeholders": {
       "count": {
         "type": "String"
       }
     }
   },
-  "appsUninstall": "Uninstall",
-  "appsRequestedAccess": "Requested access",
-  "appsTests": "Tests",
-  "appsNoTestsSaved": "No tests saved.",
+  "capsulesUninstall": "Uninstall",
+  "capsulesRequestedAccess": "Requested access",
+  "capsulesTests": "Tests",
+  "capsulesNoTestsSaved": "No tests saved.",
   "environmentCreated": "Created {name}",
   "@environmentCreated": {
     "placeholders": {
@@ -735,9 +728,9 @@
   },
   "environmentsRefresh": "Refresh",
   "environmentsAdd": "Add",
-  "environmentsPlacesWhereTheAgentRunsCodeSandboxes": "Places where the agent runs code. Sandboxes are isolated containers that can be snapshotted and rebuilt; computers are your own machines running envd.",
+  "environmentsPlacesWhereTheAgentRunsCodeSandboxes": "Places where Unum runs code. Sandboxes are isolated containers that can be snapshotted and rebuilt; computers are your own machines running envd.",
   "environmentsNoEnvironmentsYet": "No environments yet",
-  "environmentsAddASandboxSoTheAgentHas": "Add a sandbox so the agent has somewhere to run code.",
+  "environmentsAddASandboxSoTheAgentHas": "Add a sandbox so Unum has somewhere to run code.",
   "environmentsAddEnvironment": "Add environment",
   "environmentToggleHint": "Turn an environment off to pause access without disconnecting it.",
   "environmentsOnline": "Online",
@@ -804,7 +797,7 @@
   "filesRefreshFiles": "Refresh files",
   "filesUpload": "Upload",
   "filesSharedFiles": "Shared files",
-  "filesAvailableToTheAssistantWithYourApproval": "Available to the assistant with your approval. Up to 128 MiB per file.",
+  "filesAccessHint": "Available to Unum with your approval. Up to 128 MiB per file.",
   "filesNoSharedFilesYet": "No shared files yet.",
   "filesDelete": "Delete {name}",
   "@filesDelete": {
@@ -863,7 +856,7 @@
   "environmentEdit": "Edit environment",
   "environmentDisplayName": "Display name",
   "environmentDescription": "Description",
-  "environmentPurposeHint": "The agent can read both fields. Describe what this environment is for. Don’t include secrets.",
+  "environmentPurposeHint": "Unum can read both fields. Describe what this environment is for. Don’t include secrets.",
   "environmentSaved": "Environment saved",
   "homeNoConversationsYet": "No conversations yet.",
   "projectNewChat": "New chat in {name}",
@@ -899,10 +892,10 @@
       }
     }
   },
-  "mcpItsToolsDisappearAndItsSignIn": "Its tools disappear and its sign-in or token is deleted from the vault.",
+  "mcpItsToolsDisappearAndItsSignIn": "Its tools disappear and its sign-in or token is deleted from Vault.",
   "commonRemove": "Remove",
   "mcpAddServer": "Add server",
-  "mcpConnectExternalToolsUsingMCPSignIns": "Connect external tools using MCP. Sign-ins and tokens stay in the vault.",
+  "mcpConnectExternalToolsUsingMCPSignIns": "Connect external tools using MCP. Sign-ins and tokens stay in Vault.",
   "mcpLetUnumAddServices": "Let Unum add services",
   "mcpYouStillChooseWhetherToSignIn": "You still choose whether to sign in or provide a token.",
   "mcpServers": "Servers",
@@ -919,7 +912,7 @@
   "mcpTokenNeeded": "Token needed",
   "mcpOff": "Off",
   "mcpError": "Error",
-  "mcpAddedByTheAssistant": "added by the assistant",
+  "mcpAddedByUnum": "added by Unum",
   "mcpSignInAgain": "Sign in again",
   "mcpReplaceToken": "Replace token",
   "mcpReloadTools": "Reload tools",
@@ -949,7 +942,7 @@
       }
     }
   },
-  "mcpAfterAddingASignInWindowOpens": "After adding, a sign-in window opens. Your account stays connected; tokens are kept in the vault.",
+  "mcpAfterAddingASignInWindowOpens": "After adding, a sign-in window opens. Your account stays connected; tokens are kept in Vault.",
   "mcpTokenFor": "Token for {name}",
   "@mcpTokenFor": {
     "placeholders": {
@@ -958,7 +951,7 @@
       }
     }
   },
-  "mcpSavedInTheVaultItIsNever": "Saved in the vault; it is never shown again.",
+  "mcpSavedInTheVaultItIsNever": "Saved in Vault; it is never shown again.",
   "commonSave": "Save",
   "policyAsk": "Ask",
   "policyCheckWithMeBeforeMakingChangesReading": "Check with me before making changes. Reading and browsing don’t need approval.",
@@ -1094,10 +1087,10 @@
   },
   "skillsImport": "Import",
   "skillsNewSkill": "New skill",
-  "skillsSavedProceduresTheAssistantFollowsForRecurring": "Saved procedures the assistant follows for recurring tasks. A skill is instructions plus files (scripts, templates) that run in an environment.",
+  "skillsIntroduction": "Saved procedures Unum follows for recurring tasks. A skill is instructions plus files (scripts, templates) that run in an environment.",
   "skillsLetUnumManageSkills": "Let Unum manage skills",
   "skillsCreateUpdateOrDeleteSkillsYourApproval": "Create, update or delete skills. Your approval preferences still apply.",
-  "skillsTurnedOffSkillsAreKeptButThe": "Turned-off skills are kept but the assistant does not see them.",
+  "skillsTurnedOffSkillsAreKeptButThe": "Turned-off skills are kept but Unum does not see them.",
   "skillsNoSkillsYetCreateOneOrImport": "No skills yet. Create one or import a zip with a SKILL.md.",
   "skillsFileCount": "{count, plural, =1{1 file} other{{count} files}}",
   "@skillsFileCount": {
@@ -1108,7 +1101,7 @@
     }
   },
   "skillsSystemReadOnly": "System · Read only",
-  "skillsSavedByTheAssistant": "saved by the assistant",
+  "skillsSavedByUnum": "saved by Unum",
   "skillsSaved": "Saved {name}.",
   "@skillsSaved": {
     "placeholders": {
@@ -1124,18 +1117,18 @@
   "skillsLowercaseLettersDigitsAndDashes": "Lowercase letters, digits and dashes.",
   "skillsWhenToUseIt": "When to use it",
   "skillsUseWhenTheUserAsksForA": "Use when the user asks for a PDF report of …",
-  "skillsTheAssistantPicksSkillsByThisLine": "The assistant picks skills by this line.",
+  "skillsSelectionHint": "Unum picks skills by this line.",
   "skillsUseThisSkill": "Use this skill",
   "skillsInstructions": "Instructions",
-  "skillsMarkdownTheAssistantReadsThisBeforeFollowing": "Markdown. The assistant reads this before following the skill.",
+  "skillsMarkdownHint": "Markdown. Unum reads this before following the skill.",
   "skillsSteps": "# Steps\n1. …",
-  "skillsScriptsAndTemplatesTheInstructionsReferTo": "Scripts and templates the instructions refer to. The assistant copies them into an environment to run them.",
+  "skillsScriptsAndTemplatesTheInstructionsReferTo": "Scripts and templates the instructions refer to. Unum copies them into an environment to run them.",
   "skillsAddFile": "Add file",
   "skillsNoFiles": "No files.",
   "skillsPath": "Path",
   "skillsRemoveFile": "Remove file",
-  "thisThisAppHasNoDeviceFeaturesHere": "This app has no device features on this platform.",
-  "deviceCapabilities": "What the assistant may use on this {kind}, only while Unum runs here. Changes take effect at once.",
+  "thisThisAppHasNoDeviceFeaturesHere": "Unum has no device features on this platform.",
+  "deviceCapabilities": "These features are available only while Unum runs on this {kind}. Changes take effect immediately.",
   "@deviceCapabilities": {
     "placeholders": {
       "kind": {
@@ -1149,7 +1142,7 @@
   "deviceComputer": "computer",
   "thisNotAvailableOnThisDevice": "Not available on this device.",
   "thisNotRunning": "Not running",
-  "vaultDeleteConsequences": "The assistant can no longer use this credential for {host}. It will ask you again when it needs it.",
+  "vaultDeleteConsequences": "Unum can no longer use this credential for {host}. It will ask you again when it needs it.",
   "@vaultDeleteConsequences": {
     "placeholders": {
       "host": {
@@ -1173,9 +1166,9 @@
       }
     }
   },
-  "vaultSignInsAndTokensTheAssistantUses": "Sign-ins and tokens the assistant uses on your behalf, and the sign-in state its browser keeps between sessions. They are sealed on the server: the assistant can use them but never read them, and this page never shows them. Delete a saved browser sign-in to sign the browser out of that site.",
+  "vaultIntroduction": "Sign-ins and tokens Unum uses on your behalf, and the sign-in state its browser keeps between sessions. They are sealed on the server: Unum can use them but never read them, and this page never shows them. Delete a saved browser sign-in to sign the browser out of that site.",
   "vaultStoredCredentials": "Stored credentials",
-  "vaultAddedWhenTheAssistantAsksYouTo": "Added when the assistant asks you to sign in or connect a service.",
+  "vaultSetupHint": "Added when Unum asks you to sign in or connect a service.",
   "vaultNothingStoredYet": "Nothing stored yet.",
   "vaultAPIToken": "API token",
   "vaultConnectedAccount": "Connected account",
@@ -1217,7 +1210,7 @@
   },
   "routerCannotReachTheServer": "Cannot reach the server",
   "routerRetry": "Retry",
-  "approvalAppInstall": "Install or replace this app? Replacement clears its private storage.",
+  "approvalCapsuleInstall": "Install or replace this capsule? Replacement clears its private storage.",
   "approvalRuntime": "Read: {read} · Write: {write} · HTTPS scopes: {fetch}. GET/HEAD may run within scope. Other methods may require separate approval.",
   "@approvalRuntime": {
     "placeholders": {
@@ -1287,12 +1280,12 @@
   "homeContent": "Page content",
   "browserBackspace": "Backspace",
   "browserEnter": "Enter",
-  "appsNoRuns": "No runs yet.",
-  "appsCompleted": "Completed",
-  "activityInstalledApps": "Check installed apps",
-  "activitySaveApp": "Save the app",
-  "activityTestApp": "Test the app",
-  "activityRunApp": "Run the app",
+  "capsulesNoRuns": "No runs yet.",
+  "capsulesCompleted": "Completed",
+  "activityInstalledCapsules": "Check installed capsules",
+  "activitySaveCapsule": "Save the capsule",
+  "activityTestCapsule": "Test the capsule",
+  "activityRunCapsule": "Run the capsule",
   "activityCheckSchedules": "Check scheduled tasks",
   "activitySchedule": "Schedule a task",
   "activityRunSchedule": "Run a scheduled task",
@@ -1300,7 +1293,7 @@
   "activitySearchNotes": "Search saved notes",
   "activityReadNote": "Read a note",
   "activitySaveNote": "Save a note",
-  "activityAppGuide": "Review the app guide",
+  "activityCapsuleGuide": "Review the capsule guide",
   "activityCompacting": "Compacting conversation… {progress}",
   "@activityCompacting": {
     "placeholders": {
@@ -1309,7 +1302,7 @@
       }
     }
   },
-  "activityPreparingApp": "Preparing the app…",
+  "activityPreparingCapsule": "Preparing the capsule…",
   "chatCompacted": "Context compacted · {before} → {after}",
   "@chatCompacted": {
     "placeholders": {
@@ -1394,7 +1387,7 @@
   "agentsEstimatedTokens": "Estimated tokens",
   "agentsTokenLabel": "Tokens",
   "agentsStop": "Stop agent",
-  "commonApp": "App",
+  "commonCapsule": "Capsule",
   "commandCompact": "Summarize older messages",
   "commandContext": "Show token budget",
   "commandHelp": "Show commands",
@@ -1493,12 +1486,12 @@
   "scheduleAction": "Action",
   "scheduleAgent": "Agent task",
   "scheduleReminder": "Reminder",
-  "scheduleInstallFirst": "Install an app first.",
-  "scheduleInstalledApp": "Installed app",
-  "scheduleSelectApp": "Choose an app",
+  "scheduleInstallFirst": "Install a capsule first.",
+  "scheduleInstalledCapsule": "Installed capsule",
+  "scheduleSelectCapsule": "Choose a capsule",
   "commonUnavailable": "Unavailable",
-  "scheduleApprove": "Saving approves the current app version for scheduling. Changes to code or grants require review.",
-  "scheduleAgentHint": "What should the assistant do?",
+  "scheduleApprove": "Saving approves the current capsule version for scheduling. Changes to code or grants require review.",
+  "scheduleAgentHint": "What should Unum do?",
   "scheduleReminderHint": "What should we remind you about?",
   "scheduleScopeValue": "Scope: {scope}",
   "@scheduleScopeValue": {
@@ -1535,7 +1528,7 @@
   "scheduleDefaultModel": "Default model",
   "scheduleTimeoutHint": "Minutes · 1–60",
   "scheduleGraceHint": "Minutes · 0 to skip missed runs",
-  "scheduleGraceHelp": "Only the latest missed run is considered. Defaults: one hour, one minute for apps, unlimited for one-time reminders.",
+  "scheduleGraceHelp": "Only the latest missed run is considered. Defaults: one hour, one minute for capsules, unlimited for one-time reminders.",
   "scheduleRestart": "Saving restarts the schedule and occurrence count.",
   "scheduleSave": "Save task",
   "scheduleCreate": "Create task",
@@ -1596,7 +1589,7 @@
   "schedulesExecution": "Execution and access",
   "schedulesExecutionHint": "Disabling execution stops new runs, not work already running. Chat access is separate. Changes from chat always need confirmation.",
   "schedulesEnable": "Run scheduled tasks",
-  "schedulesAccess": "Assistant access",
+  "schedulesAccess": "Unum access",
   "schedulesAll": "All tasks",
   "schedulesNextLocal": "Next run: {time} (local)",
   "@schedulesNextLocal": {
@@ -1606,8 +1599,8 @@
       }
     }
   },
-  "schedulesApp": "App: {name}",
-  "@schedulesApp": {
+  "schedulesCapsule": "Capsule: {name}",
+  "@schedulesCapsule": {
     "placeholders": {
       "name": {
         "type": "String"
@@ -1639,11 +1632,11 @@
   },
   "schedulesOpenChat": "Open conversation",
   "settingsFeatures": "Features",
-  "settingsNotesHint": "Manage saved notes and assistant access",
+  "settingsNotesHint": "Manage saved notes and Unum access",
   "settingsSubagents": "Subagents",
   "settingsSubagentsHint": "Delegate tasks and set limits",
   "settingsSchedulesHint": "Manage recurring and one-time tasks",
-  "providerRemoveHint": "This deletes the connection and its saved key and headers from the vault.",
+  "providerRemoveHint": "This deletes the connection and its saved key and headers from Vault.",
   "providerDefault": "Default model",
   "providerDefaultHint": "New chats start with this model. A chat keeps its model; if its provider is removed, it switches to this one.",
   "providerList": "Providers",
@@ -1694,7 +1687,7 @@
   "statusInterrupted": "Interrupted",
   "statusLimit": "Step limit reached",
   "requestHelpPrivate": "Only you can see this tab · up to 10 minutes",
-  "requestVaultReassurance": "Stored safely in the vault.",
+  "requestVaultReassurance": "Stored safely in Vault.",
   "requestCodeReassurance": "Used once, never saved.",
   "requestCodeTitle": "Verification code",
   "requestAccountTitle": "Choose an account"

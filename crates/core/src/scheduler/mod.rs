@@ -125,12 +125,12 @@ pub async fn validate(app: &App, d: &mut Definition) -> Result<i64> {
             prompt
         }
         Action::Reminder { message } => message,
-        Action::App { name, args, digest } => {
+        Action::Capsule { name, args, digest } => {
             ensure!(
                 d.project_id.is_none() && args.is_object() && args.to_string().len() <= 32768,
-                "Apps require global scope and JSON object arguments"
+                "Capsules require global scope and JSON object arguments"
             );
-            let script = &app.runtime.app_info(name).await?["script"];
+            let script = &app.runtime.capsule_info(name).await?["script"];
             *digest = Some(crate::runtime::script_digest(script));
             name
         }
@@ -185,14 +185,14 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
     let edited = if op == "edit" {
         let d = req.definition.as_mut().context("Missing definition")?;
         let previous_digest = match &d.action {
-            Action::App { digest, .. } => digest.clone(),
+            Action::Capsule { digest, .. } => digest.clone(),
             _ => None,
         };
         let next = validate(app, d).await?;
-        if let Action::App { digest, .. } = &d.action
+        if let Action::Capsule { digest, .. } = &d.action
             && previous_digest.is_some()
         {
-            ensure!(*digest == previous_digest, "App changed. Review its new version first.");
+            ensure!(*digest == previous_digest, "Capsule changed. Review its new version first.");
         }
         Some((serde_json::to_string(d)?, next))
     } else {
@@ -324,7 +324,7 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
 fn expired(d: &Definition, at: i64, time: i64) -> bool {
     let grace = d.grace_minutes.map(|m| m * 60).unwrap_or(match d.action {
         Action::Reminder { .. } if d.trigger.frequency == Frequency::Once => i64::MAX,
-        Action::App { .. } => 60,
+        Action::Capsule { .. } => 60,
         _ => 3600,
     });
     // Small tolerance for the polling interval, even with missed runs disabled.

@@ -95,9 +95,9 @@ pub fn router(app: AppState) -> Router {
         .route("/mcp/{id}/token", axum::routing::put(set_mcp_token))
         .route("/mcp/{id}/refresh", post(refresh_mcp))
         .route("/mcp/{id}/connect", post(connect_mcp))
-        .route("/apps", get(list_apps))
-        .route("/apps/{name}", get(app_info).delete(uninstall_app))
-        .route("/apps/{name}/reset", post(reset_app))
+        .route("/capsules", get(list_capsules))
+        .route("/capsules/{name}", get(capsule_info).delete(uninstall_capsule))
+        .route("/capsules/{name}/reset", post(reset_capsule))
         .route(
             "/attachments",
             post(upload_attachment)
@@ -962,30 +962,30 @@ fn bad_request(e: anyhow::Error) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"))
 }
 
-async fn list_apps(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
-    Ok(Json(app.runtime.list("apps").await?))
+async fn list_capsules(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
+    Ok(Json(app.runtime.list("capsules").await?))
 }
-async fn app_info(
+async fn capsule_info(
     State(app): State<AppState>,
     _: Authed,
     Path(name): Path<String>,
 ) -> ApiResult<serde_json::Value> {
-    Ok(Json(app.runtime.app_info(&name).await.map_err(bad_request)?))
+    Ok(Json(app.runtime.capsule_info(&name).await.map_err(bad_request)?))
 }
-async fn reset_app(
+async fn reset_capsule(
     State(app): State<AppState>,
     _: Authed,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    app.runtime.remove_app(&name, true).await.map_err(bad_request)?;
+    app.runtime.remove_capsule(&name, true).await.map_err(bad_request)?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn uninstall_app(
+async fn uninstall_capsule(
     State(app): State<AppState>,
     _: Authed,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    app.runtime.remove_app(&name, false).await.map_err(bad_request)?;
+    app.runtime.remove_capsule(&name, false).await.map_err(bad_request)?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[derive(serde::Deserialize)]

@@ -21,7 +21,7 @@ OUT.mkdir(exist_ok=True, parents=True)
 STATUS = dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
               llm_defaults=dict(base_url='', model='', has_key=False, presets=[]))
 PAGES = ['boot', 'boot-settings', 'chat', 'project', 'picker', 'skills', 'files', 'mcp', 'environments', 'model', 'notes',
-         'scheduled-tasks', 'policy', 'vault', 'subagents', 'apps', 'devices', 'skills/example']
+         'scheduled-tasks', 'policy', 'vault', 'subagents', 'capsules', 'devices', 'skills/example']
 
 
 async def capture(browser, name, size, theme):

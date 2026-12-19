@@ -120,7 +120,7 @@ async def desktop(page: Page):
     categories = await sem(page).aria_snapshot()
     check(await sem(page).get_by_role("button", name="New chat", exact=True).count() == 0,
           "settings replaces the main navigation")
-    check(all(label in categories for label in ("Assistant", "Features", "Apps", "Notes", "Vault", "Workspace", "Access & security", "Permissions", "MCP services")), "settings groups are visible")
+    check(all(label in categories for label in ("Unum", "Features", "Capsules", "Notes", "Vault", "Workspace", "Access & security", "Permissions", "MCP services")), "settings groups are visible")
     await button(page, "Signed-in devices")
     check(path(page) == "/settings/devices", f"category has its own address ({path(page)})")
     check(await wait_text(page, "Signed-in devices", 10, exact=False), "devices page content")
@@ -218,6 +218,9 @@ async def phone(page: Page):
     await page.goto(f"{BASE}/settings")
     await ready(page)
     check(await phone_list(page), "phone /settings is the category list")
+    # Scroll the security section into Flutter's semantics tree before selecting it.
+    await page.mouse.move(195, 650)
+    await page.mouse.wheel(0, 600)
     await button(page, "Signed-in devices")
     check(path(page) == "/settings/devices" and await wait_text(page, "Signed-in devices", 10, exact=False), f"phone pushes the category ({path(page)})")
     check(not await phone_list(page), "phone category hides the list")

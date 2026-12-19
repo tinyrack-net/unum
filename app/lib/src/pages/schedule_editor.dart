@@ -21,12 +21,12 @@ class _EditorState extends State<_Editor> {
   late final api = widget.session.api;
   final fields = <String, TextEditingController>{};
   String getText(String key) => fields[key]!.text.trim();
-  String frequency = 'once', type = 'agent', project = '', notify = 'always', app = '';
+  String frequency = 'once', type = 'agent', project = '', notify = 'always', capsule = '';
   Set<int> weekdays = {1, 2, 3, 4, 5};
   bool last = false, busy = false;
   String? error;
   List<int> upcoming = [];
-  List<String> apps = [];
+  List<String> capsules = [];
   List<Project> projects = [];
   bool get updating => widget.task != null && !widget.duplicate;
   @override
@@ -38,7 +38,7 @@ class _EditorState extends State<_Editor> {
     final a = t?.action;
     frequency = r?['frequency'] ?? 'once';
     type = a?['type'] ?? 'agent';
-    app = a?['name'] ?? '';
+    capsule = a?['name'] ?? '';
     project = d?['project_id'] ?? '';
     notify = d?['notify'] ?? 'always';
     last = r?['last_day'] == true;
@@ -80,7 +80,7 @@ class _EditorState extends State<_Editor> {
         }
       }
       projects = await widget.session.queries.fetch(Queries.projects);
-      apps = await widget.session.queries.fetch(Queries.apps);
+      capsules = await widget.session.queries.fetch(Queries.capsules);
     } catch (e) {
       error = e.toString();
     }
@@ -123,7 +123,7 @@ class _EditorState extends State<_Editor> {
     'grace_minutes': number('Grace period'),
     'trigger': trigger(),
     'action': switch (type) {
-      'app' => {'type': type, 'name': app, 'args': jsonDecode(getText('Arguments'))},
+      'capsule' => {'type': type, 'name': capsule, 'args': jsonDecode(getText('Arguments'))},
       'reminder' => {'type': type, 'message': getText('Message')},
       _ => {
         'type': type,
@@ -216,17 +216,18 @@ class _EditorState extends State<_Editor> {
             _select(context.l10n.scheduleAction, type, {
               'agent': context.l10n.scheduleAgent,
               'reminder': context.l10n.scheduleReminder,
-              if (project.isEmpty) 'app': context.l10n.commonApp,
+              if (project.isEmpty) 'capsule': context.l10n.commonCapsule,
             }, (v) => update(() => type = v)),
-            if (type == 'app') ...[
-              if (apps.isEmpty)
+            if (type == 'capsule') ...[
+              if (capsules.isEmpty)
                 Text(context.l10n.scheduleInstallFirst)
               else
-                _select(context.l10n.scheduleInstalledApp, app, {
-                  '': context.l10n.scheduleSelectApp,
-                  if (app.isNotEmpty && !apps.contains(app)) app: context.l10n.commonUnavailable,
-                  for (final name in apps) name: name,
-                }, (v) => update(() => app = v)),
+                _select(context.l10n.scheduleInstalledCapsule, capsule, {
+                  '': context.l10n.scheduleSelectCapsule,
+                  if (capsule.isNotEmpty && !capsules.contains(capsule))
+                    capsule: context.l10n.commonUnavailable,
+                  for (final name in capsules) name: name,
+                }, (v) => update(() => capsule = v)),
               field('Arguments', context.l10n.scheduleJson),
               Text(context.l10n.scheduleApprove),
             ] else ...[

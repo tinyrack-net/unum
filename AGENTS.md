@@ -96,6 +96,14 @@ Flutter's semantics tree, see `scripts/ui/README.md`). Look at the desktop and
 mobile screenshots in both dark and light mode before calling a UI change
 done. Do not drive the UI with desktop automation (CUA).
 
+## Product terminology
+
+* In user-facing text call the assistant Unum and the credential store
+  Vault (ko: 볼트, ja: ボールト). A saved JavaScript program running in Unum
+  is a capsule (ko: 캡슐, ja: カプセル), distinct from the Unum client and
+  external apps. Use capsule_* tools, the capsule argument and capsule routes
+  and storage names without aliases. Update all three ARB locales together.
+
 ## Client
 
 * `~/Workspaces/tinyrack/tinest` is an abandoned, unfinished project. It may

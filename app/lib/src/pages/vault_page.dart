@@ -107,11 +107,11 @@ class _VaultSettingsState extends State<VaultSettings> {
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        TRText(context.l10n.vaultSignInsAndTokensTheAssistantUses, color: TRTextColor.muted),
+        TRText(context.l10n.vaultIntroduction, color: TRTextColor.muted),
         if (_error != null) ErrorAlert(_error!),
         Section.list(
           title: context.l10n.vaultStoredCredentials,
-          description: context.l10n.vaultAddedWhenTheAssistantAsksYouTo,
+          description: context.l10n.vaultSetupHint,
           children: [
             if (secrets == null)
               _error != null

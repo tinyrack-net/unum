@@ -448,7 +448,7 @@ class AppSession extends ChangeNotifier {
   void touchConversation(String id) {
     queries.invalidate([
       Queries.conversations,
-      Queries.apps,
+      Queries.capsules,
       Queries.sharedFiles,
       Queries.skills,
       Queries.notes,

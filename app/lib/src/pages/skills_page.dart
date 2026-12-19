@@ -127,7 +127,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
         ],
       ),
       children: [
-        TRText(context.l10n.skillsSavedProceduresTheAssistantFollowsForRecurring, color: TRTextColor.muted),
+        TRText(context.l10n.skillsIntroduction, color: TRTextColor.muted),
         if (_error != null) ...[
           ErrorAlert(_error!),
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
@@ -190,7 +190,7 @@ class _SkillRow extends StatelessWidget {
     final meta = [
       if (s.files.isNotEmpty) context.l10n.skillsFileCount(s.files.length),
       if (s.source == 'system') context.l10n.skillsSystemReadOnly,
-      if (s.source == 'agent') context.l10n.skillsSavedByTheAssistant,
+      if (s.source == 'agent') context.l10n.skillsSavedByUnum,
     ].join(' · ');
     // The switch is the row's trailing control, so it shares the row's
     // hover and focus surface and lines up with the chevron-free rows.
@@ -409,7 +409,7 @@ class _SkillEditorState extends State<SkillEditor> {
           ),
           Section(
             title: context.l10n.skillsInstructions,
-            description: context.l10n.skillsMarkdownTheAssistantReadsThisBeforeFollowing,
+            description: context.l10n.skillsMarkdownHint,
             child: const LoadingRegion(child: LoadingField(lines: 10)),
           ),
           Section(
@@ -434,7 +434,7 @@ class _SkillEditorState extends State<SkillEditor> {
                   label: context.l10n.skillsWhenToUseIt,
                   controller: _description,
                   placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
-                  helperText: context.l10n.skillsTheAssistantPicksSkillsByThisLine,
+                  helperText: context.l10n.skillsSelectionHint,
                 ),
                 Row(
                   spacing: TRSpacing.medium,
@@ -452,7 +452,7 @@ class _SkillEditorState extends State<SkillEditor> {
           ),
           Section(
             title: context.l10n.skillsInstructions,
-            description: context.l10n.skillsMarkdownTheAssistantReadsThisBeforeFollowing,
+            description: context.l10n.skillsMarkdownHint,
             child: TRTextarea(controller: _body, minLines: 10, placeholder: context.l10n.skillsSteps),
           ),
           Section(

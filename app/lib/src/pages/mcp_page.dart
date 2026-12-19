@@ -280,7 +280,7 @@ class _ServerRowState extends State<_ServerRow> {
                     ],
                   ),
                   TRText(
-                    [host, if (s.source == 'agent') context.l10n.mcpAddedByTheAssistant].join(' · '),
+                    [host, if (s.source == 'agent') context.l10n.mcpAddedByUnum].join(' · '),
                     variant: TRTextVariant.bodySm,
                     color: TRTextColor.muted,
                     truncate: true,

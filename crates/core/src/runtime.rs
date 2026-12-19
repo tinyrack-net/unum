@@ -21,7 +21,7 @@ use worker::Worker;
 
 pub struct Resources {
     pub(crate) store: Arc<dyn ObjectStore>,
-    apps: tokio::sync::Mutex<()>,
+    capsules: tokio::sync::Mutex<()>,
 }
 fn key(area: &str, name: &str) -> Result<Path> {
     ensure!(
@@ -44,7 +44,7 @@ impl Resources {
             std::fs::create_dir_all(&root)?;
             Arc::new(LocalFileSystem::new_with_prefix(root)?)
         };
-        Ok(Self { store, apps: Default::default() })
+        Ok(Self { store, capsules: Default::default() })
     }
     pub async fn list(&self, area: &str) -> Result<Vec<String>> {
         let mut stream = self.store.list(Some(&Path::from(format!("unum/{area}"))));
@@ -101,18 +101,18 @@ impl Resources {
         }
         copy
     }
-    pub async fn app_info(&self, name: &str) -> Result<Value> {
-        let app: App = serde_json::from_slice(&self.read("apps", name).await?)?;
-        Ok(json!({"name":name,"script":app.script,"stored_keys":app.storage.len()}))
+    pub async fn capsule_info(&self, name: &str) -> Result<Value> {
+        let capsule: Capsule = serde_json::from_slice(&self.read("capsules", name).await?)?;
+        Ok(json!({"name":name,"script":capsule.script,"stored_keys":capsule.storage.len()}))
     }
-    pub async fn remove_app(&self, name: &str, reset: bool) -> Result<()> {
-        let _guard = self.apps.lock().await;
+    pub async fn remove_capsule(&self, name: &str, reset: bool) -> Result<()> {
+        let _guard = self.capsules.lock().await;
         if reset {
-            let mut app: App = serde_json::from_slice(&self.read("apps", name).await?)?;
-            app.storage.clear();
-            self.write("apps", name, serde_json::to_vec(&app)?).await?;
+            let mut capsule: Capsule = serde_json::from_slice(&self.read("capsules", name).await?)?;
+            capsule.storage.clear();
+            self.write("capsules", name, serde_json::to_vec(&capsule)?).await?;
         } else {
-            self.store.delete(&key("apps", name)?).await?;
+            self.store.delete(&key("capsules", name)?).await?;
         }
         Ok(())
     }
@@ -122,8 +122,16 @@ impl Resources {
     }
 }
 
-const TOOLS: [&str; 8] =
-    ["dry_run", "files_list", "files_read", "files_write", "fetch", "runtime_run", "app_save", "app_list"];
+const TOOLS: [&str; 8] = [
+    "dry_run",
+    "files_list",
+    "files_read",
+    "files_write",
+    "fetch",
+    "runtime_run",
+    "capsule_save",
+    "capsule_list",
+];
 pub fn is_tool(name: &str) -> bool {
     TOOLS.contains(&name)
 }
@@ -135,7 +143,7 @@ pub fn specs() -> Vec<ToolSpec> {
     run["tests"] = string.clone();
     let mut save = run.clone();
     save["name"] = string.clone();
-    run["app"] = string.clone();
+    run["capsule"] = string.clone();
     run["skill"] = string.clone();
     run["script"] = string.clone();
     let mut dry = run.clone();
@@ -144,7 +152,7 @@ pub fn specs() -> Vec<ToolSpec> {
     dry["storage"] = json!({"type":"object"});
     let forms = [
         (
-            "Debug JavaScript or saved app with mock inputs, responses and storage only. Optional tests: test('name',()=>assert(result===42)). Never commits.",
+            "Debug JavaScript or a saved capsule with mock inputs, responses and storage only. Optional tests: test('name',()=>assert(result===42)). Never commits.",
             dry,
             vec![],
         ),
@@ -157,16 +165,16 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["url"],
         ),
         (
-            "Run a plain JavaScript async function body (code), saved app (app), or skill + script. Read runtime skill first.",
+            "Run a plain JavaScript async function body (code), saved capsule (capsule), or skill + script. Read runtime skill first.",
             run,
             vec![],
         ),
         (
-            "Install or replace a JavaScript app with fixed grants. Resets private storage.",
+            "Install or replace a JavaScript capsule with fixed grants. Resets private storage.",
             save,
             vec!["name", "code"],
         ),
-        ("List installed apps", json!({}), vec![]),
+        ("List installed capsules", json!({}), vec![]),
     ];
     TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|ToolSpec{kind:"function",function:FunctionSpec{name,description,parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}}).collect()
 }
@@ -181,7 +189,7 @@ struct Script {
     args: Value,
 }
 #[derive(Serialize, Deserialize)]
-struct App {
+struct Capsule {
     script: Script,
     storage: BTreeMap<String, Value>,
 }
@@ -206,7 +214,9 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<()> {
             arguments["url"].as_str().unwrap_or_default(),
             if arguments["credential"].is_string() { " with Vault authentication" } else { "" }
         ),
-        "app_save" => "Install or replace this app? Replacement clears its private storage.".to_string(),
+        "capsule_save" => {
+            "Install or replace this capsule? Replacement clears its private storage.".to_string()
+        }
         _ => format!("{name}: review this one-time request and its data access"),
     };
     ensure!(
@@ -246,7 +256,7 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
     }
     let out = match name {
         "files_list" => json!(r.list("files").await?),
-        "app_list" => json!(r.list("apps").await?),
+        "capsule_list" => json!(r.list("capsules").await?),
         "files_read" => json!(String::from_utf8(r.read("files", field(args, "name")?).await?)?),
         "files_write" => {
             r.write("files", field(args, "name")?, field(args, "text")?.as_bytes().to_vec()).await?;
@@ -266,16 +276,16 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
                 json!(turn.vault.fetch(&req).await?)
             }
         }
-        "app_save" => {
+        "capsule_save" => {
             let mut data = args.clone();
-            data.as_object_mut().context("app")?.remove("name");
+            data.as_object_mut().context("capsule")?.remove("name");
             let script: Script = serde_json::from_value(data)?;
             ensure!(!script.code.is_empty(), "missing code");
-            let _guard = r.apps.lock().await;
+            let _guard = r.capsules.lock().await;
             r.write(
-                "apps",
+                "capsules",
                 field(args, "name")?,
-                serde_json::to_vec(&App { script, storage: Default::default() })?,
+                serde_json::to_vec(&Capsule { script, storage: Default::default() })?,
             )
             .await?;
             json!("installed")
@@ -369,7 +379,7 @@ pub fn script_digest(script: &Value) -> String {
 }
 pub async fn scheduled(turn: &Turn<'_>, name: &str, args: Value, digest: &str) -> Result<String> {
     let ask = allowed(turn, "runtime_run").await? == Decision::Ask;
-    run(turn, "runtime_run", json!({"app":name,"args":args}), ask, Some(digest)).await
+    run(turn, "runtime_run", json!({"capsule":name,"args":args}), ask, Some(digest)).await
 }
 async fn run(
     turn: &Turn<'_>,
@@ -396,15 +406,15 @@ async fn run(
     } else {
         None
     };
-    let app_name = obj.remove("app");
+    let capsule_name = obj.remove("capsule");
     let mut original = None;
-    let mut app = if let Some(name) = &app_name {
-        let bytes = r.read("apps", name.as_str().context("app name")?).await?;
-        let installed = serde_json::from_slice::<App>(&bytes)?;
+    let mut capsule = if let Some(name) = &capsule_name {
+        let bytes = r.read("capsules", name.as_str().context("capsule name")?).await?;
+        let installed = serde_json::from_slice::<Capsule>(&bytes)?;
         if let Some(expected) = digest {
             ensure!(
                 script_digest(&json!(installed.script)) == expected,
-                "App changed. Review and save the task again."
+                "Capsule changed. Review and save the task again."
             );
         }
         original = Some(bytes);
@@ -429,9 +439,9 @@ async fn run(
             ensure!(!obj.contains_key("code"), "choose code or a script");
             obj.insert("code".into(), json!(f.content));
         }
-        App { script: serde_json::from_value(data.clone())?, storage: Default::default() }
+        Capsule { script: serde_json::from_value(data.clone())?, storage: Default::default() }
     };
-    let s = &app.script;
+    let s = &capsule.script;
     ensure!(
         !s.code.is_empty()
             && s.code.len() <= 128 * 1024
@@ -472,7 +482,7 @@ async fn run(
     }
     let args = data.get("args").unwrap_or(&s.args);
     if ask {
-        approve(turn, "runtime_run", json!({"app":app_name,"script":s,"args":args})).await?;
+        approve(turn, "runtime_run", json!({"capsule":capsule_name,"script":s,"args":args})).await?;
     }
     let mut req = Execution {
         live: true,
@@ -480,7 +490,7 @@ async fn run(
         code: s.code.clone(),
         inputs: Default::default(),
         args: args.clone(),
-        storage: std::mem::take(&mut app.storage),
+        storage: std::mem::take(&mut capsule.storage),
         responses: Default::default(),
     };
     for name in &s.read {
@@ -507,13 +517,13 @@ async fn run(
     );
     let binary =
         out.binary_files.iter().map(|(k, v)| Ok((k, STANDARD.decode(v)?))).collect::<Result<Vec<_>>>()?;
-    if let Some(name) = app_name {
-        let name = name.as_str().context("app name")?;
-        let _guard = r.apps.lock().await;
-        ensure!(Some(r.read("apps", name).await?) == original, "app changed during execution");
-        app.storage = out.storage;
-        let bytes = serde_json::to_vec(&app)?;
-        r.write("apps", name, bytes).await?;
+    if let Some(name) = capsule_name {
+        let name = name.as_str().context("capsule name")?;
+        let _guard = r.capsules.lock().await;
+        ensure!(Some(r.read("capsules", name).await?) == original, "capsule changed during execution");
+        capsule.storage = out.storage;
+        let bytes = serde_json::to_vec(&capsule)?;
+        r.write("capsules", name, bytes).await?;
     }
     for (k, v) in binary {
         r.write("files", k, v).await?;

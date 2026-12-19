@@ -30,7 +30,7 @@ pub struct Trigger {
 pub enum Action {
     Agent { prompt: String, model: Option<String> },
     Reminder { message: String },
-    App { name: String, args: serde_json::Value, digest: Option<String> },
+    Capsule { name: String, args: serde_json::Value, digest: Option<String> },
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

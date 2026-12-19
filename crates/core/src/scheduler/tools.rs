@@ -110,7 +110,7 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
                       "enum": [
                         "agent",
                         "reminder",
-                        "app"
+                        "capsule"
                       ]
                     },
                     "prompt": {
@@ -149,7 +149,7 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
         }
         let description = match name {
             "schedule_create" => {
-                "Schedule an agent (prompt), reminder (message) or installed app (name and args). Weekdays: Monday=1. Requires user confirmation."
+                "Schedule an agent (prompt), reminder (message) or installed capsule (type: capsule, name and args). Weekdays: Monday=1. Requires user confirmation."
             }
             "schedule_update" => "Replace the full task definition and restart its schedule.",
             "schedule_run" => "Run once now without shifting future runs.",

@@ -124,10 +124,10 @@ async def main():
         # Credential.
         await send(page, 'Sign in @call request_credential {"name": "Example", "origin": "https://example.com", '
                          '"kind": "login"} @say {{last}}')
-        save = sem(page).get_by_role("button", name="Save to vault")
+        save = sem(page).get_by_role("button", name="Save to Vault")
         check(await wait(page, lambda: save.count()), "credential card shows the form")
         text = await sem(page).inner_text()
-        check("Stored safely in the vault." in text and "AI can" not in text,
+        check("Stored safely in Vault." in text and "AI can" not in text,
               "credential card has a short vault line and no explanation")
         await shots(page, "03-credential")
         boxes = sem(page).get_by_role("textbox")
@@ -143,8 +143,8 @@ async def main():
         html = await page.content()
         check(SECRET not in await sem(page).inner_text(), "the password is not in the accessibility tree")
         await save.click()
-        check(await wait(page, lambda: resolved(page, "Saved to the vault"), 30),
-              "stored card collapses to 'Saved to the vault'")
+        check(await wait(page, lambda: resolved(page, "Saved to Vault"), 30),
+              "stored card collapses to 'Saved to Vault'")
         await wait(page, lambda: sem(page).get_by_role("button", name="Send").count(), 120)
         await shots(page, "04-after")
         check(SECRET not in await sem(page).inner_text(), "the password is nowhere on the page after saving")
@@ -175,7 +175,7 @@ async def main():
         await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
         await page.wait_for_timeout(2500)
-        check(await resolved(page, "Saved to the vault") > 0, "stored card survives reload")
+        check(await resolved(page, "Saved to Vault") > 0, "stored card survives reload")
         check(SECRET not in await page.content(), "the password is not in the reloaded page")
         vault = c.get(f"{BASE}/api/vault/secrets", headers=h)
         check(SECRET not in vault.text and any(s["origin"] == "https://example.com" for s in vault.json()),
