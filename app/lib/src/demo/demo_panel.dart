@@ -41,6 +41,7 @@ class Scenario {
   static final all = [
     Scenario('chat.approval', '/c/demo', (l) => l.statusWaiting),
     Scenario('chat.new', '/', (l) => l.chatNewConversation),
+    Scenario('chat.activity', '/c/demo', (l) => l.homeActivityDemo),
     Scenario('chat.markdown', '/c/demo', (_) => 'Markdown'),
     Scenario('chat.long', '/c/demo', (l) => l.demoLong),
     Scenario('chat.streaming', '/c/demo', (l) => l.demoStream),

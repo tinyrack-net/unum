@@ -5,6 +5,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:unum_app/src/activity.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
@@ -21,6 +22,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 class _Session implements AppSession {
+  @override
+  final activity = ActivityStore();
   @override
   bool get isDemo => false;
   @override

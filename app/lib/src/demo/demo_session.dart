@@ -27,7 +27,17 @@ class DemoSession extends AppSession {
     developer = true;
     stage = start;
     if (start == AppStage.unreachable) error = 'HTTP 503';
-    projects = [];
+    projects = backend.projects.map(Project.fromJson).toList();
+    if (scenario == 'chat.activity') {
+      activity.seed([
+        ConversationActivity(id: 'build', state: 'running'),
+        ConversationActivity(id: 'review', state: 'waiting'),
+        ConversationActivity(id: 'audit', state: 'running'),
+        ConversationActivity(id: 'translations', state: 'waiting'),
+        ConversationActivity(id: 'report', outcome: 'completed', resultSeq: 1),
+        ConversationActivity(id: 'tests', outcome: 'failed', resultSeq: 1),
+      ]);
+    }
     conversations = backend.summaries.map(ConversationSummary.fromJson).toList();
   }
   final DemoBackend backend;
@@ -131,9 +141,28 @@ class DemoBackend implements LocalBackend {
     'created_at': 1750000000,
     'updated_at': 1750000000,
   };
-  late final summaries = [summary('demo', 'Release review')];
+  late final projects = <_Json>[
+    if (scenario == 'chat.activity')
+      {'id': 'workspace', 'name': 'Workspace', 'env': 'sandbox-1', 'path': '/workspace'},
+  ];
+  late final summaries = [
+    summary('demo', 'Release review'),
+    if (scenario == 'chat.activity') ...[
+      summary('build', 'Build artifacts')..['project'] = 'workspace',
+      summary('review', 'Review changes')..['project'] = 'workspace',
+      summary('audit', 'Dependency audit'),
+      summary('translations', 'Translation review'),
+      summary('report', 'Weekly report'),
+      summary('tests', 'Integration tests'),
+    ],
+  ];
   int nextId = 0;
   late final history = <String, List<TranscriptItem>>{
+    if (scenario == 'chat.activity') ...{
+      'report': [const UserItem('Summarize this week.'), const AssistantItem('All milestones reached.')],
+      'tests': [const UserItem('Run the tests.'), const ErrorItem('Runtime unavailable')],
+      for (final id in ['build', 'review', 'audit', 'translations']) id: [UserItem('Review $id.')],
+    },
     'demo': [
       if (scenario == 'chat.long' || flags.contains(DemoFlag.longChat))
         for (var i = 1; i <= 50; i++) ...[
@@ -194,7 +223,7 @@ class DemoBackend implements LocalBackend {
   late final resources = <String, Object>{
     '/api/status': status,
     '/api/envs': envs,
-    '/api/projects': [],
+    '/api/projects': projects,
     '/api/conversations': summaries,
     '/api/settings/providers': {
       'default_id': 'demo',
@@ -393,7 +422,15 @@ class _DemoChat extends ChatConnection {
   void open(String? id, {String? project}) {
     _turn++;
     this.id = id;
-    _stream.add(Opened(id, List.of(store.history[id] ?? []), running: id == 'demo' && store.running));
+    _stream.add(
+      Opened(
+        id,
+        List.of(store.history[id] ?? []),
+        running: id == 'demo'
+            ? store.running
+            : const {'build', 'review', 'audit', 'translations'}.contains(id),
+      ),
+    );
   }
 
   @override

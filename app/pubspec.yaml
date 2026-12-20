@@ -8,6 +8,7 @@ environment:
 
 dependencies:
   crypto: ^3.0.8
+  dbus: ^0.7.15
   file_selector: ^1.1.0
   flutter:
     sdk: flutter
@@ -15,6 +16,7 @@ dependencies:
     sdk: flutter
   intl: any
   flutter_markdown_plus: ^1.1.0
+  flutter_local_notifications_windows: ^4.0.1
   flutter_timezone: ^5.1.1
   flutter_web_plugins:
     sdk: flutter
