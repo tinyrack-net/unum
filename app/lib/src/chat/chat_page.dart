@@ -78,8 +78,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   _Item? _snapshotStart;
   Object? _olderRequest;
   _Link _link = _Link.connecting;
+  // Leave the old offset intact while layout measures the new turn. Otherwise
+  // idle tail correction reaches the destination before animateTo can start.
+  bool _pendingSendScroll = false;
   late final _scroll = TranscriptController(
-    follow: () => _following.value,
+    follow: () => _following.value && !_pendingSendScroll,
     live: () => _running && _items.lastOrNull is _AssistantItem,
   );
   final _following = ValueNotifier(true);
@@ -455,8 +458,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
-  void _scrollToBottom() {
+  void _scrollToBottom({_UserItem? sent}) {
+    if (sent != null) _pendingSendScroll = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (sent != null) {
+        _pendingSendScroll = false;
+        if (!identical(sent, _anchor)) return;
+      }
       if (!mounted || !_scroll.hasClients || !_following.value) return;
       final pos = _scroll.position;
       // A long animated jump targets a stale estimate when large, unbuilt
@@ -465,7 +473,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       if (MediaQuery.disableAnimationsOf(context) || pos.extentAfter > pos.viewportDimension * 2) {
         _scroll.jumpTo(pos.maxScrollExtent);
       } else if (pos.extentAfter > 0) {
-        _scroll.animateTo(pos.maxScrollExtent, duration: TRMotion.normal, curve: TRMotion.standard);
+        _scroll.animateTo(
+          pos.maxScrollExtent,
+          duration: sent == null ? TRMotion.normal : TRMotion.normal * 2,
+          curve: sent == null ? TRMotion.standard : Curves.easeInOutCubic,
+        );
       }
     });
   }
@@ -707,7 +719,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
     _meter.invalidatePreview();
     _write((conn) => conn.send(text, selection: _pendingModel, attachments: files));
-    _scrollToBottom();
+    _scrollToBottom(sent: item);
   }
 
   void _write(void Function(ChatConnection) write) {
