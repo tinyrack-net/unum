@@ -86,7 +86,7 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
       'End date': r?['until'],
       'Occurrences': r?['count'],
       'Grace period': d?['grace_minutes'],
-      'Timeout': d?['timeout_minutes'] ?? 15,
+      'Timeout': initialTimeout,
     };
     for (final entry in initial.entries) {
       fields[entry.key] = TextEditingController(text: entry.value?.toString() ?? '');
@@ -134,6 +134,18 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
         (throw FormatException(context.l10n.scheduleNumberRequired((_fieldLabel(key)).toString())));
   }
 
+  int get initialTimeout =>
+      (widget.task?.definition['timeout_minutes'] as int?) ?? (widget.task == null ? 0 : 15);
+
+  int timeoutMinutes() {
+    if (type == 'reminder') return initialTimeout;
+    final minutes = number('Timeout') ?? 0;
+    if (minutes < 0 || minutes > 60) {
+      throw FormatException(context.l10n.scheduleTimeoutHint);
+    }
+    return minutes;
+  }
+
   ScheduleJson trigger() => {
     'frequency': frequency,
     'timezone': getText('Time zone'),
@@ -151,7 +163,7 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
     'name': getText('Name'),
     'project_id': project.isEmpty ? null : project,
     'notify': notify,
-    'timeout_minutes': number('Timeout'),
+    'timeout_minutes': timeoutMinutes(),
     'grace_minutes': number('Grace period'),
     'trigger': trigger(),
     'action': switch (type) {
@@ -353,7 +365,7 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
             trigger: Text(context.l10n.scheduleAdvanced),
             content: _stack([
               if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),
-              if (type != 'reminder') field('Timeout', context.l10n.scheduleTimeoutHint),
+              if (type != 'reminder') ...[field('Timeout', '0'), Text(context.l10n.scheduleTimeoutHint)],
               field('Grace period', context.l10n.scheduleGraceHint),
               Text(context.l10n.scheduleGraceHelp),
             ]),

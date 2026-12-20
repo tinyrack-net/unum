@@ -71,6 +71,7 @@ pub enum ChatCommand {
         instructions: String,
     },
     Help,
+    Resume,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

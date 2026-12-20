@@ -132,6 +132,10 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
                     "type"
                   ]
                 },
+                "timeout_minutes": {
+                  "type": "integer", "minimum": 0, "maximum": 60,
+                  "description": "Agent or capsule run limit in minutes. 0 = unlimited (default on create). Omit on update to keep the current limit."
+                },
                 "notify": {
                   "enum": [
                     "always",
@@ -205,6 +209,7 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
         if args["definition"].get("project_id").is_none() {
             d.project_id = task.map_or(scope, |t| t.definition.project_id);
         }
+        default_timeout(&mut d, task.map(|t| &t.definition));
         next = Some(validate(turn.server, &mut d).await?);
         definition = Some(d);
     }
@@ -232,8 +237,13 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
                     Frequency::Monthly if t.last_day => "Last day of each month".into(),
                     Frequency::Monthly => "Monthly".into(),
                 };
+                let limit = match (&d.action, d.timeout_minutes) {
+                    (Action::Reminder { .. }, _) => String::new(),
+                    (_, Some(0)) => " · No time limit".into(),
+                    (_, minutes) => format!(" · Timeout: {} min", minutes.unwrap_or(15)),
+                };
                 format!(
-                    "{} · {repeat} from {} {} · {}. Runs without an open chat under current permissions.",
+                    "{} · {repeat} from {} {} · {}{limit}. Runs without an open chat under current permissions.",
                     d.name, t.date, t.time, t.timezone
                 )
             }

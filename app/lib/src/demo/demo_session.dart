@@ -20,12 +20,13 @@ class DemoSession extends AppSession {
     initialRoute = route;
     config = CoreConfig(
       baseUrl: demoOrigin,
-      token: start == AppStage.ready ? 'demo' : null,
+      token: start == AppStage.ready || start == AppStage.unreachable ? 'demo' : null,
       backend: backend,
     );
     status = ServerStatus.fromJson({...backend.status, 'configured': start != AppStage.setup});
     developer = true;
     stage = start;
+    if (start == AppStage.unreachable) error = 'HTTP 503';
     projects = [];
     conversations = backend.summaries.map(ConversationSummary.fromJson).toList();
   }
@@ -34,6 +35,7 @@ class DemoSession extends AppSession {
   bool _opened = false;
 
   void _move(AppStage next) {
+    error = null;
     config = config!.withToken(next == AppStage.ready ? 'demo' : null);
     stage = next;
     notifyListeners();
@@ -42,7 +44,11 @@ class DemoSession extends AppSession {
   @override
   Future<void> boot() async {}
   @override
-  Future<void> open(CoreConfig c, {ServerStatus? verified}) async => _move(AppStage.login);
+  // Synthetic errors are scoped to the next demo action, not a live outage.
+  void checkConnection() {}
+  @override
+  Future<void> open(CoreConfig c, {ServerStatus? verified}) async =>
+      _move(c.token == null ? AppStage.login : AppStage.ready);
   @override
   Future<void> connect(String url, bool Function() current) async {
     if (current()) _move(AppStage.login);

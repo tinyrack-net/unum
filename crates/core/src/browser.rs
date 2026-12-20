@@ -26,6 +26,29 @@ use crate::{
 };
 
 use browser_hub::{Services, Session};
+
+/// Only a user cancellation or a stopped turn should abort subsequent tools.
+#[derive(Debug)]
+pub struct HandoffCancelled;
+
+impl std::fmt::Display for HandoffCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("browser handoff cancelled; stop and do not retry")
+    }
+}
+
+impl std::error::Error for HandoffCancelled {}
+
+fn handoff_result(answer: Result<Option<Answer>, tokio::time::error::Elapsed>, stopped: bool) -> Result<()> {
+    match answer {
+        Ok(Some(Answer::Done)) => Ok(()),
+        Ok(Some(Answer::Dismissed | Answer::Denied)) => Err(HandoffCancelled.into()),
+        Ok(None) if stopped => Err(HandoffCancelled.into()),
+        Err(_) => bail!("browser handoff expired"),
+        _ => bail!("browser handoff ended without returning control"),
+    }
+}
+
 #[derive(Clone)]
 pub struct Browsers {
     services: Option<Arc<Services>>,
@@ -88,21 +111,33 @@ impl Browsers {
 
     async fn help(&self, conv: &Conversation) -> Result<String> {
         let session = self.existing(conv.id).await.context("open a website first")?;
-        let Ok(h) = session.handoff().await else {
-            self.close(conv.id).await;
-            bail!("could not hand over this page; open the website first")
-        };
+        let result = self.run_handoff(conv, &session).await;
+        if result.is_err() {
+            // The idle reaper may already have removed or replaced this session.
+            let mut sessions = self.sessions.lock().await;
+            if sessions.get(&conv.id).is_some_and(|s| Arc::ptr_eq(s, &session)) {
+                sessions.remove(&conv.id);
+                drop(sessions);
+                // Finish disposal even if the turn is stopped during close.
+                let _ = tokio::spawn(async move { session.close().await }).await;
+            }
+        }
+        result
+    }
+
+    async fn run_handoff(&self, conv: &Conversation, session: &Arc<Session>) -> Result<String> {
+        let h = session
+            .handoff()
+            .await
+            .map_err(|_| anyhow::anyhow!("could not hand over this page; open the website first"))?;
         let request =
             RequestKind::BrowserHelp { conversation: conv.id, origin: h.origin, public_key: h.public_key };
         let answer = tokio::time::timeout(Duration::from_secs(600), conv.ask(request)).await;
-        if !matches!(answer, Ok(Some(Answer::Done))) {
-            conv.cancel_requests();
-            self.close(conv.id).await;
-            bail!("the user cancelled or the handoff expired; stop and do not retry")
-        }
+        // Dropping ask on timeout cancels just this request, not other pending requests.
+        handoff_result(answer, *conv.stop_signal().borrow())?;
         // Never reinterpret losing the original session as success.
         let current = self.existing(conv.id).await?;
-        anyhow::ensure!(Arc::ptr_eq(&session, &current), "browser closed");
+        anyhow::ensure!(Arc::ptr_eq(session, &current), "browser closed");
         let v = session.act(Action::Snapshot).await?;
         Ok(format!("Control returned. Verify the outcome before continuing.\n{}", render(&v, false)))
     }
@@ -349,6 +384,26 @@ async fn fill_secret(
 mod tests {
     use super::*;
     use unum_proto::browser::Element;
+
+    #[test]
+    fn handoff_only_stops_on_cancellation() {
+        for answer in [Some(Answer::Dismissed), Some(Answer::Denied)] {
+            assert!(handoff_result(Ok(answer), false).unwrap_err().is::<HandoffCancelled>());
+        }
+        assert!(handoff_result(Ok(None), true).unwrap_err().is::<HandoffCancelled>());
+        for answer in [None, Some(Answer::ConnectionFailed)] {
+            assert!(!handoff_result(Ok(answer), false).unwrap_err().is::<HandoffCancelled>());
+        }
+        handoff_result(Ok(Some(Answer::Done)), false).unwrap();
+    }
+
+    #[tokio::test]
+    async fn expired_handoff_is_a_tool_error() {
+        let answer = tokio::time::timeout(Duration::ZERO, std::future::pending()).await;
+        let error = handoff_result(answer, false).unwrap_err();
+        assert!(!error.is::<HandoffCancelled>());
+        assert!(error.to_string().contains("expired"));
+    }
 
     #[test]
     fn renders_elements() {

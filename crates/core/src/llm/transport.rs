@@ -136,10 +136,13 @@ impl Transport {
         } else {
             vault.proxy_stream(&request).await?
         };
-        // Only forward the upstream content type, never cookies or authentication headers.
+        // Only forward content type and retry timing, never cookies or authentication headers.
         let mut response = axum::http::Response::builder().status(head.status);
         if let Some(mime) = head.headers.get("content-type") {
             response = response.header("content-type", mime);
+        }
+        if let Some(wait) = head.headers.get("retry-after") {
+            response = response.header(reqwest::header::RETRY_AFTER, wait);
         }
         let stream = rest.bytes_stream();
         Ok(response.body(reqwest::Body::wrap_stream(stream))?.into())

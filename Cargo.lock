@@ -4628,6 +4628,7 @@ dependencies = [
  "futures",
  "hex",
  "http-range-header",
+ "httpdate",
  "image",
  "jsonschema",
  "object_store",

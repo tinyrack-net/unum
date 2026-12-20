@@ -1,8 +1,8 @@
 use super::*;
 use crate::{chat, llm::LlmClient};
-use std::time::Duration;
 use unum_proto::client::{TranscriptItem, TurnModel};
 async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static str, String)> {
+    let deadline = timeout(d.timeout_minutes)?;
     let project = match d.project_id {
         Some(pid) => match app.projects.get(pid).await? {
             Some(p) => Some(p),
@@ -58,13 +58,17 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
         .await?;
     let fut = chat::execute_turn(conv.clone(), deps, None, script);
     tokio::pin!(fut);
-    let result = tokio::select! {
-        r = &mut fut => r,
-        _ = tokio::time::sleep(Duration::from_secs(d.timeout_minutes.unwrap_or(15) as u64 * 60)) => {
-            conv.stop();
-            let _ = fut.await;
-            bail!("Execution timed out. Check for partial effects before retrying.")
+    let result = if let Some(limit) = deadline {
+        tokio::select! {
+            r = &mut fut => r,
+            _ = tokio::time::sleep(limit) => {
+                conv.stop();
+                let _ = fut.await;
+                bail!("Execution timed out. Check for partial effects before retrying.")
+            }
         }
+    } else {
+        fut.await
     };
     if conv.needs_attention() {
         return Ok((

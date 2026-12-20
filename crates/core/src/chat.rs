@@ -64,10 +64,67 @@ struct Stored {
     usage: Option<unum_proto::client::ContextUsage>,
 }
 
+pub(crate) const NO_RESUME: &str = "No safe checkpoint. Check the last action before continuing.";
+const INTERRUPTED: &str = "Server restarted during this turn. Check any side effects before retrying.";
+
 impl Stored {
+    // Only an explicit user command can resume. Never replay a pending call,
+    // pending approval, or a cancelled/ambiguous operation after a restart.
+    fn resumable(&self) -> bool {
+        if self.scheduled
+            || !matches!(self.items.last(), Some(TranscriptItem::Error { .. }))
+            || self.history.last().is_some_and(|m| !m.tool_calls.is_empty())
+        {
+            return false;
+        }
+        if self
+            .history
+            .iter()
+            .rev()
+            .take_while(|m| m.role != "user")
+            .any(|m| m.role == "tool" && m.content.as_deref() == Some(INTERRUPTED))
+        {
+            return false;
+        }
+        for item in self.items.iter().rev() {
+            match item {
+                TranscriptItem::User { .. } => return true,
+                TranscriptItem::Tool { ok, .. } if *ok != Some(true) => return false,
+                TranscriptItem::Request {
+                    state:
+                        RequestState::Pending
+                        | RequestState::Cancelled
+                        | RequestState::Dismissed
+                        | RequestState::Denied,
+                    ..
+                } => return false,
+                TranscriptItem::Subagent { run }
+                    if run.status != unum_proto::subagents::Status::Completed =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn already_completed(&self, name: &str, args: &serde_json::Value) -> bool {
+        self.items
+            .iter()
+            .rev()
+            .skip_while(|i| !matches!(i, TranscriptItem::Error { .. }))
+            .take_while(|i| !matches!(i, TranscriptItem::User { .. }))
+            .any(|item| match item {
+                TranscriptItem::Tool { name: old, arguments, ok: Some(true), .. } => {
+                    old == name && arguments == args
+                }
+                _ => false,
+            })
+    }
+
     // A turn lives in a single server process. Never replay side effects on restart.
     fn interrupt(&mut self) {
-        const NOTICE: &str = "Server restarted during this turn. Check any side effects before retrying.";
         for item in self.items.iter_mut().rev() {
             match item {
                 TranscriptItem::User { .. } => break,
@@ -76,7 +133,7 @@ impl Stored {
                 }
                 TranscriptItem::Tool { ok, output, .. } if ok.is_none() => {
                     *ok = Some(false);
-                    *output = Some(NOTICE.into());
+                    *output = Some(INTERRUPTED.into());
                 }
                 _ => {}
             }
@@ -85,11 +142,11 @@ impl Stored {
         if let Some(i) = self.history.iter().rposition(|m| m.role != "tool") {
             for call in self.history[i].tool_calls.clone() {
                 if !self.history[i + 1..].iter().any(|m| m.tool_call_id.as_ref() == Some(&call.id)) {
-                    self.history.push(Message::tool(call.id, NOTICE));
+                    self.history.push(Message::tool(call.id, INTERRUPTED));
                 }
             }
         }
-        self.items.push(TranscriptItem::Error { message: NOTICE.into() });
+        self.items.push(TranscriptItem::Error { message: INTERRUPTED.into() });
     }
 }
 
@@ -699,7 +756,7 @@ impl Conversation {
     }
 
     /// Commits the model's reply of one step.
-    pub(crate) async fn commit_reply(&self, reply: &Message) {
+    pub(crate) async fn commit_reply(&self, reply: &Message) -> Result<()> {
         self.with(|st| {
             st.stored.history.push(reply.clone());
             let streamed = st.partial.take().unwrap_or_default();
@@ -718,7 +775,8 @@ impl Conversation {
                 st.stored.items.push(TranscriptItem::Assistant { text });
             }
         });
-        self.persist_logged().await;
+        // Do not dispatch a tool unless the pending invocation is durable.
+        self.persist().await
     }
 
     /// Keeps text streamed before a stop or an error as an assistant message.
@@ -827,14 +885,16 @@ impl Conversation {
         });
     }
 
-    /// Shows a request to the user and waits for the answer. Returns `None`
-    /// when the turn is stopped first.
+    pub(crate) fn already_completed(&self, name: &str, args: &serde_json::Value) -> bool {
+        self.with(|s| s.stored.already_completed(name, args))
+    }
     pub fn unattended(&self) -> bool {
         self.with(|s| s.unattended)
     }
     pub fn needs_attention(&self) -> bool {
         self.with(|s| s.attention)
     }
+    /// Shows a request to the user and waits for the answer or stop signal.
     pub(crate) async fn ask(&self, request: RequestKind) -> Option<Answer> {
         if self.unattended() {
             self.with(|s| s.attention = true);
@@ -1087,6 +1147,9 @@ pub async fn prepare_turn(
         if st.activity.is_some() {
             bail!("a reply is still in progress");
         }
+        if matches!(command, Some(unum_proto::client::ChatCommand::Resume)) {
+            anyhow::ensure!(st.stored.resumable(), NO_RESUME);
+        }
         let time = now();
         let activity = Activity { phase: Phase::Preparing, tool: None, started_at: time, updated_at: time };
         st.unattended = scheduled;
@@ -1150,4 +1213,48 @@ pub async fn execute_turn(
     }
     conv.finish(matches!(outcome, Ok(true))).await;
     outcome
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use serde_json::json;
+    use unum_proto::client::ChatCommand;
+
+    #[tokio::test]
+    async fn restart_preserves_results_but_blocks_uncertain_calls() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let route = TurnModel { provider: Uuid::nil(), model: "test".into(), context_window: None };
+        for completed in [true, false] {
+            let conversations = Conversations::load(db.clone()).await?;
+            let conv = conversations.create("test", None).await?;
+            prepare_turn(&conv, "work".into(), None, route.clone(), false, vec![]).await?;
+            let msg = serde_json::from_value(
+                json!({"role":"assistant","tool_calls":[{"id":"t","type":"function","function":{"name":"env_exec","arguments":"{}"}}]}),
+            )?;
+            conv.commit_reply(&msg).await?;
+            let id = Uuid::new_v4();
+            conv.tool_started(id, "env_exec", &json!({}));
+            if completed {
+                conv.tool_finished(id, "t", true, "saved".into()).await;
+            }
+            let restored = Conversations::load(db.clone()).await?.get(conv.id).await.unwrap();
+            assert!(!restored.open().running);
+            let resume = prepare_turn(
+                &restored,
+                String::new(),
+                Some(&ChatCommand::Resume),
+                route.clone(),
+                false,
+                vec![],
+            )
+            .await;
+            assert_eq!(resume.is_ok(), completed);
+            assert_eq!(restored.already_completed("env_exec", &json!({})), completed);
+            let history = restored.active_history().2;
+            assert_eq!(history.len(), 3);
+            assert_eq!(history[2].content.as_deref(), Some(if completed { "saved" } else { INTERRUPTED }));
+        }
+        Ok(())
+    }
 }

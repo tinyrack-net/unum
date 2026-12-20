@@ -27,6 +27,7 @@ class DeviceLink extends ChangeNotifier {
   CoreConfig? _config;
   WebSocketChannel? _channel;
   bool online = false;
+  VoidCallback? onOffline;
   ConnectionMonitor? _monitor;
   bool _closed = false;
 
@@ -96,6 +97,7 @@ class DeviceLink extends ChangeNotifier {
         reconnect: _connect,
         ping: () => _channel?.sink.add(jsonEncode({'type': 'ping'})),
         changed: () {
+          if (_monitor?.offline == true) onOffline?.call();
           final next = _monitor?.online ?? false;
           if (online != next) {
             online = next;

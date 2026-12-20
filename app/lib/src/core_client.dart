@@ -49,7 +49,9 @@ class CoreConfig {
 }
 
 class ApiException implements Exception {
-  const ApiException(this.status, this.message);
+  const ApiException(this.status, this.message, {this.expired = false});
+  final bool expired;
+  bool get connectionFailure => status == 0 || status == 408 || status >= 500 || unauthorized;
   final int status;
   final String message;
 
@@ -365,7 +367,8 @@ class CustomInstructions {
 class CoreApi {
   final String? setupTicket;
   final void Function(Uri)? onMutation;
-  CoreApi(this.config, {http.Client? client, this.setupTicket, this.onMutation})
+  final void Function(ApiException)? onFailure;
+  CoreApi(this.config, {http.Client? client, this.setupTicket, this.onMutation, this.onFailure})
     : _http = config.backend?.client ?? client ?? http.Client();
 
   final CoreConfig config;
@@ -378,8 +381,16 @@ class CoreApi {
 
   // Setup and auth -----------------------------------------------------------
 
-  Future<ServerStatus> status() async =>
-      ServerStatus.fromJson(await _json(_http.get(config.http('/api/status'))) as Map<String, dynamic>);
+  Future<ServerStatus> status() async {
+    try {
+      return ServerStatus.fromJson(
+        await _json(_http.get(config.http('/api/status')).timeout(const Duration(seconds: 8)))
+            as Map<String, dynamic>,
+      );
+    } on TypeError {
+      throw ApiException(0, currentMessages.coreTheServerDidNotAnswerLikeAn);
+    }
+  }
 
   Future<Map<String, dynamic>> oidc(String action, Map<String, Object> input) async {
     final result = await _json(
@@ -512,7 +523,9 @@ class CoreApi {
   }
 
   Future<List<ConversationSummary>> conversations() async {
-    final body = await _json(_http.get(config.http('/api/conversations'), headers: _headers));
+    final body = await _json(
+      _http.get(config.http('/api/conversations'), headers: _headers).timeout(const Duration(seconds: 10)),
+    );
     return (body as List).map((e) => ConversationSummary.fromJson(e as Map<String, dynamic>)).toList();
   }
 
@@ -631,7 +644,9 @@ class CoreApi {
   // Projects -------------------------------------------------------------------
 
   Future<List<Project>> projects() async {
-    final body = await _json(_http.get(config.http('/api/projects'), headers: _headers));
+    final body = await _json(
+      _http.get(config.http('/api/projects'), headers: _headers).timeout(const Duration(seconds: 10)),
+    );
     return (body as List).map((e) => Project.fromJson(e as Map<String, dynamic>)).toList();
   }
 
@@ -1009,6 +1024,15 @@ class CoreApi {
       _json(_http.delete(config.http('/api/envs/$name'), headers: _headers));
 
   Future<Object?> _json(Future<http.Response> request, {bool readOnly = false}) async {
+    try {
+      return await _decode(request, readOnly: readOnly);
+    } on ApiException catch (e) {
+      if (e.connectionFailure) onFailure?.call(e);
+      rethrow;
+    }
+  }
+
+  Future<Object?> _decode(Future<http.Response> request, {required bool readOnly}) async {
     final http.Response resp;
     try {
       resp = await request;
@@ -1020,7 +1044,11 @@ class CoreApi {
       try {
         message = (jsonDecode(resp.body) as Map<String, dynamic>)['error'] as String;
       } catch (_) {}
-      throw ApiException(resp.statusCode, currentMessages.serverError(message));
+      throw ApiException(
+        resp.statusCode,
+        currentMessages.serverError(message),
+        expired: resp.statusCode == 401 && message == 'session expired; sign in again',
+      );
     }
     final sent = resp.request;
     if (!readOnly && sent != null && const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(sent.method)) {
@@ -1672,7 +1700,7 @@ class ContextUsage extends CoreEvent {
   int get percent => (fraction * 100).round();
 }
 
-enum ChatCommand { compact, help }
+enum ChatCommand { compact, help, resume }
 
 sealed class CoreEvent {
   const CoreEvent();
