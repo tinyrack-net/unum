@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,7 +7,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
-import '../editor.dart' show confirmDiscard;
+
 import 'markdown_draft.dart';
 
 import 'package:go_router/go_router.dart';
@@ -25,23 +26,25 @@ class NotesPage extends StatefulWidget {
   State<NotesPage> createState() => _NotesPageState();
 }
 
-class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
+class _NotesPageState extends State<NotesPage>
+    with ReloadOnReturn, SettingsAsyncAction, SettingsEditorController {
+  @override
+  AppSession get actionSession => widget.session;
   @override
   void reload() {
     if (!editing) run(load);
   }
 
   bool get editing => widget.id != null;
+  @override
   bool get dirty =>
       initialized && (title.text != (current?.title ?? '') || body.text != (current?.content ?? ''));
-  Future<bool> _leave() async {
-    if (busy && initialized) return false;
-    return !dirty || await confirmDiscard(context);
-  }
+  @override
+  bool get saving => busy && initialized;
 
   void _finish() {
     if (!mounted) return;
-    if (widget.session.confirmNoteExit == _leave) widget.session.confirmNoteExit = null;
+    releaseDraft();
     if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
   }
 
@@ -49,15 +52,15 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
   final search = TextEditingController(), title = TextEditingController(), body = TextEditingController();
   List<Project> projects = [];
   List<Note> notes = [];
-  String? access, project, error;
+  String? access, project;
   String appliedSearch = '';
-  bool busy = false, more = false;
+  bool more = false;
   Note? current;
   bool initialized = false, appending = false, fetching = false;
   @override
   void initState() {
     super.initState();
-    if (editing) widget.session.confirmNoteExit = _leave;
+    if (editing) protect(widget.session, SettingsDraft.note);
     access = widget.session.queries.peek(Queries.noteAccess);
     projects = widget.session.queries.peek(Queries.projects) ?? [];
     final cached = widget.session.queries.peek(Queries.notes);
@@ -90,36 +93,16 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
 
   @override
   void dispose() {
-    if (editing && widget.session.confirmNoteExit == _leave) widget.session.confirmNoteExit = null;
     search.dispose();
     title.dispose();
     body.dispose();
     super.dispose();
   }
 
-  Future<void> run(Future<void> Function() action) async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      await action();
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else {
-        error = e.message;
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          busy = false;
-          appending = false;
-          fetching = false;
-        });
-      }
-    }
+  @override
+  void settled() {
+    appending = false;
+    fetching = false;
   }
 
   Future<void> load({bool append = false}) async {
@@ -139,24 +122,11 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
 
   void open(Note? note) => context.go(Routes.note(note?.id ?? 'new', note == null ? project : note.project));
   Future<void> remove(Note note) async {
-    final ok = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.notesDelete),
-        description: Text(context.l10n.commonIrreversible),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.commonDelete),
-          ),
-        ],
-      ),
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.notesDelete,
+      action: context.l10n.commonDelete,
+      description: context.l10n.commonIrreversible,
     );
     if (ok == true && mounted) {
       await run(() async {
@@ -171,49 +141,44 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
     final scope = current == null ? project : current!.project;
     String label(String? id) =>
         id == null ? context.l10n.notesGlobal : projects.where((p) => p.id == id).firstOrNull?.name ?? id;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(
-          !editing
-              ? context.l10n.notesTitle
-              : widget.id == 'new'
-              ? context.l10n.notesNew
-              : context.l10n.notesSingle,
-        ),
-        contentMaxWidth: pageMaxWidth,
-        paneActions: [
-          if (editing) ...[
-            if (current != null)
-              TRPaneAction(
-                iconOnly: true,
-                icon: LucideIcons.trash2,
-                label: context.l10n.commonDelete,
-                onPressed: busy ? null : () => remove(current!),
-              ),
-            TRPaneAction(
+    return SettingsPage(
+      pattern: editing
+          ? Editing(
               label: context.l10n.commonSave,
-              intent: TRIntent.primary,
-              onPressed: busy || !initialized
+              busy: busy && initialized,
+              save: !initialized
                   ? null
                   : () => run(() async {
                       await api.saveNote(scope, current, title.text, body.text);
                       _finish();
                     }),
+              remove: current == null
+                  ? null
+                  : TRPaneAction(
+                      iconOnly: true,
+                      icon: LucideIcons.trash2,
+                      label: context.l10n.commonDelete,
+                      onPressed: busy ? null : () => remove(current!),
+                    ),
+            )
+          : Collection(
+              create: (label: context.l10n.notesNew, invoke: !initialized || busy ? null : () => open(null)),
             ),
-          ] else
-            TRPaneAction(
-              intent: TRIntent.primary,
-              icon: LucideIcons.plus,
-              label: context.l10n.notesNew,
-              onPressed: !initialized || busy ? null : () => open(null),
-            ),
-        ],
+      leading: widget.leading,
+      title: Text(
+        !editing
+            ? context.l10n.notesTitle
+            : widget.id == 'new'
+            ? context.l10n.notesNew
+            : context.l10n.notesSingle,
       ),
+      error: error,
+      retry: !initialized
+          ? initialize
+          : editing
+          ? null
+          : () => run(load),
       children: [
-        if (error != null) ErrorAlert(error!),
-        if (!initialized && error != null)
-          TRButton(onPressed: initialize, child: Text(context.l10n.routerRetry)),
         if (editing && (initialized || busy)) ...[
           TRText(
             '${label(scope)} · ${context.l10n.notesMarkdown}',
@@ -225,7 +190,7 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
               child: Column(
                 spacing: TRSpacing.large,
                 children: [
-                  LoadingField(label: context.l10n.notesName),
+                  TRSettingsForm(children: [LoadingField(label: context.l10n.notesName)]),
                   const LoadingLine(.36),
                   const LoadingField(lines: 8),
                 ],
@@ -299,27 +264,12 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
                       }
                     },
                   ),
-                TRTextField(
+                SettingsSearch.remote(
                   placeholder: context.l10n.notesSearch,
-                  onChanged: (_) => setState(() {}),
-                  enabled: initialized && !busy,
                   controller: search,
-                  trailingAction: appliedSearch.isNotEmpty && appliedSearch == search.text.trim()
-                      ? TRFieldAction(
-                          label: context.l10n.filesClear,
-                          icon: LucideIcons.x,
-                          onPressed: () {
-                            search.clear();
-                            run(load);
-                          },
-                        )
-                      : TRFieldAction(
-                          label: context.l10n.commonSearch,
-                          icon: LucideIcons.search,
-                          onPressed: () => run(load),
-                        ),
-                  onEditingComplete: search.clearComposing,
-                  onSubmitted: (_) => run(load),
+                  applied: appliedSearch,
+                  enabled: initialized && !busy,
+                  submit: () => run(load),
                 ),
               ],
             ),
@@ -330,21 +280,17 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
               child: LoadingRows(settings: true, description: true, trailing: Icon(LucideIcons.chevronRight)),
             ),
           if (notes.isEmpty && !busy && error == null)
-            TRSettingsGroup(
-              children: [
-                TRNavigationRow(
-                  label: Text(context.l10n.notesEmpty),
-                  description: Text(appliedSearch.isEmpty ? context.l10n.notesNew : context.l10n.filesClear),
-                  onPressed: () {
-                    if (appliedSearch.isEmpty) {
-                      open(null);
-                    } else {
-                      search.clear();
-                      run(load);
-                    }
-                  },
-                ),
-              ],
+            SettingsEmptyState.action(
+              context.l10n.notesEmpty,
+              description: appliedSearch.isEmpty ? context.l10n.notesNew : context.l10n.filesClear,
+              onPressed: () {
+                if (appliedSearch.isEmpty) {
+                  open(null);
+                } else {
+                  search.clear();
+                  run(load);
+                }
+              },
             ),
           if (notes.isNotEmpty)
             TRSettingsGroup(
@@ -363,10 +309,15 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
             ),
           if (appending)
             const LoadingRegion(child: LoadingRows(settings: true, description: true, widths: [.52, .36]))
-          else if (more && search.text.trim() == appliedSearch)
-            TRButton(
-              onPressed: busy ? null : () => run(() => load(append: true)),
-              child: Text(context.l10n.commonLoadMore),
+          else if (more)
+            ValueListenableBuilder(
+              valueListenable: search,
+              builder: (context, value, _) => value.text.trim() != appliedSearch
+                  ? const SizedBox.shrink()
+                  : TRButton(
+                      onPressed: busy ? null : () => run(() => load(append: true)),
+                      child: Text(context.l10n.commonLoadMore),
+                    ),
             ),
         ],
       ],

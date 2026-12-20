@@ -21,7 +21,7 @@ OUT.mkdir(exist_ok=True, parents=True)
 STATUS = dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
               llm_defaults=dict(base_url='', model='', has_key=False, presets=[]))
 PAGES = ['boot', 'boot-settings', 'chat', 'project', 'picker', 'skills', 'files', 'mcp', 'environments', 'model', 'notes',
-         'scheduled-tasks', 'policy', 'vault', 'subagents', 'capsules', 'devices', 'skills/example']
+         'scheduled-tasks', 'policy', 'vault', 'subagents', 'capsules', 'account', 'instructions', 'skills/example']
 
 
 async def capture(browser, name, size, theme):
@@ -76,7 +76,7 @@ async def capture(browser, name, size, theme):
             await asyncio.wait_for(pending.wait(), 5)
             await host.get_by_text('Loading page', exact=True).first.wait_for(state='attached', timeout=5000)
             if screen == 'chat':
-                await host.get_by_text('Example chat', exact=True).first.wait_for(state='attached', timeout=5000)
+                await host.get_by_role('banner', name='Example chat', exact=True).wait_for(state='attached', timeout=5000)
             await page.evaluate('document.fonts.ready')
             await page.wait_for_timeout(300)  # finish the route transition
             output = OUT / f"{screen.replace('/', '-')}-{name}-{theme}.png"

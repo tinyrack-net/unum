@@ -13,6 +13,7 @@ import 'package:unum_app/src/pages/home_shell.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/settings_framework.dart';
 import 'package:unum_app/src/widgets.dart';
 
 const skill = {
@@ -40,6 +41,7 @@ class _Session extends AppSession {
       }
       final Object data = switch (r.url.path) {
         '/api/schedules/unread' => 0,
+        '/api/files' => {'days': 0, 'count': 0, 'bytes': 0, 'transfers': []},
         '/api/diagnostics/prompt' => {'text': 'New chat preview'},
         '/api/settings/providers' => {
           'default_id': 'initial',
@@ -331,6 +333,29 @@ void main() {
           router.go(url);
           await check(url);
           expect(t.widget<SettingsCategoryPage>(find.byType(SettingsCategoryPage)).category, c);
+          final expected = switch (c) {
+            SettingsCategory.instructions => Editing,
+            SettingsCategory.files => Workspace,
+            SettingsCategory.about => Information,
+            SettingsCategory.account ||
+            SettingsCategory.thisDevice ||
+            SettingsCategory.developer ||
+            SettingsCategory.policy ||
+            SettingsCategory.subagents => Preferences,
+            SettingsCategory.model ||
+            SettingsCategory.skills ||
+            SettingsCategory.environments ||
+            SettingsCategory.mcp ||
+            SettingsCategory.vault ||
+            SettingsCategory.notes ||
+            SettingsCategory.capsules ||
+            SettingsCategory.scheduledTasks => Collection,
+          };
+          expect(
+            t.widget<SettingsPage>(find.byType(SettingsPage)).pattern.runtimeType,
+            expected,
+            reason: url,
+          );
           await back('/settings', header: header);
         }
       }
@@ -349,6 +374,14 @@ void main() {
         for (final header in [false, true]) {
           router.go(url);
           await check(url);
+          final expected = const {'skills/s', 'capsules/demo', 'scheduled-tasks/t'}.contains(suffix)
+              ? Detail
+              : Editing;
+          expect(
+            t.widget<SettingsPage>(find.byType(SettingsPage)).pattern.runtimeType,
+            expected,
+            reason: url,
+          );
           await back(url.substring(0, url.lastIndexOf('/')), header: header);
         }
       }
@@ -390,7 +423,9 @@ void main() {
       await check('/settings/notes/n');
       await t.enterText(find.byType(EditableText).first, 'saved title');
       session.rejectNoteSave = true;
-      await t.tap(find.text('Save'));
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyS);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await check('/settings/notes/n');
       expect(find.byType(ErrorAlert), findsOneWidget);
       await back('/settings/notes/n');

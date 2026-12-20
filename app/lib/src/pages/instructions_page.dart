@@ -1,12 +1,13 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-import '../editor.dart' show confirmDiscard;
 import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
+import '../loading.dart';
 import '../widgets.dart';
 
 class InstructionsPage extends StatefulWidget {
@@ -17,23 +18,23 @@ class InstructionsPage extends StatefulWidget {
   State<InstructionsPage> createState() => _InstructionsPageState();
 }
 
-class _InstructionsPageState extends State<InstructionsPage> {
+class _InstructionsPageState extends State<InstructionsPage>
+    with SettingsAsyncAction, SettingsEditorController {
+  @override
+  AppSession get actionSession => widget.session;
   final controller = TextEditingController();
   CustomInstructions? saved;
-  bool enabled = true, busy = false, confirmed = false;
-  String? error;
+  bool enabled = true, confirmed = false;
+  @override
   bool get dirty => saved != null && (saved!.content != controller.text || saved!.enabled != enabled);
-  Future<bool> _leave() async {
-    if (!dirty) return true;
-    if (busy) return false;
-    return confirmDiscard(context);
-  }
+  @override
+  bool get saving => busy && saved != null;
 
   @override
   void initState() {
     super.initState();
     saved = widget.session.queries.peek(Queries.instructions);
-    widget.session.confirmInstructionsExit = _leave;
+    protect(widget.session, SettingsDraft.instructions);
     if (saved != null) restore();
 
     request();
@@ -41,7 +42,6 @@ class _InstructionsPageState extends State<InstructionsPage> {
 
   @override
   void dispose() {
-    if (widget.session.confirmInstructionsExit == _leave) widget.session.confirmInstructionsExit = null;
     controller.dispose();
     super.dispose();
   }
@@ -53,50 +53,23 @@ class _InstructionsPageState extends State<InstructionsPage> {
     confirmed = false;
   }
 
-  Future<void> request([CustomInstructions? value]) async {
-    setState(() {
-      busy = true;
-      error = null;
-      confirmed = false;
-    });
-    try {
-      final result = value == null
-          ? await widget.session.queries.fetch(Queries.instructions)
-          : await widget.session.queries.saveInstructions(value);
-      if (!mounted) return;
-      saved = result;
-      restore();
-      confirmed = value != null;
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else {
-        error = e.message;
-      }
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
+  Future<void> request([CustomInstructions? value]) => run(() async {
+    confirmed = false;
+    final result = value == null
+        ? await widget.session.queries.fetch(Queries.instructions)
+        : await widget.session.queries.saveInstructions(value);
+    if (!mounted) return;
+    saved = result;
+    restore();
+    confirmed = value != null;
+  });
 
   Future<void> reset() async {
-    final ok = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.instructionsReset),
-        description: Text(context.l10n.instructionsResetHint),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.instructionsReset),
-          ),
-        ],
-      ),
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.instructionsReset,
+      action: context.l10n.instructionsReset,
+      description: context.l10n.instructionsResetHint,
     );
     if (ok == true && mounted) await request(const CustomInstructions());
   }
@@ -106,25 +79,33 @@ class _InstructionsPageState extends State<InstructionsPage> {
     final l = context.l10n;
     final count = controller.text.runes.length;
     final invalid = count > CustomInstructions.limit;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(l.customInstructions),
-        contentMaxWidth: pageMaxWidth,
-        paneActions: [
-          TRPaneAction(
-            label: l.commonSave,
-            intent: TRIntent.primary,
-            onPressed: busy || invalid || !dirty
-                ? null
-                : () => request(CustomInstructions(enabled: enabled, content: controller.text)),
-          ),
-        ],
+    return SettingsPage(
+      pattern: Editing(
+        label: l.commonSave,
+        busy: busy && saved != null,
+        save: invalid || !dirty
+            ? null
+            : () => request(CustomInstructions(enabled: enabled, content: controller.text)),
       ),
+      leading: widget.leading,
+      title: Text(l.customInstructions),
+      error: error,
+      retry: saved == null ? request : null,
       children: [
-        if (error != null) ErrorAlert(error!),
-        if (saved == null && !busy) TRButton(onPressed: request, child: Text(l.routerRetry)),
-        if (saved != null) ...[
+        if (saved == null && busy)
+          LoadingRegion(
+            child: TRSettingsForm(
+              children: [
+                TRNavigationRow.staticContent(
+                  label: Text(l.instructionsEnable),
+                  description: Text(l.instructionsHint),
+                  trailing: loadingSwitch,
+                ),
+                const LoadingField(lines: 8),
+              ],
+            ),
+          )
+        else if (saved != null) ...[
           TRSettingsForm(
             children: [
               TRNavigationRow.toggle(

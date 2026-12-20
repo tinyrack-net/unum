@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../settings_framework.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -31,23 +33,10 @@ class _LocalMcpSectionState extends State<LocalMcpSection> {
   Future<void> update(String name, {bool? enabled, bool remove = false}) async {
     final l = context.l10n;
     if (remove) {
-      final ok = await showTRAlertDialog<bool>(
-        context: context,
-        builder: (context) => TRAlertDialog(
-          title: Text(l.commonDeletePrompt(name)),
-          actions: [
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(l.commonCancel),
-            ),
-            TRButton(
-              intent: TRIntent.danger,
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(l.commonDelete),
-            ),
-          ],
-        ),
+      final ok = await confirmSettingsDanger(
+        context,
+        title: l.commonDeletePrompt(name),
+        action: l.commonDelete,
       );
       if (ok != true || !mounted) return;
     }
@@ -120,6 +109,7 @@ class _LocalMcpSectionState extends State<LocalMcpSection> {
       ),
       leading: const Icon(LucideIcons.plug),
       trailing: Row(
+        spacing: TRSpacing.small,
         mainAxisSize: MainAxisSize.min,
         children: [
           if (pending == name)

@@ -79,24 +79,25 @@ void main() {
   test('inventory adaptive overlay entry points, including shared editors', () {
     // One entry per call site. Repeated kinds represent distinct operations.
     const expected = {
-      'asset_documents': 'Dialog AlertDialog Drawer',
-      'capsules_page': 'AlertDialog',
+      'asset_documents': 'Dialog Danger Drawer',
+      'capsules_page': 'Zone',
       'document_toolbar': 'Menu Dialog Menu',
-      'environments_page': 'Editor Viewer Editor AlertDialog Menu',
-      'files_page': 'Drawer Popover Dialog Select AlertDialog Menu',
-      'instructions_page': 'AlertDialog',
+      'environments_page': 'Editor Viewer Editor Danger Menu',
+      'files_page': 'Drawer Popover Dialog Select Danger Menu',
+      'instructions_page': 'Danger',
       'llm_fields': 'Select',
-      'local_mcp': 'Editor AlertDialog Menu Select',
-      'mcp_page': 'Editor Editor AlertDialog Menu Select',
-      'notes_page': 'AlertDialog Select Select',
-      'policy_page': 'Select AlertDialog',
+      'local_mcp': 'Editor Danger Menu Select',
+      'mcp_page': 'Editor Editor Danger Menu Select',
+      'notes_page': 'Danger Select Select',
+      'policy_page': 'Select Danger',
       'provider_dialog': 'Select Select',
-      'schedules_page': 'Select AlertDialog Select',
-      'settings_page': 'Editor AlertDialog Menu AlertDialog Editor',
-      'skills_page': 'AlertDialog',
+      'schedules_page': 'Select Select Zone',
+      'settings_page': 'Editor Danger Menu Danger Editor',
+      'skills_page': 'Danger',
       'subagents_page': 'Select',
-      'vault_page': 'AlertDialog Editor Menu',
+      'vault_page': 'Danger Editor Menu',
       '../editor': 'AlertDialog',
+      '../settings_framework': 'AlertDialog',
       '../device/updates': 'AlertDialog',
       '../files/viewer': 'Viewer',
       '../chat/model_picker': 'Select',
@@ -109,12 +110,26 @@ void main() {
       ...expected.keys.where((k) => k.startsWith('../')),
     }..removeAll(['home_shell', 'project_dialog', 'setup_page', 'connect_page', 'login_page']);
     final entry = RegExp(
-      r'\b(?:showTR(\w+)|TR(Menu|Select|Popover)|((?:showDialog|showModalBottomSheet|showMenu|showGeneralDialog)))(?=\s*[<.(])',
+      r'\b(?:showTR(\w+)|TR(Menu|Select|Popover)|((?:showDialog|showModalBottomSheet|showMenu|showGeneralDialog))|(?:confirmSettings|SettingsDanger)(Danger|Zone))(?=\s*[<.(])',
     );
     final actual = <String, String>{};
     for (final source in sources) {
       final code = File('$pages/$source.dart').readAsStringSync().replaceAll(RegExp(r'//[^\n]*'), '');
-      final kinds = entry.allMatches(code).map((m) => m[1] ?? m[2] ?? m[3]!);
+      if (!source.startsWith('../')) {
+        expect(
+          code,
+          isNot(matches(RegExp(r'\b(?:PageBody|TRCard|TRListCard|showTRAlertDialog)\s*[<(]'))),
+          reason: source,
+        );
+        if (code.contains('Editing(')) {
+          expect(code, contains('SettingsEditorController'), reason: source);
+          expect(code, contains('protect(widget.session,'), reason: source);
+        }
+      }
+      final kinds = entry
+          .allMatches(code)
+          .where((m) => source != '../settings_framework' || m[4] == null)
+          .map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]!);
       if (kinds.isNotEmpty) actual[source] = kinds.join(' ');
     }
     expect(actual, expected);

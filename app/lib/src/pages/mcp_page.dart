@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -142,24 +143,11 @@ class _McpSettingsState extends State<McpSettings> {
   }
 
   Future<void> _delete(McpServerInfo s) async {
-    final ok = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.mcpRemovePrompt(s.title.toString())),
-        description: Text(context.l10n.mcpItsToolsDisappearAndItsSignIn),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.commonRemove),
-          ),
-        ],
-      ),
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.mcpRemovePrompt(s.title.toString()),
+      action: context.l10n.commonRemove,
+      description: context.l10n.mcpItsToolsDisappearAndItsSignIn,
     );
     if (ok == true) await _run(s.id, () => _api.deleteMcp(s.id));
   }
@@ -167,26 +155,15 @@ class _McpSettingsState extends State<McpSettings> {
   @override
   Widget build(BuildContext context) {
     final servers = _servers;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.settingsMcp),
-        contentMaxWidth: pageMaxWidth,
-        paneActions: [
-          TRPaneAction(
-            intent: TRIntent.primary,
-            icon: LucideIcons.plus,
-            onPressed: _add,
-            label: context.l10n.mcpAddServer,
-          ),
-        ],
-      ),
+    return SettingsPage(
+      pattern: Collection(create: (label: context.l10n.mcpAddServer, invoke: _add)),
+      leading: widget.leading,
+      title: Text(context.l10n.settingsMcp),
+      error: _error,
+      retry: _load,
       children: [
         TRText(context.l10n.mcpConnectExternalToolsUsingMCPSignIns, color: TRTextColor.muted),
-        if (_error != null) ...[
-          ErrorAlert(_error!),
-          TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
-        ],
+
         if (_access != null || _error == null)
           TRSettingsGroup(
             children: [
@@ -205,24 +182,22 @@ class _McpSettingsState extends State<McpSettings> {
                 ),
             ],
           ),
-        if (servers == null && _error == null)
-          const LoadingRegion(
-            child: LoadingIdentities(icon: Icon(LucideIcons.plug), actions: [loadingSwitch, loadingMenu]),
-          )
-        else if (servers != null && servers.isEmpty)
-          TRSettingsGroup(
-            children: [
-              TRNavigationRow(
-                label: Text(context.l10n.mcpAddServer),
-                description: Text(context.l10n.mcpNoServersYet),
-                onPressed: _add,
-              ),
-            ],
-          )
-        else if (servers != null)
-          Section(
-            title: context.l10n.mcpServers,
-            child: TRSettingsForm(
+        ...settingsCollection(
+          items: servers,
+          error: _error,
+          sectionWhenEmpty: false,
+          section: (child) => Section(title: context.l10n.mcpServers, child: child),
+          skeleton: const LoadingIdentities(
+            icon: Icon(LucideIcons.plug),
+            actions: [loadingSwitch, loadingMenu],
+          ),
+          empty: SettingsEmptyState.action(
+            context.l10n.mcpAddServer,
+            description: context.l10n.mcpNoServersYet,
+            onPressed: _add,
+          ),
+          content: (servers) => [
+            TRSettingsForm(
               children: [
                 for (final s in servers)
                   _ServerRow(
@@ -238,7 +213,8 @@ class _McpSettingsState extends State<McpSettings> {
                   ),
               ],
             ),
-          ),
+          ],
+        ),
         for (final env in _envs)
           if (env.mcpTools.isNotEmpty)
             TRNavigationSection(

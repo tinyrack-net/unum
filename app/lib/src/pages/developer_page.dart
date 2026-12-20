@@ -1,4 +1,7 @@
 import 'package:flutter/services.dart';
+
+import '../settings_framework.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -18,34 +21,19 @@ class DeveloperPage extends StatefulWidget {
   State<DeveloperPage> createState() => _DeveloperPageState();
 }
 
-class _DeveloperPageState extends State<DeveloperPage> {
-  String? prompt, error;
-  bool busy = false;
+class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.session;
+  String? prompt;
   @override
   void initState() {
     super.initState();
     if (widget.session.developer) load();
   }
 
-  Future<void> load() async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      final result = await widget.session.api.previewPrompt();
-      if (mounted) prompt = result;
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else if (mounted) {
-        error = e.message;
-      }
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
+  Future<void> load() => run(() async {
+    prompt = await widget.session.api.previewPrompt();
+  });
 
   Future<void> copy(String text) async {
     try {
@@ -72,12 +60,10 @@ class _DeveloperPageState extends State<DeveloperPage> {
   Widget build(BuildContext context) {
     final l = context.l10n;
     if (!widget.session.developer) return const SizedBox.shrink();
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(l.developerOptions),
-        contentMaxWidth: pageMaxWidth,
-      ),
+    return SettingsPage(
+      pattern: const Preferences(),
+      leading: widget.leading,
+      title: Text(l.developerOptions),
       children: [
         ValueListenableBuilder(
           valueListenable: widget.session.mobilePreview,
@@ -126,7 +112,7 @@ class _DeveloperPageState extends State<DeveloperPage> {
           ),
           child: TRSettingsForm(
             children: [
-              if (error != null) ErrorAlert(error!),
+              if (error != null) SettingsErrorState(error!, retry: load),
               if (busy) const Center(child: TRSpinner()),
               if (prompt case final text?)
                 if (error == null) SelectionArea(child: ChatMarkdown(text)),

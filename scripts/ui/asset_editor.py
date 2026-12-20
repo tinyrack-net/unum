@@ -8,12 +8,14 @@ uv run scripts/ui/asset_editor.py http://localhost:7000 out/editor
 """
 
 import asyncio
+import io
 import json
 import pathlib
 import re
 import sys
 from urllib.parse import urlsplit
 
+from PIL import Image, ImageChops
 from playwright.async_api import async_playwright
 
 BASE, OUT = sys.argv[1], pathlib.Path(sys.argv[2])
@@ -166,6 +168,38 @@ async def run(browser, mobile):
         print(size, name, flush=True)
 
     try:
+        if not mobile:
+            await goto("skills/new")
+            await page.emulate_media(color_scheme="dark")
+            # The finished syllable can render even when every composing
+            # consonant paints the same missing-glyph box in the code font.
+            await page.mouse.move(820, 450)
+            await page.mouse.wheel(0, 1400)
+            await page.wait_for_timeout(400)
+            toolbar = await root.get_by_role("button", name="굵게", exact=True).bounding_box()
+            await page.mouse.click(toolbar["x"], toolbar["y"] + toolbar["height"] + 70)
+            await page.wait_for_timeout(150)
+            await page.keyboard.insert_text("# ")
+            await page.keyboard.insert_text("안")
+            ime = await page.context.new_cdp_session(page)
+
+            async def compose(text):
+                await ime.send("Input.imeSetComposition", dict(text=text, selectionStart=1, selectionEnd=1))
+                await page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                assert (await page.evaluate("document.activeElement.value")).endswith("안" + text)
+                return Image.open(io.BytesIO(await page.screenshot())).convert("RGB")
+
+            first = await compose("ㄷ")
+            second = await compose("ㄴ")
+            second.save(OUT / "05-composing.png")
+            # Ignore a blinking vertical caret. Two letters must differ in width as well as height of ink.
+            bounds = ImageChops.difference(first, second).getbbox()
+            assert bounds and bounds[2] - bounds[0] > 3, "indistinguishable Hangul glyphs"
+            await compose("녀")
+            await compose("녕")
+            await ime.send("Input.insertText", dict(text="녕"))
+            await page.keyboard.insert_text("하세요")
+            assert (await page.evaluate("document.activeElement.value")).endswith("# 안녕하세요")
         await goto("skills")
         await shot("01-skills")
         await goto("skills/writing")

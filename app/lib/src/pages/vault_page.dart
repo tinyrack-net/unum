@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -24,10 +25,11 @@ class VaultSettings extends StatefulWidget {
   State<VaultSettings> createState() => _VaultSettingsState();
 }
 
-class _VaultSettingsState extends State<VaultSettings> {
+class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.session;
   late final CoreApi _api = widget.session.api;
   List<SecretInfo>? _secrets;
-  String? _error;
 
   @override
   void initState() {
@@ -37,54 +39,27 @@ class _VaultSettingsState extends State<VaultSettings> {
     _load();
   }
 
-  Future<void> _guard(Future<void> Function() f) async {
-    try {
-      await f();
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-        return;
-      }
-      if (mounted) setState(() => _error = e.message);
-    }
+  Future<void> _load() => run(_read);
+  Future<void> _read() async {
+    final s = await widget.session.queries.fetch(Queries.secrets);
+    if (!mounted) return;
+    _secrets = s;
+    if (s.isNotEmpty) widget.session.onScenario(context, 'vault.delete', () => _delete(s.first));
   }
 
-  Future<void> _load() => _guard(() async {
-    if (_error != null) setState(() => _error = null);
-    final s = await widget.session.queries.fetch(Queries.secrets);
-    if (mounted) {
-      setState(() {
-        _secrets = s;
-        _error = null;
-      });
-      if (s.isNotEmpty) widget.session.onScenario(context, 'vault.delete', () => _delete(s.first));
-    }
-  });
-
   Future<void> _delete(SecretInfo s) async {
-    final ok = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.commonDeletePrompt(s.name.toString())),
-        description: Text(context.l10n.vaultDeleteConsequences(_host(s.origin).toString())),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.commonDelete),
-          ),
-        ],
-      ),
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.commonDeletePrompt(s.name.toString()),
+      action: context.l10n.commonDelete,
+      description: context.l10n.vaultDeleteConsequences(_host(s.origin).toString()),
     );
     if (ok != true) return;
-    await _guard(() async {
+    await run(() async {
       await _api.deleteSecret(s.id);
-      await _load();
+      if (!mounted) return;
+      _secrets = _secrets?.where((item) => item.id != s.id).toList();
+      await _read();
       if (mounted) snack(context, context.l10n.vaultDeleted(s.name.toString()));
     });
   }
@@ -103,46 +78,46 @@ class _VaultSettingsState extends State<VaultSettings> {
   @override
   Widget build(BuildContext context) {
     final secrets = _secrets;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.settingsVault),
-        contentMaxWidth: pageMaxWidth,
-      ),
+    return SettingsPage(
+      pattern: const Collection(),
+      leading: widget.leading,
+      title: Text(context.l10n.settingsVault),
+      error: error,
+      retry: _load,
       children: [
         TRText(context.l10n.vaultIntroduction, color: TRTextColor.muted),
-        if (_error != null) ErrorAlert(_error!),
-        if (secrets == null && _error != null)
-          TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
-        else
-          TRNavigationSection(
+        ...settingsCollection(
+          items: secrets,
+          error: error,
+          section: (child) => TRNavigationSection(
             label: Semantics(header: true, child: Text(context.l10n.vaultStoredCredentials)),
-            child: secrets == null
-                ? const LoadingRegion(
-                    child: LoadingRows(
-                      settings: true,
-                      leading: Icon(LucideIcons.keyRound),
-                      description: true,
-                      trailing: loadingMenu,
-                    ),
-                  )
-                : secrets.isEmpty
-                ? TRSettingsGroup(
-                    children: [
-                      TRNavigationRow.staticContent(
-                        leading: const Icon(LucideIcons.keyRound),
-                        label: Text(context.l10n.vaultNothingStoredYet),
-                        description: Text(context.l10n.vaultSetupHint),
-                      ),
-                    ],
-                  )
-                : TRSettingsGroup(
-                    children: [
-                      for (final s in secrets)
-                        _secretRow(context, s, onReplace: () => _replace(s), onDelete: () => _delete(s)),
-                    ],
-                  ),
+            child: child,
           ),
+          skeleton: const LoadingRows(
+            settings: true,
+            leading: Icon(LucideIcons.keyRound),
+            description: true,
+            trailing: loadingMenu,
+          ),
+          empty: SettingsEmptyState(
+            context.l10n.vaultNothingStoredYet,
+            leading: const Icon(LucideIcons.keyRound),
+            description: context.l10n.vaultSetupHint,
+          ),
+          content: (secrets) => [
+            TRSettingsGroup(
+              children: [
+                for (final s in secrets)
+                  _secretRow(
+                    context,
+                    s,
+                    onReplace: busy ? null : () => _replace(s),
+                    onDelete: busy ? null : () => _delete(s),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -153,8 +128,8 @@ String _host(String origin) => Uri.tryParse(origin)?.host ?? origin;
 TRNavigationRow _secretRow(
   BuildContext context,
   SecretInfo s, {
-  required VoidCallback onReplace,
-  required VoidCallback onDelete,
+  required VoidCallback? onReplace,
+  required VoidCallback? onDelete,
 }) {
   final kind = switch (s.kind) {
     'login' => context.l10n.mcpSignIn,

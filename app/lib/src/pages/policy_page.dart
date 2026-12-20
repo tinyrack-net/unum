@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 
@@ -29,7 +30,7 @@ class PermissionModePicker extends StatelessWidget {
   ];
   @override
   Widget build(BuildContext context) {
-    return TRRadioGroup(
+    final choices = TRRadioGroup(
       value: value,
       disabled: disabled,
       onValueChange: onChanged,
@@ -48,6 +49,8 @@ class PermissionModePicker extends StatelessWidget {
           ),
       ],
     );
+    final form = TRSettingsForm(children: [choices]);
+    return value == null ? LoadingRegion(child: form) : form;
   }
 }
 
@@ -153,16 +156,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
 
   Widget loading(Widget child) => error == null
       ? LoadingRegion(child: child)
-      : Column(
-          children: [
-            ErrorAlert(error!, title: context.l10n.policyCouldNotLoadPermissions),
-            TRButton(
-              appearance: TRAppearance.outline,
-              onPressed: loadPolicy,
-              child: Text(context.l10n.commonTryAgain),
-            ),
-          ],
-        );
+      : SettingsErrorState(error!, title: context.l10n.policyCouldNotLoadPermissions, retry: loadPolicy);
 
   Widget _selector(String key, {bool readOnly = false, String? label}) {
     final p = policy!;
@@ -234,35 +228,13 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
     loadPolicy();
   }
 
-  Widget _modeLabel(String name, String help) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: TRSpacing.extraSmall,
-    children: [
-      TRText(name, weight: TRTextWeight.medium),
-      TRText(help, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-    ],
-  );
-
   Future<void> _reset() async {
     final p = policy!;
-    final ok = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.policyResetPermissions),
-        description: Text(context.l10n.policyResetToAuto),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.policyResetAction),
-          ),
-        ],
-      ),
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.policyResetPermissions,
+      action: context.l10n.policyResetAction,
+      description: context.l10n.policyResetToAuto,
     );
     if (ok == true && mounted) await save(p.change(mode: 'auto', rules: {}));
   }
@@ -276,12 +248,10 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
             .where((k) => !known.contains(k) && !k.startsWith('service:') && !k.startsWith('read:service:'))
             .toList() ??
         [];
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.settingsPolicy),
-        contentMaxWidth: pageMaxWidth,
-      ),
+    return SettingsPage(
+      pattern: const Preferences(),
+      leading: widget.leading,
+      title: Text(context.l10n.settingsPolicy),
       children: [
         if (p == null && error != null)
           loading(const SizedBox.shrink())
@@ -289,37 +259,12 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
           Section(
             title: context.l10n.policyWhenShouldUnumAsk,
             description: context.l10n.policyAppliesToAllChatsChangesSaveAutomatically,
-            child: TRSettingsForm(
-              children: [
-                if (p == null)
-                  LoadingRegion(
-                    child: Column(
-                      spacing: TRSpacing.medium,
-                      children: [
-                        for (final (_, name, help) in PermissionModePicker.modes(context))
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            spacing: TRSpacing.small,
-                            children: [
-                              const SizedBox.square(
-                                dimension: TRSpacing.large,
-                                child: TRSkeleton(shape: TRSkeletonShape.circle),
-                              ),
-                              Expanded(child: _modeLabel(name, help)),
-                            ],
-                          ),
-                      ],
-                    ),
-                  )
-                else
-                  PermissionModePicker(
-                    value: p.mode,
-                    disabled: saving,
-                    onChanged: (v) {
-                      if (v != p.mode) save(p.change(mode: v));
-                    },
-                  ),
-              ],
+            child: PermissionModePicker(
+              value: p?.mode,
+              disabled: p == null || saving,
+              onChanged: (v) {
+                if (p != null && v != p.mode) save(p.change(mode: v));
+              },
             ),
           ),
           if (p != null)

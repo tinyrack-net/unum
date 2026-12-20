@@ -15,6 +15,7 @@ import 'pages/login_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/setup_page.dart';
 import 'session.dart';
+import 'settings_framework.dart';
 import 'widgets.dart';
 import 'loading.dart';
 import 'overlay_history_stub.dart' if (dart.library.js_interop) 'overlay_history_web.dart';
@@ -159,24 +160,15 @@ class _BootLoading extends StatelessWidget {
                   child: SettingsShell(
                     session: session,
                     location: path,
-                    child: PageBody(
-                      header: TRPaneHeader(
-                        title: Text(
-                          SettingsCategory.parse(Uri.parse(path).pathSegments.elementAtOrNull(1))
-                                  ?.label(context.l10n) ??
-                              context.l10n.settingsTitle,
-                        ),
-                        contentMaxWidth: pageMaxWidth,
+                    child: SettingsPage(
+                      pattern: const Information(),
+                      title: Text(
+                        SettingsCategory.parse(Uri.parse(path).pathSegments.elementAtOrNull(1))
+                                ?.label(context.l10n) ??
+                            context.l10n.settingsTitle,
                       ),
                       children: const [
-                        TRCard(
-                          padding: TRCardPadding.lg,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            spacing: TRSpacing.large,
-                            children: [LoadingLine(.4), LoadingLine(.72), LoadingField()],
-                          ),
-                        ),
+                        TRSettingsForm(children: [LoadingLine(.4), LoadingLine(.72), LoadingField()]),
                       ],
                     ),
                   ),
@@ -223,12 +215,11 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
       GoRoute(
         path: path,
         onExit: switch (category) {
-          SettingsCategory.skills => (_, _) => session.confirmSkillExit?.call() ?? true,
-          SettingsCategory.notes => (_, _) => session.confirmNoteExit?.call() ?? true,
-          SettingsCategory.scheduledTasks when path != ':task' => (
-            _,
-            _,
-          ) => session.confirmScheduleExit?.call() ?? true,
+          SettingsCategory.skills => (_, _) => session.settingsExits.check(SettingsDraft.skill),
+          SettingsCategory.notes => (_, _) => session.settingsExits.check(SettingsDraft.note),
+          SettingsCategory.scheduledTasks when path != ':task' => (_, _) => session.settingsExits.check(
+            SettingsDraft.schedule,
+          ),
           _ => null,
         },
         routes: routes,
@@ -238,8 +229,8 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
   return GoRoute(
     path: category.slug,
     onExit: switch (category) {
-      SettingsCategory.instructions => (_, _) => session.confirmInstructionsExit?.call() ?? true,
-      SettingsCategory.thisDevice => (_, _) => session.confirmServerExit?.call() ?? true,
+      SettingsCategory.instructions => (_, _) => session.settingsExits.check(SettingsDraft.instructions),
+      SettingsCategory.thisDevice => (_, _) => session.settingsExits.check(SettingsDraft.server),
       _ => null,
     },
     pageBuilder: (context, state) => settingsPage(

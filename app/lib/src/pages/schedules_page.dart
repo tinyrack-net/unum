@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:intl/intl.dart';
 import 'package:unum_app/src/l10n/localization.dart';
@@ -13,7 +14,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
-import '../editor.dart' show confirmDiscard;
+
 import '../router.dart';
 import '../session.dart';
 import '../loading.dart';
@@ -88,7 +89,9 @@ class SchedulesPage extends StatefulWidget {
   State<SchedulesPage> createState() => _SchedulesState();
 }
 
-class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
+class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn, SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.session;
   @override
   void reload() {
     if (!editing) run(load);
@@ -98,10 +101,9 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
   bool get editing => widget.editor != null;
   late final api = widget.session.api;
   ScheduleIndex? index;
-  String? error;
   String filter = 'all';
   List<ScheduleRun> runs = [];
-  bool busy = false, more = false;
+  bool more = false;
   ScheduledTask? get task => index?.tasks.where((t) => t.id == selected).firstOrNull;
   Timer? timer;
   bool historyReady = false, appending = false;
@@ -124,25 +126,8 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
     super.dispose();
   }
 
-  Future<void> run(Future<void> Function() f, {bool silent = false}) async {
-    if (busy) return;
-    busy = true;
-    if (!silent) setState(() => error = null);
-    try {
-      await f();
-    } catch (e) {
-      if (e is ApiException && e.status == 401) {
-        await widget.session.unauthorized();
-      } else {
-        error = e.toString();
-      }
-    } finally {
-      busy = false;
-      appending = false;
-      if (mounted) setState(() {});
-    }
-  }
-
+  @override
+  void settled() => appending = false;
   Future<void> load() async {
     final id = selected;
     final next = await widget.session.queries.fetch(Queries.schedules);
@@ -170,24 +155,7 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
 
   Future<void> change(String op) async {
     final t = task!;
-    if (op == 'delete') {
-      final ok = await showTRAlertDialog<bool>(
-        context: context,
-        builder: (c) => TRAlertDialog(
-          title: Text(context.l10n.commonDeletePrompt((t.name).toString())),
-          description: Text(context.l10n.scheduleDeleteHint),
-          actions: [
-            TRButton(onPressed: () => Navigator.pop(c), child: Text(context.l10n.commonCancel)),
-            TRButton(
-              intent: TRIntent.danger,
-              onPressed: () => Navigator.pop(c, true),
-              child: Text(context.l10n.commonDelete),
-            ),
-          ],
-        ),
-      );
-      if (ok != true || !mounted) return;
-    }
+
     await api.changeSchedule(t, op);
     runs = [];
     await load();
@@ -214,30 +182,25 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
       );
     }
     final visible = data?.tasks.where((x) => filter == 'all' || x.state == filter).toList() ?? [];
-    return PageBody(
+    final refresh = TRPaneAction(
+      iconOnly: true,
+      label: context.l10n.schedulesRefresh,
+      icon: LucideIcons.refreshCw,
+      onPressed: busy ? null : () => run(load),
+    );
+    return SettingsPage(
       key: ValueKey(selected),
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.schedulesTitle),
-        contentMaxWidth: pageMaxWidth,
-        paneActions: [
-          if (selected == null)
-            TRPaneAction(
-              label: context.l10n.scheduleNew,
-              icon: LucideIcons.plus,
-              intent: TRIntent.primary,
-              onPressed: data == null ? null : () => edit(),
-            ),
-          TRPaneAction(
-            iconOnly: true,
-            label: context.l10n.schedulesRefresh,
-            icon: LucideIcons.refreshCw,
-            onPressed: busy ? null : () => run(load),
-          ),
-        ],
-      ),
+      pattern: selected == null
+          ? Collection(
+              secondary: [refresh],
+              create: (label: context.l10n.scheduleNew, invoke: data == null ? null : () => edit()),
+            )
+          : Detail(refresh: refresh),
+      leading: widget.leading,
+      title: Text(context.l10n.schedulesTitle),
+      error: error,
+      retry: () => run(load),
       children: [
-        if (error != null) ErrorAlert(error!),
         if (selected == null && (data != null || busy)) ...[
           TRSettingsForm(
             children: [
@@ -308,14 +271,10 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
           else ...[
             if (!data.enabled) TRText(context.l10n.schedulesDisabled),
             if (visible.isEmpty)
-              TRSettingsGroup(
-                children: [
-                  TRNavigationRow(
-                    label: Text(context.l10n.schedulesEmpty),
-                    description: Text(filter == "all" ? context.l10n.scheduleNew : _state("all")),
-                    onPressed: busy ? null : () => filter == "all" ? edit() : setState(() => filter = "all"),
-                  ),
-                ],
+              SettingsEmptyState.action(
+                context.l10n.schedulesEmpty,
+                description: filter == "all" ? context.l10n.scheduleNew : _state("all"),
+                onPressed: busy ? null : () => filter == "all" ? edit() : setState(() => filter = "all"),
               )
             else
               TRSettingsGroup(
@@ -386,7 +345,7 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
               ],
             ),
           ),
-          if (!['running', 'queued'].contains(t.last))
+          if (!['running', 'queued'].contains(t.last)) ...[
             TRSettingsGroup(
               children: [
                 TRNavigationRow(
@@ -399,14 +358,20 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
                   label: Text(context.l10n.commonDuplicate),
                   onPressed: busy ? null : () => edit(copy: true),
                 ),
-                TRNavigationRow(
-                  leading: const Icon(LucideIcons.trash2),
-                  label: TRText(context.l10n.commonDelete, color: TRTextColor.danger),
-                  disclosure: false,
-                  onPressed: busy ? null : () => run(() => change('delete')),
+              ],
+            ),
+            SettingsDangerZone(
+              busy: busy,
+              actions: [
+                (
+                  label: context.l10n.commonDelete,
+                  title: context.l10n.commonDeletePrompt(t.name),
+                  description: context.l10n.scheduleDeleteHint,
+                  confirmed: () => run(() => change('delete')),
                 ),
               ],
             ),
+          ],
           Section(
             title: context.l10n.schedulesHistory,
             child: TRSettingsForm(

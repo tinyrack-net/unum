@@ -62,7 +62,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(editor);
     await tester.pumpAndSettle();
-    tester.widget<CodeEditor>(editor).controller!.replaceSelection('one\ntwo');
+    final code = tester.widget<CodeEditor>(editor);
+    expect(code.style!.fontFamilyFallback, contains(TRTypography.body.fontFamily));
+    code.controller!.replaceSelection('one\ntwo');
     await tester.pumpAndSettle();
     await tester.drag(editor, const Offset(0, 120));
     await tester.pumpAndSettle();

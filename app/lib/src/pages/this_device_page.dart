@@ -1,5 +1,7 @@
 import 'package:unum_app/src/l10n/localization.dart';
 
+import '../settings_framework.dart';
+
 import 'dart:io' show Platform;
 
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -58,12 +60,11 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
     final link = device.link;
     return ListenableBuilder(
       listenable: Listenable.merge([link, ?device.computer]),
-      builder: (context, _) => PageBody(
-        header: TRPaneHeader(
-          leading: widget.leading,
-          title: Text(context.l10n.settingsThisDevice),
-          contentMaxWidth: pageMaxWidth,
-        ),
+      builder: (context, _) => SettingsPage(
+        pattern: const Preferences(),
+        leading: widget.leading,
+        title: Text(context.l10n.settingsThisDevice),
+        error: _error,
         children: [
           ValueListenableBuilder<bool>(
             valueListenable: widget.session.groupTools,
@@ -81,7 +82,7 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
           if (widget.session.config?.local == true) LocalServerSettings(session: widget.session),
           if (!device.isEmpty)
             TRText(context.l10n.deviceCapabilities(_kind().toString()), color: TRTextColor.muted),
-          if (_error != null) ErrorAlert(_error!),
+
           if (!device.isEmpty)
             Section(
               title: defaultDeviceName(context.l10n),

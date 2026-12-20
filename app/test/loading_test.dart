@@ -43,6 +43,7 @@ class _Api implements CoreApi {
   Future<int> unreadSchedules() async => 0;
 
   final files = <Completer<FileTimeline>>[];
+  bool failSearch = false;
   final projectsPending = <Completer<List<Project>>>[];
   @override
   Future<List<Project>> projects() {
@@ -55,6 +56,7 @@ class _Api implements CoreApi {
   @override
   Future<(List<Note>, bool)> searchNotes(String? project, String query, int offset) async {
     searches.add(query);
+    if (failSearch) throw const ApiException(500, 'Search unavailable');
     return (<Note>[], false);
   }
 
@@ -175,6 +177,21 @@ void main() {
     });
   }
 
+  testWidgets('note search offers a safe retry after permissions have loaded', (tester) async {
+    final session = _Session();
+    final api = session.api..failSearch = true;
+    await tester.pumpWidget(_app(NotesPage(session: session)));
+    api.projectsPending.single.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text('Search unavailable'), findsOneWidget);
+    expect(find.byType(TRSkeleton), findsNothing);
+    api.failSearch = false;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(api.searches, ['', '']);
+    expect(api.projectsPending, hasLength(1));
+    expect(find.text('No notes found.'), findsOneWidget);
+  });
   testWidgets('pending files reserve the real rows; refresh keeps data until empty response', (tester) async {
     final session = _Session();
     await tester.pumpWidget(_app(FilesSettings(session: session)));

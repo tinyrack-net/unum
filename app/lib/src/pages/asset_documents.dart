@@ -1,4 +1,7 @@
 import 'package:flutter/services.dart';
+
+import '../settings_framework.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:re_editor/re_editor.dart';
@@ -10,7 +13,7 @@ import 'package:re_highlight/languages/yaml.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
-import '../editor.dart' show confirmDiscard;
+
 import '../l10n/localization.dart';
 import '../widgets.dart' show snack;
 import 'document_commands.dart';
@@ -216,23 +219,10 @@ class _AssetContentState extends State<AssetContent> {
 
   Future<void> remove() async {
     final l = context.l10n;
-    final yes = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (c) => TRAlertDialog(
-        title: Text(l.commonDeletePrompt(draft.selected)),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(c),
-            child: Text(l.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(c, true),
-            child: Text(l.commonDelete),
-          ),
-        ],
-      ),
+    final yes = await confirmSettingsDanger(
+      context,
+      title: l.commonDeletePrompt(draft.selected),
+      action: l.commonDelete,
     );
     if (mounted && yes == true) draft.remove();
   }
@@ -444,6 +434,8 @@ class _AssetContentState extends State<AssetContent> {
       wordWrap: d.wrap,
       style: CodeEditorStyle(
         fontFamily: TRTypography.code.fontFamily,
+        // The mono face lacks Hangul, including isolated IME consonants.
+        fontFamilyFallback: [TRTypography.body.fontFamily!],
         fontSize: TRTypography.code.fontSize,
         fontHeight: TRTypography.code.height,
         textColor: colors.text,
@@ -504,7 +496,11 @@ class _AssetPage extends StatefulWidget {
   State<_AssetPage> createState() => _AssetPageState();
 }
 
-class _AssetPageState extends State<_AssetPage> {
+class _AssetPageState extends State<_AssetPage> with SettingsEditorController {
+  @override
+  bool get dirty => widget.confirmExit && widget.draft.dirty;
+  @override
+  bool get saving => busy;
   bool busy = false;
   String? error;
   Future<void> save() async {
@@ -530,17 +526,19 @@ class _AssetPageState extends State<_AssetPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.draft,
     builder: (context, _) => PopScope<void>(
-      canPop:
-          MediaQuery.viewInsetsOf(context).bottom == 0 &&
-          !busy &&
-          (!widget.confirmExit || !widget.draft.dirty),
+      canPop: MediaQuery.viewInsetsOf(context).bottom == 0 && !busy && !dirty,
       onPopInvokedWithResult: (popped, _) async {
-        if (!popped && !busy && await confirmDiscard(context) && context.mounted) Navigator.pop(context);
+        if (popped || busy) return;
+        if (MediaQuery.viewInsetsOf(context).bottom > 0) {
+          FocusScope.of(context).unfocus();
+          return;
+        }
+        if (await confirmExit() && context.mounted) Navigator.pop(context);
       },
       child: TRSurface.page(
         child: SafeArea(
           child: SaveBindings(
-            save: save,
+            save: busy ? null : save,
             child: Column(
               children: [
                 TRPaneHeader(
@@ -582,19 +580,5 @@ class _AssetPageState extends State<_AssetPage> {
         ),
       ),
     ),
-  );
-}
-
-class SaveBindings extends StatelessWidget {
-  const SaveBindings({required this.save, required this.child, super.key});
-  final VoidCallback save;
-  final Widget child;
-  @override
-  Widget build(BuildContext context) => CallbackShortcuts(
-    bindings: {
-      const SingleActivator(LogicalKeyboardKey.keyS, control: true): save,
-      const SingleActivator(LogicalKeyboardKey.keyS, meta: true): save,
-    },
-    child: child,
   );
 }

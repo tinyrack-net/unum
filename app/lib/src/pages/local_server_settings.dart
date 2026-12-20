@@ -1,10 +1,13 @@
 import 'package:material_ui/material_ui.dart';
+
+import '../settings_framework.dart';
+
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
 import '../device/local_server.dart';
 import '../session.dart';
-import '../editor.dart' show confirmDiscard;
+
 import '../widgets.dart';
 
 class LocalServerSettings extends StatefulWidget {
@@ -14,21 +17,23 @@ class LocalServerSettings extends StatefulWidget {
   State<LocalServerSettings> createState() => _LocalServerSettingsState();
 }
 
-class _LocalServerSettingsState extends State<LocalServerSettings> {
+class _LocalServerSettingsState extends State<LocalServerSettings> with SettingsEditorController {
   late final server = widget.session.device.server!;
   late bool shared = server.shared;
   late final browser = TextEditingController(text: server.browser);
   @override
   void initState() {
     super.initState();
-    widget.session.confirmServerExit = _leave;
+    protect(widget.session, SettingsDraft.server);
   }
 
   bool get changed => shared != server.shared || browser.text.trim() != server.browser;
-  Future<bool> _leave() async => !changed || await confirmDiscard(context);
+  @override
+  bool get saving => false;
+  @override
+  bool get dirty => changed;
   @override
   void dispose() {
-    if (widget.session.confirmServerExit == _leave) widget.session.confirmServerExit = null;
     browser.dispose();
     super.dispose();
   }
@@ -46,7 +51,7 @@ class _LocalServerSettingsState extends State<LocalServerSettings> {
           intent: TRIntent.primary,
           onPressed: valid && changed
               ? () {
-                  widget.session.confirmServerExit = null;
+                  releaseDraft();
                   widget.session.configureServer(shared, value);
                 }
               : null,

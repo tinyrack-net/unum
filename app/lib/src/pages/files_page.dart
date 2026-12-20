@@ -1,4 +1,7 @@
 import 'package:intl/intl.dart';
+
+import '../settings_framework.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -9,7 +12,7 @@ import '../l10n/localization.dart';
 import '../loading.dart';
 import '../queries.dart';
 import '../session.dart';
-import '../widgets.dart';
+
 import '../router.dart';
 
 import 'package:go_router/go_router.dart';
@@ -180,7 +183,9 @@ class FilesSettings extends StatefulWidget {
   State<FilesSettings> createState() => _FilesState();
 }
 
-class _FilesState extends State<FilesSettings> {
+class _FilesState extends State<FilesSettings> with SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.session;
   CoreApi get api => widget.session.api;
   FileTimeline? timeline;
   Set<_Filter> filters = {};
@@ -294,8 +299,7 @@ class _FilesState extends State<FilesSettings> {
 
   String query = "";
   int limit = 50;
-  String? error;
-  bool busy = false;
+
   @override
   void initState() {
     super.initState();
@@ -304,46 +308,12 @@ class _FilesState extends State<FilesSettings> {
     refresh();
   }
 
-  Future<void> refresh([Future<void> Function()? action]) async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      await action?.call();
-      final list = await widget.session.queries.fetch(Queries.fileTimeline);
-      if (mounted) setState(() => timeline = list);
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else if (mounted) {
-        setState(() => error = e.message);
-      }
-    } catch (e) {
-      if (mounted) setState(() => error = e.toString());
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  Future<bool> confirm(String title, String body, String action) async =>
-      await showTRAlertDialog<bool>(
-        context: context,
-        builder: (c) => TRAlertDialog(
-          title: Text(title),
-          description: Text(body),
-          actions: [
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: () => Navigator.pop(c, false),
-              child: Text(context.l10n.commonCancel),
-            ),
-            TRButton(intent: TRIntent.danger, onPressed: () => Navigator.pop(c, true), child: Text(action)),
-          ],
-        ),
-      ) ??
-      false;
+  Future<void> refresh([Future<void> Function()? action]) => run(() async {
+    await action?.call();
+    if (mounted) timeline = await widget.session.queries.fetch(Queries.fileTimeline);
+  });
+  Future<bool> confirm(String title, String body, String action) =>
+      confirmSettingsDanger(context, title: title, description: body, action: action);
 
   Future<void> changeDays(int? days) async {
     if (days == null || days == timeline?.days) return;
@@ -446,28 +416,26 @@ class _FilesState extends State<FilesSettings> {
           : date.format(t.sentAt);
       (groups[day] ??= []).add(t);
     }
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(l.settingsFiles),
-        contentMaxWidth: pageMaxWidth,
-        paneActions: [
-          TRPaneAction(
-            iconOnly: true,
-            label: l.filesRefreshFiles,
-            icon: LucideIcons.refreshCw,
-            onPressed: busy ? null : () => refresh(),
-          ),
-          TRPaneAction(
-            iconOnly: true,
-            label: l.filesSettings,
-            icon: LucideIcons.settings,
-            onPressed: busy || data == null ? null : () => settings(data),
-          ),
-        ],
-      ),
+    return SettingsPage(
+      pattern: Workspace([
+        TRPaneAction(
+          iconOnly: true,
+          label: l.filesRefreshFiles,
+          icon: LucideIcons.refreshCw,
+          onPressed: busy ? null : () => refresh(),
+        ),
+        TRPaneAction(
+          iconOnly: true,
+          label: l.filesSettings,
+          icon: LucideIcons.settings,
+          onPressed: busy || data == null ? null : () => settings(data),
+        ),
+      ]),
+      leading: widget.leading,
+      title: Text(l.settingsFiles),
+      error: error,
+      retry: data == null ? refresh : null,
       children: [
-        if (error != null) ErrorAlert(error!),
         TRSettingsForm(
           children: [
             if (data != null)
@@ -477,28 +445,15 @@ class _FilesState extends State<FilesSettings> {
                 onPressed: busy ? null : () => settings(data),
               )
             else if (busy)
-              TRNavigationRow.staticContent(label: Text(l.filesAll), description: const LoadingLine(.4))
-            else
-              TRNavigationRow(label: Text(l.routerRetry), onPressed: refresh, disclosure: false),
+              TRNavigationRow.staticContent(label: Text(l.filesAll), description: const LoadingLine(.4)),
             Row(
               spacing: TRSpacing.small,
               children: [
                 Expanded(
-                  child: TRTextField(
+                  child: SettingsSearch.live(
                     controller: search,
                     placeholder: l.filesSearch,
-                    leadingIcon: LucideIcons.search,
                     onChanged: updateQuery,
-                    trailingAction: search.text.isEmpty
-                        ? null
-                        : TRFieldAction(
-                            label: l.filesClear,
-                            icon: LucideIcons.x,
-                            onPressed: () {
-                              search.clear();
-                              updateQuery('');
-                            },
-                          ),
                   ),
                 ),
                 filterButton(),
@@ -550,22 +505,18 @@ class _FilesState extends State<FilesSettings> {
             ),
           )
         else if (data != null && groups.isEmpty)
-          TRSettingsGroup(
-            children: [
-              if (filters.isNotEmpty || query.isNotEmpty)
-                TRNavigationRow(
-                  label: Text(l.filesNoMatch),
-                  description: Text(l.instructionsReset),
-                  onPressed: () {
-                    search.clear();
-                    updateQuery("");
-                    updateFilters({});
-                  },
-                )
-              else
-                TRNavigationRow.staticContent(label: Text(l.filesNoSharedFilesYet)),
-            ],
-          ),
+          if (filters.isNotEmpty || query.isNotEmpty)
+            SettingsEmptyState.action(
+              l.filesNoMatch,
+              description: l.instructionsReset,
+              onPressed: () {
+                search.clear();
+                updateQuery("");
+                updateFilters({});
+              },
+            )
+          else
+            SettingsEmptyState(l.filesNoSharedFilesYet),
         for (final group in groups.entries)
           TRNavigationSection(
             label: Semantics(header: true, child: Text(group.key)),

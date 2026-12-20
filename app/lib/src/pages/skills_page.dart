@@ -1,4 +1,7 @@
 import 'package:unum_app/src/l10n/localization.dart';
+
+import '../settings_framework.dart';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -7,7 +10,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
 import '../core_client.dart';
-import '../editor.dart' show confirmDiscard;
+
 import 'asset_documents.dart';
 import '../queries.dart';
 import '../router.dart';
@@ -124,30 +127,22 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
   @override
   Widget build(BuildContext context) {
     final skills = _skills;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.settingsSkills),
-        contentMaxWidth: pageMaxWidth,
-        paneActions: [
+    return SettingsPage(
+      pattern: Collection(
+        create: (label: context.l10n.skillsNewSkill, invoke: () => context.go(Routes.skill('new'))),
+        secondary: [
           TRPaneAction(
             icon: LucideIcons.upload,
             onPressed: widget.session.isDemo ? null : _import,
             label: context.l10n.skillsImport,
           ),
-          TRPaneAction(
-            intent: TRIntent.primary,
-            icon: LucideIcons.plus,
-            onPressed: () => context.go(Routes.skill('new')),
-            label: context.l10n.skillsNewSkill,
-          ),
         ],
       ),
+      leading: widget.leading,
+      title: Text(context.l10n.settingsSkills),
+      error: _error,
+      retry: _load,
       children: [
-        if (_error != null) ...[
-          ErrorAlert(_error!),
-          TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
-        ],
         if (_access != null || _error == null)
           TRSettingsGroup(
             children: [
@@ -166,28 +161,22 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
                 ),
             ],
           ),
-        if (skills == null && _error == null)
-          const LoadingRegion(
-            child: LoadingRows(
-              settings: true,
-              widths: [.56, .42, .64],
-              leading: Icon(LucideIcons.bookOpenText),
-              description: true,
-              trailing: loadingSwitch,
-            ),
-          )
-        else if (skills != null) ...[
-          if (skills.isEmpty)
-            TRSettingsGroup(
-              children: [
-                TRNavigationRow(
-                  label: Text(context.l10n.skillsNewSkill),
-                  description: Text(context.l10n.skillsNoSkillsYetCreateOneOrImport),
-                  onPressed: () => context.go(Routes.skill("new")),
-                ),
-              ],
-            )
-          else ...[
+        ...settingsCollection(
+          items: skills,
+          error: _error,
+          skeleton: const LoadingRows(
+            settings: true,
+            widths: [.56, .42, .64],
+            leading: Icon(LucideIcons.bookOpenText),
+            description: true,
+            trailing: loadingSwitch,
+          ),
+          empty: SettingsEmptyState.action(
+            context.l10n.skillsNewSkill,
+            description: context.l10n.skillsNoSkillsYetCreateOneOrImport,
+            onPressed: () => context.go(Routes.skill("new")),
+          ),
+          content: (skills) => [
             TRSettingsGroup(
               children: [
                 for (final s in skills)
@@ -202,7 +191,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
             if (skills.any((s) => s.source != 'system'))
               TRText(context.l10n.skillsTurnedOffSkillsAreKeptButThe, color: TRTextColor.muted),
           ],
-        ],
+        ),
       ],
     );
   }
@@ -252,7 +241,7 @@ class SkillEditor extends StatefulWidget {
   State<SkillEditor> createState() => _SkillEditorState();
 }
 
-class _SkillEditorState extends State<SkillEditor> {
+class _SkillEditorState extends State<SkillEditor> with SettingsEditorController {
   late final CoreApi _api = widget.session.api;
   final _name = TextEditingController();
   final _description = TextEditingController();
@@ -261,11 +250,10 @@ class _SkillEditorState extends State<SkillEditor> {
   (String, String, bool) _initial = ('', '', true);
   bool _expanded = false;
   String? _created;
-  Future<bool> _leave() async {
-    if (_saving) return false;
-    if (!_draft.dirty && _initial == (_name.text, _description.text, _enabled)) return true;
-    return confirmDiscard(context);
-  }
+  @override
+  bool get saving => _saving;
+  @override
+  bool get dirty => _draft.dirty || _initial != (_name.text, _description.text, _enabled);
 
   bool _system = false;
   bool _enabled = true;
@@ -278,13 +266,12 @@ class _SkillEditorState extends State<SkillEditor> {
   @override
   void initState() {
     super.initState();
-    widget.session.confirmSkillExit = _leave;
+    protect(widget.session, SettingsDraft.skill);
     _load();
   }
 
   @override
   void dispose() {
-    if (widget.session.confirmSkillExit == _leave) widget.session.confirmSkillExit = null;
     _draft.dispose();
     _name.dispose();
     _description.dispose();
@@ -386,38 +373,30 @@ class _SkillEditorState extends State<SkillEditor> {
   }
 
   Future<void> _delete() async {
-    final ok = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.commonDeletePrompt(_name.text.toString())),
-        description: Text(context.l10n.skillsTheSkillAndItsFilesAreDeleted),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.commonDelete),
-          ),
-        ],
-      ),
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.commonDeletePrompt(_name.text.toString()),
+      action: context.l10n.commonDelete,
+      description: context.l10n.skillsTheSkillAndItsFilesAreDeleted,
     );
     if (ok != true || !mounted) return;
+    if (_saving) return;
+    setState(() => _saving = true);
     await _guard(context, widget.session, _fail, () async {
       await _api.deleteSkill(widget.id);
-      if (mounted) widget.session.confirmSkillExit = null;
+      releaseDraft();
       if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
     });
+    if (mounted) setState(() => _saving = false);
   }
 
   @override
   Widget build(BuildContext context) {
     if (_system) {
-      return PageBody(
-        header: TRPaneHeader(leading: widget.leading, title: Text(_name.text), contentMaxWidth: pageMaxWidth),
+      return SettingsPage(
+        pattern: const Detail(),
+        leading: widget.leading,
+        title: Text(_name.text),
         children: [
           Section(
             title: context.l10n.skillsSystemSkillReadOnly,
@@ -427,120 +406,103 @@ class _SkillEditorState extends State<SkillEditor> {
         ],
       );
     }
-    return SaveBindings(
-      save: _save,
-      child: AbsorbPointer(
-        absorbing: _saving,
-        child: ExcludeFocus(
-          excluding: _saving,
-          child: PageBody(
-            header: TRPaneHeader(
-              leading: widget.leading,
-              title: Text(
-                _isNew
-                    ? context.l10n.skillsNewSkill
-                    : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
-              ),
-              contentMaxWidth: pageMaxWidth,
-              paneActions: [
-                if (!_isNew && !_loading && !_loadFailed)
-                  TRPaneAction(
-                    iconOnly: true,
-                    label: context.l10n.requestDeleteSkill,
-                    icon: LucideIcons.trash2,
-                    onPressed: _saving ? null : _delete,
+    return SettingsPage(
+      pattern: Editing(
+        label: context.l10n.commonSave,
+        busy: _saving,
+        save: _loading || _loadFailed ? null : _save,
+        remove: !_isNew && !_loading && !_loadFailed
+            ? TRPaneAction(
+                iconOnly: true,
+                label: context.l10n.requestDeleteSkill,
+                icon: LucideIcons.trash2,
+                onPressed: _saving ? null : _delete,
+              )
+            : null,
+      ),
+      leading: widget.leading,
+      title: Text(
+        _isNew ? context.l10n.skillsNewSkill : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
+      ),
+      error: _error,
+      retry: _loadFailed ? _load : null,
+      children: [
+        if (_loading) ...[
+          Section(
+            title: context.l10n.skillsAbout,
+            child: LoadingRegion(
+              child: TRSettingsForm(
+                children: [
+                  for (final (label, help) in [
+                    (context.l10n.commonName, context.l10n.skillsLowercaseLettersDigitsAndDashes),
+                    (context.l10n.skillsWhenToUseIt, context.l10n.skillsSelectionHint),
+                  ])
+                    Stack(
+                      children: [
+                        Visibility(
+                          visible: false,
+                          maintainSize: true,
+                          maintainState: true,
+                          maintainAnimation: true,
+                          child: TRTextField(label: label, helperText: help),
+                        ),
+                        Positioned.fill(child: LoadingField(label: label)),
+                      ],
+                    ),
+                  TRNavigationRow.staticContent(
+                    label: Text(context.l10n.skillsUseThisSkill),
+                    trailing: loadingSwitch,
                   ),
-                TRPaneAction(
-                  intent: TRIntent.primary,
-                  loading: _saving,
-                  onPressed: _loading || _loadFailed || _saving ? null : _save,
-                  label: context.l10n.commonSave,
+                ],
+              ),
+            ),
+          ),
+          Section(
+            title: context.l10n.draftContent,
+            child: const SizedBox(
+              height: TRMeasurements.inlinePanelWidth,
+              child: LoadingRegion(
+                child: TRDocumentLayout(
+                  toolbar: TRDocumentToolbar(title: LoadingLine(.3)),
+                  child: TRSkeleton(shape: TRSkeletonShape.rectangle),
+                ),
+              ),
+            ),
+          ),
+        ] else if (!_loadFailed) ...[
+          Section(
+            title: context.l10n.skillsAbout,
+            child: TRSettingsForm(
+              children: [
+                TRTextField(
+                  label: context.l10n.commonName,
+                  controller: _name,
+                  placeholder: 'pdf-report',
+                  helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
+                ),
+                TRTextField(
+                  label: context.l10n.skillsWhenToUseIt,
+                  controller: _description,
+                  placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
+                  helperText: context.l10n.skillsSelectionHint,
+                ),
+                TRNavigationRow.toggle(
+                  label: Text(context.l10n.skillsUseThisSkill),
+                  checked: _enabled,
+                  onChanged: _saving ? null : (v) => setState(() => _enabled = v),
                 ),
               ],
             ),
-            children: [
-              if (_error != null) ErrorAlert(_error!),
-              if (_loadFailed)
-                TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
-              else if (_loading) ...[
-                Section(
-                  title: context.l10n.skillsAbout,
-                  child: LoadingRegion(
-                    child: TRSettingsForm(
-                      children: [
-                        for (final (label, help) in [
-                          (context.l10n.commonName, context.l10n.skillsLowercaseLettersDigitsAndDashes),
-                          (context.l10n.skillsWhenToUseIt, context.l10n.skillsSelectionHint),
-                        ])
-                          Stack(
-                            children: [
-                              Visibility(
-                                visible: false,
-                                maintainSize: true,
-                                maintainState: true,
-                                maintainAnimation: true,
-                                child: TRTextField(label: label, helperText: help),
-                              ),
-                              Positioned.fill(child: LoadingField(label: label)),
-                            ],
-                          ),
-                        TRNavigationRow.staticContent(
-                          label: Text(context.l10n.skillsUseThisSkill),
-                          trailing: loadingSwitch,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                Section(
-                  title: context.l10n.draftContent,
-                  child: const SizedBox(
-                    height: TRMeasurements.inlinePanelWidth,
-                    child: LoadingRegion(
-                      child: TRDocumentLayout(
-                        toolbar: TRDocumentToolbar(title: LoadingLine(.3)),
-                        child: TRSkeleton(shape: TRSkeletonShape.rectangle),
-                      ),
-                    ),
-                  ),
-                ),
-              ] else ...[
-                Section(
-                  title: context.l10n.skillsAbout,
-                  child: TRSettingsForm(
-                    children: [
-                      TRTextField(
-                        label: context.l10n.commonName,
-                        controller: _name,
-                        placeholder: 'pdf-report',
-                        helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
-                      ),
-                      TRTextField(
-                        label: context.l10n.skillsWhenToUseIt,
-                        controller: _description,
-                        placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
-                        helperText: context.l10n.skillsSelectionHint,
-                      ),
-                      TRNavigationRow.toggle(
-                        label: Text(context.l10n.skillsUseThisSkill),
-                        checked: _enabled,
-                        onChanged: _saving ? null : (v) => setState(() => _enabled = v),
-                      ),
-                    ],
-                  ),
-                ),
-                Section(
-                  title: context.l10n.draftContent,
-                  child: SizedBox(
-                    height: TRMeasurements.inlinePanelWidth,
-                    child: _expanded ? null : AssetContent(_draft, expand: _expand),
-                  ),
-                ),
-              ],
-            ],
           ),
-        ),
-      ),
+          Section(
+            title: context.l10n.draftContent,
+            child: SizedBox(
+              height: TRMeasurements.inlinePanelWidth,
+              child: _expanded ? null : AssetContent(_draft, expand: _expand),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

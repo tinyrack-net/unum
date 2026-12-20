@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:flutter/services.dart';
@@ -143,24 +144,11 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
 
   Future<void> _delete(EnvInfo env) async {
     final l = context.l10n;
-    final ok = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.environmentDisconnectTitle(env.name)),
-        description: Text(context.l10n.environmentDisconnectHint),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.environmentDisconnect),
-          ),
-        ],
-      ),
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.environmentDisconnectTitle(env.name),
+      action: context.l10n.environmentDisconnect,
+      description: context.l10n.environmentDisconnectHint,
     );
     if (ok != true || !mounted) return;
     await _run(env.name, () async {
@@ -172,67 +160,60 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   @override
   Widget build(BuildContext context) {
     final envs = _envs;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.settingsEnvironments),
-        contentMaxWidth: pageMaxWidth,
-        paneActions: [
+    return SettingsPage(
+      pattern: Collection(
+        create: (label: context.l10n.environmentsAdd, invoke: _busy == null ? _create : null),
+        secondary: [
           TRPaneAction(
             iconOnly: true,
             label: context.l10n.environmentsRefresh,
             icon: LucideIcons.refreshCw,
             onPressed: _busy == null ? _refresh : null,
           ),
-          TRPaneAction(
-            intent: TRIntent.primary,
-            onPressed: _busy == null ? _create : null,
-            icon: LucideIcons.plus,
-            label: context.l10n.environmentsAdd,
-          ),
         ],
       ),
+      leading: widget.leading,
+      title: Text(context.l10n.settingsEnvironments),
+      error: _error,
+      retry: envs == null ? _refresh : null,
       children: [
-        if (_error != null) ErrorAlert(_error!),
-        if (envs == null && _error == null)
-          const LoadingRegion(
-            child: LoadingRows(
-              settings: true,
-              widths: [.42, .56],
-              description: true,
-              leading: Icon(LucideIcons.laptop),
-              trailing: Row(mainAxisSize: MainAxisSize.min, children: [loadingSwitch, loadingMenu]),
+        ...settingsCollection(
+          items: envs,
+          error: _error,
+          skeleton: const LoadingRows(
+            settings: true,
+            widths: [.42, .56],
+            description: true,
+            leading: Icon(LucideIcons.laptop),
+            trailing: Row(
+              spacing: TRSpacing.small,
+              mainAxisSize: MainAxisSize.min,
+              children: [loadingSwitch, loadingMenu],
             ),
-          )
-        else if (envs == null)
-          TRButton(onPressed: _refresh, child: Text(context.l10n.routerRetry))
-        else if (envs.isEmpty)
-          TRSettingsGroup(
-            children: [
-              TRNavigationRow(
-                leading: const Icon(LucideIcons.server),
-                label: Text(context.l10n.environmentEmpty),
-                description: Text(context.l10n.environmentConnectHint),
-                onPressed: _busy == null ? _create : null,
-              ),
-            ],
-          )
-        else ...[
-          TRSettingsGroup(
-            children: [
-              for (final env in envs)
-                _environmentRow(
-                  context,
-                  env: env,
-                  busy: _busy == env.name,
-                  onToggle: _busy == null ? (v) => _toggle(env, v) : null,
-                  onEdit: _busy == null ? () => _edit(env) : null,
-                  onDelete: _busy == null ? () => _delete(env) : null,
-                ),
-            ],
           ),
-          TRText(context.l10n.environmentToggleHint, color: TRTextColor.muted),
-        ],
+          empty: SettingsEmptyState.action(
+            context.l10n.environmentEmpty,
+            description: context.l10n.environmentConnectHint,
+            leading: const Icon(LucideIcons.server),
+            onPressed: _busy == null ? _create : null,
+          ),
+          content: (envs) => [
+            TRSettingsGroup(
+              children: [
+                for (final env in envs)
+                  _environmentRow(
+                    context,
+                    env: env,
+                    busy: _busy == env.name,
+                    onToggle: _busy == null ? (v) => _toggle(env, v) : null,
+                    onEdit: _busy == null ? () => _edit(env) : null,
+                    onDelete: _busy == null ? () => _delete(env) : null,
+                  ),
+              ],
+            ),
+            TRText(context.l10n.environmentToggleHint, color: TRTextColor.muted),
+          ],
+        ),
       ],
     );
   }
@@ -269,6 +250,7 @@ TRNavigationRow _environmentRow(
     label: Text(env.displayName),
     description: Text([meta.join(' · '), if (env.description.isNotEmpty) env.description].join('\n')),
     trailing: Row(
+      spacing: TRSpacing.small,
       mainAxisSize: MainAxisSize.min,
       children: [
         Semantics(

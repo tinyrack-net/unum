@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:go_router/go_router.dart';
@@ -223,11 +224,10 @@ class SettingsCategoryList extends StatelessWidget {
         if (query != null)
           TRSettingsForm(
             children: [
-              TRTextField(
+              SettingsSearch.live(
                 autofocus: true,
                 placeholder: context.l10n.settingsSearch,
                 onChanged: onSearch,
-                textInputAction: TextInputAction.search,
               ),
             ],
           ),
@@ -361,11 +361,11 @@ class ModelSettings extends StatefulWidget {
   State<ModelSettings> createState() => _ModelSettingsState();
 }
 
-class _ModelSettingsState extends State<ModelSettings> {
+class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.session;
   late final CoreApi _api = widget.session.api;
   LlmProviders? _connections;
-  String? _error;
-  bool _saving = false;
 
   @override
   void initState() {
@@ -374,45 +374,18 @@ class _ModelSettingsState extends State<ModelSettings> {
     _load();
   }
 
-  Future<void> _load() => _guard(
-    widget.session,
-    (e) {
-      if (mounted) setState(() => _error = e);
-    },
-    () async {
-      if (_error != null) setState(() => _error = null);
-      final connections = await widget.session.queries.fetch(Queries.providers);
-      if (!mounted) return;
-      setState(() {
-        _error = null;
-        _connections = connections;
-      });
-      widget.session.onScenario(context, 'model.create', () => _edit());
-      if (connections.providers.isNotEmpty) {
-        widget.session.onScenario(context, 'model.edit', () => _edit(connections.providers.first));
-      }
-    },
-  );
-
-  Future<void> _change(Future<LlmProviders> Function() run) async {
-    if (_saving) return;
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    try {
-      final result = await run();
-      if (mounted) setState(() => _connections = result);
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else if (mounted) {
-        setState(() => _error = e.message);
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
+  Future<void> _load() => run(() async {
+    final connections = await widget.session.queries.fetch(Queries.providers);
+    if (!mounted) return;
+    _connections = connections;
+    widget.session.onScenario(context, 'model.create', () => _edit());
+    if (connections.providers.isNotEmpty) {
+      widget.session.onScenario(context, 'model.edit', () => _edit(connections.providers.first));
     }
-  }
+  });
+  Future<void> _change(Future<LlmProviders> Function() update) => run(() async {
+    _connections = await update();
+  });
 
   Future<void> _edit([LlmProviderView? provider]) async {
     final result = await showTREditor<LlmProviders>(
@@ -424,24 +397,11 @@ class _ModelSettingsState extends State<ModelSettings> {
   }
 
   Future<void> _remove(LlmProviderView p) async {
-    final ok = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.mcpRemovePrompt((p.name).toString())),
-        description: Text(context.l10n.providerRemoveHint),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.commonRemove),
-          ),
-        ],
-      ),
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.mcpRemovePrompt((p.name).toString()),
+      action: context.l10n.commonRemove,
+      description: context.l10n.providerRemoveHint,
     );
     if (mounted && ok == true) await _change(() => _api.deleteProvider(p.id));
   }
@@ -454,7 +414,7 @@ class _ModelSettingsState extends State<ModelSettings> {
       key: ValueKey(c.providers.map((p) => '${p.id}:${p.name}:${p.model}').join('|')),
       session: widget.session,
       label: context.l10n.providerDefault,
-      enabled: !_saving,
+      enabled: !busy,
       value: p == null ? null : (provider: p.id, model: p.model),
       onChanged: (choice) => _change(() => _api.setDefaultModel(choice.provider, choice.model)),
     );
@@ -489,8 +449,8 @@ class _ModelSettingsState extends State<ModelSettings> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     disclosure: false,
-                    onPressed: _saving ? null : () => _edit(p),
-                    trailing: _saving
+                    onPressed: busy ? null : () => _edit(p),
+                    trailing: busy
                         ? null
                         : TRMenu.icon(
                             label: context.l10n.commonOptions((p.name).toString()),
@@ -518,39 +478,27 @@ class _ModelSettingsState extends State<ModelSettings> {
   @override
   Widget build(BuildContext context) {
     final connections = _connections;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.settingsModel),
-        paneActions: [
-          TRPaneAction(
-            intent: TRIntent.primary,
-            icon: LucideIcons.plus,
-            onPressed: connections == null || _saving ? null : () => _edit(),
-            label: context.l10n.providerAdd,
-          ),
-        ],
-        contentMaxWidth: pageMaxWidth,
+    return SettingsPage(
+      pattern: Collection(
+        create: (label: context.l10n.providerAdd, invoke: connections == null || busy ? null : () => _edit()),
       ),
+      leading: widget.leading,
+      title: Text(context.l10n.settingsModel),
+      error: error,
+      retry: connections == null ? _load : null,
       children: [
-        if (_error != null) ErrorAlert(_error!),
         if (connections != null && connections.providers.isEmpty)
-          TRSettingsGroup(
-            children: [
-              TRNavigationRow(
-                label: Text(context.l10n.providerAdd),
-                description: Text(context.l10n.setupChatHint),
-                onPressed: _saving ? null : () => _edit(),
-              ),
-            ],
+          SettingsEmptyState.action(
+            context.l10n.providerAdd,
+            description: context.l10n.setupChatHint,
+            onPressed: busy ? null : () => _edit(),
           ),
         if (connections != null && connections.providers.isNotEmpty) ...[
           _defaultModel(connections),
           _providers(connections),
         ],
-        if (connections == null && _error != null)
-          TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
-        if (connections == null && _error == null) ...[
+
+        if (connections == null && error == null) ...[
           LoadingRegion(
             child: TRSettingsGroup(
               children: [
@@ -607,24 +555,11 @@ class _AccountSettingsState extends State<AccountSettings> {
   Future<void> _revoke(SessionInfo s) async {
     if (s.current || _revoking.contains(s.id)) return;
     final l = context.l10n;
-    final approved = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (c) => TRAlertDialog(
-        title: Text(l.settingsRevokeTitle(s.name)),
-        description: Text(l.settingsRevokeHint),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(c, false),
-            child: Text(l.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(c, true),
-            child: Text(l.settingsRevoke),
-          ),
-        ],
-      ),
+    final approved = await confirmSettingsDanger(
+      context,
+      title: l.settingsRevokeTitle(s.name),
+      action: l.settingsRevoke,
+      description: l.settingsRevokeHint,
     );
     if (!mounted || approved != true) return;
     setState(() => _revoking.add(s.id));
@@ -659,12 +594,12 @@ class _AccountSettingsState extends State<AccountSettings> {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final sessions = _sessions;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(l.settingsAccount),
-        contentMaxWidth: pageMaxWidth,
-      ),
+    return SettingsPage(
+      pattern: const Preferences(),
+      leading: widget.leading,
+      title: Text(l.settingsAccount),
+      error: _error,
+      retry: _load,
       children: [
         TRSettingsGroup(
           children: [
@@ -682,7 +617,7 @@ class _AccountSettingsState extends State<AccountSettings> {
             ),
           ],
         ),
-        if (_error != null) ...[ErrorAlert(_error!), TRButton(onPressed: _load, child: Text(l.routerRetry))],
+
         if (sessions != null || _error == null)
           TRNavigationSection(
             label: Semantics(header: true, child: Text(l.settingsDevices)),

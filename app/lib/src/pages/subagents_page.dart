@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,7 +8,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../session.dart';
 import '../loading.dart';
-import '../widgets.dart';
 
 class SubagentsPage extends StatefulWidget {
   const SubagentsPage({required this.session, this.leading, super.key});
@@ -17,11 +17,12 @@ class SubagentsPage extends StatefulWidget {
   State<SubagentsPage> createState() => _SubagentsPageState();
 }
 
-class _SubagentsPageState extends State<SubagentsPage> {
+class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.session;
   late final api = widget.session.api;
   SubagentSettings? settings;
-  bool busy = false;
-  String? error;
+
   @override
   void initState() {
     super.initState();
@@ -33,24 +34,6 @@ class _SubagentsPageState extends State<SubagentsPage> {
   void load() => run(() async {
     settings = await widget.session.queries.fetch(Queries.subagentSettings);
   });
-  Future<void> run(Future<void> Function() action) async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      await action();
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else {
-        error = e.message;
-      }
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
 
   Widget number(String label, int value, int max, ValueChanged<int> change) => TRSelect<int>.controlled(
     label: label,
@@ -66,17 +49,14 @@ class _SubagentsPageState extends State<SubagentsPage> {
   @override
   Widget build(BuildContext context) {
     final s = settings;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.settingsSubagents),
-        contentMaxWidth: pageMaxWidth,
-      ),
+    return SettingsPage(
+      pattern: const Preferences(),
+      leading: widget.leading,
+      title: Text(context.l10n.settingsSubagents),
+      error: error,
+      retry: s == null ? load : null,
       children: [
-        if (error != null) ErrorAlert(error!),
-        if (s == null && !busy)
-          TRButton(onPressed: load, child: Text(context.l10n.routerRetry))
-        else ...[
+        if (s != null || busy) ...[
           TRSettingsGroup(
             children: [
               if (s == null)
