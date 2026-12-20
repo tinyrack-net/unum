@@ -294,8 +294,7 @@ impl ProjectContext {
             );
         }
         if !self.skills.is_empty() {
-            s += "\nProject skills (in the folder; read SKILL.md with env_read_file before following one, \
-                  resolve text references relative to its directory; re-read on revision changes; do not run skill files):\n";
+            s += "\nProject skills:\n";
             for k in &self.skills {
                 s += &format!(
                     "- {}: {} [revision {}] ({})\n",

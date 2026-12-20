@@ -28,10 +28,13 @@ fn stored_delegation_settings_discard_obsolete_fields() {
 fn prompt_follows_policy() {
     let settings = FeatureSettings { notes: Access::ReadWrite, ..Default::default() };
     let mut p = Policy::default();
+    let writable = Prepared::prepare(&settings, &p).instructions();
+    assert!(writable.contains("Never store secrets"));
+    assert!(!writable.contains("Save durable"));
     p.rules.insert("notes_write".into(), Decision::Deny);
     let turn = Prepared::prepare(&settings, &p);
     assert_eq!(turn.specs().count(), 2);
-    assert!(!turn.instructions().contains("Save durable"));
+    assert!(!turn.instructions().contains("Never store secrets"));
     p.rules.insert("notes_*".into(), Decision::Deny);
     let turn = Prepared::prepare(&settings, &p);
     assert_eq!(turn.specs().count(), 0);

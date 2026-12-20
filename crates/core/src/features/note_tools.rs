@@ -59,14 +59,8 @@ pub fn instructions(names: &[Tool]) -> String {
         return String::new();
     }
     let mut out = include_str!("instructions.md").to_string();
-    if names.contains(&Tool::Search) {
-        out.push_str("Search for relevant existing notes when needed.\n");
-    }
-    if names.contains(&Tool::Read) {
-        out.push_str("Read relevant notes before relying on them.\n");
-    }
     if names.contains(&Tool::Write) {
-        out.push_str("Save durable decisions and preferences, especially when asked. Prefer updating existing notes to duplicates. Never store secrets, temporary progress or copies of project instructions or skills.\n");
+        out.push_str("Never store secrets or copies of project instructions or skills in notes.\n");
     }
     out
 }

@@ -221,11 +221,7 @@ pub fn is_browser_tool(name: &str) -> bool {
     name.starts_with("browser_")
 }
 
-pub const PROMPT: &str = "\n\nBrowser: browser_open shows a page as text and numbered elements; act with \
-browser_click/browser_type by number and read the returned view. Sign in step by step from what the page shows: \
-browser_fill_secret and browser_enter_code fill only the fields you select. Read the result before clicking submit; some sites advance automatically. \
-Look for available alternatives before handing off. Ask the user with ask_user to choose among methods actually offered, then follow their choice. \
-Use browser_request_help for manual steps or on request. Never request secrets in chat. Stop if declined and verify success from the page.";
+pub const PROMPT: &str = "\n\nBrowser: pages have numbered elements. Filling a field may automatically advance the page. The user chooses between alternative sign-in methods.\n";
 
 /// Text for the model.
 fn render(v: &PageView, reopened: bool) -> String {

@@ -290,6 +290,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("ROOT-RULE-11" in sys_prompt, "the project's AGENTS.md is in the system prompt")
     check("greet: Greets in the project way" in sys_prompt and "other: Claude style skill" in sys_prompt,
           "skills from .agents/skills and .claude/skills are listed")
+    check("Project skills:" in sys_prompt and "greet/SKILL.md" in sys_prompt.replace("\\", "/")
+          and "before following one" not in sys_prompt, "project skills expose paths without a workflow")
     check("SUB-RULE-22" not in sys_prompt, "nested AGENTS.md is not loaded up front")
     conv = next(x for x in (await c.get(f"{BASE}/api/conversations", headers=h)).json() if x["id"] == cid)
     check(conv["project"] == proj["id"], "the conversation belongs to the project")
@@ -1250,6 +1252,14 @@ async def subagent_checks(c, token, h):
         return {'type': 'approve'}
     try:
         check(saved['subagents'] == {'enabled': True}, 'inherited subagents enabled by default')
+        _, ev = await chat(token, "@say {{system}}")
+        prompt = answer(ev)
+        check("Available catalog namespaces" in prompt and "Enabled skills" in prompt
+              and "Never request secrets" in prompt, "capabilities and safety boundaries remain visible")
+        check(not any(rule in prompt for rule in (
+            "subagent_run", "prefer code mode", "skip discovery", "Prefer a dedicated tool",
+            "Read matching SKILL.md", "Save durable", "Sign in step by step", "call ask_user",
+        )), "base prompt does not prescribe tool selection or workflows")
         instructions = BASE + '/api/settings/instructions'
         await c.put(instructions, headers=h, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
         task = delegate('@say CHECK_INSTRUCTIONS')
@@ -1475,7 +1485,7 @@ async def note_checks(c, token, h):
     note = rows[0]['id']
     await access('read')
     text = await prompt()
-    check('notes_search' in text and 'notes_read' in text and 'notes_write' not in text and 'Save durable' not in text and 'marker-345' not in text and '배포하기' not in text, 'read-only prompt without note contents')
+    check('notes_search' in text and 'notes_read' in text and 'notes_write' not in text and 'Never store secrets' not in text and 'marker-345' not in text and '배포하기' not in text, 'read-only prompt without note contents')
     _, events = await chat(token, script(call('notes_read', {'id':note}), '@say {{last}}'))
     check('marker-345' in outputs(events), 'explicit read returns content')
     await access('off')
