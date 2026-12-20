@@ -31,7 +31,7 @@ impl LlmClient {
         }
         let resp = self
             .transport
-            .send(self.transport.post(&path).json(&body))
+            .send_stream(self.transport.post(&path).json(&body))
             .await
             .context("LLM request failed")?;
         let resp = super::check_response(resp).await?;

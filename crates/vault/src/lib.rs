@@ -17,6 +17,7 @@ pub struct Vault(Arc<App>);
 struct App {
     store: Store,
     http: reqwest::Client,
+    llm: reqwest::Client,
     flows: oauth::Flows,
     /// Serializes refreshes so two requests do not spend one refresh token.
     refreshing: tokio::sync::Mutex<()>,
@@ -78,8 +79,23 @@ fn render(template: &str, fields: &BTreeMap<String, String>) -> Result<String, S
     Ok(out)
 }
 
+/// Shared by direct and credentialed inference. The read deadline covers response
+/// headers and resets on body progress; the outer bound also stops endless heartbeats.
+pub fn llm_stream_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(180))
+        .timeout(Duration::from_secs(30 * 60))
+        .build()
+}
+
 /// Opens the secret, checks where it may go, and sends the request.
-async fn proxied(app: &App, req: ProxyRequest) -> Result<reqwest::Response, ApiError> {
+async fn proxied(
+    app: &App,
+    http: &reqwest::Client,
+    req: ProxyRequest,
+) -> Result<reqwest::Response, ApiError> {
     let bad = |m: String| ApiError(StatusCode::BAD_REQUEST, m);
     let Some(mut secret) = app.store.open(req.secret).await? else { return Err(not_found()) };
     // The secret only goes to the origin it was stored for.
@@ -112,7 +128,7 @@ async fn proxied(app: &App, req: ProxyRequest) -> Result<reqwest::Response, ApiE
         secret_headers.entry("Authorization".into()).or_insert_with(|| "Bearer {access_token}".into());
     }
     let method = reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|_| bad("bad method".into()))?;
-    let mut builder = app.http.request(method, &req.url);
+    let mut builder = http.request(method, &req.url);
     for (k, v) in &req.headers {
         builder = builder.header(k, v);
     }
@@ -149,6 +165,7 @@ impl Vault {
                 // there; the caller follows redirects itself if it wants to.
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
+            llm: llm_stream_client()?,
             flows: oauth::Flows::default(),
             refreshing: tokio::sync::Mutex::new(()),
         });
@@ -175,7 +192,21 @@ impl Vault {
         &self,
         req: &ProxyRequest,
     ) -> Result<(ProxyResponse, reqwest::Response), ApiError> {
-        let resp = proxied(&self.0, req.clone()).await?;
+        self.proxy_with(&self.0.http, req).await
+    }
+    /// Only model inference uses the long-lived client, never arbitrary proxy requests.
+    pub async fn proxy_llm_stream(
+        &self,
+        req: &ProxyRequest,
+    ) -> Result<(ProxyResponse, reqwest::Response), ApiError> {
+        self.proxy_with(&self.0.llm, req).await
+    }
+    async fn proxy_with(
+        &self,
+        http: &reqwest::Client,
+        req: &ProxyRequest,
+    ) -> Result<(ProxyResponse, reqwest::Response), ApiError> {
+        let resp = proxied(&self.0, http, req.clone()).await?;
         let status = resp.status().as_u16();
         let headers: BTreeMap<String, String> = resp
             .headers()

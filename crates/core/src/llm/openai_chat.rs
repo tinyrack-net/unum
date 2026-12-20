@@ -176,7 +176,7 @@ impl LlmClient {
             max_completion_tokens: if modern { max_tokens } else { None },
             stream_options: Some(StreamOptions { include_usage: true }),
         });
-        let resp = self.transport.send(req).await.context("LLM request failed")?;
+        let resp = self.transport.send_stream(req).await.context("LLM request failed")?;
         let resp = super::check_response(resp).await?;
         let is_sse = resp
             .headers()

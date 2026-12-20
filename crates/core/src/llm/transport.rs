@@ -7,6 +7,7 @@ use unum_proto::vault::ProxyRequest;
 #[derive(Clone)]
 pub(super) struct Transport {
     http: Client,
+    inference: Client,
     base_url: String,
     headers: HeaderMap,
     bearer: Option<String>,
@@ -32,6 +33,7 @@ impl Transport {
             .expect("http client");
         Self {
             http,
+            inference: vault::llm_stream_client().expect("LLM streaming client"),
             base_url: base_url.trim().trim_end_matches('/').to_owned(),
             headers,
             proxy: None,
@@ -96,8 +98,19 @@ impl Transport {
     }
 
     pub(super) async fn send(&self, builder: RequestBuilder) -> anyhow::Result<reqwest::Response> {
-        let Some((vault, id, templates)) = &self.proxy else { return Ok(builder.send().await?) };
+        self.dispatch(builder, false).await
+    }
+
+    pub(super) async fn send_stream(&self, builder: RequestBuilder) -> anyhow::Result<reqwest::Response> {
+        self.dispatch(builder, true).await
+    }
+
+    async fn dispatch(&self, builder: RequestBuilder, inference: bool) -> anyhow::Result<reqwest::Response> {
         let req = builder.build()?;
+        let Some((vault, id, templates)) = &self.proxy else {
+            let client = if inference { &self.inference } else { &self.http };
+            return Ok(client.execute(req).await?);
+        };
         let headers = req
             .headers()
             .iter()
@@ -110,16 +123,19 @@ impl Transport {
                 Ok(std::str::from_utf8(bytes)?.to_owned())
             })
             .transpose()?;
-        let (head, rest) = vault
-            .proxy_stream(&ProxyRequest {
-                secret: *id,
-                method: req.method().to_string(),
-                url: req.url().to_string(),
-                headers,
-                secret_headers: templates.clone(),
-                body,
-            })
-            .await?;
+        let request = ProxyRequest {
+            secret: *id,
+            method: req.method().to_string(),
+            url: req.url().to_string(),
+            headers,
+            secret_headers: templates.clone(),
+            body,
+        };
+        let (head, rest) = if inference {
+            vault.proxy_llm_stream(&request).await?
+        } else {
+            vault.proxy_stream(&request).await?
+        };
         // Only forward the upstream content type, never cookies or authentication headers.
         let mut response = axum::http::Response::builder().status(head.status);
         if let Some(mime) = head.headers.get("content-type") {
@@ -180,3 +196,6 @@ mod tests {
         assert!(!req.headers().contains_key("authorization"));
     }
 }
+
+#[cfg(test)]
+mod deadlines;

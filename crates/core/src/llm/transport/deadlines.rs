@@ -1,0 +1,118 @@
+//! Exercise the actual HTTP clients with a local chunked response and virtual time.
+use super::*;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    time,
+};
+use unum_proto::vault::{PutSecret, SecretKind};
+
+enum Scenario {
+    Idle,
+    Heartbeats,
+    Discovery,
+}
+
+async fn exercise(authenticated: bool, scenario: Scenario) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = Vault::open(dir.path().into(), None, None).await.unwrap();
+    let transport = if authenticated {
+        let key = vault
+            .create(&PutSecret {
+                kind: SecretKind::ApiToken,
+                name: "test".into(),
+                origin: origin.clone(),
+                fields: [("token".into(), "fixture".into())].into(),
+            })
+            .await
+            .unwrap();
+        Transport::provider(
+            &Provider {
+                id: uuid::Uuid::new_v4(),
+                name: "mock".into(),
+                preset: "bifrost".into(),
+                base_url: origin,
+                model: "mock".into(),
+                credential: Some(key.id),
+                bearer: true,
+                header_names: vec![],
+            },
+            &vault,
+            uuid::Uuid::new_v4(),
+        )
+    } else {
+        Transport::bifrost(origin, None)
+    };
+    let upstream = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.windows(4).any(|s| s == b"\r\n\r\n") {
+            assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+        }
+        assert_eq!(String::from_utf8(request).unwrap().contains("Bearer fixture"), authenticated);
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        socket
+    };
+    let request = async {
+        match scenario {
+            Scenario::Discovery => transport.send(transport.get("models")).await,
+            _ => transport.send_stream(transport.post("chat/completions")).await,
+        }
+    };
+    let (mut socket, response) =
+        time::timeout(Duration::from_secs(10), async { tokio::join!(upstream, request) }).await.unwrap();
+    let mut response = response.unwrap();
+    // Pause only while advancing a pending read; real socket I/O must not auto-advance time.
+    let (chunks, remaining) = match scenario {
+        Scenario::Idle => (4, 180),
+        Scenario::Heartbeats => (17, 100), // 1700s of progress before the 30 minute cap
+        Scenario::Discovery => (0, if authenticated { 120 } else { 300 }),
+    };
+    for _ in 0..chunks {
+        let mut read = std::pin::pin!(response.chunk());
+        assert!(futures::poll!(&mut read).is_pending());
+        time::pause();
+        time::advance(Duration::from_secs(100)).await;
+        time::resume();
+        socket.write_all(b"9\r\ndata: x\n\n\r\n").await.unwrap();
+        assert_eq!(read.await.unwrap().unwrap().as_ref(), b"data: x\n\n");
+    }
+    let mut read = std::pin::pin!(response.chunk());
+    assert!(futures::poll!(&mut read).is_pending());
+    time::pause();
+    time::advance(Duration::from_secs(remaining - 2)).await;
+    assert!(futures::poll!(&mut read).is_pending());
+    time::advance(Duration::from_secs(3)).await;
+    let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut read) else { panic!("missing timeout") };
+    assert!(error.is_timeout());
+    time::resume();
+}
+
+#[tokio::test]
+async fn vault_stream_survives_progress_but_not_silence() {
+    exercise(true, Scenario::Idle).await;
+}
+
+#[tokio::test]
+async fn direct_stream_survives_progress_but_not_silence() {
+    exercise(false, Scenario::Idle).await;
+}
+
+#[tokio::test]
+async fn continuous_heartbeats_still_have_a_deadline() {
+    exercise(true, Scenario::Heartbeats).await;
+    exercise(false, Scenario::Heartbeats).await;
+}
+
+#[tokio::test]
+async fn discovery_keeps_its_original_limits() {
+    exercise(true, Scenario::Discovery).await;
+    exercise(false, Scenario::Discovery).await;
+}
