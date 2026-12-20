@@ -133,8 +133,27 @@ async def pointer_states(page: Page, group):
         problems.append(f"Expected distinct hover/press and restored resting surface: {fills}")
 
 
+def check_group_rules(path, frame, start, end, top, minimum):
+    """Find thin horizontal rules; check all pixels plus both outside neighbors."""
+    center = (start + end) // 2
+    rules = []
+    for y in range(top, frame.height - 2):
+        color = frame.getpixel((center, y))
+        if any(abs(frame.getpixel((center, y + dy)) - color) < 4 for dy in (-2, 2)):
+            continue
+        if any(abs(frame.getpixel((center + dx, y)) - color) > 1 for dx in range(-110, 111, 4)):
+            continue
+        lo, hi = frame.crop((start, y, end, y + 1)).getextrema()
+        if hi - lo > 1 or any(abs(frame.getpixel((x, y)) - color) <= 1 for x in (start - 1, end)):
+            problems.append(f'{path.name}: expected divider [{start}, {end}) at y={y}')
+        rules.append(y)
+    if len(rules) < minimum:
+        problems.append(f'{path.name}: expected at least {minimum} dividers, found {len(rules)}')
+    return rules
+
+
 def check_settings_alignment(path: pathlib.Path, size: str, scheme: str, skills: bool):
-    """Check the painted toggle text and the inset rules of the seeded skill list."""
+    """Check the painted toggle text and edge-to-edge rules of the seeded skill list."""
     frame = Image.open(path).convert('L')
     desktop = size == 'desktop'
     # The split pane adds a 256px sidebar and a 1px divider. PageBody and
@@ -168,25 +187,14 @@ def check_settings_alignment(path: pathlib.Path, size: str, scheme: str, skills:
         problems.append(f'{path.name}: toggle title/description starts: {starts}')
     if not skills:
         return
-    # A skill's 20px icon and 16px gap shift both label and divider.
-    start, end = left + 52, right - 16
-    rules = []
-    for y in range(bottom, frame.height - 2):
-        color = frame.getpixel((center, y))
-        if any(abs(frame.getpixel((center, y + dy)) - color) < 4 for dy in (-2, 2)):
-            continue
-        if any(abs(frame.getpixel((center + dx, y)) - color) > 1 for dx in range(-110, 111, 4)):
-            continue
-        lo, hi = frame.crop((start, y, end, y + 1)).getextrema()
-        if hi - lo > 1 or any(abs(frame.getpixel((x, y)) - color) <= 1 for x in (start - 1, end)):
-            problems.append(f'{path.name}: expected divider [{start}, {end}) at y={y}')
-        rules.append(y)
-    if len(rules) < 2:
-        problems.append(f'{path.name}: missing Skills dividers')
+    # Only text is inset by the icon rail. Each rule spans the entire surface.
+    start, end = left, right
+    label = left + 16 + 20 + 16
+    rules = check_group_rules(path, frame, start, end, bottom, 2)
     for y, stop in zip(rules, rules[1:]):
-        bounds = ink.crop((start - 8, y + 1, center, stop)).getbbox()
+        bounds = ink.crop((label - 8, y + 1, center, stop)).getbbox()
         if not bounds or abs(bounds[0] - 8) > 1:
-            problems.append(f'{path.name}: label does not align with divider at y={y}')
+            problems.append(f'{path.name}: label left its text column below y={y}')
 
 
 async def shot(page: Page, name: str):
@@ -313,7 +321,14 @@ async def settings_part(page: Page):
         await capsule_project(page)
     await click(page, "Notes")
     await shot(page, "12-settings-notes")
+    await click(page, "New note", exact=True)
+    await type_into(page, 0, "Draft note")
+    await shot(page, "12-note-editor")
     await click(page, "Scheduled tasks")
+    await click(page, "Cancel", exact=True)
+    assert page.url.endswith('/settings/notes/new')
+    await click(page, "Scheduled tasks")
+    await click(page, "Discard", exact=True)
     await shot(page, "12-scheduled-tasks")
     await click(page, "New task", exact=True)
     await shot(page, "12-schedule-editor")
@@ -367,7 +382,11 @@ async def settings_part(page: Page):
     for scheme in ("dark", "light"):
         await page.emulate_media(color_scheme=scheme)
         await page.wait_for_timeout(300)
-        await page.screenshot(path=OUT / f"12c-settings-list-mobile-{scheme}.png")
+        path = OUT / f"12c-settings-list-mobile-{scheme}.png"
+        await page.screenshot(path=path)
+        frame = Image.open(path).convert('L')
+        # Three complete groups (4, 3, 3 rows) including Features.
+        check_group_rules(path, frame, 12, frame.width - 12, 90, 7)
     await click(page, "Language model")
     await click(page, "Add provider", exact=True)
     back = sem(page).get_by_role("button", name="Back", exact=True).first

@@ -10,6 +10,7 @@ import 'package:re_highlight/languages/yaml.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
+import '../editor.dart' show confirmDiscard;
 import '../l10n/localization.dart';
 import '../widgets.dart' show snack;
 import 'document_commands.dart';
@@ -130,27 +131,6 @@ class _Document {
     _code?.dispose();
   }
 }
-
-Future<bool> confirmDiscard(BuildContext context) async =>
-    await showTRAlertDialog<bool>(
-      context: context,
-      builder: (c) => TRAlertDialog(
-        title: Text(c.l10n.discardChanges),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(c, false),
-            child: Text(c.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(c, true),
-            child: Text(c.l10n.commonDiscard),
-          ),
-        ],
-      ),
-    ) ??
-    false;
 
 class AssetContent extends StatefulWidget {
   const AssetContent(this.draft, {this.expand, super.key});

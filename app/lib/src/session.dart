@@ -26,7 +26,7 @@ enum AppStage { loading, connect, unreachable, setup, login, ready }
 /// The router listens to it, so signing in or out moves to the right route
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
-  Future<bool> Function()? confirmSkillExit;
+  Future<bool> Function()? confirmSkillExit, confirmNoteExit, confirmScheduleExit;
   AppSession({SettingsStore? store, LocalServer? localServer})
     : _callback = oidc.takeCallback(),
       _store = store ?? SettingsStore() {

@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../editor.dart' show confirmDiscard;
 import '../router.dart';
 import '../session.dart';
 import '../loading.dart';

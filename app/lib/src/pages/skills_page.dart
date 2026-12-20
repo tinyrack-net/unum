@@ -7,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
 import '../core_client.dart';
+import '../editor.dart' show confirmDiscard;
 import 'asset_documents.dart';
 import '../queries.dart';
 import '../router.dart';

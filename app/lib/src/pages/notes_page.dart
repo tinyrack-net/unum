@@ -6,6 +6,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../editor.dart' show confirmDiscard;
 import 'markdown_draft.dart';
 
 import 'package:go_router/go_router.dart';
@@ -31,7 +32,16 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
   }
 
   bool get editing => widget.id != null;
-  void close() {
+  bool get dirty =>
+      initialized && (title.text != (current?.title ?? '') || body.text != (current?.content ?? ''));
+  Future<bool> _leave() async {
+    if (busy && initialized) return false;
+    return !dirty || await confirmDiscard(context);
+  }
+
+  void _finish() {
+    if (!mounted) return;
+    if (widget.session.confirmNoteExit == _leave) widget.session.confirmNoteExit = null;
     if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
   }
 
@@ -46,6 +56,7 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
   @override
   void initState() {
     super.initState();
+    if (editing) widget.session.confirmNoteExit = _leave;
     access = widget.session.queries.peek(Queries.noteAccess);
     projects = widget.session.queries.peek(Queries.projects) ?? [];
     final cached = widget.session.queries.peek(Queries.notes);
@@ -78,6 +89,7 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
 
   @override
   void dispose() {
+    if (editing && widget.session.confirmNoteExit == _leave) widget.session.confirmNoteExit = null;
     search.dispose();
     title.dispose();
     body.dispose();
@@ -146,7 +158,7 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
     if (ok == true && mounted) {
       await run(() async {
         await api.deleteNote(note);
-        close();
+        _finish();
       });
     }
   }
@@ -159,10 +171,34 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
-        title: Text(editing ? context.l10n.notesSingle : context.l10n.notesTitle),
+        title: Text(
+          !editing
+              ? context.l10n.notesTitle
+              : widget.id == 'new'
+              ? context.l10n.notesNew
+              : context.l10n.notesSingle,
+        ),
         contentMaxWidth: pageMaxWidth,
         paneActions: [
-          if (!editing)
+          if (editing) ...[
+            if (current != null)
+              TRPaneAction(
+                iconOnly: true,
+                icon: LucideIcons.trash2,
+                label: context.l10n.commonDelete,
+                onPressed: busy ? null : () => remove(current!),
+              ),
+            TRPaneAction(
+              label: context.l10n.commonSave,
+              intent: TRIntent.primary,
+              onPressed: busy || !initialized
+                  ? null
+                  : () => run(() async {
+                      await api.saveNote(scope, current, title.text, body.text);
+                      _finish();
+                    }),
+            ),
+          ] else
             TRPaneAction(
               intent: TRIntent.primary,
               icon: LucideIcons.plus,
@@ -175,64 +211,34 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
         if (error != null) ErrorAlert(error!),
         if (!initialized && error != null)
           TRButton(onPressed: initialize, child: Text(context.l10n.routerRetry)),
-        if (editing && !initialized && busy)
-          Section(
-            title: label(project),
-            description: context.l10n.notesMarkdown,
-            child: LoadingRegion(
+        if (editing && (initialized || busy)) ...[
+          TRText(
+            '${label(scope)} · ${context.l10n.notesMarkdown}',
+            color: TRTextColor.muted,
+            variant: TRTextVariant.bodySm,
+          ),
+          if (!initialized)
+            LoadingRegion(
               child: Column(
                 spacing: TRSpacing.large,
                 children: [
                   LoadingField(label: context.l10n.notesName),
-                  const LoadingField(lines: 8),
                   const LoadingLine(.36),
+                  const LoadingField(lines: 8),
                 ],
               ),
+            )
+          else ...[
+            TRTextField(label: context.l10n.notesName, controller: title, enabled: !busy),
+            MarkdownDraft(
+              controller: body,
+              initiallyPreview: current != null,
+              minLines: 8,
+              placeholder: context.l10n.notesPlaceholder,
+              enabled: !busy,
             ),
-          )
-        else if (editing && initialized)
-          Section(
-            title: label(scope),
-            description: context.l10n.notesMarkdown,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRSpacing.large,
-              children: [
-                TRTextField(label: context.l10n.notesName, controller: title),
-                MarkdownDraft(
-                  controller: body,
-                  initiallyPreview: current != null,
-                  minLines: 8,
-                  placeholder: context.l10n.notesPlaceholder,
-                ),
-                Wrap(
-                  spacing: TRSpacing.small,
-                  runSpacing: TRSpacing.small,
-                  children: [
-                    TRButton(
-                      intent: TRIntent.primary,
-                      onPressed: busy
-                          ? null
-                          : () => run(() async {
-                              await api.saveNote(scope, current, title.text, body.text);
-                              close();
-                            }),
-                      child: Text(context.l10n.commonSave),
-                    ),
-                    TRButton(onPressed: busy ? null : close, child: Text(context.l10n.commonCancel)),
-                    if (current != null)
-                      TRButton(
-                        intent: TRIntent.danger,
-                        appearance: TRAppearance.ghost,
-                        onPressed: busy ? null : () => remove(current!),
-                        child: Text(context.l10n.commonDelete),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          )
-        else if (!editing) ...[
+          ],
+        ] else if (!editing) ...[
           TRNavigationSection(
             label: Semantics(header: true, child: Text(context.l10n.notesAccess)),
             child: Column(

@@ -27,10 +27,16 @@ const skill = {
 const note = {'id': 'n', 'title': 'Example note', 'content': 'Body', 'revision': 1};
 
 class _Session extends AppSession {
+  bool rejectNoteSave = false;
+  final savedNotes = <Map<String, dynamic>>[];
   @override
   late final api = CoreApi(
     config!,
     client: MockClient((r) async {
+      if (r.method == 'POST' && r.url.path == '/api/notes') {
+        if (rejectNoteSave) return http.Response(jsonEncode({'error': 'Save failed'}), 500);
+        savedNotes.add(jsonDecode(r.body) as Map<String, dynamic>);
+      }
       final Object data = switch (r.url.path) {
         '/api/schedules/unread' => 0,
         '/api/diagnostics/prompt' => {'text': 'New chat preview'},
@@ -283,6 +289,60 @@ void main() {
           await back(url.substring(0, url.lastIndexOf('/')), header: header);
         }
       }
+      for (final suffix in [
+        'notes/new',
+        'notes/n',
+        'scheduled-tasks/new',
+        'scheduled-tasks/t/edit',
+        'scheduled-tasks/t/duplicate',
+      ]) {
+        final url = '/settings/$suffix';
+        router.go(url);
+        await check(url);
+        final input = find.byType(EditableText).first;
+        final original = t.widget<EditableText>(input).controller.text;
+        await t.enterText(input, 'unsaved draft');
+        await back(url, header: true);
+        expect(find.text('Discard changes?'), findsOneWidget);
+        await t.tap(find.text('Cancel'));
+        await check(url);
+        expect(t.widget<EditableText>(input).controller.text, 'unsaved draft');
+        await t.enterText(input, original);
+        await back(url.substring(0, url.lastIndexOf('/')));
+      }
+      router.go('/settings/notes/new');
+      await check('/settings/notes/new');
+      await t.enterText(find.byType(EditableText).last, 'body only');
+      for (final nextWidth in [width == 390 ? 1280.0 : 390.0, width]) {
+        t.view.physicalSize = Size(nextWidth, 844);
+        await check('/settings/notes/new');
+        expect(t.widget<EditableText>(find.byType(EditableText).last).controller.text, 'body only');
+      }
+      router.go('/settings/model');
+      await t.pumpAndSettle();
+      await t.tap(find.text('Discard'));
+      await check('/settings/model');
+      router.go('/settings/notes/n');
+      await check('/settings/notes/n');
+      await t.enterText(find.byType(EditableText).first, 'saved title');
+      session.rejectNoteSave = true;
+      await t.tap(find.text('Save'));
+      await check('/settings/notes/n');
+      expect(find.byType(ErrorAlert), findsOneWidget);
+      await back('/settings/notes/n');
+      await t.tap(find.text('Cancel'));
+      await check('/settings/notes/n');
+      expect(t.widget<EditableText>(find.byType(EditableText).first).controller.text, 'saved title');
+      session.rejectNoteSave = false;
+      await t.tap(find.text('Save'));
+      await check('/settings/notes');
+      expect(session.savedNotes.single, {
+        'id': 'n',
+        'revision': 1,
+        'title': 'saved title',
+        'content': 'Body',
+      });
+      expect(find.text('Discard changes?'), findsNothing);
       // Exercise the row callbacks too: opening a screen must change the URL.
       for (final (slug, row, id) in [
         ('skills', 'Example skill', 's'),
