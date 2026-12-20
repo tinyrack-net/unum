@@ -48,120 +48,8 @@ import 'result_visibility.dart';
 import 'model_picker.dart';
 
 part 'subagent_inspector.dart';
-
-sealed class _Item {}
-
-class _UserItem extends _Item {
-  _UserItem(this.text, this.files);
-  final List<ChatAttachment> files;
-  final String text;
-}
-
-class _AssistantItem extends _Item {
-  _AssistantItem(String initial) : live = ValueNotifier(initial);
-  final ValueNotifier<String> live;
-  String get text => live.value;
-  bool get visible => _visible ??= text.trim().isNotEmpty;
-  bool? _visible;
-  set text(String value) {
-    if (_visible != true) _visible = null;
-    live.value = value;
-  }
-}
-
-class _ThoughtItem extends _Item {
-  _ThoughtItem(this.seconds);
-  final int seconds;
-}
-
-class _SummaryItem extends _Item {
-  _SummaryItem(this.id, this.text, {this.checkpoint});
-  final Checkpoint? checkpoint;
-  factory _SummaryItem.compacted(Checkpoint cp) =>
-      _SummaryItem('compact-${cp.coveredUntil}', cp.summary, checkpoint: cp);
-  final String id;
-  String text;
-  bool open = false;
-}
-
-class _RunItem extends _Item {
-  _RunItem(this.run);
-  SubagentRun run;
-}
-
-class _ToolItem extends _Item {
-  _ToolItem(this.id, this.name, this.arguments, {this.ok, this.output}) {
-    if (output != null) finish(ok, output!);
-  }
-
-  void finish(bool? success, String result) {
-    ok = success;
-    output = result;
-    // A successful transport can carry a failed test report.
-    if (success == true && name == 'dry_run') {
-      try {
-        final report = jsonDecode(result);
-        if (report is Map && report['ok'] == false) ok = false;
-      } on FormatException {
-        // Older transcripts may contain plain text.
-      }
-    }
-  }
-
-  final String id;
-  final String name;
-  final Object? arguments;
-  bool? ok;
-  String? output;
-
-  // ListView recycles off-screen rows. Keep explicit choices with the call,
-  // including when a second call turns an open single row into a group.
-  bool detailsOpen = false;
-  bool? groupOpen;
-
-  bool get cancelled => output == 'Cancelled by the user.';
-  TRChatToolStatus get status {
-    if (ok == null) return TRChatToolStatus.running;
-    final result = output ?? '';
-    if (cancelled || result.startsWith('The user denied') || result.startsWith("error: the user's policy")) {
-      return TRChatToolStatus.denied;
-    }
-    return ok! ? TRChatToolStatus.succeeded : TRChatToolStatus.failed;
-  }
-}
-
-class _ErrorItem extends _Item {
-  _ErrorItem(this.message);
-  final String message;
-}
-
-class _RequestItem extends _Item {
-  _RequestItem(this.id, this.request, this.state);
-  final String id;
-  final AgentRequest request;
-  RequestState state;
-}
-
-class _AttachmentItem extends _Item {
-  _AttachmentItem(this.file);
-  final ChatAttachment file;
-}
-
-class _ImageItem extends _Item {
-  _ImageItem(String data, this.ratio) : bytes = base64Decode(data);
-  final double? ratio;
-  final Uint8List bytes;
-}
-
-class _CommandItem extends _Item {
-  _CommandItem(this.text);
-  final String text;
-}
-
-class _NoticeItem extends _Item {
-  _NoticeItem(this.message);
-  final String message;
-}
+part 'transcript_items.dart';
+part 'conversation_transcript.dart';
 
 enum _Link { connecting, online, offline }
 
@@ -183,9 +71,21 @@ class ChatPage extends StatefulWidget {
   State<ChatPage> createState() => _ChatPageState();
 }
 
-class _ChatPageState extends State<ChatPage> with _TranscriptRendering implements RequestResponder {
-  @override
-  RequestResponder get _responder => this;
+class _ChatPageState extends State<ChatPage> implements RequestResponder {
+  final _approvalNeeded = ValueNotifier(false);
+  final _items = <_Item>[];
+  _Link _link = _Link.connecting;
+  late final _scroll = TranscriptController(
+    follow: () => _following.value,
+    live: () => _running && _items.lastOrNull is _AssistantItem,
+  );
+  final _following = ValueNotifier(true);
+  // Only a locally submitted question gets a viewport. Replayed history
+  // continues to open at its real end, without any trailing blank space.
+  _UserItem? _anchor;
+  bool _running = false;
+  TurnActivity? _activity;
+
   ChatConnection? _conn;
   StreamSubscription<CoreEvent>? _sub;
 
@@ -253,7 +153,6 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
 
   /// The conversation the socket follows. Differs from the route right after
   /// the first message of a new chat, until the router catches up.
-  @override
   String? _open;
 
   // For legacy/demo transcripts without a sequence use the last known
@@ -360,7 +259,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
         });
       }
     });
-    _scroll.addListener(_onScroll);
+
     _open = widget.conversationId;
     _loading = _open != null;
     _monitor.start();
@@ -405,6 +304,9 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     _input.dispose();
     _inputFocus.dispose();
     _frameBuffer.dispose();
+    _scroll.dispose();
+    _following.dispose();
+    _approvalNeeded.dispose();
     super.dispose();
   }
 
@@ -455,19 +357,6 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
         ? widget.projectId
         : widget.session.conversations?.where((c) => c.id == id).firstOrNull?.project;
     return widget.session.project(pid);
-  }
-
-  /// Only user scrolling should interrupt a return to the newest message.
-  void _onScroll() {
-    if (!_scroll.hasClients) return;
-    final pos = _scroll.position;
-    final atBottom = pos.extentAfter <= 1;
-    final byUser = pos.userScrollDirection != ScrollDirection.idle;
-    if (atBottom && !_following.value && pos.userScrollDirection == ScrollDirection.reverse) {
-      _following.value = true;
-    } else if (!atBottom && _following.value && byUser) {
-      _following.value = false;
-    }
   }
 
   void _scrollToBottom() {
@@ -836,9 +725,20 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
                           children: [
                             // Evicting a focused SelectionArea must not restore focus to the composer.
                             FocusScope(
-                              child: ValueListenableBuilder<bool>(
-                                valueListenable: widget.session.groupTools,
-                                builder: (context, grouped, _) => _transcript(context, grouped),
+                              child: _ConversationTranscript(
+                                session: widget.session,
+                                items: _items,
+                                scroll: _scroll,
+                                following: _following,
+                                running: _running,
+                                online: _link == _Link.online,
+                                anchor: _anchor,
+                                activity: _activity,
+                                responder: this,
+                                conversation: _open,
+                                approval: _approvalNeeded,
+                                onStopError: (message) => setState(() => _items.add(_ErrorItem(message))),
+                                actions: _actions,
                               ),
                             ),
                             Positioned(
@@ -1016,7 +916,6 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     }
   }
 
-  @override
   Widget _actions(int turn, String text, {required bool latest}) {
     final enabled = !_branching && !_running && _open != null && _link == _Link.online;
     final actions = Row(
@@ -1050,391 +949,6 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     );
   }
 }
-
-/// Displays a snapshot without opening a socket or binding a draft, composer,
-/// model picker or any live request handlers.
-class ReadOnlyTranscript extends StatefulWidget {
-  const ReadOnlyTranscript({required this.session, required this.items, super.key});
-  final AppSession session;
-  final List<TranscriptItem> items;
-  @override
-  State<ReadOnlyTranscript> createState() => _ReadOnlyTranscriptState();
-}
-
-class _ReadOnlyTranscriptState extends State<ReadOnlyTranscript> with _TranscriptRendering {
-  @override
-  CoreApi get api => widget.session.api;
-  @override
-  RequestResponder? get _responder => null;
-
-  @override
-  void initState() {
-    super.initState();
-    _following.value = false;
-    _items.addAll(widget.items.map(_fromTranscript));
-  }
-
-  @override
-  Widget _actions(int turn, String text, {required bool latest}) =>
-      CopyIconButton(text: text, label: context.l10n.chatCopyMessage);
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-    valueListenable: widget.session.groupTools,
-    builder: (context, grouped, _) => _transcript(context, grouped),
-  );
-}
-
-mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
-  CoreApi get api;
-  RequestResponder? get _responder;
-  Widget _actions(int turn, String text, {required bool latest});
-  String? get _open => null;
-  final _approvalNeeded = ValueNotifier(false);
-  final _items = <_Item>[];
-  _Link _link = _Link.connecting;
-  late final _scroll = TranscriptController(
-    follow: () => _following.value,
-    live: () => _running && _items.lastOrNull is _AssistantItem,
-  );
-  final _following = ValueNotifier(true);
-  // Only a locally submitted question gets a viewport. Replayed history
-  // continues to open at its real end, without any trailing blank space.
-  _UserItem? _anchor;
-  bool _running = false;
-  TurnActivity? _activity;
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    _following.dispose();
-    _approvalNeeded.dispose();
-    super.dispose();
-  }
-
-  _Item _fromTranscript(TranscriptItem i) => switch (i) {
-    UserItem(:final text, :final attachments) => _UserItem(text, attachments),
-    CompactItem(:final checkpoint) => _SummaryItem.compacted(checkpoint),
-    ThoughtItem(:final seconds) => _ThoughtItem(seconds),
-    SummaryItem(:final id, :final text) => _SummaryItem(id, text),
-    AssistantItem(:final text) => _AssistantItem(text),
-    SubagentItem(:final run) => _RunItem(run),
-    ToolItem(:final id, :final name, :final arguments, :final ok, :final output) => _ToolItem(
-      id,
-      name,
-      arguments,
-      ok: ok,
-      output: output,
-    ),
-    ErrorItem(:final message) => _ErrorItem(message),
-    RequestItem(:final id, :final request, :final state) => _RequestItem(id, request, state),
-    AssistantAttachmentItem(:final file) => _AttachmentItem(file),
-    ImageItem(:final data, :final ratio) => _ImageItem(data, ratio),
-  };
-
-  void _inspectActivity() {
-    // Opening details is a reading action, not new output. Don't jump past
-    // the command to the bottom of its result.
-    if (_responder == null || !_following.value) return;
-    _following.value = false;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _scroll.hasClients && _scroll.position.extentAfter <= 1) {
-        _following.value = true;
-      }
-    });
-  }
-
-  Widget _batchCard(List<_RunItem> children) => Builder(
-    builder: (host) {
-      final runs = children.map((child) => child.run).toList();
-      final conversation = _open;
-      return SubagentList(
-        key: ValueKey(runs.first.batch),
-        runs: runs,
-        onSelect: (run) {
-          if (conversation == null && _responder != null) return;
-          FocusScope.of(host).unfocus();
-          showWorkspacePanel(
-            host,
-            (close, toggle, expanded) => _Inspector(
-              key: ValueKey(run.id),
-              api: api,
-              conversation: conversation,
-              runs: runs,
-              initial: run,
-              approval: _approvalNeeded,
-              close: close,
-              toggle: toggle,
-              expanded: expanded,
-            ),
-          );
-        },
-        onStopAll: _responder == null
-            ? null
-            : () async {
-                try {
-                  await Future.wait([
-                    for (final r in runs)
-                      if (r.active) api.stopSubagent(r.id),
-                  ]);
-                } on ApiException catch (e) {
-                  if (mounted && _open == conversation) setState(() => _items.add(_ErrorItem(e.message)));
-                }
-              },
-      );
-    },
-  );
-
-  Widget _transcript(BuildContext context, bool grouped) {
-    final children = <Widget>[];
-    // Tools that only exist to ask the user are shown as their request card.
-    final current = _items.reversed.takeWhile((i) => i is! _UserItem);
-    final waiting = current.any((i) => i is _RequestItem && i.state is RequestPending);
-    final batches = <String, List<_RunItem>>{};
-    for (final child in _items.whereType<_RunItem>()) {
-      (batches[child.run.batch] ??= []).add(child);
-    }
-    final replaced = <_Item>{};
-    for (var i = 1; i < _items.length; i++) {
-      final call = _items[i - 1];
-      if (call is _ToolItem &&
-          _items[i] is _RequestItem &&
-          const {'ask_user', 'request_credential'}.contains(call.name) &&
-          call.ok != false) {
-        replaced.add(call);
-      }
-    }
-    final items = _items
-        .where((i) => i is! _ToolItem || !batches.containsKey(i.id))
-        .where((i) => i is! _RunItem || batches[i.run.batch]!.first == i)
-        .where((i) => i is! _AssistantItem || i.visible)
-        .where((i) => !replaced.contains(i))
-        .toList();
-    if (!_running &&
-        items.isNotEmpty &&
-        (items.last is _UserItem ||
-            items.last is _ThoughtItem ||
-            (items.last is _SummaryItem && (items.last as _SummaryItem).checkpoint == null))) {
-      items.add(_NoticeItem(context.l10n.chatEmptyAnswer));
-    }
-    final busyRow = current.any(
-      (i) => i is _ToolItem && i.status == TRChatToolStatus.running || i is _RunItem && i.run.active,
-    );
-    final live = _running && _link == _Link.online && !waiting;
-    final progress = live && !busyRow && items.lastOrNull is! _AssistantItem
-        ? _DelayedReveal(
-            delay: const Duration(milliseconds: 300),
-            child: _Ticker(
-              builder: (now) {
-                final duration = elapsed(_activity, now, messages: context.l10n);
-                final label = progressLabel(_activity, now, messages: context.l10n);
-                return TRChatStatusRow(
-                  label: duration.isEmpty ? label : '$label · $duration',
-                  status: TRChatToolStatus.running,
-                );
-              },
-            ),
-          )
-        : null;
-    int? anchorIndex;
-    var turn = -1;
-    final answer = <String>[];
-    for (var i = 0; i < items.length; i++) {
-      final item = items[i];
-      if (item is _UserItem) {
-        turn++;
-        answer.clear();
-      } else if (item is _AssistantItem) {
-        answer.add(item.text);
-      }
-      final prev = i > 0 ? items[i - 1] : null;
-      if (prev != null) children.add(SizedBox(height: _gap(prev, item)));
-      if (identical(item, _anchor)) anchorIndex = children.length;
-      if (item is _RunItem) {
-        children.add(_batchCard(batches[item.run.batch]!));
-      } else if (grouped && item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
-        final steps = [item];
-        while (i + 1 < items.length && items[i + 1] is _ToolItem) {
-          steps.add(items[++i] as _ToolItem);
-        }
-        children.add(_Activity(steps: steps, onInspect: _inspectActivity, activity: _activity));
-      } else {
-        final next = i + 1 < items.length ? items[i + 1] : null;
-        final endsTurn = next == null ? !_running : next is _UserItem;
-        children.add(
-          _buildItem(
-            item,
-            endsTurn: endsTurn,
-            streaming: next == null && live,
-            actions: endsTurn && turn >= 0 && item is _AssistantItem
-                ? _actions(turn, answer.join('\n\n'), latest: i + 1 == items.length)
-                : null,
-          ),
-        );
-      }
-      if (turn >= 0 &&
-          (_responder != null || answer.isNotEmpty) &&
-          item is! _AssistantItem &&
-          (i + 1 == items.length ? !_running : items[i + 1] is _UserItem)) {
-        children.add(
-          TRChatResponse(footer: _actions(turn, answer.join('\n\n'), latest: i + 1 == items.length)),
-        );
-      }
-    }
-    // Before the first token, use the same response slot and gap as the answer.
-    if (progress != null) {
-      if (items.isNotEmpty) children.add(SizedBox(height: _gap(items.last, null)));
-      children.add(TRChatResponse(footer: progress));
-    }
-    // A drag that starts on an activity button must not extend a selection
-    // into unrelated messages. Keep each message and result selectable.
-    final padding = const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge)
-        .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context)));
-    final rows = <Widget>[
-      for (final c in children)
-        _centered(
-          _hPad(
-            c is _Activity || c is SizedBox
-                ? c
-                : SelectionArea(
-                    onSelectionChanged: (selection) {
-                      if (selection != null && selection.plainText.isNotEmpty) _following.value = false;
-                    },
-                    child: c,
-                  ),
-          ),
-        ),
-    ];
-    _scroll.reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final start = anchorIndex;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        return ListView(
-          controller: _scroll,
-          padding: padding,
-          children: start == null
-              ? rows
-              : [
-                  ...rows.take(start),
-                  // Grow into the reserved area first. Once full the transcript's
-                  // normal follow policy takes over; keep the space on completion.
-                  ConstrainedBox(
-                    constraints: constraints
-                        .deflate(padding)
-                        .copyWith(minWidth: 0, maxWidth: double.infinity, maxHeight: double.infinity),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: rows.sublist(start)),
-                  ),
-                ],
-        );
-      },
-    );
-  }
-
-  double _gap(_Item previous, _Item? next) {
-    if (next is _UserItem) return TRSpacing.twoExtraLarge;
-    if (previous is _UserItem) return TRSpacing.twoExtraLarge;
-    if (previous is _RequestItem || next is _RequestItem) return TRSpacing.large;
-    if (previous is _ToolItem && next is _ToolItem) return 0;
-    return TRSpacing.small;
-  }
-
-  Widget _buildItem(_Item item, {required bool endsTurn, required bool streaming, Widget? actions}) =>
-      switch (item) {
-        _UserItem(:final text, :final files) => _userBubble(
-          files.isEmpty
-              ? Text(text)
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Wrap(
-                      children: [for (final file in files) SentAttachment(api, file, key: ValueKey(file.id))],
-                    ),
-                    if (text.isNotEmpty) Text(text),
-                  ],
-                ),
-        ),
-        _ThoughtItem(:final seconds) => TRChatStatusRow(
-          label: '${context.l10n.chatThinking} · ${context.l10n.activitySeconds(seconds.toString())}',
-          icon: LucideIcons.brain,
-          status: TRChatToolStatus.succeeded,
-        ),
-        final _SummaryItem summary => TRChatToolDisclosure(
-          compact: true,
-          icon: LucideIcons.bookOpenText,
-          label: summary.checkpoint == null
-              ? context.l10n.chatThinkingSummary
-              : context.l10n.chatCompacted(
-                  summary.checkpoint!.before.toString(),
-                  summary.checkpoint!.after.toString(),
-                ),
-          status: TRChatToolStatus.succeeded,
-          statusLabel: summary.open ? context.l10n.chatHide : context.l10n.chatView,
-          compactSuccess: true,
-          open: summary.open,
-          onOpenChange: (open) {
-            if (open) _inspectActivity();
-            setState(() => summary.open = open);
-          },
-          details: TRText(summary.text),
-        ),
-        _AssistantItem(:final live) => ValueListenableBuilder<String>(
-          key: ObjectKey(item),
-          valueListenable: live,
-          builder: (_, text, _) =>
-              StreamingReply(text: text, streaming: streaming, complete: endsTurn, actions: actions),
-        ),
-        _ErrorItem(:final message) => TRAlert(
-          variant: TRStatusVariant.danger,
-          icon: const Icon(LucideIcons.circleAlert),
-          title: Text(context.l10n.commonSomethingWentWrong),
-          description: Text(context.l10n.serverError(message)),
-        ),
-        final _RunItem child => _batchCard([child]),
-        final _ToolItem tool => _Activity(steps: [tool], onInspect: _inspectActivity, activity: _activity),
-        final _RequestItem r when _responder == null => ResolvedRequest(request: r.request, state: r.state),
-        final _RequestItem r => RequestCard(
-          key: ValueKey(r.id),
-          id: r.id,
-          request: r.request,
-          state: r.state,
-          responder: _responder!,
-        ),
-        _AttachmentItem(:final file) => Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: SentAttachment(api, file, key: ValueKey(file.id)),
-        ),
-        _ImageItem(:final bytes, :final ratio) => _Screenshot(bytes: bytes, ratio: ratio),
-        _CommandItem(:final text) => TRText(context.l10n.serverError(text)),
-        _NoticeItem(:final message) => TRChatStatusRow(
-          label: message,
-          status: TRChatToolStatus.denied,
-          icon: LucideIcons.circleStop,
-        ),
-      };
-}
-
-/// Centers a column at the chat reading width and makes [child] fill it,
-/// so content inside starts at the column's left edge instead of being
-/// shrink-wrapped and centered.
-Widget _centered(Widget child) => Center(
-  child: ConstrainedBox(
-    constraints: const BoxConstraints(maxWidth: TRChatTypography.columnWidth),
-    child: SizedBox(width: double.infinity, child: child),
-  ),
-);
-
-Widget _userBubble(Widget content) => Align(
-  alignment: Alignment.centerRight,
-  child: FractionallySizedBox(
-    widthFactor: 0.85,
-    alignment: Alignment.centerRight,
-    child: Align(
-      alignment: Alignment.centerRight,
-      child: TRChatUserBubble(maxWidth: TRMeasurements.overlayWidthMd, child: content),
-    ),
-  ),
-);
 
 /// Boot uses only public labels. Never mount a live composer or open a
 /// socket until the stored session has been checked.
@@ -1548,159 +1062,6 @@ Widget _hPad(Widget child) => Padding(
   padding: const EdgeInsets.symmetric(horizontal: TRSpacing.extraLarge),
   child: child,
 );
-
-class _Ticker extends StatefulWidget {
-  const _Ticker({required this.builder});
-  final Widget Function(DateTime) builder;
-  @override
-  State<_Ticker> createState() => _TickerState();
-}
-
-class _TickerState extends State<_Ticker> {
-  late final Timer _timer;
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
-  }
-
-  @override
-  void dispose() {
-    _timer.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => widget.builder(DateTime.now());
-}
-
-/// Only adjacent calls share a line. Requests, answers and screenshots
-/// stay in transcript order and are never hidden inside a disclosure.
-class _Activity extends StatefulWidget {
-  const _Activity({required this.steps, required this.onInspect, required this.activity});
-  final TurnActivity? activity;
-  final VoidCallback onInspect;
-  final List<_ToolItem> steps;
-
-  @override
-  State<_Activity> createState() => _ActivityState();
-}
-
-class _ActivityState extends State<_Activity> {
-  @override
-  Widget build(BuildContext context) {
-    final steps = widget.steps;
-    final active = steps.where((s) => s.status == TRChatToolStatus.running).firstOrNull;
-    if (active == null) return _rows('');
-    return _Ticker(builder: (now) => _rows(elapsed(widget.activity, now, messages: context.l10n)));
-  }
-
-  Widget _rows(String duration) {
-    final steps = widget.steps;
-    final first = steps.first;
-    Widget call(_ToolItem step) => _ToolCall(
-      item: step,
-      duration: duration,
-
-      onChanged: (open) => setState(() {
-        if (open) widget.onInspect();
-        if (steps.length > 1) first.groupOpen = true;
-        step.detailsOpen = open;
-      }),
-    );
-    if (steps.length == 1) return call(first);
-
-    final active = steps.where((s) => s.status == TRChatToolStatus.running).firstOrNull;
-    final failed = steps.where((s) => s.status == TRChatToolStatus.failed).length;
-    final cancelled = steps.where((s) => s.cancelled).length;
-    final denied = steps.where((s) => s.status == TRChatToolStatus.denied && !s.cancelled).length;
-    final issues = [
-      if (failed > 0) context.l10n.chatFailedCount(failed.toString()),
-      if (denied > 0) context.l10n.chatDeniedCount(denied.toString()),
-      if (cancelled > 0) context.l10n.chatCancelledCount(cancelled.toString()),
-    ];
-    final status = active != null
-        ? TRChatToolStatus.running
-        : failed > 0
-        ? TRChatToolStatus.failed
-        : issues.isNotEmpty
-        ? TRChatToolStatus.denied
-        : TRChatToolStatus.succeeded;
-    final count = context.l10n.chatActionCount(steps.length.toString());
-    final succeeded = steps.where((s) => s.status == TRChatToolStatus.succeeded);
-    final last = succeeded.lastOrNull;
-    String title(_ToolItem s) => describeAction(s.name, s.arguments, messages: context.l10n).label;
-    final current = active ?? steps.last;
-    final history = [
-      if (issues.isNotEmpty) ...issues,
-      if (active != null && last != null) '✓ ${title(last)}',
-    ];
-    return TRChatToolDisclosure(
-      compact: true,
-      icon: LucideIcons.layers,
-      label: active == null
-          ? '$count · ${title(current)}'
-          : '${succeeded.length}/${steps.length} · ${title(current)}',
-      secondaryLabel: history.isEmpty ? null : '· ${history.join(' · ')}',
-      status: status,
-      statusLabel: active != null
-          ? context.l10n.chatRunning
-          : issues.isEmpty
-          ? context.l10n.chatDone
-          : context.l10n.chatIncomplete,
-      open: first.groupOpen ?? first.detailsOpen,
-      onOpenChange: (open) {
-        if (open) widget.onInspect();
-        setState(() => first.groupOpen = open);
-      },
-      details: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: steps.map(call).toList()),
-    );
-  }
-}
-
-class _ToolCall extends StatelessWidget {
-  const _ToolCall({required this.item, required this.onChanged, required this.duration});
-  final String duration;
-
-  final ValueChanged<bool> onChanged;
-
-  final _ToolItem item;
-
-  @override
-  Widget build(BuildContext context) {
-    final d = describeAction(item.name, item.arguments, messages: context.l10n);
-    final status = item.status;
-    return TRChatToolDisclosure(
-      compact: true,
-      compactSuccess: true,
-      open: item.detailsOpen,
-      onOpenChange: onChanged,
-      icon: d.icon,
-      label: d.label,
-      status: status,
-      statusLabel: switch (status) {
-        TRChatToolStatus.running => duration.isEmpty ? context.l10n.chatRunning : duration,
-        TRChatToolStatus.failed => context.l10n.chatFailed,
-        TRChatToolStatus.denied => item.cancelled ? context.l10n.chatCancelled : context.l10n.chatNotAllowed,
-        _ => context.l10n.chatDone,
-      },
-      details: SelectionArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.small,
-          children: [
-            TRText(item.name),
-            CodeBlock(
-              text: const JsonEncoder.withIndent('  ').convert(detailArguments(item.name, item.arguments)),
-              language: 'json',
-            ),
-            if (item.output != null) CodeBlock(text: item.output!.trimRight(), wrap: true),
-          ],
-        ),
-      ),
-    );
-  }
-}
 
 enum _LocationAction { general, add }
 

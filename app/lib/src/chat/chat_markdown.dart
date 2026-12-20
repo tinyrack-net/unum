@@ -35,7 +35,8 @@ class ChatMarkdown extends StatelessWidget {
     // ignore: deprecated_member_use
     return MaterialUiCompatibilityBridge(
       child: Builder(
-        builder: (context) => MarkdownBody(
+        builder: (context) => _ChatMarkdownBody(
+          transcript: transcript,
           data: data,
           imageBuilder: localOnly ? (_, _, alt) => Text(alt ?? '') : null,
           styleSheet: _styleSheet(context),
@@ -117,6 +118,66 @@ class ChatMarkdown extends StatelessWidget {
       codeblockDecoration: const BoxDecoration(),
     );
   }
+}
+
+// flutter_markdown_plus 1.1 uses blockSpacing even between sibling <li>
+// rows. Keep its parsed widgets (including recognizers and numbering), but
+// omit those spacers in chat only. Paragraphs inside loose items keep theirs.
+class _ChatMarkdownBody extends MarkdownBody {
+  const _ChatMarkdownBody({
+    required this.transcript,
+    required super.data,
+    required super.imageBuilder,
+    required super.styleSheet,
+    required super.builders,
+    required super.onTapLink,
+  });
+
+  final bool transcript;
+
+  @override
+  Widget build(BuildContext context, List<Widget>? children) {
+    final body = super.build(context, children);
+    return transcript ? _compactLists(body) : body;
+  }
+
+  // The renderer groups list rows in a Column. Descend through item bodies
+  // and block quotes too, without changing indentation or inline content.
+  Widget _compactLists(Widget widget) => switch (widget) {
+    Column(:final children) => Column(
+      mainAxisSize: widget.mainAxisSize,
+      crossAxisAlignment: widget.crossAxisAlignment,
+      children: [
+        for (var i = 0; i < children.length; i++)
+          if (!_betweenItems(children, i)) _compactLists(children[i]),
+      ],
+    ),
+    Row() => Row(
+      mainAxisSize: widget.mainAxisSize,
+      crossAxisAlignment: widget.crossAxisAlignment,
+      textBaseline: widget.textBaseline,
+      children: widget.children.map(_compactLists).toList(),
+    ),
+    Flexible() => Flexible(fit: widget.fit, flex: widget.flex, child: _compactLists(widget.child)),
+    DecoratedBox(child: final child?) => DecoratedBox(
+      decoration: widget.decoration,
+      child: _compactLists(child),
+    ),
+    Padding(child: final child?) => Padding(padding: widget.padding, child: _compactLists(child)),
+    _ => widget,
+  };
+
+  bool _betweenItems(List<Widget> children, int i) =>
+      i > 0 &&
+      i + 1 < children.length &&
+      children[i] is SizedBox &&
+      _listRow(children[i - 1]) &&
+      _listRow(children[i + 1]);
+
+  bool _listRow(Widget widget) => switch (widget) {
+    Row(children: [SizedBox(child: Widget()), Flexible()]) => true,
+    _ => false,
+  };
 }
 
 class _FencedCodeBuilder extends MarkdownElementBuilder {
