@@ -342,6 +342,9 @@ async def main():
                 query['limit'] = ['1']
             await route.continue_(url=url._replace(query=urlencode(query, doseq=True)).geturl())
 
+        convs = c.get(f'{BASE}/api/conversations', headers=h).raise_for_status().json()
+        global_rows = [x for x in convs if not x.get('project')]
+        assert len(global_rows) == 3
         await page.route('**/api/conversations/page?*', small_page)
         for width, height, theme in [(1280, 860, 'light'), (390, 844, 'dark')]:
             await page.set_viewport_size({'width': width, 'height': height})
@@ -355,14 +358,15 @@ async def main():
             await more.wait_for(timeout=5000)
             await page.wait_for_timeout(450)
             await page.screenshot(path=OUT / f'paging-{width}-{theme}-before.png')
-            async with page.expect_response(lambda response: '/api/conversations/page?' in response.url and 'cursor=' in response.url) as more_response:
-                await more.click(timeout=5000)
-            assert (await more_response.value).status == 200
+            for _ in global_rows[1:]:
+                async with page.expect_response(lambda response: '/api/conversations/page?' in response.url and 'cursor=' in response.url) as more_response:
+                    await more.click(timeout=5000)
+                assert (await more_response.value).status == 200
             await more.wait_for(state='hidden', timeout=5000)
-            for chat in (x for x in convs if not x.get('project')):
+            for chat in global_rows:
                 check(await wait(page, re.escape(chat['title'][:18]), 3), 'loaded global row visible')
             await page.screenshot(path=OUT / f'paging-{width}-{theme}-after.png')
-            check(True, f'{width}: global paging appends the second conversation')
+            check(True, f'{width}: global paging appends all remaining conversations')
         check(not errors, f"no page errors {errors[:3]}")
         await b.close()
     print(f"{len(fails)} failure(s)")

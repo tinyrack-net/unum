@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:unum_app/src/device/local_server.dart';
-import 'package:unum_app/src/core_client.dart' show CoreConfig;
+import 'package:unum_app/src/core_client.dart' show CoreConfig, ResourceVersionWire;
 
 void main() {
   test('browser server accepts only a CDP HTTP origin with port', () {
@@ -58,12 +58,21 @@ void main() {
     }
 
     final snapshot = await firstFrame();
-    expect(snapshot, {'type': 'snapshot', 'activities': []});
+    String checkSnapshot(Map<String, dynamic> frame) {
+      expect(frame['type'], 'snapshot');
+      expect(frame['activities'], isEmpty);
+      final resources = ResourceVersionWire.decode(frame['resources'] as Map<String, dynamic>);
+      expect(resources.instanceId, isNotEmpty);
+      expect(resources.collections, contains('notes'));
+      return resources.instanceId;
+    }
+
+    final instance = checkSnapshot(snapshot);
     expect(await firstFrame(), snapshot);
     await server.stop();
     await server.start();
     expect(server.setupCode, isNull);
-    expect(await firstFrame(), snapshot);
+    expect(checkSnapshot(await firstFrame()), isNot(instance));
     final empty = await http.get(
       Uri.parse('${server.url}/api/settings/providers'),
       headers: {'authorization': 'Bearer $token'},

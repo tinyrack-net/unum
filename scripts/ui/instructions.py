@@ -121,7 +121,7 @@ async def main():
                     await version.click()
                 for count in (2, 1):
                     hint = f'{count} more taps to enable developer options'
-                    await host.get_by_text(hint, exact=True).or_(host.get_by_label(hint)).first.wait_for()
+                    await host.get_by_text(hint).or_(host.locator(f'[aria-label*="{hint}"]')).first.wait_for()
                     await version.click()
                 await host.get_by_role('button', name='Developer options').first.wait_for()
                 await host.get_by_role('button', name='Developer options').first.click()
