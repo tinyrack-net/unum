@@ -29,7 +29,7 @@ class _InspectorState extends State<_Inspector> {
   final offsets = <String, double>{};
   final opened = <String>{};
   StreamSubscription<SubagentRun>? subscription;
-  late _TranscriptController scroll;
+  late TranscriptController scroll;
   bool follow = true, failed = false;
   String? stopError;
   @override
@@ -53,7 +53,7 @@ class _InspectorState extends State<_Inspector> {
     stopError = null;
     final offset = offsets[next.id];
     follow = offset == null && next.active;
-    scroll = _TranscriptController(() => follow);
+    scroll = TranscriptController(follow: () => follow, live: () => run.active);
     bool restored = false;
     final conversation = widget.conversation;
     final snapshots = conversation == null
@@ -92,6 +92,7 @@ class _InspectorState extends State<_Inspector> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
+    scroll.reduceMotion = MediaQuery.disableAnimationsOf(context);
     return TRFloatingPane(
       keepTitle: true,
       header: TRPaneHeader(
