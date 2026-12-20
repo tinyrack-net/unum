@@ -163,8 +163,24 @@ async def main():
         await page.wait_for_timeout(200)
         await page.keyboard.type('/')
         await host.get_by_role('button', name='/compact').first.wait_for()
+        help_option = host.get_by_role('button', name='/help').first
+        await page.keyboard.press('ArrowDown')
+        await host.locator('[aria-current=true]').filter(has_text='/help').first.wait_for()
+        await page.keyboard.press('Escape')
+        await help_option.wait_for(state='hidden')
+        await page.keyboard.type('h')
+        await help_option.wait_for()
+        await page.keyboard.press('Tab')
+        await help_option.wait_for(state='hidden')
         for size, w, h in [('desktop', 1280, 800), ('mobile', 390, 844)]:
             await page.set_viewport_size({'width': w, 'height': h})
+            # Reacquire the editor when adaptive navigation changes the tree.
+            await box.click()
+            await page.keyboard.press('Control+a')
+            await page.keyboard.press('Backspace')
+            await help_option.wait_for(state='hidden')
+            await page.keyboard.type('/')
+            await host.get_by_role('button', name='/compact').first.wait_for()
             for scheme in ('dark', 'light'):
                 await page.emulate_media(color_scheme=scheme)
                 await page.wait_for_timeout(250)

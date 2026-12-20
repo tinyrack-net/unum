@@ -911,6 +911,8 @@
   "agentsTokenLabel": "토큰",
   "agentsStop": "에이전트 중지",
   "commonCapsule": "캡슐",
+  "commandSuggestions": "명령어",
+  "commandCompactHint": "[주제]",
   "commandCompact": "이전 메시지 요약",
   "commandContext": "토큰 한도 보기",
   "commandHelp": "명령어 보기",

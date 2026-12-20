@@ -911,6 +911,8 @@
   "agentsTokenLabel": "トークン",
   "agentsStop": "エージェントを停止",
   "commonCapsule": "カプセル",
+  "commandSuggestions": "コマンド",
+  "commandCompactHint": "[対象]",
   "commandCompact": "過去のメッセージを要約",
   "commandContext": "トークンの上限を表示",
   "commandHelp": "コマンドを表示",
