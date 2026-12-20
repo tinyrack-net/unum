@@ -253,6 +253,14 @@ void main() {
 
       await check('/settings');
       final search = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Search settings');
+      final headerHeight = t.getSize(search).height;
+      void checkHeaderActions(String url) {
+        final buttons = find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(TRButton));
+        for (final button in buttons.evaluate()) {
+          expect(t.getSize(find.byWidget(button.widget)).height, headerHeight, reason: url);
+        }
+      }
+
       await t.tap(search);
       await t.pumpAndSettle();
       final filter = find.descendant(
@@ -333,6 +341,7 @@ void main() {
           router.go(url);
           await check(url);
           expect(t.widget<SettingsCategoryPage>(find.byType(SettingsCategoryPage)).category, c);
+          checkHeaderActions(url);
           final expected = switch (c) {
             SettingsCategory.instructions => Editing,
             SettingsCategory.files => Workspace,
@@ -374,6 +383,7 @@ void main() {
         for (final header in [false, true]) {
           router.go(url);
           await check(url);
+          checkHeaderActions(url);
           final expected = const {'skills/s', 'capsules/demo', 'scheduled-tasks/t'}.contains(suffix)
               ? Detail
               : Editing;

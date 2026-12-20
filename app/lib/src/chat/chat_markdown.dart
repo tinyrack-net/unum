@@ -207,7 +207,7 @@ class _FullText extends StatelessWidget {
           onPressed: () => Navigator.pop(context),
         ),
         title: Text(context.l10n.chatViewFullText),
-        actions: [CopyIconButton(text: text)],
+        actions: [CopyIconButton(text: text, inHeader: true)],
       ),
       body: Builder(
         builder: (context) => SelectionArea(
@@ -225,7 +225,8 @@ class _FullText extends StatelessWidget {
 
 /// Ghost icon button that copies [text] and briefly shows a check mark.
 class CopyIconButton extends StatefulWidget {
-  const CopyIconButton({required this.text, this.label, super.key});
+  const CopyIconButton({required this.text, this.label, this.inHeader = false, super.key});
+  final bool inHeader;
 
   final String text;
   final String? label;
@@ -249,7 +250,7 @@ class _CopyIconButtonState extends State<CopyIconButton> {
   Widget build(BuildContext context) {
     return TRIconButton(
       appearance: TRAppearance.ghost,
-      uiSize: secondaryActionSize(context),
+      uiSize: widget.inHeader ? null : secondaryActionSize(context),
       label: _copied ? context.l10n.chatCopied : widget.label ?? context.l10n.commonCopy,
       icon: Icon(_copied ? LucideIcons.check : LucideIcons.copy),
       onPressed: _copy,

@@ -607,7 +607,7 @@ class _AccountSettingsState extends State<AccountSettings> {
               ),
             TRNavigationRow(
               leading: const Icon(LucideIcons.logOut),
-              label: TRText(l.settingsSignOut, color: TRTextColor.danger),
+              label: TRText.inherit(l.settingsSignOut, color: TRTextColor.danger),
               disclosure: false,
               onPressed: widget.session.signOut,
             ),

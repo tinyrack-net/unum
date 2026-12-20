@@ -114,8 +114,8 @@ class _DocumentHeader extends StatelessWidget {
                       if (values.isNotEmpty && (values.first == 'preview') != preview) toggle!();
                     },
                     children: [
-                      TRToggle(uiSize: TRUiSize.sm, value: 'edit', child: Text(l.commonEdit)),
-                      TRToggle(uiSize: TRUiSize.sm, value: 'preview', child: Text(l.commonPreview)),
+                      TRToggle(value: 'edit', child: Text(l.commonEdit)),
+                      TRToggle(value: 'preview', child: Text(l.commonPreview)),
                     ],
                   )
                 else
