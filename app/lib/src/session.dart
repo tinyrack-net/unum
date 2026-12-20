@@ -14,6 +14,7 @@ import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 import 'core_client.dart';
 import 'files/external_stub.dart' if (dart.library.io) 'files/external_io.dart' show clearOpenCopies;
 import 'queries.dart';
+import 'recovery.dart';
 import 'device/features.dart';
 import 'device/local_server.dart';
 import 'settings.dart';
@@ -43,6 +44,7 @@ class SettingsExits {
 /// The router listens to it, so signing in or out moves to the right route
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
+  late final recovery = Recovery(_retry);
   final settingsExits = SettingsExits();
   AppSession({SettingsStore? store, LocalServer? localServer})
     : _callback = oidc.takeCallback(),
@@ -102,6 +104,10 @@ class AppSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    _attempt++;
+    device.link.onOffline = null;
+    _config = null;
+    recovery.dispose();
     mobilePreview.dispose();
     groupTools.dispose();
     _queries?.dispose();
@@ -146,11 +152,18 @@ class AppSession extends ChangeNotifier {
 
   Project? project(String? id) => id == null ? null : projects?.where((p) => p.id == id).firstOrNull;
 
+  void checkConnection() {
+    if (stage == AppStage.ready && config?.token != null) recovery.start();
+  }
+
   CoreApi? _api;
   CoreApi get api {
     final current = config!;
     return _api ??= CoreApi(
       current,
+      onFailure: (e) {
+        if (identical(config, current)) checkConnection();
+      },
       onMutation: (uri) {
         if (identical(config, current)) _queries?.mutation(uri);
       },
@@ -176,7 +189,10 @@ class AppSession extends ChangeNotifier {
       _set(AppStage.connect);
       return;
     }
-    if (c.local) return startLocal();
+    if (c.local) {
+      config = c;
+      return startLocal();
+    }
     await open(c);
   }
 
@@ -206,6 +222,13 @@ class AppSession extends ChangeNotifier {
   void _serverStopped() {
     device.computer?.signedOut();
     _attempt++;
+    if (config?.local == true) {
+      recovery.reset();
+      error = currentMessages.desktopFailure;
+      _set(AppStage.unreachable);
+      recovery.start(immediate: true);
+      return;
+    }
     config = null;
     error = currentMessages.desktopFailure;
     _set(AppStage.connect);
@@ -231,19 +254,24 @@ class AppSession extends ChangeNotifier {
 
   Future<void> open(CoreConfig c, {ServerStatus? verified}) async {
     if (c.local && device.server?.running != true) return _serverStopped();
+    final retrying = stage == AppStage.unreachable && identical(config, c);
+    if (!retrying) recovery.reset();
     final opening = ++_attempt;
     await device.computer?.signedOut();
+    if (opening != _attempt) return;
     confirmation = null;
     setupTicket = null;
     if (developer && config?.baseUrl != c.baseUrl) await setDeveloper(false);
+    if (opening != _attempt) return;
+    if (config?.baseUrl != c.baseUrl) status = null;
     config = c;
     conversations = null;
     projects = null;
     conversationError = null;
     error = null;
-    if (verified == null) _set(AppStage.loading);
+    if (!retrying && verified == null) _set(AppStage.loading);
     try {
-      final s = verified ?? await CoreApi(c).status();
+      final s = verified ?? await api.status();
       if (opening != _attempt) return;
       status = s;
       if (_callback != null && !_handledCallback) {
@@ -262,14 +290,13 @@ class AppSession extends ChangeNotifier {
         if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
         conversations = rows;
       } on ApiException catch (e) {
-        if (e.unauthorized) {
-          await _store.save(c.withToken(null));
-          config = c.withToken(null);
-          return await _loggedOut();
-        }
+        if (opening != _attempt) return;
+        if (e.expired) return await _endSession(c, expired: true);
+        if (e.connectionFailure) rethrow;
         conversationError = e.message;
       }
       final prefs = await SharedPreferences.getInstance();
+      if (opening != _attempt) return;
       if (prefs.getString(_developerKey) == c.baseUrl) {
         await setDeveloper(true);
       } else {
@@ -278,8 +305,62 @@ class AppSession extends ChangeNotifier {
       if (opening == _attempt) _enter(c);
     } on ApiException catch (e) {
       if (opening != _attempt) return;
-      error = e.message;
-      _set(webOrigin() != null && c.baseUrl == webOrigin() ? AppStage.unreachable : AppStage.connect);
+      _unreachable(e);
+    } on TypeError {
+      if (opening == _attempt) _unreachable(ApiException(0, currentMessages.coreTheServerDidNotAnswerLikeAn));
+    }
+  }
+
+  void _unreachable(ApiException failure) {
+    error = failure.status == 0 ? currentMessages.authConnectionFailed : 'HTTP ${failure.status}';
+    _set(AppStage.unreachable);
+    recovery.start(immediate: true);
+  }
+
+  Future<bool> _retry() async {
+    final c = config;
+    if (c == null) return true;
+    final attempt = _attempt;
+    if (c.local && device.server?.running != true) {
+      try {
+        final server = device.server!;
+        if (server.url != c.baseUrl || !server.bundled) return false;
+        await server.start();
+        if (attempt != _attempt) return false;
+        if (server.setupCode != null) {
+          await open(c.withToken(null));
+          return stage != AppStage.unreachable;
+        }
+      } catch (_) {
+        return false;
+      }
+    }
+    if (stage == AppStage.unreachable) {
+      await open(c);
+      return stage != AppStage.unreachable;
+    }
+    // Use fresh, read-only requests outside the query cache. The single-flight guard ignores nested failures.
+    // Never replay the failed operation or recreate the mounted chat.
+    final probe = api;
+    try {
+      final server = await probe.status();
+      if (attempt != _attempt || !identical(c, config)) return true;
+      await probe.projects();
+      if (attempt != _attempt || !identical(c, config)) return true;
+      status = server;
+      error = null;
+      if (recovery.blocked || conversationError != null) unawaited(refreshConversations());
+      return true;
+    } on ApiException catch (e) {
+      if (attempt != _attempt || !identical(c, config)) return true;
+      if (e.expired) {
+        await _endSession(c, expired: true);
+        return true;
+      }
+      error = e.status == 0 ? currentMessages.authConnectionFailed : 'HTTP ${e.status}';
+      return !e.connectionFailure;
+    } on TypeError {
+      return false;
     }
   }
 
@@ -373,7 +454,11 @@ class AppSession extends ChangeNotifier {
   }
 
   Future<void> connect(String url, bool Function() current) async {
-    final c = CoreConfig(baseUrl: CoreConfig.normalize(url));
+    final address = CoreConfig.normalize(url);
+    final saved = await _store.load();
+    final c = saved != null && !saved.local && saved.baseUrl == address
+        ? saved
+        : CoreConfig(baseUrl: address);
     final verified = await CoreApi(c).status().timeout(const Duration(seconds: 12));
     if (!current()) return;
     await device.server?.stop();
@@ -397,35 +482,65 @@ class AppSession extends ChangeNotifier {
   }
 
   void _enter(CoreConfig c) {
+    device.link.onOffline = () {
+      if (identical(config, c)) checkConnection();
+    };
     device.computer?.signedIn(c);
     _set(AppStage.ready);
   }
 
   Future<void> signOut() async {
-    signedOut = true;
-    await _forgetDeveloper();
-    await device.computer?.signedOut();
-    final c = config!;
-    try {
-      await CoreApi(c).logout();
-    } catch (_) {}
-    await _store.save(c.withToken(null));
-    conversations = null;
-    await open(c.withToken(null));
+    final c = config;
+    if (c == null || c.token == null) return;
+    if (!c.local || device.server?.running == true) unawaited(_revoke(c));
+    await _endSession(c, expired: false);
   }
 
-  /// A request was rejected: the session ended elsewhere.
-  Future<void> unauthorized() async {
-    await _forgetDeveloper();
-    final c = config;
-    if (c == null) return;
-    await _store.save(c.withToken(null));
+  Future<void> _revoke(CoreConfig c) async {
+    try {
+      await CoreApi(c).logout().timeout(const Duration(seconds: 4));
+    } catch (_) {
+      // The local sign-out must not depend on remote revocation.
+    }
+  }
+
+  // A proxy can also return 401. Recheck the current session, never clear
+  // credentials based on a page's possibly stale request.
+  Future<void> unauthorized() async => checkConnection();
+
+  Future<void> _endSession(CoreConfig c, {required bool expired}) async {
+    if (!identical(config, c)) return;
+    final ending = ++_attempt;
+    signedOut = !expired;
+    _set(AppStage.loading);
+    recovery.reset();
+    device.link.onOffline = null;
+    final next = c.withToken(null);
+    config = next;
     conversations = null;
-    await open(c.withToken(null));
+    projects = null;
+    conversationError = null;
+    confirmation = setupTicket = null;
+    _handledCallback = true;
+    error = expired ? currentMessages.errorExpired : null;
+    await Future.wait([
+      _store.save(next),
+      _forgetDeveloper(),
+      if (device.computer != null) device.computer!.signedOut(),
+    ]);
+    if (ending != _attempt) return;
+    if (status != null && (!c.local || device.server?.running == true)) {
+      _set(AppStage.login);
+    } else {
+      error = null;
+      _set(AppStage.unreachable);
+      recovery.start(immediate: true);
+    }
   }
 
   Future<void> changeServer() async {
-    if (developer) await setDeveloper(false);
+    recovery.reset();
+    if (developer && stage == AppStage.ready) await setDeveloper(false);
     await _forgetDeveloper();
     _attempt++;
     signedOut = false;

@@ -504,27 +504,129 @@ GoRouter buildRouter(AppSession session) {
   );
 }
 
-class _Unreachable extends StatelessWidget {
-  const _Unreachable({required this.session});
+/// Keep the router, focus history, drafts and scroll positions mounted.
+class RecoveryLayer extends StatelessWidget {
+  const RecoveryLayer({required this.session, required this.child, super.key});
+  final AppSession session;
+  final Widget child;
 
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: session.recovery,
+    child: child,
+    builder: (context, child) {
+      final recovery = session.recovery;
+      final active = session.stage == AppStage.ready && recovery.active;
+      final blocked = active && recovery.blocked;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          ExcludeFocus(
+            excluding: blocked,
+            child: Offstage(offstage: blocked, child: child),
+          ),
+          if (blocked)
+            Overlay.wrap(child: _Unreachable(session: session))
+          else if (active)
+            SafeArea(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: TRBadge(
+                  variant: TRStatusVariant.warning,
+                  child: Text(context.l10n.chatOfflineReconnecting),
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
+
+class _Unreachable extends StatefulWidget {
+  const _Unreachable({required this.session});
   final AppSession session;
 
   @override
-  Widget build(BuildContext context) => TRSurface.page(
-    child: SafeArea(
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(TRSpacing.extraLarge),
-          child: TRAlert(
-            variant: TRStatusVariant.danger,
-            title: Text(context.l10n.routerCannotReachTheServer),
-            description: Text(session.error ?? ''),
+  State<_Unreachable> createState() => _UnreachableState();
+}
+
+class _UnreachableState extends State<_Unreachable> {
+  bool confirming = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = widget.session;
+    final recovery = session.recovery;
+    final l = context.l10n;
+    return ListenableBuilder(
+      listenable: recovery,
+      builder: (context, _) {
+        final config = session.config;
+        final saved = config?.token != null;
+        final origin = Uri.tryParse(config?.baseUrl ?? '');
+        final address =
+            origin != null && (origin.scheme == 'http' || origin.scheme == 'https') && origin.host.isNotEmpty
+            ? origin.origin
+            : '';
+        if (confirming && saved) {
+          return AuthScaffold(
+            title: l.outageSignOut,
+            description: l.outageWarning,
+            fields: [TRText(address)],
             actions: [
-              TRButton(onPressed: () => session.open(session.config!), child: Text(context.l10n.routerRetry)),
+              TRButton(
+                appearance: TRAppearance.ghost,
+                onPressed: () => setState(() => confirming = false),
+                child: Text(l.commonCancel),
+              ),
+              TRButton(intent: TRIntent.danger, onPressed: session.signOut, child: Text(l.settingsSignOut)),
             ],
-          ),
-        ),
-      ),
-    ),
-  );
+          );
+        }
+        return AuthScaffold(
+          title: session.signedOut && !saved ? l.authSignedOut : l.routerCannotReachTheServer,
+          description: l.outageHint,
+          fields: [
+            TRAlert(
+              variant: TRStatusVariant.info,
+              title: Text(address),
+              description: saved ? Text(l.outageSaved) : null,
+            ),
+            if (session.error case final message?)
+              TRCollapsible(trigger: Text(l.outageDetails), content: TRText(message)),
+            if (recovery.active || session.isDemo)
+              TRText(
+                recovery.busy
+                    ? l.chatOfflineReconnecting
+                    : l.outageRetry(recovery.active ? recovery.seconds : 3),
+                color: TRTextColor.muted,
+              ),
+          ],
+          actions: [
+            if (saved)
+              TRButton(
+                appearance: TRAppearance.ghost,
+                onPressed: () => setState(() => confirming = true),
+                child: Text(l.settingsSignOut),
+              )
+            else if (session.canChangeServer)
+              TRButton(
+                appearance: TRAppearance.ghost,
+                onPressed: session.changeServer,
+                child: Text(l.authChangeServer),
+              ),
+            TRButton(
+              intent: TRIntent.primary,
+              loading: recovery.busy,
+              onPressed: recovery.busy
+                  ? null
+                  : () => recovery.active ? recovery.retry() : session.open(config!),
+              child: Text(l.routerRetry),
+            ),
+          ],
+        );
+      },
+    );
+  }
 }

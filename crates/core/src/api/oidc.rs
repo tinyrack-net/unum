@@ -328,7 +328,7 @@ pub(super) async fn exchange(
 ) -> ApiResult<OidcResult> {
     let identity = app.auth.identity().ok_or_else(denied)?;
     let Some(l) = take(&app.auth, q, false)? else { return Ok(Json(OidcResult::Pending)) };
-    if !app.store.is_configured().await {
+    if !super::configured(&app.store).await? {
         if app.auth.password() {
             return Err(denied());
         }

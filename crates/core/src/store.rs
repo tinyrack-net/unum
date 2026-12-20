@@ -110,8 +110,8 @@ impl Store {
         Ok(())
     }
 
-    pub async fn is_configured(&self) -> bool {
-        self.get::<bool>("setup_completed").await.ok().flatten() == Some(true)
+    pub async fn is_configured(&self) -> Result<bool> {
+        Ok(self.get::<bool>("setup_completed").await? == Some(true))
     }
 
     pub async fn apply_auth_policy(&self, password: bool, identity: Option<&str>) -> Result<()> {
@@ -288,16 +288,17 @@ impl Store {
         Ok((session, token))
     }
 
-    pub async fn authenticate(&self, token: &str) -> Option<Session> {
+    pub async fn authenticate(&self, token: &str) -> Result<Option<Session>> {
         let hash = sha256(token);
-        let row = sqlx::query(
+        let Some(row) = sqlx::query(
             "SELECT id, name, token_hash, created_at, last_seen, identity_hash FROM sessions WHERE token_hash = $1",
         )
         .bind(&hash)
         .fetch_optional(&self.db.pool)
-        .await
-        .ok()??;
-        let mut session = session_from(&row).ok()?;
+        .await? else {
+            return Ok(None);
+        };
+        let mut session = session_from(&row)?;
         // Only write last_seen occasionally to avoid a write per request.
         let now = now();
         if now.saturating_sub(session.last_seen) > 300 {
@@ -308,7 +309,7 @@ impl Store {
                 .execute(&self.db.pool)
                 .await;
         }
-        Some(session)
+        Ok(Some(session))
     }
 
     pub async fn sessions(&self) -> Vec<Session> {
@@ -333,11 +334,11 @@ impl Store {
 
 fn session_from(row: &sqlx::any::AnyRow) -> Result<Session> {
     Ok(Session {
-        id: row.get::<String, _>("id").parse()?,
-        name: row.get("name"),
-        token_hash: row.get("token_hash"),
-        created_at: row.get::<i64, _>("created_at") as u64,
-        last_seen: row.get::<i64, _>("last_seen") as u64,
+        id: row.try_get::<String, _>("id")?.parse()?,
+        name: row.try_get("name")?,
+        token_hash: row.try_get("token_hash")?,
+        created_at: row.try_get::<i64, _>("created_at")? as u64,
+        last_seen: row.try_get::<i64, _>("last_seen")? as u64,
         identity_hash: row.try_get("identity_hash")?,
     })
 }
