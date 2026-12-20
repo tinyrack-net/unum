@@ -503,6 +503,7 @@
   "viewerDenied": "Access denied.",
   "viewerStatic": "Static content only · scripts and external resources disabled",
   "chatDownload": "Download",
+  "chatDraftConflict": "This destination already has a draft. Send or clear it before moving this message.",
   "chatLimit": "Up to 10 attachments, 20 MiB per image and 32 MiB per file.",
   "chatContext": "Context",
   "chatMeasured": "Provider usage",
