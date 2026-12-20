@@ -40,6 +40,8 @@ import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, Ke
 
 import 'chat_markdown.dart';
 import 'streaming_reply.dart';
+import 'frame_buffer.dart';
+import 'transcript_scroll.dart';
 import 'request_card.dart';
 import 'result_visibility.dart';
 import 'model_picker.dart';
@@ -56,7 +58,12 @@ class _AssistantItem extends _Item {
   _AssistantItem(String initial) : live = ValueNotifier(initial);
   final ValueNotifier<String> live;
   String get text => live.value;
-  set text(String value) => live.value = value;
+  bool get visible => _visible ??= text.trim().isNotEmpty;
+  bool? _visible;
+  set text(String value) {
+    if (_visible != true) _visible = null;
+    live.value = value;
+  }
 }
 
 class _ThoughtItem extends _Item {
@@ -155,42 +162,6 @@ class _NoticeItem extends _Item {
 }
 
 enum _Link { connecting, online, offline }
-
-class _TranscriptController extends ScrollController {
-  _TranscriptController(this.follow) : super(keepScrollOffset: false);
-
-  final bool Function() follow;
-
-  @override
-  ScrollPosition createScrollPosition(
-    ScrollPhysics physics,
-    ScrollContext context,
-    ScrollPosition? oldPosition,
-  ) => _TranscriptPosition(physics: physics, context: context, oldPosition: oldPosition, follow: follow);
-}
-
-class _TranscriptPosition extends ScrollPositionWithSingleContext {
-  _TranscriptPosition({
-    required super.physics,
-    required super.context,
-    super.oldPosition,
-    required this.follow,
-  }) : super(keepScrollOffset: false);
-
-  final bool Function() follow;
-
-  // Resolve the bottom during layout, including the very first layout when
-  // ScrollPhysics.adjustPositionForNewDimensions isn't called yet. Returning
-  // false remeasures the lazy rows at the corrected offset before paint.
-  @override
-  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
-    if (follow() && !isScrollingNotifier.value && maxScrollExtent.isFinite && pixels != maxScrollExtent) {
-      correctPixels(maxScrollExtent);
-      return false;
-    }
-    return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
-  }
-}
 
 /// One conversation (or a new chat when [conversationId] is null).
 ///
@@ -430,8 +401,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     _commands.dispose();
     _input.dispose();
     _inputFocus.dispose();
-    _paintTimer?.cancel();
-
+    _frameBuffer.dispose();
     super.dispose();
   }
 
@@ -459,7 +429,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
   /// the user is already typing restarts the text input connection on the web
   /// and drops the keystroke in flight.
   void _switchTo(String? id) {
-    _flushText();
+    _frameBuffer.flush();
     _bindDraft(id);
     _open = id;
     _resultSeq = 0;
@@ -512,19 +482,11 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     });
   }
 
-  // Coalesce socket bursts without polling. A structural event always sees
-  // the canonical text, even when it precedes the next display tick.
-  final _pendingText = StringBuffer();
   _AssistantItem? _pendingOwner;
-  Timer? _paintTimer;
-  void _flushText() {
-    _paintTimer?.cancel();
-    _paintTimer = null;
-    if (_pendingText.isEmpty) return;
-    _pendingOwner!.text += _pendingText.toString();
+  late final _frameBuffer = ReplyFrameBuffer((text) {
+    _pendingOwner!.text += text;
     _pendingOwner = null;
-    _pendingText.clear();
-  }
+  });
 
   void _onEvent(CoreEvent e) {
     // Ignore queued transcript frames before batching text, but always settle
@@ -536,10 +498,10 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
       return;
     }
     final last = _items.lastOrNull;
-    if (e is AssistantDelta && last is _AssistantItem && last.text.trim().isNotEmpty) {
+    if (e is AssistantDelta && last is _AssistantItem && last.visible) {
+      if (e.text.isEmpty) return;
       _pendingOwner = last;
-      _pendingText.write(e.text);
-      _paintTimer ??= Timer(const Duration(milliseconds: 48), _flushText);
+      _frameBuffer.add(e.text, length: last.text.length, reading: !_following.value);
       return;
     }
     if (e is TurnActivity && _running && _activity?.phase == e.phase && _activity?.tool == e.tool) {
@@ -550,7 +512,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
       last.text += e.text;
       return;
     }
-    _flushText();
+    _frameBuffer.flush();
     if (e is CoreError && e.message == ChatConnection.disconnected) {
       setState(() => _finishSend(accepted: false));
       _monitor.lost();
@@ -661,7 +623,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
           _resultSeq = e.resultSeq ?? _resultSeq;
           _activity = null;
           _running = false;
-          _items.removeWhere((i) => i is _AssistantItem && i.text.trim().isEmpty);
+          _items.removeWhere((i) => i is _AssistantItem && !i.visible);
           if (_refreshPending || _meter.usage == null) _previewUsage();
           if (stopped) _items.add(_NoticeItem(context.l10n.chatStopped));
           final id = _open;
@@ -1123,7 +1085,10 @@ mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
   Widget _actions(int turn, String text, {required bool latest});
   final _items = <_Item>[];
   _Link _link = _Link.connecting;
-  late final _scroll = _TranscriptController(() => _following.value);
+  late final _scroll = TranscriptController(
+    follow: () => _following.value,
+    live: () => _running && _items.lastOrNull is _AssistantItem,
+  );
   final _following = ValueNotifier(true);
   // Only a locally submitted question gets a viewport. Replayed history
   // continues to open at its real end, without any trailing blank space.
@@ -1308,7 +1273,7 @@ mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
     final items = _items
         .where((i) => i is! _ToolItem || !batches.containsKey(i.id))
         .where((i) => i is! _RunItem || batches[i.run.batch]!.first == i)
-        .where((i) => i is! _AssistantItem || i.text.trim().isNotEmpty)
+        .where((i) => i is! _AssistantItem || i.visible)
         .where((i) => !replaced.contains(i))
         .toList();
     if (!_running &&
@@ -1406,6 +1371,7 @@ mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
           ),
         ),
     ];
+    _scroll.reduceMotion = MediaQuery.disableAnimationsOf(context);
     final start = anchorIndex;
     return LayoutBuilder(
       builder: (context, constraints) {

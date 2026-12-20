@@ -13,7 +13,13 @@ void main() {
     home: Scaffold(
       body: MediaQuery(
         data: MediaQueryData(disableAnimations: reduce),
-        child: StreamingReply(text: text, streaming: !done, complete: done),
+        child: text.length >= 16000
+            ? SelectionArea(
+                child: SingleChildScrollView(
+                  child: StreamingReply(text: text, streaming: !done, complete: done),
+                ),
+              )
+            : StreamingReply(text: text, streaming: !done, complete: done),
       ),
     ),
   );
@@ -104,5 +110,57 @@ void main() {
     await tester.pumpWidget(reply(source, done: true));
     expect(visible(tester), source);
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('long prose skips Markdown until completion and preserves the source', (tester) async {
+    final source = '일반 문장입니다. ' * 1700;
+    await tester.pumpWidget(reply(source));
+    expect(find.byType(ChatMarkdown), findsNothing);
+    final body = find.text(source.trimRight());
+    final style = TRChatTypography.body.copyWith(color: tester.element(body).tinyrackTheme.text);
+    expect(tester.widget<Text>(body).style, style);
+    final rich = find.descendant(of: body, matching: find.byType(RichText));
+    expect(tester.widget<RichText>(rich).selectionRegistrar, isNotNull);
+    final full = '$source끝  ';
+    await tester.pumpWidget(reply(full));
+    expect(find.text(full.trimRight()), findsOneWidget);
+    expect(find.byType(ChatMarkdown), findsNothing);
+    await tester.pumpWidget(reply(full, done: true));
+    expect(visible(tester), full);
+    expect(tester.widget<CopyIconButton>(find.byType(CopyIconButton)).text, full);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('long prose falls back for syntax, split autolinks and prefix rewrites', (tester) async {
+    final prose = 'word ' * 3300;
+    await tester.pumpWidget(reply('${prose}ww'));
+    expect(find.byType(ChatMarkdown), findsNothing);
+    for (final suffix in [
+      'www.example.org',
+      'https://example.org',
+      'a@b.com',
+      '`code`',
+      '**bold**',
+      '[link](url)',
+      '&amp;',
+    ]) {
+      await tester.pumpWidget(reply('$prose$suffix'));
+      expect(visible(tester), '$prose$suffix');
+    }
+    await tester.pumpWidget(reply('    $prose'));
+    expect(visible(tester), '    $prose');
+    await tester.pumpWidget(reply(prose));
+    expect(find.byType(ChatMarkdown), findsNothing);
+  });
+
+  testWidgets('a split reference definition invalidates previously cached blocks', (tester) async {
+    final source = '${'text ' * 120}\n\n[ref]';
+    await tester.pumpWidget(reply(source));
+    expect(find.byType(ChatMarkdown), findsNWidgets(2));
+    final full = '$source: https://example.org';
+    await tester.pumpWidget(reply(full));
+    expect(visible(tester), full);
+    await tester.pumpWidget(reply(source));
+    expect(find.byType(ChatMarkdown), findsNWidgets(2));
   });
 }
