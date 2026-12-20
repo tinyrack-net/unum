@@ -141,6 +141,37 @@
   "filesKeep": "Keep forever",
   "filesUnkeep": "Use retention period",
   "filesDeletedChat": "Deleted chat",
+  "archiveConversation": "Archive",
+  "conversationArchived": "Chat archived",
+  "undoArchive": "Undo",
+  "archiveTitle": "Archived chats",
+  "deleteProjectArchived": "This also permanently deletes {count, plural, =1{1 archived chat} other{{count} archived chats}}.",
+  "@deleteProjectArchived": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "archiveSearch": "Search by title or project",
+  "archiveEmpty": "No archived chats yet.",
+  "archiveNoMatch": "No matching chats",
+  "archiveRestore": "Restore",
+  "archiveDelete": "Delete permanently",
+  "archiveRetentionHelp": "Chats are automatically deleted after this period, starting from the date you archive them.",
+  "archiveRetentionWarning": "New retention period: {period}. {count, plural, =0{No chats will be deleted immediately.} =1{1 chat will be permanently deleted immediately.} other{{count} chats will be permanently deleted immediately.}} Expired chats cannot be recovered.",
+  "@archiveRetentionWarning": {
+    "placeholders": {
+      "period": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "archiveDate": "Archived {date}",
+  "archiveEmptyTranscript": "This chat has no messages.",
   "filesRetention": "Retention period",
   "filesForever": "Unlimited",
   "filesDays": "{days} days",

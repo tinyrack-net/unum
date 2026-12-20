@@ -415,6 +415,44 @@ String _resolved(AppLocalizations l, RequestState state, {bool approvals = false
   RequestPending() => '',
 };
 
+/// No active controls, even for an interrupted request in an old snapshot.
+class ResolvedRequest extends StatelessWidget {
+  const ResolvedRequest({required this.request, required this.state, super.key});
+  final AgentRequest request;
+  final RequestState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final result = switch ((request, state)) {
+      (ChoiceRequest(:final options), RequestChosen(:final option))
+          when option >= 0 && option < options.length =>
+        options[option],
+      (AccountChoiceRequest(:final accounts), RequestChosen(:final option))
+          when option >= 0 && option < accounts.length =>
+        accounts[option],
+      (_, RequestPending()) => l.chatCancelled,
+      _ => _resolved(l, state, approvals: request is ApprovalRequest),
+    };
+    return TRChatRequestCard(
+      icon: LucideIcons.messageSquare,
+      title: switch (request) {
+        ApprovalRequest(:final action, :final tool) => action ?? tool,
+        ChoiceRequest(:final question) => question,
+        AccountChoiceRequest() => l.requestAccountTitle,
+        BrowserHelpRequest(:final origin) => l.requestHelp(_host(origin)),
+        CredentialRequest(:final name) => name,
+        VerificationRequest(:final origin) => _host(origin),
+        McpConnectRequest(:final title) => title,
+        McpFormRequest(:final message) => message,
+        McpLinkRequest(:final server) => l.requestOpenPageTitle(server),
+        UnknownRequest(:final kind) => l.requestUnsupported(kind),
+      },
+      resolvedLabel: result,
+    );
+  }
+}
+
 class _VerificationCard extends StatefulWidget {
   const _VerificationCard({
     required this.id,
