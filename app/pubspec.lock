@@ -146,7 +146,7 @@ packages:
     source: hosted
     version: "1.1.8"
   dbus:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: dbus
       sha256: a48d5da28e89bd02196e80d81ed8d7954923d00a0f4a68cc20b575038f023383
@@ -291,6 +291,22 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "6.0.0"
+  flutter_local_notifications_platform_interface:
+    dependency: transitive
+    description:
+      name: flutter_local_notifications_platform_interface
+      sha256: "4a49db4ce3d633ebc85c85b5fa959572600ec10bd097419c454579444308a0a0"
+      url: "https://pub.dev"
+    source: hosted
+    version: "13.0.0"
+  flutter_local_notifications_windows:
+    dependency: "direct main"
+    description:
+      name: flutter_local_notifications_windows
+      sha256: "8e80ac29433c71e267493b397457e3a8430c5c1d9c76bb58a6971c016cdba3d7"
+      url: "https://pub.dev"
+    source: hosted
+    version: "4.0.1"
   flutter_localizations:
     dependency: "direct main"
     description: flutter
@@ -479,6 +495,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "4.1.3"
+  idb_shim:
+    dependency: "direct main"
+    description:
+      name: idb_shim
+      sha256: "8dc5d730e6130dbb345e63c4f69031052e2ab5a071be107daacc87a04da75a84"
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.11.5"
   image:
     dependency: transitive
     description:
@@ -909,7 +933,7 @@ packages:
     source: hosted
     version: "2.2.2"
   path_provider_platform_interface:
-    dependency: transitive
+    dependency: "direct dev"
     description:
       name: path_provider_platform_interface
       sha256: "484838772624c3a4b94f1e44a3e19897fee738f2d5c4ce448443b0417f7c9dda"
@@ -1068,6 +1092,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.0.7"
+  sembast:
+    dependency: transitive
+    description:
+      name: sembast
+      sha256: "9fe1093a0116fb7e0d4dfe9c814890ecfe577f582d75830c6a8a2200a407f44c"
+      url: "https://pub.dev"
+    source: hosted
+    version: "3.10.3+1"
   share_plus:
     dependency: "direct main"
     description:
@@ -1153,6 +1185,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.10.2"
+  sqlite3:
+    dependency: "direct main"
+    description:
+      name: sqlite3
+      sha256: "8765980411f9b6733534efe9d014fad0750fa649590598772c04692deb34886b"
+      url: "https://pub.dev"
+    source: hosted
+    version: "3.9.1"
   stack_trace:
     dependency: transitive
     description:
@@ -1217,12 +1257,20 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.7.14"
+  timezone:
+    dependency: transitive
+    description:
+      name: timezone
+      sha256: "9f4e5a1a0e4fef7dd3424842c0575db01bfb7a11730e8d55753fcd5c5c98767b"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.11.2"
   tinyrack_ui:
     dependency: "direct main"
     description:
       path: "packages/ui_flutter"
-      ref: "0cc0755fbc1f942805e7134f0f9703f21d89f503"
-      resolved-ref: "0cc0755fbc1f942805e7134f0f9703f21d89f503"
+      ref: "9ac00a69d2f6cdc2e97cadcc140d3ede695559dc"
+      resolved-ref: "9ac00a69d2f6cdc2e97cadcc140d3ede695559dc"
       url: "https://github.com/tinyrack-net/design.git"
     source: git
     version: "0.74.0"

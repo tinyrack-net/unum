@@ -146,7 +146,7 @@ String elapsed(TurnActivity? activity, DateTime now, {AppLocalizations? messages
   final l = messages ?? currentMessages;
   if (activity == null) return '';
   final seconds = now.difference(activity.startedAt).inSeconds;
-  if (seconds < 2) return '';
+  if (seconds < 10) return '';
   return seconds < 60
       ? l.activitySeconds(seconds.toString())
       : l.activityMinutesSeconds((seconds ~/ 60).toString(), (seconds % 60).toString());

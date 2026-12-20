@@ -67,6 +67,8 @@ pub fn router(app: AppState) -> Router {
         .route("/sessions", get(list_sessions))
         .route("/sessions/{id}", delete(delete_session))
         .route("/conversations/{id}/viewer/{request}", post(viewer))
+        .route("/events", get(activity_events))
+        .route("/conversations/{id}/read", post(mark_read))
         .route("/conversations", get(list_conversations))
         .route("/conversations/{id}", delete(delete_conversation))
         .route("/conversations/{id}/branch", post(branch_conversation))
@@ -720,8 +722,50 @@ fn preview_context(
     })
 }
 
+async fn mark_read(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    Json(body): Json<unum_proto::client::ReadConversation>,
+) -> Result<StatusCode, ApiError> {
+    if let Some(c) = app.conversations.get(id).await
+        && c.mark_read(body.result_seq).await?
+    {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    Err(ApiError::new(StatusCode::NOT_FOUND, "conversation not found"))
+}
+
 /// Browsers cannot set headers on WebSocket requests, so the token may also
 /// come from the `token` query parameter (see [`bearer`]).
+async fn activity_events(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |mut socket| async move {
+        'resync: loop {
+            let (mut event, mut events) = app.conversations.sidebar.subscribe();
+            loop {
+                let Ok(text) = serde_json::to_string(&event) else { return };
+                if socket.send(Message::Text(text.into())).await.is_err() {
+                    return;
+                }
+                event = loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(20)) => break unum_proto::client::ActivityEvent::Heartbeat,
+                        frame = socket.recv() => match frame {
+                            None | Some(Err(_) | Ok(Message::Close(_))) => return,
+                            _ => continue,
+                        },
+                        result = events.recv() => match result {
+                            Ok(change) => break change,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue 'resync,
+                            Err(_) => return,
+                        }
+                    }
+                };
+            }
+        }
+    })
+}
+
 async fn ws_handler(
     State(app): State<AppState>,
     _: Authed,
@@ -806,6 +850,7 @@ async fn chat_session(app: AppState, socket: WebSocket, mut changes: tokio::sync
                             usage: None,
                             items: vec![],
                             running: false,
+                            result_seq: 0,
                             activity: None,
                         })
                         .await;
@@ -832,6 +877,7 @@ async fn chat_session(app: AppState, socket: WebSocket, mut changes: tokio::sync
                             usage: None,
                             items: vec![],
                             running: false,
+                            result_seq: 0,
                             activity: None,
                         })
                         .await;
@@ -863,6 +909,7 @@ async fn chat_session(app: AppState, socket: WebSocket, mut changes: tokio::sync
                         usage: if opened.running || selection.is_none() { opened.usage } else { None },
                         items: opened.items,
                         running: opened.running,
+                        result_seq: opened.result_seq,
                         activity: opened.activity,
                     })
                     .await;
@@ -1559,6 +1606,7 @@ async fn viewer(
         .map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?;
     if reply.returned {
         conv.browser_returned(request)?;
+        conv.persist_logged().await;
     }
     Ok(Json(reply))
 }

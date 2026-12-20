@@ -19,7 +19,8 @@ class _Pending {
   _Pending(this.name);
   final String name;
   Uint8List? image;
-  ChatAttachment? uploaded;
+  ChatAttachment? file;
+  bool checking = false;
   String? error;
 }
 
@@ -30,10 +31,103 @@ class DraftAttachments extends ChangeNotifier {
   final CoreApi api;
   final _pending = <_Pending>[];
   int _generation = 0;
-  bool get ready => _pending.every((a) => a.uploaded != null);
+  // Core sweeps unclaimed uploads after 24 hours (attachments::PENDING_TTL).
+  // Keep the original deadline across take/putBack without retaining sent files.
+  static final _deadlines = Expando<int>();
+  static const _ttl = Duration(hours: 24);
+  static int get _now => DateTime.now().millisecondsSinceEpoch;
+  static int _deadline(ChatAttachment file) => _deadlines[file] ??= _now + _ttl.inMilliseconds;
+
+  bool get ready => _pending.every((a) => a.file != null && !a.checking && a.error == null);
   bool get hasFiles => _pending.isNotEmpty;
+
+  List<Map<String, dynamic>> toJson() => [
+    for (final a in _pending)
+      if (a.file case final file?)
+        {
+          'id': file.id,
+          'name': file.name,
+          'mime': file.mime,
+          'size': file.size,
+          'width': ?file.width,
+          'height': ?file.height,
+          'expires_at': _deadline(file),
+        },
+  ];
+
+  void restore(List<dynamic> files) {
+    final ids = _pending.map((a) => a.file?.id).toSet();
+    final batch = <_Pending>[];
+    final now = _now;
+    for (final json in files) {
+      if (_pending.length + batch.length >= 10) break;
+      if (json is! Map<String, dynamic>) continue;
+      final expires = json['expires_at'];
+      if (expires is! int || expires <= now || expires > now + _ttl.inMilliseconds) continue;
+      final ChatAttachment file;
+      try {
+        file = ChatAttachment.fromJson(json);
+      } on TypeError {
+        continue;
+      }
+      // IDs become path segments in CoreApi, including on DELETE.
+      if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(file.id) ||
+          file.removal != null ||
+          file.size <= 0 ||
+          !ids.add(file.id)) {
+        continue;
+      }
+      _deadlines[file] = expires;
+      batch.add(
+        _Pending(file.name)
+          ..file = file
+          ..checking = true,
+      );
+    }
+    if (batch.isEmpty) return;
+    _pending.addAll(batch);
+    notifyListeners();
+    for (final a in batch) {
+      unawaited(_validate(a));
+    }
+  }
+
+  Future<void> _validate(_Pending a) async {
+    final file = a.file!;
+    try {
+      // Check existence without downloading the file. Only claim at send
+      // time can determine whether another client already sent it.
+      await api.fileRange(attachment: file.id, end: 0).timeout(const Duration(seconds: 15));
+    } on ApiException catch (e) {
+      if (e.status == 404 || e.status == 410) {
+        if (_pending.remove(a)) notifyListeners();
+        return;
+      }
+      a.error = currentMessages.commonSomethingWentWrong;
+    } catch (_) {
+      // Preserve the reference on transient failures for the next restore.
+      a.error = currentMessages.commonSomethingWentWrong;
+    }
+    if (!_pending.contains(a)) return;
+    if (_deadline(file) <= _now) _pending.remove(a);
+    a.checking = false;
+    notifyListeners();
+  }
+
+  void putBack(List<ChatAttachment> files) {
+    final ids = _pending.map((a) => a.file?.id).toSet();
+    final batch = [
+      for (final file in files)
+        if (ids.add(file.id)) _Pending(file.name)..file = file,
+    ];
+    if (batch.isEmpty) return;
+    _pending.insertAll(0, batch);
+    notifyListeners();
+  }
+
   List<ChatAttachment> take() {
-    final sent = _pending.map((a) => a.uploaded!).toList();
+    if (!ready) throw StateError('Attachments are not ready');
+    final sent = _pending.map((a) => a.file!).toList();
     _pending.clear();
     _generation++;
     return sent;
@@ -47,9 +141,16 @@ class DraftAttachments extends ChangeNotifier {
   void clear() {
     _generation++;
     for (final a in _pending) {
-      if (a.uploaded != null) _discard(a.uploaded!);
+      if (a.file != null) _discard(a.file!);
     }
     _pending.clear();
+  }
+
+  /// Release local state without deleting references saved with the draft.
+  void detach() {
+    _generation++;
+    _pending.clear();
+    super.dispose();
   }
 
   @override
@@ -59,8 +160,8 @@ class DraftAttachments extends ChangeNotifier {
   }
 
   void _remove(_Pending a) {
-    _pending.remove(a);
-    if (a.uploaded != null) _discard(a.uploaded!);
+    if (!_pending.remove(a)) return;
+    if (a.file != null) _discard(a.file!);
     notifyListeners();
   }
 
@@ -111,7 +212,8 @@ class DraftAttachments extends ChangeNotifier {
             _discard(uploaded);
             continue;
           }
-          a.uploaded = uploaded;
+          _deadline(uploaded);
+          a.file = uploaded;
         }
       } catch (_) {
         a.error = currentMessages.commonSomethingWentWrong;
@@ -124,7 +226,7 @@ class DraftAttachments extends ChangeNotifier {
     for (final a in _pending)
       TRChatAttachment(
         name: a.name,
-        uploading: a.uploaded == null && a.error == null,
+        uploading: a.checking || (a.file == null && a.error == null),
         error: a.error,
         image: a.image == null ? null : MemoryImage(a.image!),
         onRemove: () => _remove(a),

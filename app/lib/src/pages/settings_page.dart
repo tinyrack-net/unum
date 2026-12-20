@@ -184,7 +184,11 @@ class SettingsCategoryList extends StatelessWidget {
         if (session.status?.oidcOnly != true) l.settingsChangePassword,
         l.settingsSignOut,
       ],
-      SettingsCategory.thisDevice => [l.settingsLanguage, l.chatGroupTools],
+      SettingsCategory.thisDevice => [
+        l.settingsLanguage,
+        l.chatGroupTools,
+        if (session.activity.alerts.supported) ...[l.alertSettings, l.alertEnabled, l.alertShowTitle],
+      ],
       SettingsCategory.model => [l.providerList, l.providerDefault],
       SettingsCategory.about => [l.authAddress, l.appVersionLabel],
       SettingsCategory.files => [l.filesRetention],

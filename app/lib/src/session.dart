@@ -12,6 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 
 import 'core_client.dart';
+import 'chat/drafts.dart';
+import 'activity.dart';
 import 'files/external_stub.dart' if (dart.library.io) 'files/external_io.dart' show clearOpenCopies;
 import 'queries.dart';
 import 'recovery.dart';
@@ -45,6 +47,10 @@ class SettingsExits {
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
   late final recovery = Recovery(_retry);
+  late final activity = ActivityStore()
+    ..knownIds = (() => (conversations ?? const <ConversationSummary>[]).map((c) => c.id))
+    ..syncList = refreshConversations
+    ..titleFor = (id) => conversations?.where((c) => c.id == id).firstOrNull?.title;
   final settingsExits = SettingsExits();
   AppSession({SettingsStore? store, LocalServer? localServer})
     : _callback = oidc.takeCallback(),
@@ -87,15 +93,27 @@ class AppSession extends ChangeNotifier {
   late final DeviceFeatures device;
 
   AppStage stage = AppStage.loading;
+  ChatDraftStore? _drafts;
+  ChatDraftStore get drafts => _drafts ??= ChatDraftStore(api, login: isDemo ? null : config!.token);
   CoreConfig? _config;
   CoreConfig? get config => _config;
   set config(CoreConfig? value) {
     if (identical(value, _config)) return;
-    if (_config?.token != null) unawaited(clearOpenCopies());
+    if (_config?.token != null) {
+      unawaited(clearOpenCopies());
+      final logout = value != null && value.token == null;
+      if (logout) {
+        unawaited(drafts.close(clear: true));
+      } else {
+        unawaited(_drafts?.close());
+      }
+    }
+    _drafts = null;
     _queries?.dispose();
     _queries = null;
     _environmentNames.clear();
     _api = null;
+    activity.connect(null);
     _config = value;
   }
 
@@ -104,10 +122,12 @@ class AppSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    unawaited(_drafts?.close());
     _attempt++;
     device.link.onOffline = null;
     _config = null;
     recovery.dispose();
+    activity.dispose();
     mobilePreview.dispose();
     groupTools.dispose();
     _queries?.dispose();
@@ -302,6 +322,8 @@ class AppSession extends ChangeNotifier {
       } else {
         await _forgetDeveloper();
       }
+      if (opening != _attempt) return;
+      await drafts.load();
       if (opening == _attempt) _enter(c);
     } on ApiException catch (e) {
       if (opening != _attempt) return;
@@ -477,6 +499,8 @@ class AppSession extends ChangeNotifier {
     projects = null;
     conversationError = null;
     conversations = null;
+    await drafts.load();
+    if (!identical(config, c)) return;
     _enter(c);
     await refreshConversations();
   }
@@ -626,14 +650,21 @@ class AppSession extends ChangeNotifier {
 
   /// Deletes the project and its conversations (not the folder's files).
   Future<void> deleteProject(String id) async {
+    final store = drafts;
     await api.deleteProject(id);
+    store.delete(null, id);
+    for (final c in conversations ?? <ConversationSummary>[]) {
+      if (c.project == id) store.delete(c.id, null);
+    }
     projects = projects?.where((p) => p.id != id).toList();
     conversations = conversations?.where((c) => c.project != id).toList();
     notifyListeners();
   }
 
   Future<void> deleteConversation(String id) async {
+    final store = drafts;
     await api.deleteConversation(id);
+    store.delete(id, null);
     conversations = conversations?.where((c) => c.id != id).toList();
     notifyListeners();
   }
@@ -651,6 +682,7 @@ class AppSession extends ChangeNotifier {
   void _set(AppStage s) {
     stage = s;
     // The device connection follows the signed-in session.
+    activity.connect(!isDemo && s == AppStage.ready ? api : null);
     device.link.connectTo(!isDemo && s == AppStage.ready ? config : null);
     notifyListeners();
   }

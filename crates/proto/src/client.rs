@@ -342,6 +342,8 @@ pub enum CoreToClient {
         id: Option<Uuid>,
         items: Vec<TranscriptItem>,
         running: bool,
+        #[serde(default)]
+        result_seq: u64,
         activity: Option<Activity>,
     },
     Activity {
@@ -398,6 +400,8 @@ pub enum CoreToClient {
         /// The turn was cancelled with `Stop`.
         #[serde(default)]
         stopped: bool,
+        #[serde(default)]
+        result_seq: u64,
     },
     Error {
         message: String,
@@ -783,4 +787,71 @@ pub struct SessionView {
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
+}
+
+/// `/api/events` is a server-only stream of committed sidebar state, not chat content.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ActivityEvent {
+    Heartbeat,
+    /// Transient metadata only; no tool arguments, tokens or transcript.
+    Progress {
+        id: Uuid,
+        turn_id: Uuid,
+        phase: Phase,
+    },
+    Snapshot {
+        activities: Vec<ConversationActivity>,
+    },
+    Changed {
+        activity: ConversationActivity,
+        notify: Option<ActivityNotification>,
+        elapsed_ms: Option<u64>,
+    },
+    Removed {
+        id: Uuid,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityNotification {
+    Completed,
+    Failed,
+    Waiting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationState {
+    Running,
+    Waiting,
+    #[default]
+    Idle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOutcome {
+    Completed,
+    Failed,
+    Stopped,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ConversationActivity {
+    pub id: Uuid,
+    pub state: ConversationState,
+    pub outcome: Option<TurnOutcome>,
+    pub result_seq: u64,
+    pub read_seq: u64,
+    pub started_at_ms: Option<u64>,
+    pub turn_id: Option<Uuid>,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ReadConversation {
+    pub result_seq: u64,
 }
