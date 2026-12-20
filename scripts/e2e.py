@@ -1204,16 +1204,15 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
 async def subagent_checks(c, token, h):
     url = BASE + '/api/settings/features'
     saved = (await c.get(url, headers=h)).raise_for_status().json()
-    async def configure(**settings):
-        return (await c.patch(url, headers=h, json={'subagents': settings})).raise_for_status().json()
+    async def configure(enabled):
+        return (await c.patch(url, headers=h, json={'subagents': {'enabled': enabled}})).raise_for_status().json()
     def delegate(*tasks):
         return call('subagent_run', {'tasks': [
             {'title': f'job-{i}', 'task': task} for i, task in enumerate(tasks)]})
     def approve(_):
         return {'type': 'approve'}
     try:
-        check(saved['subagents']['enabled'] and 'agents' not in saved['subagents'], 'inherited subagents enabled by default')
-        await configure(enabled=True, max_concurrent=2, max_runs_per_turn=2)
+        check(saved['subagents'] == {'enabled': True}, 'inherited subagents enabled by default')
         instructions = BASE + '/api/settings/instructions'
         await c.put(instructions, headers=h, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
         task = delegate('@say CHECK_INSTRUCTIONS')
@@ -1222,10 +1221,17 @@ async def subagent_checks(c, token, h):
         check('present' in outputs(ev), 'subagent inherits custom instructions')
         updated = (await c.patch(url, headers=h, json={'notes': saved['notes']})).raise_for_status().json()
         check(updated['subagents']['enabled'], 'note update preserves delegation')
-        _, ev = await chat(token, script(delegate('@say first', '@say second'), delegate('@say over'), '@say done'), on_request=approve)
+        # Neither batch alone exceeds the old per-turn maximum of 16.
+        reports = [f'report-{i}' for i in range(17)]
+        groups = [reports[:9], reports[9:]]
+        batches = [delegate(*(f'@say {text}' for text in group)) for group in groups]
+        _, ev = await chat(token, script(*batches, '@say done'), on_request=approve)
         tools = [e for e in ev if e['type'] == 'tool_result']
-        check(len(tools) == 2 and tools[0]['ok'] and not tools[1]['ok'] and 'over' not in outputs(ev), 'shared per-turn delegation budget')
-        check('first' in outputs(ev) and 'second' in outputs(ev) and answer(ev) == 'done', 'reports only, no child deltas in parent')
+        results = [json.loads(e['output'])['results'] for e in tools if e['ok']]
+        check(len(tools) == 2 and all(r['status'] == 'completed' for batch in results for r in batch)
+              and [[r['summary'] for r in batch] for batch in results] == groups,
+              'one turn returns all 17 reports across two delegations')
+        check(answer(ev) == 'done', 'reports only, no child deltas in parent')
         _, ev = await chat(token, script(delegate('@fail 400 failed', '@say other report'), '@say done'), on_request=approve)
         results = json.loads(outputs(ev))['results']
         check([r['status'] for r in results] == ['failed', 'completed'] and results[1]['summary'] == 'other report', 'one child failure does not discard sibling reports')
@@ -1241,9 +1247,6 @@ async def subagent_checks(c, token, h):
         finally:
             await c.delete(BASE+'/api/mcp/'+server['id'],headers=h)
             await c.delete(BASE+'/api/skills/'+skill['id'],headers=h)
-        # Old clients still send max_steps. Neither the stored value nor the old
-        # fixed parent limit may truncate a running task.
-        await configure(max_steps=1)
         steps = [call('skill_list')] * 40
         child = script(*steps, '@say child-finished')
         _, ev = await chat(token, script(delegate(child), *steps, '@say parent-finished'), on_request=approve)
@@ -1257,49 +1260,65 @@ async def subagent_checks(c, token, h):
         async with Chat(token) as ch:
             opened = await ch.open(cid)
             check(len([i for i in opened['items'] if i['type'] == 'subagent']) == 2, 'reopen restores one record per child')
+        # Keep streams open until cancelled without blocking mock threads on a long sleep.
+        pending = '@count 1 120 0.25'
         async with Chat(token) as ch:
             await ch.open()
-            text = script(delegate('@slow 1 waiting for parent stop'), '@say should not run')
-            await ch.ws.send(json.dumps({'type':'user_message','text':text}))
-            stopping = stopped = False
+            # Exceed both former maxima (8 concurrent, 16 in one batch). Wait
+            # for actual first steps, not just the initial registration events.
+            tasks = [pending] * 17
+            text = script(delegate(*tasks), '@say should not run')
+            await ch.ws.send(json.dumps({'type': 'user_message', 'text': text}))
+            started, cancelled = set(), set()
+            stopping = False
             while True:
-                ev = await ch.recv(4)
+                ev = await ch.recv(10)
                 if ev['type'] == 'request':
-                    await ch.ws.send(json.dumps({'type':'respond','request':ev['id'],'response':approve(ev)}))
-                if ev['type'] == 'subagent':
-                    if ev['run']['status'] == 'running' and not stopping:
-                        stopping = True
-                        await ch.ws.send(json.dumps({'type':'stop'}))
-                    if ev['run']['status'] == 'cancelled':
-                        stopped = True
-                if ev['type'] == 'turn_done':
-                    check(stopped and ev['stopped'], 'parent stop cancels its children')
-                    break
-        async with Chat(token) as ch:
-            await ch.open()
-            text = script(delegate('@slow 1 waiting for cancellation', '@slow 1 also waiting for cancellation'), '@say done')
-            await ch.ws.send(json.dumps({'type':'user_message', 'text':text}))
-            active, cancelled, requested = set(), set(), False
-            while True:
-                ev = await ch.recv(4)
-                if ev['type'] == 'request':
-                    await ch.ws.send(json.dumps({'type':'respond','request':ev['id'],'response':approve(ev)}))
+                    await ch.ws.send(json.dumps({'type': 'respond', 'request': ev['id'], 'response': approve(ev)}))
                 elif ev['type'] == 'subagent':
                     run = ev['run']
-                    if run['status'] == 'running':
+                    if run['status'] == 'running' and run['steps']:
+                        started.add(run['id'])
+                        if len(started) == len(tasks) and not stopping:
+                            stopping = True
+                            await ch.ws.send(json.dumps({'type': 'stop'}))
+                    elif run['status'] == 'cancelled' and stopping:
+                        cancelled.add(run['id'])
+                    elif run['status'] != 'running':
+                        check(False, f"unexpected parallel child status: {run['status']}")
+                elif ev['type'] == 'turn_done':
+                    check(stopping and ev['stopped'] and cancelled == started,
+                          '17 children start together and parent stop cancels every one')
+                    break
+        async with Chat(token) as ch:
+            await ch.open()
+            text = script(delegate(pending, pending), '@say done')
+            await ch.ws.send(json.dumps({'type': 'user_message', 'text': text}))
+            active, cancelled = set(), set()
+            target = None
+            while True:
+                ev = await ch.recv(10)
+                if ev['type'] == 'request':
+                    await ch.ws.send(json.dumps({'type': 'respond', 'request': ev['id'], 'response': approve(ev)}))
+                elif ev['type'] == 'subagent':
+                    run = ev['run']
+                    if run['status'] == 'running' and run['steps']:
                         active.add(run['id'])
-                        if len(active) == 2 and not requested:
-                            requested = True
-                            check((await c.post(BASE+'/api/subagents/'+run['id']+'/stop',headers=h)).json(), 'stop one parallel child')
+                        if len(active) == 2 and target is None:
+                            target = run['id']
+                            stopped = await c.post(BASE+'/api/subagents/'+target+'/stop', headers=h)
+                            check(stopped.raise_for_status().json(), 'stop one parallel child')
                     elif run['status'] == 'cancelled':
                         cancelled.add(run['id'])
-                        if len(cancelled)==1:
-                            await configure(enabled=False)
+                        if len(cancelled) == 1:
+                            check(cancelled == {target}, 'only the requested child stops first')
+                            disabled = await configure(enabled=False)
+                            check(disabled['subagents'] == {'enabled': False}, 'disable delegation')
                 elif ev['type'] == 'turn_done':
                     break
-            check(len(cancelled)==2, 'disabling feature cancels remaining work')
+            check(len(active) == 2 and cancelled == active, 'disabling feature cancels remaining work')
     finally:
-        await configure(**saved['subagents'])
+        await configure(enabled=saved['subagents']['enabled'])
 
 
 async def schedule_checks(c, token, h):

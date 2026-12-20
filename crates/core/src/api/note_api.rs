@@ -12,10 +12,11 @@ pub(super) async fn configure(
 ) -> ApiResult<FeatureSettings> {
     // Older clients PUT only notes. Merge both methods under the same lock.
     let _guard = app.store.features_lock.lock().await;
-    let s =
-        app.store.features().await?.patched(patch).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let s = app.store.features().await?.patched(patch);
     app.store.set_features(&s).await?;
-    app.store.subagents.refresh(&s.subagents);
+    if !s.subagents.enabled {
+        app.store.subagents.cancel_all();
+    }
     Ok(Json(s))
 }
 fn scope(app: &App, q: NoteScope) -> Notes<'_> {

@@ -639,17 +639,13 @@ class CoreApi {
     return SubagentSettings.fromJson((body as Map)['subagents'] as Map<String, dynamic>);
   }
 
-  Future<SubagentSettings> updateSubagents({bool? enabled, int? maxConcurrent, int? maxRunsPerTurn}) async {
+  Future<SubagentSettings> updateSubagents({required bool enabled}) async {
     final body = await _json(
       _http.patch(
         config.http('/api/settings/features'),
         headers: _headers,
         body: jsonEncode({
-          'subagents': {
-            'enabled': ?enabled,
-            'max_concurrent': ?maxConcurrent,
-            'max_runs_per_turn': ?maxRunsPerTurn,
-          },
+          'subagents': {'enabled': enabled},
         }),
       ),
     );
@@ -1226,16 +1222,11 @@ class SubagentRun {
 }
 
 class SubagentSettings {
-  const SubagentSettings({required this.enabled, required this.maxConcurrent, required this.maxRunsPerTurn});
+  const SubagentSettings({required this.enabled});
   final bool enabled;
-  final int maxConcurrent;
-  final int maxRunsPerTurn;
 
-  factory SubagentSettings.fromJson(Map<String, dynamic> json) => SubagentSettings(
-    enabled: json['enabled'] as bool,
-    maxConcurrent: json['max_concurrent'] as int,
-    maxRunsPerTurn: json['max_runs_per_turn'] as int,
-  );
+  factory SubagentSettings.fromJson(Map<String, dynamic> json) =>
+      SubagentSettings(enabled: json['enabled'] as bool);
 }
 
 typedef ScheduleJson = Map<String, dynamic>;

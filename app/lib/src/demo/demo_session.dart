@@ -242,7 +242,7 @@ class DemoBackend implements LocalBackend {
     },
     '/api/settings/features': <String, dynamic>{
       'notes': 'read_write',
-      'subagents': {'enabled': true, 'max_concurrent': 3, 'max_runs_per_turn': 5},
+      'subagents': {'enabled': true},
     },
     '/api/diagnostics/prompt': {'text': '# Unum Demo'},
     '/api/schedules/unread': 0,
@@ -376,11 +376,7 @@ class DemoBackend implements LocalBackend {
     }
     if (method == 'PATCH' && path == '/api/settings/features') {
       final features = resources[path] as _Json;
-      final update = body();
-      if (update['subagents'] case final Map changes) {
-        update['subagents'] = {...features['subagents'] as _Json, ...changes};
-      }
-      return reply(features..addAll(update));
+      return reply(features..addAll(body()));
     }
     final parts = request.url.pathSegments;
     if (parts.length >= 3) {

@@ -1840,7 +1840,6 @@
   "settingsFeatures": "Features",
   "settingsNotesHint": "Manage saved notes and Unum access",
   "settingsSubagents": "Subagents",
-  "settingsSubagentsHint": "Delegate tasks and set limits",
   "settingsSchedulesHint": "Manage recurring and one-time tasks",
   "providerRemoveHint": "This deletes the connection and its saved key and headers from Vault.",
   "providerDefault": "Default model",
@@ -1850,8 +1849,6 @@
   "agentsDelegation": "Delegation",
   "agentsDelegationHint": "Subagents inherit the parent’s model, tools and permissions. Each task uses a separate context and additional model calls. Turning this off stops active tasks.",
   "agentsEnable": "Enable subagents",
-  "agentsConcurrent": "Maximum concurrent agents",
-  "agentsMaxTasks": "Maximum tasks per turn",
   "agentsDisabled": "Disabled",
   "chatContextUsage": "~{percent}% context",
   "@chatContextUsage": {

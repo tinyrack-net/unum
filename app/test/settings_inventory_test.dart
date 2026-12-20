@@ -33,9 +33,16 @@ const _destinations = {
 
 class _Api implements CoreApi {
   final revoked = <String>[];
+  bool subagentsEnabled = true;
   @override
   Future<SubagentSettings> subagentSettings() async =>
-      const SubagentSettings(enabled: true, maxConcurrent: 3, maxRunsPerTurn: 6);
+      SubagentSettings.fromJson({'enabled': subagentsEnabled});
+  @override
+  Future<SubagentSettings> updateSubagents({required bool enabled}) async {
+    subagentsEnabled = enabled;
+    return subagentSettings();
+  }
+
   @override
   Future<void> revokeSession(String id) async {
     revoked.add(id);
@@ -96,8 +103,21 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('delegation can be disabled and re-enabled', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(_app(SubagentsPage(session: session)));
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(SubagentsPage)).l10n;
+    for (final enabled in [false, true]) {
+      await t.tap(find.text(l.agentsEnable));
+      await t.pumpAndSettle();
+      expect(session.api.subagentsEnabled, enabled);
+    }
+  });
+
   for (final locale in ['ko', 'ja', 'en']) {
-    testWidgets('limits align with the switch and remain distinct ($locale)', (t) async {
+    testWidgets('subagent preferences show only the delegation switch ($locale)', (t) async {
       final session = _Session();
       addTearDown(session.dispose);
       addTearDown(() => t.binding.setSurfaceSize(null));
@@ -126,17 +146,10 @@ void main() {
           await t.pumpAndSettle();
           expect(t.takeException(), isNull);
           final l = t.element(find.byType(SubagentsPage)).l10n;
-          final rail = t.getRect(find.text(l.agentsEnable)).left;
-          final choices = find.byType(TRSelect<int>);
-          expect(choices, findsNWidgets(2));
-          final form = t.getRect(find.byType(TRSettingsForm));
-          for (final (i, label) in [l.agentsConcurrent, l.agentsMaxTasks].indexed) {
-            final rect = t.getRect(choices.at(i));
-            expect(rect.width, closeTo(form.width, 1));
-            expect(rect.height, greaterThanOrEqualTo(63.99));
-            expect(t.getRect(find.text(label)).left, closeTo(rail, 1));
-            if (i > 0) expect(rect.top - t.getRect(choices.at(i - 1)).bottom, closeTo(1, .001));
-          }
+          expect(find.text(l.agentsEnable), findsOneWidget);
+          expect(find.text(l.agentsDelegationHint), findsOneWidget);
+          expect(find.byType(TRNavigationRow), findsOneWidget);
+          expect(find.byType(TRSelect<int>), findsNothing);
         }
       }
     });

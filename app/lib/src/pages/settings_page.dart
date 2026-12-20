@@ -197,7 +197,7 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.files || SettingsCategory.archive => [l.filesRetention],
       SettingsCategory.policy => [l.policyAdvancedPermissions],
       SettingsCategory.notes => [l.notesAccess],
-      SettingsCategory.subagents => [l.agentsConcurrent, l.agentsMaxTasks],
+      SettingsCategory.subagents => [l.agentsEnable, l.agentsDelegation],
       SettingsCategory.scheduledTasks => [l.scheduleNew, l.schedulesHistory, l.schedulesAccess],
       SettingsCategory.mcp => [l.mcpServers, l.mcpAddServer],
       SettingsCategory.environments => [l.environmentsAddEnvironment, l.environmentDisconnect],
