@@ -1553,6 +1553,7 @@
   "agentsTokenLabel": "Tokens",
   "agentsStop": "Stop agent",
   "commonCapsule": "Capsule",
+  "commandSuggestions": "Commands",
   "commandCompact": "Summarize older messages",
   "commandContext": "Show token budget",
   "commandHelp": "Show commands",

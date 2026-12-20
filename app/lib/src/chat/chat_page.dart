@@ -276,28 +276,23 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   ContextUsage? _usage;
-  int _selected = 0;
-  bool _dismissed = false;
+  final _commands = TRInlineSuggestionsController<ChatCommand>();
   bool _lastSlash = false;
-  List<ChatCommand> get _choices => _dismissed || _running ? const [] : suggestions(_input.text);
+
   KeyEventResult _commandKey(FocusNode node, KeyEvent event) {
-    final choices = _choices;
-    if (event is! KeyDownEvent || choices.isEmpty || !_input.value.composing.isCollapsed) {
-      return KeyEventResult.ignored;
+    if (_input.value.composing.isValid) return KeyEventResult.ignored;
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.tab &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        !HardwareKeyboard.instance.isMetaPressed) {
+      final item = _commands.highlightedItem;
+      if (item == null) return KeyEventResult.ignored;
+      _pickSuggestion('${item.label} ');
+      return KeyEventResult.handled;
     }
-    final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.escape) {
-      setState(() => _dismissed = true);
-    } else if (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp) {
-      setState(
-        () => _selected = (_selected + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)) % choices.length,
-      );
-    } else if (key == LogicalKeyboardKey.tab) {
-      _pickSuggestion('${choices[_selected].label} ');
-    } else {
-      return KeyEventResult.ignored;
-    }
-    return KeyEventResult.handled;
+    return _commands.handleKeyEvent(event);
   }
 
   @override
@@ -310,10 +305,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       if (_input.text.startsWith('/') || _lastSlash) {
         setState(() {
           _lastSlash = _input.text.startsWith('/');
-          if (_lastSlash) {
-            _selected = 0;
-            _dismissed = false;
-          }
         });
       }
     });
@@ -357,6 +348,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _monitor.dispose();
     _sub?.cancel();
     _conn?.close();
+    _commands.dispose();
     _input.dispose();
     _inputFocus.dispose();
     _scroll.dispose();
@@ -650,6 +642,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
+    final canSend = _link == _Link.online && !_loading && !missingProject && _draft.ready;
+    final choices = !secureEntry && !_running && canSend && !_input.value.composing.isValid
+        ? suggestions(_input.text)
+        : const <ChatCommand>[];
     return TRFloatingPane(
       key: ValueKey(_loading || empty),
       keepTitle: _link != _Link.online,
@@ -773,67 +769,82 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                   enabled: !_running,
                                 ),
                               ),
-                            for (final (i, c) in _choices.indexed)
-                              TRButton(
-                                appearance: i == _selected ? TRAppearance.outline : TRAppearance.ghost,
-                                onPressed: () {
-                                  _input.clear();
-                                  _send(c.label);
-                                  _inputFocus.requestFocus();
-                                },
-                                child: Text('${c.label} · ${c.description}'),
-                              ),
-                            TRChatComposer(
-                              leading: secureEntry || widget.session.isDemo ? null : _draft.menu(context),
-                              attachments: _draft.chips(context),
-                              canSendEmpty: _draft.hasFiles && _draft.ready,
-                              accessory: ContextMeter(
-                                usage: _usage,
-                                onReady: (open) => widget.session.onScenario(context, 'chat.context', open),
-                                compact: _running || _loading || _link != _Link.online
-                                    ? null
-                                    : () => _send('/compact'),
-                              ),
-                              sendLabel: context.l10n.requestSend,
-                              stopLabel: context.l10n.chatStop,
-                              controller: _input,
-                              focusNode: _inputFocus,
-                              enabled: !secureEntry,
-                              running: _running,
-                              onStop: _stop,
-                              // The draft stays editable while the socket reconnects.
-                              sendEnabled:
-                                  _link == _Link.online && !_loading && !missingProject && _draft.ready,
-                              placeholder: secureEntry
-                                  ? (_items.whereType<_RequestItem>().any(
-                                          (i) => i.state is RequestPending && i.request is BrowserHelpRequest,
-                                        )
-                                        ? context.l10n.chatOpenTheBrowserAbove
-                                        : context.l10n.chatUseTheSecureFormAbove)
-                                  : context.l10n.chatMessageUnum,
-                              toolbar: ModelSelect(
-                                key: ValueKey(_providerRevision.value),
-                                session: widget.session,
-                                compact: true,
-                                value: switch (_selection) {
-                                  final s? => (provider: s.provider, model: s.model),
-                                  null => null,
-                                },
-                                enabled: !_running && !_loading && !secureEntry,
-                                onChanged: _chooseModel,
-                              ),
-                              scope: _open == null || project == null
-                                  ? null
-                                  : '${project.name} · ${project.env}:${project.path}',
-                              scopeIcon: project == null ? null : LucideIcons.folder,
-                              onSend: (text) {
-                                final matches = suggestions(text);
-                                _send(
-                                  matches.isEmpty || _dismissed
-                                      ? text
-                                      : matches[_selected % matches.length].label,
-                                );
+                            TRInlineSuggestions<ChatCommand>(
+                              controller: _commands,
+                              open: choices.isNotEmpty,
+                              sessionKey: _input.text,
+                              semanticLabel: context.l10n.commandSuggestions,
+                              acceptOnTab: false,
+                              items: [
+                                for (final command in choices)
+                                  TRInlineSuggestionItem(
+                                    value: command,
+                                    label: command.label,
+                                    description: command.description,
+                                    leading: Icon(
+                                      command == ChatCommand.help
+                                          ? LucideIcons.circleHelp
+                                          : LucideIcons.terminal,
+                                    ),
+                                    matchedIndices: List.generate(_input.text.length, (i) => i),
+                                  ),
+                              ],
+                              onSelected: (item) {
+                                _input.clear();
+                                _send(item.label);
+                                _inputFocus.requestFocus();
                               },
+                              child: TRChatComposer(
+                                leading: secureEntry || widget.session.isDemo ? null : _draft.menu(context),
+                                attachments: _draft.chips(context),
+                                canSendEmpty: _draft.hasFiles && _draft.ready,
+                                accessory: ContextMeter(
+                                  usage: _usage,
+                                  onReady: (open) => widget.session.onScenario(context, 'chat.context', open),
+                                  compact: _running || _loading || _link != _Link.online
+                                      ? null
+                                      : () => _send('/compact'),
+                                ),
+                                sendLabel: context.l10n.requestSend,
+                                stopLabel: context.l10n.chatStop,
+                                controller: _input,
+                                focusNode: _inputFocus,
+                                enabled: !secureEntry,
+                                running: _running,
+                                onStop: _stop,
+                                // The draft stays editable while the socket reconnects.
+                                sendEnabled: canSend,
+                                placeholder: secureEntry
+                                    ? (_items.whereType<_RequestItem>().any(
+                                            (i) =>
+                                                i.state is RequestPending && i.request is BrowserHelpRequest,
+                                          )
+                                          ? context.l10n.chatOpenTheBrowserAbove
+                                          : context.l10n.chatUseTheSecureFormAbove)
+                                    : context.l10n.chatMessageUnum,
+                                toolbar: ModelSelect(
+                                  key: ValueKey(_providerRevision.value),
+                                  session: widget.session,
+                                  compact: true,
+                                  value: switch (_selection) {
+                                    final s? => (provider: s.provider, model: s.model),
+                                    null => null,
+                                  },
+                                  enabled: !_running && !_loading && !secureEntry,
+                                  onChanged: _chooseModel,
+                                ),
+                                scope: _open == null || project == null
+                                    ? null
+                                    : '${project.name} · ${project.env}:${project.path}',
+                                scopeIcon: project == null ? null : LucideIcons.folder,
+                                onSend: (text) {
+                                  // The composer clears its field before calling onSend.
+                                  final choice = _commands.highlightedItem;
+                                  _send(
+                                    choice != null && choice.label.startsWith(text) ? choice.label : text,
+                                  );
+                                },
+                              ),
                             ),
                           ],
                         ),
