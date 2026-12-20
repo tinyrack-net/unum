@@ -80,13 +80,12 @@ fn render(template: &str, fields: &BTreeMap<String, String>) -> Result<String, S
 }
 
 /// Shared by direct and credentialed inference. The read deadline covers response
-/// headers and resets on body progress; the outer bound also stops endless heartbeats.
+/// headers and resets on each read, including SSE heartbeats. No total deadline.
 pub fn llm_stream_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(180))
-        .timeout(Duration::from_secs(30 * 60))
+        .read_timeout(Duration::from_secs(300))
         .build()
 }
 

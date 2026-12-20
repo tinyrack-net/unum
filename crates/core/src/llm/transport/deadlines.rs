@@ -71,18 +71,25 @@ async fn exercise(authenticated: bool, scenario: Scenario) {
     let mut response = response.unwrap();
     // Pause only while advancing a pending read; real socket I/O must not auto-advance time.
     let (chunks, remaining) = match scenario {
-        Scenario::Idle => (4, 180),
-        Scenario::Heartbeats => (17, 100), // 1700s of progress before the 30 minute cap
+        Scenario::Idle => (4, 300),
+        Scenario::Heartbeats => (20, 300), // 4000s, well beyond the old 30 minute cap
         Scenario::Discovery => (0, if authenticated { 120 } else { 300 }),
     };
+    let payload = if matches!(scenario, Scenario::Heartbeats) { ": alive\n\n" } else { "data: x\n\n" };
+    let frame = format!("{:x}\r\n{payload}\r\n", payload.len());
     for _ in 0..chunks {
         let mut read = std::pin::pin!(response.chunk());
         assert!(futures::poll!(&mut read).is_pending());
         time::pause();
-        time::advance(Duration::from_secs(100)).await;
+        time::advance(Duration::from_secs(200)).await;
         time::resume();
-        socket.write_all(b"9\r\ndata: x\n\n\r\n").await.unwrap();
-        assert_eq!(read.await.unwrap().unwrap().as_ref(), b"data: x\n\n");
+        socket.write_all(frame.as_bytes()).await.unwrap();
+        assert_eq!(read.await.unwrap().unwrap().as_ref(), payload.as_bytes());
+    }
+    if matches!(scenario, Scenario::Heartbeats) {
+        socket.write_all(b"9\r\ndata: x\n\n\r\n0\r\n\r\n").await.unwrap();
+        assert_eq!(response.text().await.unwrap(), "data: x\n\n");
+        return;
     }
     let mut read = std::pin::pin!(response.chunk());
     assert!(futures::poll!(&mut read).is_pending());
@@ -106,7 +113,7 @@ async fn direct_stream_survives_progress_but_not_silence() {
 }
 
 #[tokio::test]
-async fn continuous_heartbeats_still_have_a_deadline() {
+async fn long_running_stream_can_finish_after_an_hour_of_heartbeats() {
     exercise(true, Scenario::Heartbeats).await;
     exercise(false, Scenario::Heartbeats).await;
 }
