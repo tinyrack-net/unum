@@ -12,6 +12,7 @@ import '../device/feature.dart';
 import 'local_server_settings.dart';
 import 'local_mcp.dart';
 import '../device/this_computer.dart';
+import '../notifications/settings_section.dart';
 import '../session.dart';
 import '../settings.dart';
 import '../widgets.dart';
@@ -79,6 +80,11 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
               ],
             ),
           ),
+          if (widget.session.activity.alerts.supported)
+            AlertSettingsSection(
+              preferences: widget.session.activity.preferences,
+              requestPermission: widget.session.activity.alerts.requestPermission,
+            ),
           if (widget.session.config?.local == true) LocalServerSettings(session: widget.session),
           if (!device.isEmpty)
             TRText(context.l10n.deviceCapabilities(_kind().toString()), color: TRTextColor.muted),

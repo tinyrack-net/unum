@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 
 import 'core_client.dart';
+import 'activity.dart';
 import 'files/external_stub.dart' if (dart.library.io) 'files/external_io.dart' show clearOpenCopies;
 import 'queries.dart';
 import 'device/features.dart';
@@ -43,6 +44,10 @@ class SettingsExits {
 /// The router listens to it, so signing in or out moves to the right route
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
+  late final activity = ActivityStore()
+    ..knownIds = (() => (conversations ?? const <ConversationSummary>[]).map((c) => c.id))
+    ..syncList = refreshConversations
+    ..titleFor = (id) => conversations?.where((c) => c.id == id).firstOrNull?.title;
   final settingsExits = SettingsExits();
   AppSession({SettingsStore? store, LocalServer? localServer})
     : _callback = oidc.takeCallback(),
@@ -94,6 +99,7 @@ class AppSession extends ChangeNotifier {
     _queries = null;
     _environmentNames.clear();
     _api = null;
+    activity.connect(null);
     _config = value;
   }
 
@@ -102,6 +108,7 @@ class AppSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    activity.dispose();
     mobilePreview.dispose();
     groupTools.dispose();
     _queries?.dispose();
@@ -536,6 +543,7 @@ class AppSession extends ChangeNotifier {
   void _set(AppStage s) {
     stage = s;
     // The device connection follows the signed-in session.
+    activity.connect(!isDemo && s == AppStage.ready ? api : null);
     device.link.connectTo(!isDemo && s == AppStage.ready ? config : null);
     notifyListeners();
   }

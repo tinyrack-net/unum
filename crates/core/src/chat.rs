@@ -6,6 +6,9 @@
 //! turn. Conversations live in the database; the running ones are also kept
 //! in memory with their live event channel.
 
+mod sidebar;
+use sidebar::Sidebar;
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -19,8 +22,8 @@ use tokio::sync::{RwLock, broadcast, oneshot, watch};
 use tracing::warn;
 use unum_proto::{
     client::{
-        Activity, ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse, RequestState,
-        TranscriptItem, TurnModel,
+        Activity, ConversationActivity, ConversationState, ConversationSummary, CoreToClient, Phase,
+        RequestKind, RequestResponse, RequestState, TranscriptItem, TurnModel, TurnOutcome,
     },
     vault::PutSecret,
 };
@@ -94,6 +97,7 @@ impl Stored {
 }
 
 struct State {
+    status: ConversationActivity,
     stored: Stored,
     activity: Option<Activity>,
     /// Requests the running turn is waiting on.
@@ -111,6 +115,7 @@ struct State {
 }
 
 pub struct Conversation {
+    sidebar: Arc<Sidebar>,
     pub id: Uuid,
     ephemeral: bool,
     db: Db,
@@ -122,6 +127,7 @@ pub struct Conversation {
 }
 
 pub struct Conversations {
+    pub sidebar: Arc<Sidebar>,
     db: Db,
     map: RwLock<HashMap<Uuid, Arc<Conversation>>>,
 }
@@ -147,11 +153,12 @@ impl Conversations {
     /// keeping them in memory is simpler than paging.
     pub async fn load(db: Db) -> Result<Self> {
         let rows = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage FROM conversations",
+            "SELECT id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage, activity FROM conversations",
         )
         .fetch_all(&db.pool)
         .await?;
         let mut map = HashMap::new();
+        let sidebar = Arc::new(Sidebar::new());
         for row in rows {
             match stored_from(&row) {
                 Ok(mut stored) => {
@@ -170,16 +177,24 @@ impl Conversations {
                     if interrupted {
                         stored.interrupt();
                     }
-                    let c = Conversation::new(db.clone(), stored);
+                    let c = Conversation::new(db.clone(), stored, sidebar.clone());
+                    if let Some(data) = row.try_get::<Option<String>, _>("activity")? {
+                        let status: ConversationActivity = serde_json::from_str(&data)?;
+                        anyhow::ensure!(status.id == c.id, "activity id mismatch");
+                        c.with(|st| st.status = status);
+                    }
                     if interrupted {
+                        c.with(|st| st.end(Some(TurnOutcome::Interrupted)));
                         c.persist().await?;
+                    } else if !c.with(|st| st.stored.scheduled) {
+                        sidebar.publish(c.with(|st| st.status));
                     }
                     map.insert(c.id, Arc::new(c));
                 }
                 Err(e) => warn!("skipping unreadable conversation: {e:#}"),
             }
         }
-        Ok(Self { db, map: RwLock::new(map) })
+        Ok(Self { db, sidebar, map: RwLock::new(map) })
     }
 
     /// Newest first.
@@ -209,6 +224,7 @@ impl Conversations {
         let mut draft = Conversation::new(
             self.db.clone(),
             Stored { summary, history: vec![], items: vec![], scheduled: false, usage: None },
+            self.sidebar.clone(),
         );
         draft.ephemeral = true;
         draft
@@ -238,9 +254,10 @@ impl Conversations {
             items: vec![],
             usage: None,
         };
-        let c = Arc::new(Conversation::new(self.db.clone(), stored));
+        let c = Arc::new(Conversation::new(self.db.clone(), stored, self.sidebar.clone()));
+        let mut map = self.map.write().await;
         c.persist().await?;
-        self.map.write().await.insert(id, c.clone());
+        map.insert(id, c.clone());
         Ok(c)
     }
 
@@ -315,9 +332,10 @@ impl Conversations {
             } else {
                 None
             };
-            let c = Arc::new(Conversation::new(self.db.clone(), stored));
+            let c = Arc::new(Conversation::new(self.db.clone(), stored, self.sidebar.clone()));
+            let mut map = self.map.write().await;
             c.persist().await?;
-            self.map.write().await.insert(id, c.clone());
+            map.insert(id, c.clone());
             Ok((c, retry))
         }
         .await;
@@ -335,26 +353,20 @@ impl Conversations {
         self.remove(id, true).await
     }
     async fn remove(&self, id: Uuid, scheduled_only: bool) -> Result<bool> {
-        let c = {
-            let mut map = self.map.write().await;
-            let Some(c) = map.get(&id) else { return Ok(false) };
-            if !c.with(|s| {
-                if scheduled_only && !s.stored.scheduled {
-                    return false;
-                }
-                s.deleted = true;
-                true
-            }) {
-                return Ok(false);
-            }
-            map.remove(&id).unwrap()
-        };
-        c.stop.send_replace(true);
+        let Some(c) = self.get(id).await else { return Ok(false) };
         let _guard = c.save.lock().await;
+        if c.with(|st| st.deleted || (scheduled_only && !st.stored.scheduled)) {
+            return Ok(false);
+        }
+        let mut map = self.map.write().await;
         sqlx::query("DELETE FROM conversations WHERE id = $1")
             .bind(id.to_string())
             .execute(&self.db.pool)
             .await?;
+        c.with(|st| st.deleted = true);
+        c.stop();
+        map.remove(&id);
+        self.sidebar.remove(id);
         Ok(true)
     }
 }
@@ -383,19 +395,22 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
 pub struct Opened {
     pub items: Vec<TranscriptItem>,
     pub running: bool,
+    pub result_seq: u64,
     pub activity: Option<Activity>,
     pub events: broadcast::Receiver<CoreToClient>,
 }
 
 impl Conversation {
-    fn new(db: Db, stored: Stored) -> Self {
+    fn new(db: Db, stored: Stored, sidebar: Arc<Sidebar>) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (stop, _) = watch::channel(false);
         Self {
+            sidebar,
             ephemeral: false,
             id: stored.summary.id,
             db,
             state: Mutex::new(State {
+                status: ConversationActivity { id: stored.summary.id, ..Default::default() },
                 stored,
                 activity: None,
                 waiting: HashMap::new(),
@@ -427,6 +442,7 @@ impl Conversation {
                 scheduled: false,
                 usage: None,
             },
+            self.sidebar.clone(),
         );
         child.ephemeral = true;
         child
@@ -480,6 +496,7 @@ impl Conversation {
         Opened {
             items,
             running: st.activity.is_some(),
+            result_seq: st.status.result_seq,
             activity: st.activity.clone(),
             events: self.events.subscribe(),
         }
@@ -509,6 +526,16 @@ impl Conversation {
         checkpoint: Option<unum_proto::client::Checkpoint>,
         file: Option<unum_proto::client::Attachment>,
     ) -> Result<()> {
+        let guard = self.save.lock().await;
+        self.save_locked(&guard, checkpoint, file).await
+    }
+
+    async fn save_locked(
+        &self,
+        _guard: &tokio::sync::MutexGuard<'_, ()>,
+        checkpoint: Option<unum_proto::client::Checkpoint>,
+        file: Option<unum_proto::client::Attachment>,
+    ) -> Result<()> {
         anyhow::ensure!(!self.ephemeral || file.is_none(), "cannot send files from a temporary conversation");
         if self.ephemeral {
             if let Some(checkpoint) = checkpoint {
@@ -516,13 +543,13 @@ impl Conversation {
             }
             return Ok(());
         }
-        let _guard = self.save.lock().await;
-        let (summary, history, items, scheduled, running, usage) = {
+        let (summary, history, items, scheduled, running, usage, status) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
                 anyhow::ensure!(file.is_none(), "conversation deleted");
                 return Ok(());
             }
+            let status = st.sidebar_status();
             (
                 st.stored.summary.clone(),
                 serde_json::to_string(&st.stored.history)?,
@@ -540,6 +567,7 @@ impl Conversation {
                 st.stored.scheduled,
                 i64::from(st.activity.is_some()),
                 st.stored.usage.as_ref().map(serde_json::to_string).transpose()?,
+                status,
             )
         };
         let mut tx = self.db.pool.begin().await?;
@@ -547,11 +575,11 @@ impl Conversation {
             crate::attachments::Attachments::publish(&mut tx, self.id, file.id).await?;
         }
         sqlx::query(
-            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage, activity) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
              ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
              history = excluded.history, items = excluded.items, scheduled = excluded.scheduled, running = excluded.running, \
-             usage = excluded.usage",
+             usage = excluded.usage, activity = excluded.activity",
         )
         .bind(summary.id.to_string())
         .bind(&summary.title)
@@ -563,10 +591,15 @@ impl Conversation {
         .bind(i64::from(scheduled))
         .bind(running)
         .bind(usage)
+        .bind(serde_json::to_string(&status)?)
         .execute(&mut *tx)
         .await
         .context("save conversation")?;
         tx.commit().await?;
+        self.with(|st| st.status = status);
+        if !scheduled {
+            self.sidebar.publish(status);
+        }
         if let Some(file) = file {
             self.with(|st| {
                 st.stored.items.push(TranscriptItem::AssistantAttachment { file: file.clone() });
@@ -659,6 +692,13 @@ impl Conversation {
                 && time.saturating_sub(activity.updated_at) < 4
             {
                 return;
+            }
+            if activity.phase != phase
+                && !self.ephemeral
+                && !st.stored.scheduled
+                && let Some(turn_id) = st.status.turn_id
+            {
+                self.sidebar.progress(self.id, turn_id, phase.clone());
             }
             activity.phase = phase;
             activity.tool = tool.map(str::to_owned);
@@ -998,17 +1038,36 @@ impl Conversation {
         self.persist_logged().await;
     }
 
-    async fn finish(&self, stopped: bool) {
+    async fn finish(&self, outcome: Option<TurnOutcome>) -> Result<()> {
+        let guard = self.save.lock().await;
         self.cancel_requests();
-        self.with(|st| {
+        let previous = self.with(|st| {
+            let previous = st.status;
             self.end_reasoning(st);
             st.activity = None;
+            st.end(outcome);
             st.partial = None;
             st.displayed = 0;
             st.stored.summary.updated_at = now();
-            self.emit_locked(st, CoreToClient::TurnDone { stopped });
+            previous
         });
-        self.persist_logged().await;
+        if let Err(error) = self.save_locked(&guard, None, None).await {
+            self.with(|st| {
+                st.status = previous;
+                self.emit_locked(st, CoreToClient::Error { message: "Could not save turn result".into() });
+            });
+            return Err(error);
+        }
+        self.with(|st| {
+            self.emit_locked(
+                st,
+                CoreToClient::TurnDone {
+                    result_seq: st.status.result_seq,
+                    stopped: outcome == Some(TurnOutcome::Stopped),
+                },
+            )
+        });
+        Ok(())
     }
 }
 
@@ -1080,7 +1139,8 @@ pub async fn prepare_turn(
     scheduled: bool,
     attachments: Vec<unum_proto::client::Attachment>,
 ) -> Result<()> {
-    conv.with(|st| {
+    let guard = conv.save.lock().await;
+    let previous = conv.with(|st| {
         if st.deleted {
             bail!("Conversation deleted");
         }
@@ -1089,11 +1149,19 @@ pub async fn prepare_turn(
         }
         let time = now();
         let activity = Activity { phase: Phase::Preparing, tool: None, started_at: time, updated_at: time };
+        let previous = (
+            st.status,
+            st.stored.summary.updated_at,
+            st.stored.scheduled,
+            st.stored.items.len(),
+            st.stored.history.len(),
+        );
+        st.begin();
         st.unattended = scheduled;
         st.attention = false;
         st.stored.scheduled = scheduled;
-        st.activity = Some(activity.clone());
-        conv.emit_locked(st, CoreToClient::Activity { activity });
+        st.activity = Some(activity);
+
         st.partial = None;
         st.displayed = 0;
         st.stored.summary.updated_at = now();
@@ -1120,10 +1188,21 @@ pub async fn prepare_turn(
             st.stored.history.push(message);
             st.stored.items.push(TranscriptItem::User { text, route: Some(route), attachments });
         }
-        Ok(())
+        conv.stop.send_replace(false);
+        Ok(previous)
     })?;
-    conv.stop.send_replace(false);
-    conv.persist_logged().await;
+    if let Err(e) = conv.save_locked(&guard, None, None).await {
+        conv.with(|st| {
+            st.activity = None;
+            st.status = previous.0;
+            st.stored.summary.updated_at = previous.1;
+            st.stored.scheduled = previous.2;
+            st.stored.items.truncate(previous.3);
+            st.stored.history.truncate(previous.4);
+        });
+        return Err(e);
+    }
+    conv.with(|st| conv.emit_locked(st, CoreToClient::Activity { activity: st.activity.clone().unwrap() }));
     Ok(())
 }
 pub async fn execute_turn(
@@ -1148,6 +1227,16 @@ pub async fn execute_turn(
         conv.commit_partial().await;
         conv.error(format!("{e:#}")).await;
     }
-    conv.finish(matches!(outcome, Ok(true))).await;
+    let result = match &outcome {
+        Ok(true) => Some(TurnOutcome::Stopped),
+        // Manual compaction can be a no-op. It is not a new assistant reply.
+        Ok(false) if command.is_some() => None,
+        Ok(false) => Some(TurnOutcome::Completed),
+        Err(_) => Some(TurnOutcome::Failed),
+    };
+    if let Err(e) = conv.finish(result).await {
+        warn!(id=%conv.id,"saving turn outcome failed: {e:#}");
+        return Err(e);
+    }
     outcome
 }

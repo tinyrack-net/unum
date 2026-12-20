@@ -527,6 +527,14 @@ class CoreApi {
     return ConversationSummary.fromJson(body as Map<String, dynamic>);
   }
 
+  Future<void> markConversationRead(String id, int seq) => _json(
+    _http.post(
+      config.http('/api/conversations/$id/read'),
+      headers: _headers,
+      body: jsonEncode({'result_seq': seq}),
+    ),
+  );
+
   Future<void> deleteConversation(String id) =>
       _json(_http.delete(config.http('/api/conversations/$id'), headers: _headers));
 
@@ -1682,6 +1690,7 @@ sealed class CoreEvent {
       j['id'] as String?,
       [for (final i in j['items'] as List) TranscriptItem.fromJson(i as Map<String, dynamic>)],
       running: j['running'] as bool,
+      resultSeq: j['result_seq'] as int?,
       activity: j['activity'] == null ? null : TurnActivity.fromJson(j['activity']),
     ),
     'compacted' => Compacted(Checkpoint.fromJson(j['checkpoint'])),
@@ -1705,7 +1714,7 @@ sealed class CoreEvent {
       ChatAttachment.fromJson(j['file'] as Map<String, dynamic>),
     ),
     'image' => ImageEvent(j['mime'] as String, j['data'] as String, _imageRatio(j['size'])),
-    'turn_done' => TurnDone(stopped: j['stopped'] as bool? ?? false),
+    'turn_done' => TurnDone(resultSeq: j['result_seq'] as int?, stopped: j['stopped'] as bool? ?? false),
     _ => CoreError(j['message'] as String? ?? currentMessages.errorUnknownEvent(j['type'].toString())),
   };
 }
@@ -1750,7 +1759,8 @@ class TurnActivity extends CoreEvent {
 }
 
 class Opened extends CoreEvent {
-  const Opened(this.id, this.items, {required this.running, this.activity});
+  const Opened(this.id, this.items, {required this.running, this.activity, this.resultSeq});
+  final int? resultSeq;
   final TurnActivity? activity;
   final String? id;
   final List<TranscriptItem> items;
@@ -1803,7 +1813,8 @@ class RequestUpdated extends CoreEvent {
 }
 
 class TurnDone extends CoreEvent {
-  const TurnDone({this.stopped = false});
+  const TurnDone({this.stopped = false, this.resultSeq});
+  final int? resultSeq;
   final bool stopped;
 }
 
@@ -1909,4 +1920,46 @@ class ChatConnection {
     await _events.close();
     await _channel?.sink.close();
   }
+}
+
+/// Committed sidebar metadata. Only changes carry a notification intent.
+class ConversationActivity {
+  const ConversationActivity({
+    required this.id,
+    this.state = 'idle',
+    this.outcome,
+    this.resultSeq = 0,
+    this.readSeq = 0,
+    this.phase,
+    this.startedAtMs,
+    this.turnId,
+    this.revision = 0,
+  });
+  final String id, state;
+  final String? outcome, turnId;
+  final TurnPhase? phase;
+  ConversationActivity withPhase(TurnPhase value) => ConversationActivity(
+    id: id,
+    state: state,
+    outcome: outcome,
+    resultSeq: resultSeq,
+    readSeq: readSeq,
+    startedAtMs: startedAtMs,
+    turnId: turnId,
+    revision: revision,
+    phase: value,
+  );
+  final int? startedAtMs;
+  final int resultSeq, readSeq, revision;
+  bool get unread => resultSeq > readSeq;
+  ConversationActivity.fromJson(Map<String, dynamic> j)
+    : phase = null,
+      id = j['id'],
+      state = j['state'],
+      outcome = j['outcome'],
+      turnId = j['turn_id'],
+      startedAtMs = j['started_at_ms'],
+      resultSeq = j['result_seq'],
+      readSeq = j['read_seq'],
+      revision = j['revision'];
 }

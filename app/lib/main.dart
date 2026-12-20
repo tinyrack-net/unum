@@ -162,6 +162,7 @@ class _UnumAppState extends State<UnumApp> {
   void initState() {
     super.initState();
     if (widget.session.isDemo) return;
+    widget.session.activity.open = (id) => _router.go(Routes.conversation(id));
     _updates.start(
       () => _router.routerDelegate.navigatorKey.currentState?.overlay?.context,
       widget.session.device,
@@ -170,6 +171,7 @@ class _UnumAppState extends State<UnumApp> {
 
   @override
   void dispose() {
+    widget.session.activity.open = null;
     _updates.dispose();
     _toasts.dispose();
     _router.dispose();
