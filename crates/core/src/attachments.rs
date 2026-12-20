@@ -462,7 +462,7 @@ impl Attachments {
     async fn expire_sent(&self) -> Result<()> {
         let days = self.days().await?;
         if days > 0 {
-            if sqlx::query(
+            let expired = sqlx::query(
                 "UPDATE attachments SET removal='expired' WHERE conversation_id IS NOT NULL
                 AND kept=0 AND removal='' AND created_at <= $1
                 AND NOT EXISTS (SELECT 1 FROM file_resends WHERE file_id=attachments.id AND sent_at > $1)
@@ -472,9 +472,8 @@ impl Attachments {
             .bind(days)
             .execute(&self.db.pool)
             .await?
-            .rows_affected()
-                > 0
-            {
+            .rows_affected();
+            if expired > 0 {
                 self.db.changed("files");
             }
         }
