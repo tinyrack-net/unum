@@ -881,6 +881,25 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
            "parameters": {"type": "object", "properties": {"accuracy": {"type": "string"}}}}
     _, ev = await chat(token, discover(namespace='devices'))
     check("device_location" not in answer(ev), "no device tool while no device is online")
+    async with websockets.connect(url) as desktop:
+        await desktop.send(json.dumps(dict(type='hello', platform='linux', app_version='1.2.3',
+                                           tools=[], update_state='idle')))
+        await desktop.send(json.dumps(dict(type='ping')))
+        assert json.loads(await asyncio.wait_for(desktop.recv(), 3))['type'] == 'pong'
+        device, = (await c.get(f"{BASE}/api/devices", headers=h)).json()
+        endpoint = f"{BASE}/api/devices/{device['id']}/update"
+        check(device['app_version'] == '1.2.3' and device['update_state'] == 'idle' and
+              (await c.post(endpoint)).status_code == 401, 'remote update requires login')
+        check((await c.post(endpoint, headers=h)).json() == {'ok': True} and
+              json.loads(await asyncio.wait_for(desktop.recv(), 3)) == {'type': 'request_update'},
+              'another session can queue a desktop update without shell access or tools')
+        await desktop.send(json.dumps(dict(type='update_host', environment='test-pc')))
+        await desktop.send(json.dumps(dict(type='update_state', update_state='waiting')))
+        await desktop.send(json.dumps(dict(type='ping')))
+        assert json.loads(await asyncio.wait_for(desktop.recv(), 3))['type'] == 'pong'
+        state, = (await c.get(f"{BASE}/api/devices", headers=h)).json()
+        check(state['update_state'] == 'waiting' and state['update_host'] == 'test-pc',
+              'desktop update progress is visible across sessions')
     async with websockets.connect(url) as dev:
         await dev.send(json.dumps({"type": "hello", "platform": "android", "app_version": "e2e", "tools": [loc]}))
         await dev.send(json.dumps({'type': 'ping'}))
@@ -888,6 +907,10 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
         online = (await c.get(f"{BASE}/api/devices", headers=h)).json()
         check([(d["name"], d["tools"]) for d in online] == [("Test Phone", ["location"])],
               f"device listed ({[(d['name'], d['tools']) for d in online]})")
+
+        check((await c.post(endpoint, headers=h)).status_code == 409 and
+              (await c.post(f"{BASE}/api/devices/{online[0]['id']}/update", headers=h)).status_code == 409,
+              'offline and unsupported update targets are rejected')
 
         async def serve():
             msg = json.loads(await dev.recv())

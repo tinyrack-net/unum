@@ -25,6 +25,9 @@ struct Conn {
     session: Uuid,
     name: String,
     platform: String,
+    app_version: String,
+    update_state: Option<String>,
+    update_host: Option<String>,
     tools: Vec<DeviceTool>,
     tx: mpsc::Sender<CoreToDevice>,
     pending: HashMap<Uuid, oneshot::Sender<(bool, String)>>,
@@ -45,9 +48,10 @@ pub struct DeviceTurn {
 impl Devices {
     pub fn connect(
         &self,
-        session: Uuid,
-        session_name: &str,
-        platform: &str,
+        (session, session_name): (Uuid, &str),
+        platform: String,
+        app_version: String,
+        update_state: Option<String>,
         tools: Vec<DeviceTool>,
         tx: mpsc::Sender<CoreToDevice>,
     ) -> Uuid {
@@ -65,9 +69,41 @@ impl Devices {
         let tools = tools.into_iter().filter(|t| unum_proto::device::valid_tool_name(&t.name)).collect();
         conns.insert(
             id,
-            Conn { session, name, platform: platform.into(), tools, tx, pending: HashMap::new() },
+            Conn {
+                session,
+                name,
+                platform,
+                app_version,
+                update_state,
+                update_host: None,
+                tools,
+                tx,
+                pending: HashMap::new(),
+            },
         );
         id
+    }
+
+    pub fn set_update_host(&self, id: Uuid, environment: Option<String>) {
+        if let Some(c) = self.conns.lock().unwrap().get_mut(&id) {
+            c.update_host = environment;
+        }
+    }
+
+    pub fn set_update_state(&self, id: Uuid, state: String) {
+        if let Some(c) = self.conns.lock().unwrap().get_mut(&id) {
+            c.update_state = Some(state);
+        }
+    }
+
+    /// Queue only; never wait for an updater or expose it as an agent tool.
+    pub fn request_update(&self, id: Uuid) -> Result<()> {
+        let conns = self.conns.lock().unwrap();
+        let c = conns.get(&id).context("device is not online")?;
+        if c.update_state.is_none() {
+            bail!("device does not offer updates");
+        }
+        c.tx.try_send(CoreToDevice::RequestUpdate).context("could not queue device update")
     }
 
     pub fn set_tools(&self, id: Uuid, tools: Vec<DeviceTool>) {
@@ -116,6 +152,9 @@ impl Devices {
                 session: c.session,
                 name: c.name.clone(),
                 platform: c.platform.clone(),
+                app_version: c.app_version.clone(),
+                update_state: c.update_state.clone(),
+                update_host: c.update_host.clone(),
                 tools: c.tools.iter().map(|t| t.name.clone()).collect(),
             })
             .collect()
@@ -262,13 +301,53 @@ mod tests {
         DeviceTool { name: name.into(), description: "d".into(), parameters: json!({"type": "object"}) }
     }
 
+    #[test]
+    fn updates_target_only_an_advertising_online_connection() {
+        let d = Devices::default();
+        let session = Uuid::new_v4();
+        let (tx, mut rx) = mpsc::channel(1);
+        let id = d.connect((session, "PC"), "windows".into(), "1.0".into(), Some("idle".into()), vec![], tx);
+        let (other, mut other_rx) = mpsc::channel(1);
+        let legacy = d.connect((session, "PC"), "web".into(), String::new(), None, vec![], other);
+        assert!(d.prepare(|_| true).specs.is_empty());
+        assert!(d.request_update(session).is_err());
+        assert!(d.request_update(legacy).is_err());
+        d.request_update(id).unwrap();
+        assert!(d.request_update(id).is_err(), "queue full");
+        assert!(matches!(rx.try_recv(), Ok(CoreToDevice::RequestUpdate)));
+        assert!(other_rx.try_recv().is_err());
+        d.set_update_state(id, "checking".into());
+        let online = d.online();
+        let device = online.iter().find(|o| o.id == id).unwrap();
+        assert_eq!(device.app_version, "1.0");
+        assert_eq!(device.update_state.as_deref(), Some("checking"));
+        let web = online.iter().find(|o| o.id == legacy).unwrap();
+        assert!(json!(web).get("update_state").is_none());
+        d.drop_session(session);
+        assert!(d.request_update(id).is_err());
+    }
+
     #[tokio::test]
     async fn names_specs_and_calls() {
         let d = Devices::default();
         let (tx1, mut rx1) = mpsc::channel(4);
         let (tx2, _rx2) = mpsc::channel(4);
-        let a = d.connect(Uuid::new_v4(), "Pixel", "android", vec![tool("location"), tool("Bad-Name")], tx1);
-        d.connect(Uuid::new_v4(), "pixel", "android", vec![tool("location")], tx2);
+        let a = d.connect(
+            (Uuid::new_v4(), "Pixel"),
+            "android".into(),
+            String::new(),
+            None,
+            vec![tool("location"), tool("Bad-Name")],
+            tx1,
+        );
+        d.connect(
+            (Uuid::new_v4(), "pixel"),
+            "android".into(),
+            String::new(),
+            None,
+            vec![tool("location")],
+            tx2,
+        );
         let names: Vec<String> = d.online().into_iter().map(|o| o.name).collect();
         assert!(names.contains(&"Pixel".into()) && names.contains(&"pixel 2".into()));
         let denied = d.prepare(|_| false);
