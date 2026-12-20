@@ -538,12 +538,7 @@ class CoreApi {
     return SubagentSettings.fromJson((body as Map)['subagents'] as Map<String, dynamic>);
   }
 
-  Future<SubagentSettings> updateSubagents({
-    bool? enabled,
-    int? maxConcurrent,
-    int? maxSteps,
-    int? maxRunsPerTurn,
-  }) async {
+  Future<SubagentSettings> updateSubagents({bool? enabled, int? maxConcurrent, int? maxRunsPerTurn}) async {
     final body = await _json(
       _http.patch(
         config.http('/api/settings/features'),
@@ -552,7 +547,6 @@ class CoreApi {
           'subagents': {
             'enabled': ?enabled,
             'max_concurrent': ?maxConcurrent,
-            'max_steps': ?maxSteps,
             'max_runs_per_turn': ?maxRunsPerTurn,
           },
         }),
@@ -1089,21 +1083,14 @@ class SubagentRun {
 }
 
 class SubagentSettings {
-  const SubagentSettings({
-    required this.enabled,
-    required this.maxConcurrent,
-    required this.maxSteps,
-    required this.maxRunsPerTurn,
-  });
+  const SubagentSettings({required this.enabled, required this.maxConcurrent, required this.maxRunsPerTurn});
   final bool enabled;
   final int maxConcurrent;
-  final int maxSteps;
   final int maxRunsPerTurn;
 
   factory SubagentSettings.fromJson(Map<String, dynamic> json) => SubagentSettings(
     enabled: json['enabled'] as bool,
     maxConcurrent: json['max_concurrent'] as int,
-    maxSteps: json['max_steps'] as int,
     maxRunsPerTurn: json['max_runs_per_turn'] as int,
   );
 }

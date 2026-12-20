@@ -31,6 +31,7 @@ impl Default for FeatureSettings {
 pub struct SubagentSettings {
     pub enabled: bool,
     pub max_concurrent: u32,
+    /// Legacy clients require this field. It never limits agent execution.
     pub max_steps: u32,
     pub max_runs_per_turn: u32,
 }

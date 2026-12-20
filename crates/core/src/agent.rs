@@ -27,8 +27,6 @@ use crate::{
     tools,
 };
 
-const MAX_STEPS: usize = 40;
-
 const SYSTEM_PROMPT: &str = "You are Unum, the user’s personal AI agent. \
 You can use built-in capabilities, connected services, and user-operated environments. \
 Use env_list only for environment tasks, not for service or tool discovery. Rules:\n\
@@ -260,7 +258,6 @@ pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatComma
         system: &system.text,
         inherited_prompt_len,
         worker: None,
-        limit: MAX_STEPS,
     };
     Ok(matches!(runner.execute(command, &delegation).await?, Outcome::Cancelled))
 }
@@ -282,7 +279,6 @@ pub(crate) async fn scheduled(
         system: &p.system.text,
         inherited_prompt_len: p.inherited_prompt_len,
         worker: None,
-        limit: 0,
     };
     let mut host = CodeHost::new(&runner);
     crate::runtime::scheduled(&mut host, turn, name, tool, args, digest).await
@@ -291,7 +287,6 @@ pub(crate) async fn scheduled(
 pub(crate) enum Outcome {
     Completed(String),
     Cancelled,
-    Limit,
 }
 
 const DELEGATED: &str = "\nYou are a delegated assistant. Work only on the supplied task. Do not delegate. Return a concise report with evidence. If blocked, start with BLOCKED:.";
@@ -309,7 +304,6 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
         .cloned()
         .collect();
     let system = format!("{}{DELEGATED}", &parent.system[..parent.inherited_prompt_len]);
-    let limit = settings.subagents.max_steps as usize;
     Runner {
         turn: &turn,
         features,
@@ -319,7 +313,6 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
         system: &system,
         inherited_prompt_len: system.len(),
         worker: Some(worker),
-        limit,
     }
     .execute(None, &settings.subagents)
     .await
@@ -334,7 +327,6 @@ pub(crate) struct Runner<'a> {
     system: &'a str,
     inherited_prompt_len: usize,
     worker: Option<&'a crate::subagents::Worker<'a>>,
-    limit: usize,
 }
 impl Runner<'_> {
     async fn execute(
@@ -342,12 +334,14 @@ impl Runner<'_> {
         command: Option<&unum_proto::client::ChatCommand>,
         delegation: &unum_proto::features::SubagentSettings,
     ) -> Result<Outcome> {
-        let Self { turn, worker, limit, .. } = *self;
+        let Self { turn, worker, .. } = *self;
         let conv = turn.conv;
         let mut remaining = delegation.max_runs_per_turn;
 
         let mut stop = conv.stop_signal();
-        for step in 0..limit {
+        // Progress is telemetry, not a budget. Stop on completion, cancellation or error.
+        let mut step = 0_u32;
+        loop {
             // Freeze one consistent view for the request and its entire batch of calls.
             let instructions;
             let live;
@@ -381,19 +375,19 @@ impl Runner<'_> {
                     system: &prepared.system.text,
                     inherited_prompt_len: prepared.inherited_prompt_len,
                     worker,
-                    limit,
                 };
                 &refreshed
             };
             let Runner { turn, mcp, specs, system, .. } = *active;
             let manager = crate::context::Manager::new(turn.llm, system, specs)?;
             if let Some(w) = worker {
-                w.step(step + 1);
+                w.step(step.saturating_add(1));
             }
             use unum_proto::client::Phase;
             if step > 0 {
                 conv.progress(Phase::Reviewing, None);
             }
+            step = step.saturating_add(1);
             let summary_id = Uuid::new_v4();
             let mut overflow = false;
             let (reply, usage) = loop {
@@ -574,12 +568,6 @@ impl Runner<'_> {
                 conv.tool_finished(id, &call.id, ok, output).await;
             }
         }
-        if conv.unattended() {
-            bail!("Reached step limit");
-        }
-        conv.on_text(&format!("Stopped after {limit} steps."));
-        conv.commit_partial().await;
-        Ok(Outcome::Limit)
     }
 }
 

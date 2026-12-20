@@ -1811,7 +1811,6 @@
   "agentsDelegationHint": "Subagents inherit the parent’s model, tools and permissions. Each task uses a separate context and additional model calls. Turning this off stops active tasks.",
   "agentsEnable": "Enable subagents",
   "agentsConcurrent": "Maximum concurrent agents",
-  "agentsSteps": "Maximum steps per agent",
   "agentsMaxTasks": "Maximum tasks per turn",
   "agentsDisabled": "Disabled",
   "chatContextUsage": "~{percent}% context",

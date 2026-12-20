@@ -34,7 +34,7 @@ class _Api implements CoreApi {
   final revoked = <String>[];
   @override
   Future<SubagentSettings> subagentSettings() async =>
-      const SubagentSettings(enabled: true, maxConcurrent: 3, maxSteps: 20, maxRunsPerTurn: 6);
+      const SubagentSettings(enabled: true, maxConcurrent: 3, maxRunsPerTurn: 6);
   @override
   Future<void> revokeSession(String id) async {
     revoked.add(id);
@@ -127,9 +127,9 @@ void main() {
           final l = t.element(find.byType(SubagentsPage)).l10n;
           final rail = t.getRect(find.text(l.agentsEnable)).left;
           final choices = find.byType(TRSelect<int>);
-          expect(choices, findsNWidgets(3));
+          expect(choices, findsNWidgets(2));
           final form = t.getRect(find.byType(TRSettingsForm));
-          for (final (i, label) in [l.agentsConcurrent, l.agentsSteps, l.agentsMaxTasks].indexed) {
+          for (final (i, label) in [l.agentsConcurrent, l.agentsMaxTasks].indexed) {
             final rect = t.getRect(choices.at(i));
             expect(rect.width, closeTo(form.width, 1));
             expect(rect.height, greaterThanOrEqualTo(63.99));
