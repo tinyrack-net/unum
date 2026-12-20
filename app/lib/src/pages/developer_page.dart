@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 
+import '../live_resources.dart';
 import '../settings_framework.dart';
 
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -21,14 +22,25 @@ class DeveloperPage extends StatefulWidget {
   State<DeveloperPage> createState() => _DeveloperPageState();
 }
 
-class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction {
+class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   String? prompt;
   @override
   void initState() {
     super.initState();
-    if (widget.session.developer) load();
+    if (!widget.session.developer) return;
+    watchResources(
+      widget.session,
+      {'instructions', 'skills', 'mcp', 'settings', 'envs', 'policy', 'capsules', 'schedules', 'providers'},
+      () async {
+        if (!widget.session.developer) return;
+        if (busy) throw const RetryResource();
+        await load();
+        if (error != null) throw const RetryResource();
+      },
+    );
+    load();
   }
 
   Future<void> load() => run(() async {
@@ -59,6 +71,7 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
+    final text = prompt;
     if (!widget.session.developer) return const SizedBox.shrink();
     return SettingsPage(
       pattern: const Preferences(),
@@ -94,28 +107,18 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction 
         Section(
           title: l.promptInspector,
           description: l.promptInfo,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TRIconButton(
-                label: l.promptRefresh,
-                icon: const Icon(LucideIcons.refreshCw),
-                onPressed: busy ? null : load,
-              ),
-              if (prompt case final text?)
-                TRIconButton(
+          trailing: text == null
+              ? null
+              : TRIconButton(
                   label: l.commonCopy,
                   icon: const Icon(LucideIcons.copy),
                   onPressed: busy || error != null ? null : () => copy(text),
                 ),
-            ],
-          ),
           child: TRSettingsForm(
             children: [
               if (error != null) SettingsErrorState(error!, retry: load),
               if (busy) const Center(child: TRSpinner()),
-              if (prompt case final text?)
-                if (error == null) SelectionArea(child: ChatMarkdown(text)),
+              if (text != null && error == null) SelectionArea(child: ChatMarkdown(text)),
             ],
           ),
         ),

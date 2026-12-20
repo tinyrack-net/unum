@@ -787,8 +787,12 @@ async fn subagent_ws(
 /// come from the `token` query parameter (see [`bearer`]).
 async fn activity_events(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |mut socket| async move {
+        let sidebar = &app.conversations.sidebar;
+        let period = Duration::from_secs(20);
+        let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         'resync: loop {
-            let (mut event, mut events) = app.conversations.sidebar.subscribe();
+            let (mut event, mut events) = sidebar.subscribe();
             loop {
                 let Ok(text) = serde_json::to_string(&event) else { return };
                 if socket.send(Message::Text(text.into())).await.is_err() {
@@ -796,7 +800,7 @@ async fn activity_events(State(app): State<AppState>, _: Authed, ws: WebSocketUp
                 }
                 event = loop {
                     tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(20)) => break unum_proto::client::ActivityEvent::Heartbeat,
+                        _ = heartbeat.tick() => break sidebar.heartbeat(),
                         frame = socket.recv() => match frame {
                             None | Some(Err(_) | Ok(Message::Close(_))) => return,
                             _ => continue,
@@ -1216,7 +1220,7 @@ async fn delete_project(
     if !app.projects.delete(id).await? {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such project"));
     }
-    for c in app.conversations.list().await.into_iter().filter(|c| c.project == Some(id)) {
+    for c in app.conversations.list().into_iter().filter(|c| c.project == Some(id)) {
         app.conversations.delete(c.id).await?;
         app.browsers.close(c.id).await;
     }
@@ -1748,7 +1752,7 @@ async fn viewer(
 }
 
 async fn list_conversations(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<ConversationSummary>> {
-    Ok(Json(app.conversations.list().await))
+    Ok(Json(app.conversations.list()))
 }
 
 async fn list_archived(State(app): State<AppState>, _: Authed) -> ApiResult<ArchiveList> {

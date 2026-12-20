@@ -7,7 +7,7 @@
 //! in memory with their live event channel.
 
 mod sidebar;
-use sidebar::Sidebar;
+pub(crate) use sidebar::Sidebar;
 
 use std::{
     collections::HashMap,
@@ -325,22 +325,21 @@ impl Conversations {
                         c.with(|st| st.end(Some(TurnOutcome::Interrupted)));
                         c.persist().await?;
                     } else if !c.with(|st| st.stored.scheduled) {
-                        sidebar.publish(c.with(|st| st.status));
+                        sidebar.publish(c.with(|st| st.status), c.summary());
                     }
                     map.insert(c.id, Arc::new(c));
                 }
                 Err(e) => warn!("skipping unreadable conversation: {e:#}"),
             }
         }
+        db.observe(&sidebar);
         Ok(Self { db, sidebar, map: RwLock::new(map) })
     }
 
     /// Newest first.
-    pub async fn list(&self) -> Vec<ConversationSummary> {
-        let map = self.map.read().await;
-        let mut list: Vec<_> =
-            map.values().filter(|c| !c.with(|s| s.stored.scheduled)).map(|c| c.summary()).collect();
-        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.created_at.cmp(&a.created_at)));
+    pub fn list(&self) -> Vec<ConversationSummary> {
+        let mut list = self.sidebar.summaries();
+        list.sort_by_key(|s| std::cmp::Reverse((s.updated_at, s.created_at, s.id)));
         list
     }
 
@@ -549,7 +548,7 @@ impl Conversations {
             c.with(|st| st.status = status);
         }
         tx.commit().await?;
-        self.sidebar.publish(c.with(|st| st.status));
+        self.sidebar.publish(c.with(|st| st.status), c.summary());
         map.insert(id, Arc::new(c));
         Ok(true)
     }
@@ -582,10 +581,11 @@ impl Conversations {
     }
 
     pub async fn delete_project_archives(&self, project: Uuid) -> Result<()> {
-        sqlx::query("DELETE FROM conversations WHERE project_id=$1 AND archived_at IS NOT NULL")
+        let result = sqlx::query("DELETE FROM conversations WHERE project_id=$1 AND archived_at IS NOT NULL")
             .bind(project.to_string())
             .execute(&self.db.pool)
             .await?;
+        self.sidebar.archives_deleted(result.rows_affected());
         Ok(())
     }
 
@@ -599,13 +599,17 @@ impl Conversations {
         anyhow::ensure!(matches!(days, 0 | 7 | 30 | 90 | 180 | 365), "invalid retention period");
         anyhow::ensure!(max_deletions >= 0, "invalid deletion limit");
         let mut tx = self.db.pool.begin().await?;
-        sqlx::query("UPDATE archive_retention SET days=$1 WHERE singleton=1")
+        let change = sqlx::query("UPDATE archive_retention SET days=$1 WHERE singleton=1 AND days<>$1")
             .bind(days)
             .execute(&mut *tx)
             .await?;
         let deleted = Self::delete_due(&mut tx, days).await?;
         anyhow::ensure!(deleted <= max_deletions as u64, "Archive changed. Refresh and try again.");
         tx.commit().await?;
+        if change.rows_affected() > 0 {
+            self.db.changed("settings");
+        }
+        self.sidebar.archives_deleted(deleted);
         Ok(())
     }
 
@@ -633,6 +637,7 @@ impl Conversations {
             0
         };
         tx.commit().await?;
+        self.sidebar.archives_deleted(removed);
         Ok(removed)
     }
 
@@ -661,12 +666,14 @@ impl Conversations {
                 if scheduled_only {
                     return Ok(false);
                 }
-                return Ok(sqlx::query("DELETE FROM conversations WHERE id=$1 AND archived_at IS NOT NULL")
-                    .bind(id.to_string())
-                    .execute(&self.db.pool)
-                    .await?
-                    .rows_affected()
-                    != 0);
+                let removed =
+                    sqlx::query("DELETE FROM conversations WHERE id=$1 AND archived_at IS NOT NULL")
+                        .bind(id.to_string())
+                        .execute(&self.db.pool)
+                        .await?
+                        .rows_affected();
+                self.sidebar.archives_deleted(removed);
+                return Ok(removed != 0);
             };
             c.clone()
         };
@@ -986,9 +993,14 @@ impl Conversation {
         .await
         .context("save conversation")?;
         tx.commit().await?;
+        if file.is_some() {
+            self.db.changed("files");
+        }
         self.with(|st| st.status = status);
-        if !scheduled {
-            self.sidebar.publish(status);
+        if scheduled {
+            self.sidebar.remove(self.id);
+        } else {
+            self.sidebar.publish(status, summary);
         }
         if let Some(file) = file {
             self.with(|st| {
@@ -1940,7 +1952,7 @@ mod archive_tests {
         assert!(chats.get(id).await.is_none());
         assert!(send(&old).await.is_err());
         let chats = Conversations::load(db).await?;
-        assert!(chats.list().await.is_empty());
+        assert!(chats.list().is_empty());
         let listing = chats.archived().await?;
         assert_eq!(listing.days, 0);
         assert_eq!(listing.conversations[0].conversation.id, id);

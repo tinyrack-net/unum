@@ -11,7 +11,7 @@
 //!   listed next to the saved skills. They live in the folder and are read
 //!   there; Unum does not copy or store them.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, bail};
 use sqlx::Row;
@@ -21,7 +21,7 @@ use unum_proto::{
 };
 use uuid::Uuid;
 
-use crate::{Environments, db::Db};
+use crate::{Environments, chat::Sidebar, db::Db};
 
 /// The instructions file is cut to this size in the system prompt.
 const MAX_INSTRUCTIONS: usize = 32 * 1024;
@@ -29,6 +29,7 @@ const MAX_SKILLS: usize = 100;
 
 #[derive(Clone)]
 pub struct Projects {
+    sidebar: Arc<Sidebar>,
     db: Db,
 }
 
@@ -106,8 +107,8 @@ pub fn apply_defaults(project: &Project, name: &str, args: &mut serde_json::Valu
 }
 
 impl Projects {
-    pub fn new(db: Db) -> Self {
-        Self { db }
+    pub fn new(db: Db, sidebar: Arc<Sidebar>) -> Self {
+        Self { db, sidebar }
     }
 
     pub async fn list(&self) -> Result<Vec<Project>> {
@@ -168,6 +169,7 @@ impl Projects {
                 e.into()
             }
         })?;
+        self.sidebar.projects_changed();
         self.get(id).await?.context("just created")
     }
 
@@ -176,22 +178,40 @@ impl Projects {
         if name.is_empty() || name.chars().count() > 80 {
             bail!("the name must be 1 to 80 characters");
         }
-        sqlx::query("UPDATE projects SET name = $2, updated_at = $3 WHERE id = $1")
-            .bind(id.to_string())
-            .bind(name)
-            .bind(now() as i64)
-            .execute(&self.db.pool)
-            .await?;
+        let result =
+            sqlx::query("UPDATE projects SET name = $2, updated_at = $3 WHERE id = $1 AND name <> $2")
+                .bind(id.to_string())
+                .bind(name)
+                .bind(now() as i64)
+                .execute(&self.db.pool)
+                .await?;
+        if result.rows_affected() > 0 {
+            self.sidebar.projects_changed();
+        }
         self.get(id).await
     }
 
     /// Deletes the project. Its conversations are deleted by the caller.
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
-        let n = sqlx::query("DELETE FROM projects WHERE id = $1")
+        // Explicitly count notes that would otherwise disappear via ON DELETE CASCADE.
+        let mut tx = self.db.pool.begin().await?;
+        let notes = sqlx::query("DELETE FROM notes WHERE project_id=$1")
             .bind(id.to_string())
-            .execute(&self.db.pool)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
+        let n = sqlx::query("DELETE FROM projects WHERE id = $1")
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        if notes > 0 {
+            self.db.changed("notes");
+        }
+        if n > 0 {
+            self.sidebar.projects_changed();
+        }
         Ok(n > 0)
     }
 }

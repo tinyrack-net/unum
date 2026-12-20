@@ -1,3 +1,4 @@
+import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 
@@ -27,12 +28,12 @@ class NotesPage extends StatefulWidget {
 }
 
 class _NotesPageState extends State<NotesPage>
-    with ReloadOnReturn, SettingsAsyncAction, SettingsEditorController {
+    with LiveResources, ReloadOnReturn, SettingsAsyncAction, SettingsEditorController {
   @override
   AppSession get actionSession => widget.session;
   @override
   void reload() {
-    if (!editing) run(load);
+    if (!editing) run(() => load(term: appliedSearch));
   }
 
   bool get editing => widget.id != null;
@@ -71,25 +72,83 @@ class _NotesPageState extends State<NotesPage>
     }
 
     initialize();
+    watchResources(widget.session, {'notes', 'projects', 'settings'}, _sync);
   }
 
-  void initialize() {
-    run(() async {
-      project = widget.project;
-      projects = await widget.session.queries.fetch(Queries.projects);
-      if (editing) {
-        if (widget.id != 'new') current = await api.readNote(widget.id!, project);
-        if (!mounted) return;
-        title.text = current?.title ?? '';
-        body.text = current?.content ?? '';
-        initialized = true;
-        return;
+  int _revision = 0;
+  bool _changingAccess = false, _syncFailed = false;
+
+  Future<void> _sync() async {
+    if (busy) throw const RetryResource();
+    // Never seed a draft from a different revision once its editor is mounted.
+    if (editing) {
+      if (initialized) return;
+      await initialize();
+      if (!initialized) throw const RetryResource();
+      return;
+    }
+    final revision = _revision;
+    try {
+      await _readList(revision);
+    } on ApiException catch (e) {
+      if (mounted && !busy && revision == _revision && error == null) {
+        setState(() {
+          _syncFailed = true;
+          error = e.message;
+        });
       }
-      access = await widget.session.queries.fetch(Queries.noteAccess);
+      rethrow;
+    }
+  }
+
+  Future<void> _readList(int revision, {bool foreground = false}) async {
+    void check() {
+      if (!foreground && (busy || revision != _revision)) throw const RetryResource();
+    }
+
+    final folders = await widget.session.queries.fresh(Queries.projects);
+    if (!mounted) return;
+    check();
+    final permission = await widget.session.queries.fresh(Queries.noteAccess);
+    final scope = folders.any((p) => p.id == project) ? project : null;
+    final results = <Note>[];
+    bool hasMore;
+    do {
+      if (!mounted) return;
+      check();
+      final page = await api.searchNotes(scope, appliedSearch, results.length);
+      results.addAll(page.$1);
+      hasMore = page.$2 && page.$1.isNotEmpty;
+    } while (hasMore && results.length < notes.length);
+    if (!mounted) return;
+    check();
+    setState(() {
+      projects = folders;
+      project = scope;
+      access = permission;
+      notes = results;
+      more = hasMore;
       initialized = true;
-      await load();
+      _syncFailed = false;
+      if (!_changingAccess) error = null;
     });
   }
+
+  Future<void> initialize() => run(() async {
+    project = widget.project;
+    projects = await widget.session.queries.fetch(Queries.projects);
+    if (editing) {
+      if (widget.id != 'new') current = await api.readNote(widget.id!, project);
+      if (!mounted) return;
+      title.text = current?.title ?? '';
+      body.text = current?.content ?? '';
+      initialized = true;
+      return;
+    }
+    access = await widget.session.queries.fetch(Queries.noteAccess);
+    initialized = true;
+    await load();
+  });
 
   @override
   void dispose() {
@@ -101,17 +160,20 @@ class _NotesPageState extends State<NotesPage>
 
   @override
   void settled() {
+    _revision++;
     appending = false;
     fetching = false;
   }
 
-  Future<void> load({bool append = false}) async {
+  Future<void> load({bool append = false, String? term}) async {
+    _syncFailed = false;
+    _changingAccess = false;
     if (!mounted) return;
     setState(() {
       appending = append;
       fetching = true;
     });
-    final term = append ? appliedSearch : search.text.trim();
+    term ??= append ? appliedSearch : search.text.trim();
     final (rows, hasMore) = project == null && term.isEmpty && !append
         ? await widget.session.queries.fetch(Queries.notes)
         : await api.searchNotes(project, term, append ? notes.length : 0);
@@ -177,6 +239,8 @@ class _NotesPageState extends State<NotesPage>
           ? initialize
           : editing
           ? null
+          : _syncFailed
+          ? () => run(() => _readList(_revision, foreground: true))
           : () => run(load),
       children: [
         if (editing && (initialized || busy)) ...[
@@ -230,7 +294,10 @@ class _NotesPageState extends State<NotesPage>
                   onValueChange: (v) {
                     if (v != null && v != access) {
                       run(() async {
+                        _syncFailed = false;
+                        _changingAccess = true;
                         await api.setNoteAccess(v);
+                        _changingAccess = false;
                         access = v;
                       });
                     }

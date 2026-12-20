@@ -1,27 +1,104 @@
 use super::*;
-use unum_proto::client::{ActivityEvent, ActivityNotification};
+use unum_proto::client::{ActivityEvent, ActivityNotification, ResourceVersions};
+
+struct Committed {
+    activities: HashMap<Uuid, ConversationActivity>,
+    summaries: HashMap<Uuid, ConversationSummary>,
+    resources: ResourceVersions,
+}
 
 /// Hold only committed state. Snapshot and subscribe under the same lock as
 /// publication so a reconnect neither loses changes nor replays notifications.
 pub struct Sidebar {
-    current: Mutex<HashMap<Uuid, ConversationActivity>>,
+    current: Mutex<Committed>,
     events: broadcast::Sender<ActivityEvent>,
 }
 
 impl Sidebar {
     pub(super) fn new() -> Self {
-        Self { current: Default::default(), events: broadcast::channel(512).0 }
+        Self {
+            current: Mutex::new(Committed {
+                activities: HashMap::new(),
+                summaries: HashMap::new(),
+                resources: ResourceVersions {
+                    instance_id: Uuid::new_v4(),
+                    projects: 0,
+                    conversations: 0,
+                    collections: [
+                        "notes",
+                        "capsules",
+                        "schedules",
+                        "files",
+                        "envs",
+                        "skills",
+                        "mcp",
+                        "providers",
+                        "sessions",
+                        "policy",
+                        "vault",
+                        "instructions",
+                        "settings",
+                    ]
+                    .into_iter()
+                    .map(|k| (k.to_owned(), 0))
+                    .collect(),
+                },
+            }),
+            events: broadcast::channel(512).0,
+        }
     }
 
     pub fn subscribe(&self) -> (ActivityEvent, broadcast::Receiver<ActivityEvent>) {
         let current = self.current.lock().unwrap();
-        let activities = current.values().copied().collect();
-        (ActivityEvent::Snapshot { activities }, self.events.subscribe())
+        let activities = current.activities.values().copied().collect();
+        (
+            ActivityEvent::Snapshot { activities, resources: current.resources.clone() },
+            self.events.subscribe(),
+        )
     }
 
-    pub(super) fn publish(&self, activity: ConversationActivity) {
+    pub fn heartbeat(&self) -> ActivityEvent {
+        ActivityEvent::Heartbeat { resources: self.current.lock().unwrap().resources.clone() }
+    }
+
+    pub fn collection_changed(&self, name: &'static str) {
         let mut current = self.current.lock().unwrap();
-        let previous = current.insert(activity.id, activity);
+        *current.resources.collections.get_mut(name).expect("unknown resource collection") += 1;
+        let _ = self.events.send(ActivityEvent::ResourcesChanged { resources: current.resources.clone() });
+    }
+
+    pub fn projects_changed(&self) {
+        let mut current = self.current.lock().unwrap();
+        current.resources.projects += 1;
+        let _ = self.events.send(ActivityEvent::ResourcesChanged { resources: current.resources.clone() });
+    }
+
+    pub(super) fn summaries(&self) -> Vec<ConversationSummary> {
+        self.current.lock().unwrap().summaries.values().cloned().collect()
+    }
+
+    pub(super) fn archives_deleted(&self, count: u64) {
+        if count > 0 {
+            self.conversations_changed(&mut self.current.lock().unwrap());
+        }
+    }
+
+    fn conversations_changed(&self, current: &mut Committed) {
+        current.resources.conversations += 1;
+        let _ = self.events.send(ActivityEvent::ResourcesChanged { resources: current.resources.clone() });
+    }
+
+    pub(super) fn publish(&self, activity: ConversationActivity, summary: ConversationSummary) {
+        let mut current = self.current.lock().unwrap();
+        if current.summaries.get(&activity.id) != Some(&summary) {
+            current.summaries.insert(activity.id, summary);
+            self.conversations_changed(&mut current);
+        }
+        self.publish_activity(&mut current, activity);
+    }
+
+    fn publish_activity(&self, current: &mut Committed, activity: ConversationActivity) {
+        let previous = current.activities.insert(activity.id, activity);
         if previous == Some(activity) {
             return;
         }
@@ -51,7 +128,9 @@ impl Sidebar {
 
     pub(super) fn remove(&self, id: Uuid) {
         let mut current = self.current.lock().unwrap();
-        if current.remove(&id).is_some() {
+        if current.activities.remove(&id).is_some() {
+            current.summaries.remove(&id);
+            self.conversations_changed(&mut current);
             let _ = self.events.send(ActivityEvent::Removed { id });
         }
     }
@@ -115,7 +194,7 @@ impl Conversation {
             .execute(&self.db.pool)
             .await?;
         self.with(|st| st.status = status);
-        self.sidebar.publish(status);
+        self.sidebar.publish_activity(&mut self.sidebar.current.lock().unwrap(), status);
         Ok(true)
     }
 }
@@ -137,10 +216,54 @@ mod tests {
         state: Phase,
         expected: Option<Notify>,
     ) -> ConversationActivity {
-        let ActivityEvent::Changed { activity, notify, .. } = rx.try_recv().unwrap() else { panic!() };
+        let mut event = rx.try_recv().unwrap();
+        if matches!(event, ActivityEvent::ResourcesChanged { .. }) {
+            event = rx.try_recv().unwrap();
+        }
+        let ActivityEvent::Changed { activity, notify, .. } = event else { panic!() };
         assert_eq!(notify, expected);
         assert_eq!(activity.state, state);
         activity
+    }
+
+    #[tokio::test]
+    async fn collection_writes_reach_existing_and_reconnecting_clients() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let store = crate::store::Store::new(db.clone());
+        let chats = Conversations::load(db).await?;
+        let (snapshot, mut rx) = chats.sidebar.subscribe();
+        let ActivityEvent::Snapshot { mut resources, .. } = snapshot else { panic!() };
+        let legacy: ResourceVersions = serde_json::from_value(
+            json!({"instance_id":resources.instance_id,"projects":0,"conversations":0}),
+        )?;
+        assert!(legacy.collections.is_empty());
+        assert_eq!(resources.collections.len(), 13);
+        assert!(resources.collections.values().all(|v| *v == 0));
+        let (session, token) = store.create_session("client", None).await?;
+        for _ in 0..2 {
+            assert!(store.authenticate(&token).await?.is_some());
+            assert_eq!(store.sessions().await.len(), 1);
+        }
+        assert!(store.delete_session(session.id).await?);
+        assert!(!store.delete_session(session.id).await?);
+        let instructions = store.instructions().await?;
+        store.set_instructions(&instructions).await?;
+        store.set_instructions(&instructions).await?;
+        let policy = store.policy().await?;
+        store.set_policy(policy.clone()).await?;
+        assert!(store.set_policy(policy).await.is_err());
+        chats.set_archive_days(30, 0).await?;
+        chats.set_archive_days(30, 0).await?;
+        for name in ["sessions", "sessions", "instructions", "policy", "settings"] {
+            *resources.collections.get_mut(name).unwrap() += 1;
+            assert!(matches!(rx.try_recv()?, ActivityEvent::ResourcesChanged{resources:r} if r==resources));
+        }
+        assert!(matches!(chats.sidebar.heartbeat(),ActivityEvent::Heartbeat{resources:r} if r==resources));
+        assert!(
+            matches!(chats.sidebar.subscribe().0,ActivityEvent::Snapshot{resources:r,..} if r==resources)
+        );
+        assert!(rx.is_empty());
+        Ok(())
     }
 
     #[tokio::test]
@@ -148,7 +271,11 @@ mod tests {
         let db = Db::connect("sqlite::memory:").await?;
         let chats = Conversations::load(db.clone()).await?;
         let (snapshot, mut rx) = chats.sidebar.subscribe();
-        assert_eq!(serde_json::to_value(snapshot)?, json!({"type":"snapshot","activities":[]}));
+        let ActivityEvent::Snapshot { ref resources, .. } = snapshot else { panic!() };
+        assert_eq!(
+            serde_json::to_value(&snapshot)?,
+            json!({"type":"snapshot","activities":[],"resources":{"instance_id":resources.instance_id.to_string(),"projects":0,"conversations":0,"collections":resources.collections}})
+        );
         let hidden = chats.create_run("scheduled", None, true).await?;
         assert!(!hidden.mark_read(1).await?);
         let c = chats.create("test", Some(Uuid::new_v4())).await?;
@@ -202,7 +329,9 @@ mod tests {
         assert!(read.revision > stale.revision && read.read_seq == 2);
         let restored = Conversations::load(db).await?;
         let (snapshot, _) = restored.sidebar.subscribe();
-        assert_eq!(serde_json::to_value(snapshot)?, json!({"type":"snapshot","activities":[read]}));
+        let ActivityEvent::Snapshot { resources: restarted, activities } = snapshot else { panic!() };
+        assert_ne!(resources.instance_id, restarted.instance_id);
+        assert_eq!(activities, vec![read]);
         start(&c).await?;
         changed(&mut rx, Phase::Running, None);
         c.finish(Some(TurnOutcome::Stopped)).await?;
@@ -216,6 +345,7 @@ mod tests {
         changed(&mut rx, Phase::Running, None);
         assert!(chats.delete(c.id).await?);
         c.finish(Some(TurnOutcome::Completed)).await?;
+        assert!(matches!(rx.try_recv()?, ActivityEvent::ResourcesChanged { .. }));
         assert_eq!(serde_json::to_value(rx.try_recv()?)?, json!({"type":"removed","id":c.id}));
         assert!(rx.is_empty());
         Ok(())
@@ -231,15 +361,96 @@ mod tests {
             let restored = Conversations::load(db.clone()).await?;
             let (snapshot, rx) = restored.sidebar.subscribe();
             assert_eq!(
-                serde_json::to_value(snapshot)?,
-                json!({"type":"snapshot","activities":[{
+                serde_json::to_value(snapshot)?["activities"],
+                json!([{
                     "id":c.id,"state":"idle","outcome":"interrupted","result_seq":1,"read_seq":0,
                     "turn_id":null,"started_at_ms":null,"revision":2
-                }]})
+                }])
             );
             assert!(rx.is_empty());
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn resource_versions_follow_only_committed_list_changes() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let projects = crate::projects::Projects::new(db.clone(), chats.sidebar.clone());
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects VALUES($1,'test','env','/',0,0)")
+            .bind(id.to_string())
+            .execute(&db.pool)
+            .await?;
+        let (snapshot, mut rx) = chats.sidebar.subscribe();
+        let ActivityEvent::Snapshot { mut resources, .. } = snapshot else { panic!() };
+        projects.rename(id, "test").await?;
+        assert!(!projects.delete(Uuid::nil()).await?);
+        chats.create_run("scheduled", None, true).await?;
+        assert!(rx.is_empty());
+        projects.rename(id, "renamed").await?;
+        resources.projects += 1;
+        assert_eq!(
+            serde_json::to_value(rx.try_recv()?)?,
+            json!({"type":"resources_changed","resources":resources})
+        );
+        assert!(projects.delete(id).await?);
+        resources.projects += 1;
+        assert!(matches!(rx.try_recv()?, ActivityEvent::ResourcesChanged { resources:r } if r == resources));
+        let c = chats.create("first", None).await?;
+        resources.conversations += 1;
+        assert!(matches!(rx.try_recv()?, ActivityEvent::ResourcesChanged { resources:r } if r == resources));
+        changed(&mut rx, Phase::Idle, None);
+        c.persist().await?;
+        assert!(rx.is_empty());
+        c.with(|st| st.stored.summary.title = "next".into());
+        assert_eq!(chats.list()[0].title, "first");
+        c.persist().await?;
+        assert_eq!(chats.list()[0].title, "next");
+        c.with(|st| st.stored.summary.updated_at += 1);
+        c.persist().await?;
+        for _ in 0..2 {
+            resources.conversations += 1;
+            assert!(
+                matches!(rx.try_recv()?, ActivityEvent::ResourcesChanged { resources:r } if r == resources)
+            );
+        }
+        assert!(chats.archive(c.id).await?);
+        assert!(chats.restore(c.id).await?);
+        resources.conversations += 2;
+        assert_eq!(
+            serde_json::to_value(chats.sidebar.heartbeat())?,
+            json!({"type":"heartbeat","resources":resources})
+        );
+        let active = chats.get(c.id).await.unwrap();
+        start(&active).await?;
+        let (_, mut tokens) = chats.sidebar.subscribe();
+        active.on_text("a");
+        active.on_text("b");
+        active.persist().await?;
+        assert!(matches!(tokens.try_recv()?, ActivityEvent::Progress { .. }));
+        assert!(tokens.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn lag_resubscription_includes_latest_versions() {
+        let sidebar = Sidebar::new();
+        let (_, mut rx) = sidebar.subscribe();
+        sidebar.collection_changed("notes");
+        for _ in 0..513 {
+            sidebar.projects_changed();
+        }
+        assert!(matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Lagged(_))));
+        let (snapshot, mut rx) = sidebar.subscribe();
+        let ActivityEvent::Snapshot { mut resources, .. } = snapshot else { panic!() };
+        assert_eq!(resources.projects, 513);
+        assert_eq!(resources.collections["notes"], 1);
+        sidebar.projects_changed();
+        resources.projects += 1;
+        assert!(
+            matches!(rx.try_recv(), Ok(ActivityEvent::ResourcesChanged { resources:r }) if r == resources)
+        );
     }
 
     #[tokio::test]
@@ -249,12 +460,15 @@ mod tests {
         let c = chats.create("test", None).await?;
         start(&c).await?;
         let (before, rx) = chats.sidebar.subscribe();
+        let committed = chats.list();
+        c.with(|st| st.stored.summary.title = "uncommitted".into());
         sqlx::query(
             "CREATE TRIGGER reject BEFORE UPDATE ON conversations BEGIN SELECT RAISE(FAIL, 'test'); END",
         )
         .execute(&db.pool)
         .await?;
         assert!(c.finish(Some(TurnOutcome::Completed)).await.is_err());
+        assert_eq!(chats.list(), committed);
         assert!(rx.is_empty());
         assert_eq!(serde_json::to_value(before)?, serde_json::to_value(chats.sidebar.subscribe().0)?);
         Ok(())

@@ -1,3 +1,4 @@
+import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 
@@ -64,7 +65,7 @@ class PolicySettings extends StatefulWidget {
 
 // Both settings screens save the same versioned document. Never optimistically
 // display a grant: a concurrent edit or failed write must leave the old value.
-mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
+mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
   Map<String, List<(String, String)>> get _groups => {
     context.l10n.policyFilesWorkspaces: [
       ('env_exec', context.l10n.policyRunCommands),
@@ -117,12 +118,27 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
   ToolPolicy? policy;
   bool saving = false;
   String? error;
+  @override
+  void initState() {
+    super.initState();
+    watchResources(session, {'policy'}, () async {
+      if (saving || _loading) throw const RetryResource();
+      await loadPolicy();
+      if (error != null) throw const RetryResource();
+    });
+    loadPolicy();
+  }
+
+  bool _loading = false;
   Future<void> loadPolicy() async {
+    if (_loading) return;
+    _loading = true;
     policy ??= session.queries.peek(Queries.policy);
     if (error != null) setState(() => error = null);
     try {
+      final previous = policy;
       final p = await session.queries.fetch(Queries.policy);
-      if (mounted) {
+      if (mounted && policy == previous) {
         setState(() {
           policy = p;
           error = null;
@@ -134,6 +150,8 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
         return;
       }
       if (mounted) setState(() => error = e.message);
+    } finally {
+      _loading = false;
     }
   }
 
@@ -219,14 +237,9 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
   );
 }
 
-class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
+class _PolicySettingsState extends State<PolicySettings> with LiveResources, _PolicyEditor {
   @override
   AppSession get session => widget.session;
-  @override
-  void initState() {
-    super.initState();
-    loadPolicy();
-  }
 
   Future<void> _reset() async {
     final p = policy!;
@@ -333,14 +346,9 @@ class ServicePermissions extends StatefulWidget {
   State<ServicePermissions> createState() => _ServicePermissionsState();
 }
 
-class _ServicePermissionsState extends State<ServicePermissions> with _PolicyEditor {
+class _ServicePermissionsState extends State<ServicePermissions> with LiveResources, _PolicyEditor {
   @override
   AppSession get session => widget.session;
-  @override
-  void initState() {
-    super.initState();
-    loadPolicy();
-  }
 
   @override
   Widget build(BuildContext context) {

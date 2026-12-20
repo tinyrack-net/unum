@@ -12,7 +12,7 @@ import 'widgets.dart';
 
 /// App-level policies. The design system owns all measurements and surfaces.
 /// Only an editor can register Save. Collection creation is always the last
-/// (non-overflowing) action, even when a refresh or import is available.
+/// (non-overflowing) action, even when an import is available.
 sealed class SettingsPattern {
   const SettingsPattern();
   List<TRPaneAction> get actions => const [];
@@ -45,10 +45,9 @@ final class Collection extends SettingsPattern {
 }
 
 final class Detail extends SettingsPattern {
-  const Detail({this.refresh});
-  final TRPaneAction? refresh;
+  const Detail();
   @override
-  List<TRPaneAction> get actions => [?refresh];
+  List<TRPaneAction> get actions => const [];
 }
 
 final class Workspace extends SettingsPattern {

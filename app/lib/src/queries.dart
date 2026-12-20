@@ -40,6 +40,7 @@ class SessionQueries {
   final CoreApi api;
   final _scope = ProviderContainer(retry: (_, _) => null);
   late final _reads = FutureProvider.family<Object?, Query<Object?>>((ref, key) => key.load(api));
+  final _invalid = <Query<Object?>>{};
   final _models = <String, Query<List<String>>>{};
   Query<List<String>> models(String id) => _models.putIfAbsent(id, () => Query((a) => a.providerModels(id)));
   final providerRevision = ValueNotifier(0);
@@ -47,24 +48,33 @@ class SessionQueries {
 
   T? peek<T>(Query<T> key) {
     final provider = _reads(key);
-    if (_closed || !_scope.read(provider.exists)) return null;
+    if (_closed || _invalid.contains(key) || !_scope.read(provider.exists)) return null;
     return _scope.read(provider).value as T?;
   }
 
   Future<T> fetch<T>(Query<T> key) async {
     if (_closed) throw StateError('Session ended');
     final provider = _reads(key);
-    if (_scope.read(provider.exists) && !_scope.read(provider).isLoading) {
+    // Do not orphan a pending FutureProvider.future on a remote event.
+    // A read after invalidation starts a new request; existing awaiters
+    // follow the replacement instead of hanging until the next page visit.
+    if (_invalid.remove(key) || (_scope.read(provider.exists) && !_scope.read(provider).isLoading)) {
       _scope.invalidate(provider);
     }
     return await _scope.read(provider.future) as T;
   }
 
+  /// A versioned background read must not attach to a provider whose
+  /// in-flight future can be invalidated by a concurrent local mutation.
+  Future<T> fresh<T>(Query<T> key) {
+    if (_closed) throw StateError('Session ended');
+    invalidate([key]);
+    return key.load(api);
+  }
+
   void invalidate(Iterable<Query<Object?>> keys) {
     if (_closed) return;
-    for (final key in keys) {
-      _scope.invalidate(_reads(key), asReload: true);
-    }
+    _invalid.addAll(keys);
   }
 
   Future<CustomInstructions> saveInstructions(CustomInstructions value) => api.instructions(value);
@@ -74,9 +84,13 @@ class SessionQueries {
     final index = path.lastIndexOf('api');
     if (index < 0 || index + 1 >= path.length) return;
     final resource = path[index + 1] == 'settings' ? path.elementAtOrNull(index + 2) : path[index + 1];
+    if (resource != null) changed(resource);
+  }
+
+  void changed(String resource) {
     switch (resource) {
       case 'providers':
-        invalidate([Queries.providers, ..._models.values]);
+        invalidate([Queries.providers]);
         _models.clear();
         providerRevision.value++;
       case 'sessions':
@@ -101,6 +115,7 @@ class SessionQueries {
         invalidate([Queries.policy]);
       case 'schedules':
         invalidate([Queries.schedules, Queries.unreadSchedules]);
+      case 'settings':
       case 'features':
         invalidate([Queries.noteAccess, Queries.subagentSettings]);
       case 'notes':

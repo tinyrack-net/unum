@@ -176,7 +176,7 @@ impl Resources {
             s.files.insert("script.json".into(), serde_json::to_string(&script)?);
             check_sources(&s.files)?;
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.db.pool.begin().await?;
         let changed = sqlx::query(
             "UPDATE capsules SET generation=$1,revision=revision+1 WHERE name=$2 AND generation=$3",
         )
@@ -196,6 +196,7 @@ impl Resources {
                 .await?;
         }
         tx.commit().await?;
+        self.db.changed("capsules");
         Ok(())
     }
 
@@ -241,7 +242,7 @@ impl Resources {
             "SELECT f.capsule, f.path, CASE WHEN f.path='capsule.json' THEN f.content ELSE '' END
              FROM capsule_files f ORDER BY f.capsule, f.path",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&self.db.pool)
         .await?;
         let mut catalog = BTreeMap::<String, BTreeMap<String, String>>::new();
         for (capsule, path, content) in rows {
@@ -273,7 +274,7 @@ impl Resources {
         let name = field(args, "capsule")?;
         if op == "capsule_create" {
             ensure!(ident(name), "use 1–26 letters, numbers, hyphens or single internal underscores");
-            let mut tx = self.pool.begin().await?;
+            let mut tx = self.db.pool.begin().await?;
             sqlx::query("INSERT INTO capsules(name,generation) VALUES($1,$2)")
                 .bind(name)
                 .bind(Uuid::new_v4().to_string())
@@ -285,6 +286,7 @@ impl Resources {
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
+            self.db.changed("capsules");
             return Ok(json!({"revision":1}));
         }
         if op == "capsule_info" {
@@ -326,7 +328,7 @@ impl Resources {
                 "file or capsule too large"
             );
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.db.pool.begin().await?;
         let changed = sqlx::query(
             "UPDATE capsules SET generation=$1,revision=revision+1 WHERE name=$2 AND generation=$3",
         )
@@ -346,6 +348,7 @@ impl Resources {
                 .await?;
         }
         tx.commit().await?;
+        self.db.changed("capsules");
         Ok(json!({"revision":s.revision+1}))
     }
 }

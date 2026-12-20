@@ -229,8 +229,18 @@ void main() {
     expect(session.api.files, hasLength(2));
     session.api.files.last.complete(timeline(['demo.txt']));
     await tester.pumpAndSettle();
-    await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Refresh files'));
-    await tester.pump();
+    session.activity.accept({
+      'type': 'snapshot',
+      'activities': [],
+      'resources': {
+        'instance_id': 'fixture',
+        'projects': 0,
+        'conversations': 0,
+        'collections': {'files': 1},
+      },
+    });
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(session.api.files, hasLength(3));
     expect(find.text('demo.txt'), findsOneWidget);
     expect(find.byType(TRSkeleton), findsNothing);
     session.api.files.last.complete(timeline([]));

@@ -336,6 +336,7 @@ impl Skills {
                 .await?;
         }
         tx.commit().await?;
+        self.db.changed("skills");
         self.get(id).await?.context("skill vanished")
     }
 
@@ -351,6 +352,9 @@ impl Skills {
             .execute(&self.db.pool)
             .await?
             .rows_affected();
+        if n > 0 {
+            self.db.changed("skills");
+        }
         Ok(n > 0)
     }
 
@@ -372,6 +376,9 @@ impl Skills {
                 .await?;
         }
         tx.commit().await?;
+        if n > 0 {
+            self.db.changed("skills");
+        }
         Ok(n > 0)
     }
 }
@@ -501,6 +508,8 @@ mod tests {
         use serde_json::json;
         use unum_proto::skills::SkillAccess::ReadWrite;
         let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let chats = crate::chat::Conversations::load(skills.db.clone()).await?;
+        let (_, mut events) = chats.sidebar.subscribe();
         let mut input = req("guide");
         input.files.push(SkillFile { path: "refs/a.md".into(), content: "old".into() });
         input.metadata = Some("version: 3".into());
@@ -521,6 +530,12 @@ mod tests {
         let args = json!({"name":"guide","file":"nested/refs/b.md","revision":saved.summary.revision});
         call(&skills, ReadWrite, "skill_delete", &args).await?;
         assert!(get().await.files.is_empty());
+        for version in 1..=5 {
+            assert!(
+                matches!(events.try_recv()?, unum_proto::client::ActivityEvent::ResourcesChanged {resources} if resources.collections["skills"] == version)
+            );
+        }
+        assert!(events.is_empty());
         Ok(())
     }
 

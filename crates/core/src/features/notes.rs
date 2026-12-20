@@ -126,16 +126,24 @@ impl Notes<'_> {
             }
             _ => anyhow::bail!("supply both id and revision to update"),
         };
+        if row.is_some() {
+            self.db.changed("notes");
+        }
         row.map(note).transpose()
     }
     pub async fn delete(&self, id: Uuid, revision: i64) -> Result<bool> {
-        Ok(sqlx::query("DELETE FROM notes WHERE id=$1 AND revision=$2 AND coalesce(project_id,'')=$3")
-            .bind(id.to_string())
-            .bind(revision)
-            .bind(self.scope())
-            .execute(&self.db.pool)
-            .await?
-            .rows_affected()
-            == 1)
+        let deleted =
+            sqlx::query("DELETE FROM notes WHERE id=$1 AND revision=$2 AND coalesce(project_id,'')=$3")
+                .bind(id.to_string())
+                .bind(revision)
+                .bind(self.scope())
+                .execute(&self.db.pool)
+                .await?
+                .rows_affected()
+                == 1;
+        if deleted {
+            self.db.changed("notes");
+        }
+        Ok(deleted)
     }
 }

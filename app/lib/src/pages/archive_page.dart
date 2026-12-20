@@ -7,6 +7,7 @@ import '../chat/chat_page.dart';
 import '../core_client.dart';
 import '../files/viewer.dart';
 import '../l10n/localization.dart';
+import '../live_resources.dart';
 import '../loading.dart';
 import '../session.dart';
 import '../settings_framework.dart';
@@ -21,47 +22,42 @@ class ArchiveSettings extends StatefulWidget {
   State<ArchiveSettings> createState() => _ArchiveSettingsState();
 }
 
-class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAction {
+class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   ArchiveList? archive;
   final search = TextEditingController();
   String query = '';
   int limit = 50;
-  bool invalidated = false;
+  bool pendingReload = false;
+  bool get locked => busy || pendingReload;
 
   @override
   void initState() {
     super.initState();
-    widget.session.addListener(onSessionChange);
+    watchResources(widget.session, {'conversations', 'projects', 'settings'}, () async {
+      if (busy) throw const RetryResource();
+      await refresh();
+      if (error != null) throw const RetryResource();
+    });
     refresh();
   }
 
   @override
   void dispose() {
-    widget.session.removeListener(onSessionChange);
     search.dispose();
     super.dispose();
   }
 
-  void onSessionChange() {
-    if (widget.session.stage != AppStage.ready) return;
-    if (busy) {
-      invalidated = true;
-    } else {
-      refresh();
-    }
-  }
-
   Future<void> refresh([Future<void> Function()? action]) => run(() async {
-    if (action != null) await action();
+    if (action != null) {
+      await action();
+      // Retain the snapshot but prevent stale actions if the reload fails.
+      pendingReload = true;
+    }
     if (!mounted) return;
-    // Once a mutation succeeds, a failed reload must not leave stale actions enabled.
-    if (action != null) archive = null;
-    do {
-      invalidated = false;
-      archive = await widget.session.api.archiveList();
-    } while (mounted && invalidated);
+    archive = await widget.session.api.archiveList();
+    pendingReload = false;
   });
 
   String period(int days) {
@@ -122,7 +118,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
       disclosure: false,
       label: Text(chat.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       description: Text(details.join('\n'), maxLines: details.length, overflow: TextOverflow.ellipsis),
-      onPressed: busy
+      onPressed: locked
           ? null
           : () => Navigator.of(context, rootNavigator: true).push(
               MaterialPageRoute<void>(
@@ -130,7 +126,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
               ),
             ),
       trailing: TRMenu.icon(
-        enabled: !busy,
+        enabled: !locked,
         icon: const Icon(LucideIcons.ellipsis),
         label: l.commonOptions(chat.title),
         menuChildren: [
@@ -150,7 +146,14 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    // Project names may arrive after the archive response. Rebuild labels and
+    // search matches without fetching the archive on unrelated notifications.
+    listenable: widget.session,
+    builder: (context, _) => buildArchive(context),
+  );
+
+  Widget buildArchive(BuildContext context) {
     final l = context.l10n;
     final data = archive;
     final date = DateFormat.yMd(l.localeName);
@@ -164,14 +167,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
         .take(limit + 1)
         .toList();
     return SettingsPage(
-      pattern: Workspace([
-        TRPaneAction(
-          iconOnly: true,
-          label: l.environmentsRefresh,
-          icon: LucideIcons.refreshCw,
-          onPressed: busy ? null : () => refresh(),
-        ),
-      ]),
+      pattern: const Workspace([]),
       leading: widget.leading,
       title: Text(l.archiveTitle),
       error: error,
@@ -184,7 +180,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
               label: l.filesRetention,
               helperText: l.archiveRetentionHelp,
               value: data?.days,
-              enabled: data != null && !busy,
+              enabled: data != null && !locked,
               items: [
                 for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: period(d)),
               ],

@@ -5,6 +5,7 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/queries.dart';
+import 'package:unum_app/src/activity.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/pages/subagents_page.dart';
 import 'package:unum_app/src/pages/environments_page.dart';
@@ -58,6 +59,8 @@ class _Api implements CoreApi {
 }
 
 class _Session extends ChangeNotifier implements AppSession {
+  @override
+  final activity = ActivityStore();
   @override
   final _Api api = _Api();
   @override

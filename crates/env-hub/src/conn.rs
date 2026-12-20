@@ -66,11 +66,18 @@ impl Conn {
 
 #[derive(Default)]
 pub struct Conns {
+    pub(super) on_change: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     conns: Mutex<HashMap<String, Arc<Conn>>>,
     next_generation: AtomicU64,
 }
 
 impl Conns {
+    pub(super) fn changed(&self) {
+        if let Some(notify) = self.on_change.get() {
+            notify();
+        }
+    }
+
     pub fn get(&self, name: &str) -> Option<Arc<Conn>> {
         self.conns.lock().unwrap().get(name).cloned()
     }
@@ -84,6 +91,7 @@ impl Conns {
             pending: Mutex::new(HashMap::new()),
         });
         self.conns.lock().unwrap().insert(name.to_string(), conn.clone());
+        self.changed();
         conn
     }
 
@@ -92,6 +100,8 @@ impl Conns {
         let mut conns = self.conns.lock().unwrap();
         if conns.get(name).is_some_and(|c| c.generation == generation) {
             conns.remove(name);
+            drop(conns);
+            self.changed();
         }
     }
 

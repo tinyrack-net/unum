@@ -21,6 +21,33 @@ class _Api implements CoreApi {
 
 void main() {
   const old = FileTimeline(0, 1, 42, []), fresh = FileTimeline(0, 0, 0, []);
+  test('watermark reads finish independently of local cache invalidation', () async {
+    final api = _Api();
+    final q = SessionQueries(api);
+    addTearDown(q.dispose);
+    final key = Queries.fileTimeline;
+    final initial = q.fetch(key);
+    api.requests.first.complete(old);
+    await initial;
+    final sync = q.fresh(key);
+    final request = api.requests.last;
+    q.invalidate([key]);
+    request.complete(fresh);
+    expect(await sync, fresh);
+  });
+  test('overlapping notifications do not strand an in-flight page read', () async {
+    final api = _Api();
+    final q = SessionQueries(api);
+    addTearDown(q.dispose);
+    final first = q.fetch(Queries.fileTimeline);
+    q.changed('files');
+    api.requests.first.complete(old);
+    expect(await first.timeout(const Duration(seconds: 2)), old);
+    expect(q.peek(Queries.fileTimeline), isNull);
+    final next = q.fetch(Queries.fileTimeline);
+    api.requests.last.complete(fresh);
+    expect(await next, fresh);
+  });
   test('cold reads coalesce, revalidation retains the old frame, logout isolates data', () async {
     final api = _Api();
     final q = SessionQueries(api);

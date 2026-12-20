@@ -1,5 +1,6 @@
 import 'package:unum_app/src/l10n/localization.dart';
 
+import '../live_resources.dart';
 import '../settings_framework.dart';
 
 import 'package:file_selector/file_selector.dart';
@@ -49,7 +50,7 @@ class SkillsSettings extends StatefulWidget {
   State<SkillsSettings> createState() => _SkillsSettingsState();
 }
 
-class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
+class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, LiveResources {
   @override
   void reload() => _load();
   late final CoreApi _api = widget.session.api;
@@ -64,6 +65,11 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
     super.initState();
     _skills = widget.session.queries.peek(Queries.skills);
     _access = widget.session.queries.peek(Queries.skillAccess);
+    watchResources(widget.session, {'skills'}, () async {
+      if (_toggling.isNotEmpty || _changingAccess || _loading) throw const RetryResource();
+      await _load();
+      if (_error != null) throw const RetryResource();
+    });
     _load();
   }
 
@@ -71,19 +77,30 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
     if (mounted) setState(() => _error = m);
   }
 
+  int _readVersion = 0;
+  bool _loading = false;
   Future<void> _load() async {
     if (!mounted) return;
     if (_error != null) setState(() => _error = null);
-    await Future.wait([
-      _guard(context, widget.session, _fail, () async {
-        final rows = await widget.session.queries.fetch(Queries.skills);
-        if (mounted) setState(() => _skills = rows);
-      }),
-      _guard(context, widget.session, _fail, () async {
-        final access = await widget.session.queries.fetch(Queries.skillAccess);
-        if (mounted) setState(() => _access = access);
-      }),
-    ]);
+    final version = ++_readVersion;
+    final accessBefore = _access;
+    _loading = true;
+    try {
+      await Future.wait([
+        _guard(context, widget.session, _fail, () async {
+          final rows = await widget.session.queries.fetch(Queries.skills);
+          if (mounted && version == _readVersion) setState(() => _skills = rows);
+        }),
+        _guard(context, widget.session, _fail, () async {
+          final access = await widget.session.queries.fetch(Queries.skillAccess);
+          if (mounted && version == _readVersion && !_changingAccess && _access == accessBefore) {
+            setState(() => _access = access);
+          }
+        }),
+      ]);
+    } finally {
+      if (version == _readVersion) _loading = false;
+    }
   }
 
   Future<void> _setAccess(String access) => _guard(context, widget.session, _fail, () async {
@@ -242,7 +259,7 @@ class SkillEditor extends StatefulWidget {
   State<SkillEditor> createState() => _SkillEditorState();
 }
 
-class _SkillEditorState extends State<SkillEditor> with SettingsEditorController {
+class _SkillEditorState extends State<SkillEditor> with SettingsEditorController, LiveResources {
   late final CoreApi _api = widget.session.api;
   final _name = TextEditingController();
   final _description = TextEditingController();
@@ -268,6 +285,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   void initState() {
     super.initState();
     protect(widget.session, SettingsDraft.skill);
+    if (!_isNew) watchResources(widget.session, {'skills'}, _sync);
     _load();
   }
 
@@ -298,20 +316,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
     await _guard(context, widget.session, _fail, () async {
       final s = await _api.skill(widget.id);
       if (!mounted) return;
-      setState(() {
-        _name.text = s.summary.name;
-        _description.text = s.summary.description;
-        _draft.dispose();
-        _draft = AssetDocuments(
-          {'': s.body, for (final f in s.files) f.path: f.content},
-          selected: '',
-          fixed: {''},
-        );
-        _revision = s.summary.revision;
-        _system = s.summary.source == 'system';
-        _enabled = s.summary.enabled;
-        _initial = (_name.text, _description.text, _enabled);
-      });
+      _apply(s);
     });
     if (mounted) {
       setState(() {
@@ -319,6 +324,51 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
         _loadFailed = _error != null;
       });
     }
+  }
+
+  bool get _editing =>
+      _loading || _saving || _expanded || dirty || ModalRoute.of(context)?.isCurrent == false;
+
+  Future<void> _sync() async {
+    if (_editing) throw const RetryResource();
+    final revision = _revision;
+    try {
+      final s = await _api.skill(widget.id);
+      if (!mounted) return;
+      if (_editing || revision != _revision) throw const RetryResource();
+      if (!_loadFailed && revision != null && revision == s.summary.revision) return;
+      _apply(s);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (_editing || revision != _revision) throw const RetryResource();
+      if (e.status != 404) rethrow;
+      setState(() {
+        _error = e.message;
+        _loadFailed = true;
+      });
+    }
+  }
+
+  void _apply(SkillDetail s) {
+    setState(() {
+      _loadFailed = false;
+      _error = null;
+      _name.text = s.summary.name;
+      _description.text = s.summary.description;
+      final old = _draft;
+      final selected = old.selected;
+      // Let the current editor detach from its controllers before disposal.
+      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+      _draft = AssetDocuments(
+        {'': s.body, for (final f in s.files) f.path: f.content},
+        selected: s.files.any((file) => file.path == selected) ? selected : '',
+        fixed: {''},
+      );
+      _revision = s.summary.revision;
+      _system = s.summary.source == 'system';
+      _enabled = s.summary.enabled;
+      _initial = (_name.text, _description.text, _enabled);
+    });
   }
 
   Future<void> _save() async {
@@ -499,7 +549,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
             title: context.l10n.draftContent,
             child: SizedBox(
               height: TRMeasurements.inlinePanelWidth,
-              child: _expanded ? null : AssetContent(_draft, expand: _expand),
+              child: _expanded ? null : AssetContent(_draft, key: ObjectKey(_draft), expand: _expand),
             ),
           ),
         ],

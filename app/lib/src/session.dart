@@ -48,7 +48,13 @@ class SettingsExits {
 class AppSession extends ChangeNotifier implements ChatObserver {
   late final recovery = Recovery(_retry);
   late final activity = ActivityStore()
-    ..knownIds = (() => (conversations ?? const <ConversationSummary>[]).map((c) => c.id))
+    ..resources.reload = _syncResources
+    ..resources.invalidate = (keys) {
+      for (final key in keys) {
+        _queries?.changed(key);
+      }
+      if (keys.contains('envs') && projects?.isNotEmpty == true) unawaited(_refreshEnvironmentNames());
+    }
     ..syncList = refreshConversations
     ..titleFor = (id) => conversations?.where((c) => c.id == id).firstOrNull?.title;
   final settingsExits = SettingsExits();
@@ -119,6 +125,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _checkingConversations = false;
     _running = null;
     _conversationRevision++;
+    _refreshing = false;
     _config = value == null || value.token == null
         ? value
         : CoreConfig(
@@ -627,25 +634,64 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     unawaited(refreshConversations());
   }
 
+  // Never join a request that may predate the watermark. A local mutation
+  // or a manual refresh supersedes the read; ResourceSync will retry it.
+  int _localChanges = 0;
+  bool _refreshing = false;
+  Future<bool> _syncResources(bool foldersChanged, bool chatsChanged, bool Function() current) async {
+    if (_refreshing || config?.token == null) return false;
+    final q = queries;
+    final before = _localChanges;
+    final revision = _conversationRevision;
+    bool valid() =>
+        current() && identical(_queries, q) && before == _localChanges && revision == _conversationRevision;
+    try {
+      final folders = foldersChanged ? await q.fresh(Queries.projects) : null;
+      if (!valid()) return false;
+      final rows = chatsChanged ? await q.fresh(Queries.conversations) : null;
+      if (!valid()) return false;
+      if (folders != null) {
+        projects = folders;
+        if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
+      }
+      if (rows != null) {
+        _replaceConversations(rows);
+        conversationError = null;
+      }
+      notifyListeners();
+      return true;
+    } on ApiException catch (e) {
+      if (valid() && e.unauthorized) await unauthorized();
+      return false;
+    } catch (_) {
+      if (valid()) rethrow;
+      return false;
+    }
+  }
+
+  void _replaceConversations(List<ConversationSummary> rows) {
+    _removed.addAll((conversations ?? const <ConversationSummary>[]).map((c) => c.id));
+    _removed.removeAll(rows.map((c) => c.id));
+    conversations = rows;
+  }
+
   Future<void> refreshConversations() async {
     final current = config;
     if (current?.token == null) return;
     final revision = ++_conversationRevision;
+    _refreshing = true;
     conversationError = null;
     notifyListeners();
     try {
       final q = queries;
-      final folders = await q.fetch(Queries.projects);
+      final folders = await q.fresh(Queries.projects);
       if (!identical(current, config) || revision != _conversationRevision) return;
-      final rows = await q.fetch(Queries.conversations);
+      final rows = await q.fresh(Queries.conversations);
       if (!identical(current, config) || revision != _conversationRevision) return;
       projects = folders;
       if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
-      final active = rows.map((c) => c.id).toSet();
-      _removed.addAll((conversations ?? const <ConversationSummary>[]).map((c) => c.id));
-      _removed.removeAll(active);
       _checkingConversations = false;
-      conversations = rows;
+      _replaceConversations(rows);
       notifyListeners();
     } on ApiException catch (e) {
       if (!identical(current, config) || revision != _conversationRevision) return;
@@ -656,11 +702,14 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         conversationError = e.message;
         notifyListeners();
       }
+    } finally {
+      if (revision == _conversationRevision) _refreshing = false;
     }
   }
 
   /// Adds a conversation created by the chat socket without a round trip.
   void addConversation(ConversationSummary c) {
+    _localChanges++;
     _removed.remove(c.id);
     queries.invalidate([Queries.conversations]);
     conversations = [c, ...?conversations?.where((x) => x.id != c.id)];
@@ -669,6 +718,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   /// Moves a conversation to the top after a new message.
   void touchConversation(String id) {
+    _localChanges++;
     queries.invalidate([
       Queries.conversations,
       Queries.capsules,
@@ -692,14 +742,21 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     required String path,
     bool createFolder = false,
   }) async {
+    final current = config;
     final p = await api.createProject(name: name, env: env, path: path, createFolder: createFolder);
-    projects = [...?projects, p]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    if (!identical(current, config)) return p;
+    _localChanges++;
+    projects = [...?projects?.where((x) => x.id != p.id), p]
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     notifyListeners();
     return p;
   }
 
   Future<void> renameProject(String id, String name) async {
+    final current = config;
     final p = await api.renameProject(id, name);
+    if (!identical(current, config)) return;
+    _localChanges++;
     projects = [for (final x in projects ?? <Project>[]) x.id == id ? p : x];
     notifyListeners();
   }
@@ -709,6 +766,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     final store = drafts;
     await api.deleteProject(id);
     if (!identical(store, _drafts)) return;
+    _localChanges++;
     store.delete(null, id);
     for (final c in conversations ?? <ConversationSummary>[]) {
       if (c.project == id) {
@@ -728,6 +786,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     try {
       await api.archiveConversation(id);
       if (!identical(current, config)) return;
+      _localChanges++;
       _removed.add(id);
       conversations = conversations?.where((c) => c.id != id).toList();
     } finally {
@@ -748,6 +807,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     final store = drafts;
     await api.deleteConversation(id);
     if (!identical(store, _drafts)) return;
+    _localChanges++;
     _removed.add(id);
     store.delete(id, null);
     conversations = conversations?.where((c) => c.id != id).toList();

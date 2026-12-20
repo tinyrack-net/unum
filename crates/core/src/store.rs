@@ -99,14 +99,24 @@ impl Store {
     }
 
     async fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
-        sqlx::query(
+        let result = sqlx::query(
             "INSERT INTO settings (key, value) VALUES ($1, $2) \
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE settings.value <> excluded.value",
         )
         .bind(key)
         .bind(serde_json::to_string(value)?)
         .execute(&self.db.pool)
         .await?;
+        if result.rows_affected() > 0 {
+            self.db.changed(match key {
+                LLM => "providers",
+                POLICY => "policy",
+                SKILL_ACCESS => "skills",
+                MCP_ACCESS => "mcp",
+                "instructions" => "instructions",
+                _ => "settings",
+            });
+        }
         Ok(())
     }
 
@@ -240,6 +250,9 @@ impl Store {
             sqlx::query("INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=excluded.value").bind(ADMIN_PASSWORD).bind(serde_json::to_string(&hash)?).execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        for key in ["policy", "providers", "settings"] {
+            self.db.changed(key);
+        }
         Ok(())
     }
 
@@ -265,6 +278,7 @@ impl Store {
         .bind(&s.identity_hash)
         .execute(&self.db.pool)
         .await?;
+        self.db.changed("sessions");
         Ok(())
     }
 
@@ -328,6 +342,9 @@ impl Store {
             .execute(&self.db.pool)
             .await?
             .rows_affected();
+        if n > 0 {
+            self.db.changed("sessions");
+        }
         Ok(n > 0)
     }
 }

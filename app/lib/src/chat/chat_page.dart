@@ -140,6 +140,8 @@ class _RequestItem extends _Item {
   final String id;
   final AgentRequest request;
   RequestState state;
+  bool responding = false;
+  int formVersion = 0;
 }
 
 class _AttachmentItem extends _Item {
@@ -192,7 +194,37 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
   late final _store = widget.session.drafts;
   late ChatDraft _current;
   DraftAttachments get _draft => _current.files;
-  ({ChatDraft draft, _UserItem item})? _sending;
+  ({ChatDraft draft, _UserItem item, int turn})? _sending;
+  bool _stopping = false;
+
+  @override
+  bool get _synced => mounted && _link == _Link.online && !_meter.opening && !_loading;
+
+  // A transport failure is not a rejection. Never replay the write. Check
+  // the next user turn, not just the last text (a prompt can be repeated).
+  void _reconcileSend(List<TranscriptItem> items) {
+    final pending = _sending;
+    if (pending == null) return;
+    if (pending.draft != _current) {
+      // A same-socket route switch passed the send without an error.
+      _finishSend();
+      return;
+    }
+    final user = items.whereType<UserItem>().skip(pending.turn).firstOrNull;
+    final files = pending.item.files;
+    _finishSend(
+      accepted:
+          user != null &&
+          user.text == pending.item.text &&
+          user.attachments.length == files.length &&
+          files.indexed.every((entry) => user.attachments[entry.$1].id == entry.$2.id),
+    );
+  }
+
+  void _interrupted() {
+    // Without a known conversation there is no snapshot to reconcile.
+    if (_open == null || _sending?.draft != _current) _finishSend(accepted: false);
+  }
 
   void _bindDraft(String? id, {bool initial = false}) {
     if (!initial) {
@@ -262,7 +294,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
   int _resultSeq = 0;
 
   void _refreshResult() {
-    if (!_meter.opening && _monitor.online && !_running && !_loading) _openChat(reconnect: true);
+    if (_synced && !_running) setState(() => _openChat(reconnect: true));
   }
 
   /// The conversation's model; null for a new chat, which starts with the
@@ -363,6 +395,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     _scroll.addListener(_onScroll);
     _open = widget.conversationId;
     _loading = _open != null;
+    widget.session.activity.networkChange.addListener(_monitor.start);
     _monitor.start();
   }
 
@@ -398,6 +431,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     _draft.removeListener(_draftChanged);
     _finishSend(accepted: false, update: false);
     _current.flush();
+    widget.session.activity.networkChange.removeListener(_monitor.start);
     _monitor.dispose();
     _sub?.cancel();
     _conn?.close();
@@ -409,15 +443,24 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
   }
 
   Future<void> _connect() async {
-    _finishSend(accepted: false);
+    _interrupted();
     unawaited(_sub?.cancel());
     unawaited(_conn?.close());
+    _conn = null;
     // A retry can fire after changeServer clears the session but before disposal.
     final config = widget.session.config;
     if (config == null) return;
-    final conn = ChatConnection(config, onReceive: _monitor.received);
+    late final ChatConnection conn;
+    conn = ChatConnection(
+      config,
+      onReceive: () {
+        if (identical(conn, _conn)) _monitor.received();
+      },
+    );
     _conn = conn;
-    _sub = conn.events.listen(_onEvent);
+    _sub = conn.events.listen((event) {
+      if (mounted && identical(conn, _conn)) _onEvent(event);
+    });
     try {
       await conn.connect();
       if (!mounted || !identical(conn, _conn)) return;
@@ -433,6 +476,8 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
   /// and drops the keystroke in flight.
   void _switchTo(String? id) {
     _frameBuffer.flush();
+    // Leaving before recovery means the pending turn cannot be checked.
+    if (!_synced && _sending?.draft == _current) _finishSend(accepted: false);
     _bindDraft(id);
     _open = id;
     _resultSeq = 0;
@@ -492,12 +537,19 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
   });
 
   void _onEvent(CoreEvent e) {
+    if (e is CoreError && e.message == ChatConnection.disconnected) {
+      _frameBuffer.flush();
+      _interrupted();
+      _monitor.lost();
+      return;
+    }
+    if (_link != _Link.online) return;
     // Ignore queued transcript frames before batching text, but always settle
     // an outstanding send against its original draft.
     if (_meter.opening &&
         e is! Opened &&
         e is! CoreError &&
-        !(_sending != null && (e is Created || e is TurnActivity))) {
+        !(_sending != null && _sending!.draft != _current && (e is Created || e is TurnActivity))) {
       return;
     }
     final last = _items.lastOrNull;
@@ -516,12 +568,6 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
       return;
     }
     _frameBuffer.flush();
-    if (e is CoreError && e.message == ChatConnection.disconnected) {
-      setState(() => _finishSend(accepted: false));
-      _monitor.lost();
-      return;
-    }
-    if (_link != _Link.online) return;
     if (e is Opened) {
       if (!_meter.opened(e)) return;
     } else if (e is ContextUsage) {
@@ -531,12 +577,24 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
       switch (e) {
         case Opened(:final items, :final running):
           _anchor = null;
-          if (_sending != null && _sending!.draft != _current) _finishSend();
+          _stopping = false;
+          _reconcileSend(items);
+          final forms = {
+            for (final r in _items.whereType<_RequestItem>())
+              if (r.state is RequestPending) r.id: r.formVersion + (r.responding ? 1 : 0),
+          };
           _savedModel = ModelSelection.restore(items);
           if (running) _pendingModel = null;
           _items
             ..clear()
             ..addAll(items.map(_fromTranscript));
+          // A still-pending form may be submitted manually again; never
+          // retain the old form's submitted flag or replay its values.
+          if (forms.isNotEmpty) {
+            for (final r in _items.whereType<_RequestItem>()) {
+              r.formVersion = forms[r.id] ?? 0;
+            }
+          }
           if (!running && (e.revision == null || _refreshPending)) _previewUsage();
           _resultSeq = e.resultSeq ?? _requestedSeq;
           _running = running;
@@ -550,6 +608,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
         case Compacted(:final checkpoint):
           _items.add(_SummaryItem.compacted(checkpoint));
         case CommandResult(:final text):
+          _stopping = false;
           if (_activity == null) _running = false;
           _items.add(_CommandItem(text));
         case Created(:final conversation):
@@ -619,9 +678,13 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
           _items.add(_ImageItem(data, ratio));
         case RequestUpdated(:final id, :final state):
           for (final item in _items.whereType<_RequestItem>()) {
-            if (item.id == id) item.state = state;
+            if (item.id == id) {
+              item.state = state;
+              item.responding = false;
+            }
           }
         case TurnDone(:final stopped):
+          _stopping = false;
           _finishSend();
           _resultSeq = e.resultSeq ?? _resultSeq;
           _activity = null;
@@ -632,6 +695,13 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
           final id = _open;
           if (id != null) widget.session.touchConversation(id);
         case CoreError(:final message):
+          _stopping = false;
+          for (final r in _items.whereType<_RequestItem>()) {
+            if (r.responding) {
+              r.responding = false;
+              r.formVersion++;
+            }
+          }
           final otherDraft = _sending != null && _sending!.draft != _current;
           _finishSend(accepted: false);
           if (otherDraft) return;
@@ -658,7 +728,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
   }
 
   void _send(String text) {
-    if (_sending != null || _loading || _meter.opening || _running || _link != _Link.online) return;
+    if (_sending != null || _running || !_synced) return;
     if (_open == null && widget.projectId != null && _project == null) return;
     final parsed = parseCommand(text);
     if (parsed != null || text == '/') {
@@ -674,7 +744,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
         _following.value = true;
       });
       if (command != ChatCommand.help) _meter.invalidatePreview();
-      _conn?.execute(command, args, _pendingModel);
+      _write((conn) => conn.execute(command, args, _pendingModel));
       _scrollToBottom();
       return;
     }
@@ -683,7 +753,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     if (!_draft.ready) return;
     final files = _current.submit(original);
     final item = _UserItem(text, files);
-    _sending = (draft: _current, item: item);
+    _sending = (draft: _current, item: item, turn: _items.whereType<_UserItem>().length);
     setState(() {
       _anchor = item;
       _items.add(item);
@@ -692,51 +762,68 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
       _following.value = true;
     });
     _meter.invalidatePreview();
-    try {
-      _conn!.send(text, selection: _pendingModel, attachments: files);
-    } catch (_) {
-      _onEvent(const CoreError(ChatConnection.disconnected));
-    }
+    _write((conn) => conn.send(text, selection: _pendingModel, attachments: files));
     _scrollToBottom();
   }
 
-  void _stop() => _conn?.stop();
+  void _write(void Function(ChatConnection) write) {
+    try {
+      write(_conn!);
+    } catch (_) {
+      _onEvent(const CoreError(ChatConnection.disconnected));
+    }
+  }
 
-  // RequestResponder: answers go out on the socket; the server's
-  // request_updated event updates the card on every device.
+  void _stop() {
+    if (!_synced || !_running || _stopping) return;
+    setState(() => _stopping = true);
+    _write((conn) => conn.stop());
+  }
+
+  // Only accept one response until request_updated or a fresh snapshot.
+  void _respond(String request, void Function(ChatConnection) write) {
+    if (!_synced) return;
+    final item = _items.whereType<_RequestItem>().where((r) => r.id == request).firstOrNull;
+    if (item == null || item.responding || item.state is! RequestPending) return;
+    setState(() => item.responding = true);
+    _write(write);
+  }
+
   @override
   void approve(String request, {ApprovalScope scope = ApprovalScope.once}) =>
-      _conn?.approve(request, scope: scope);
+      _respond(request, (conn) => conn.approve(request, scope: scope));
   @override
-  void deny(String request) => _conn?.deny(request);
+  void deny(String request) => _respond(request, (conn) => conn.deny(request));
   @override
-  void choose(String request, int option) => _conn?.choose(request, option);
+  void choose(String request, int option) => _respond(request, (conn) => conn.choose(request, option));
   @override
-  void dismiss(String request) => _conn?.dismiss(request);
+  void dismiss(String request) => _respond(request, (conn) => conn.dismiss(request));
   @override
   void connected(String request) {
-    _conn?.connected(request);
+    _respond(request, (conn) => conn.connected(request));
     widget.session.notifyMcpChanged();
   }
 
   @override
   void connectionFailed(String request) {
-    _conn?.connectionFailed(request);
+    _respond(request, (conn) => conn.connectionFailed(request));
     widget.session.notifyMcpChanged();
   }
 
   @override
   CoreApi get api => widget.session.api;
   @override
-  void submitForm(String request, Map<String, Object?> values) => _conn?.submitForm(request, values);
+  void submitForm(String request, Map<String, Object?> values) =>
+      _respond(request, (conn) => conn.submitForm(request, values));
   @override
-  void linkDone(String request) => _conn?.linkDone(request);
+  void linkDone(String request) => _respond(request, (conn) => conn.linkDone(request));
   @override
-  void verify(String request, List<int> sealedCode) => _conn?.verify(request, sealedCode);
+  void verify(String request, List<int> sealedCode) =>
+      _respond(request, (conn) => conn.verify(request, sealedCode));
 
   @override
   void submitCredential(String request, Map<String, String> fields) =>
-      _conn?.submitCredential(request, fields);
+      _respond(request, (conn) => conn.submitCredential(request, fields));
 
   @override
   Widget build(BuildContext context) =>
@@ -754,8 +841,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
-    final ready =
-        _sending == null && _link == _Link.online && !_meter.opening && !_loading && !missingProject;
+    final ready = _sending == null && _synced && !missingProject;
     final canSend = ready && _draft.ready;
     final choices = !secureEntry && !_running && canSend && !_input.value.composing.isValid
         ? suggestions(_input.text)
@@ -926,7 +1012,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
                                 focusNode: _inputFocus,
                                 enabled: !secureEntry,
                                 running: _running,
-                                onStop: _stop,
+                                onStop: _synced && !_stopping ? _stop : null,
                                 // The draft stays editable while the socket reconnects.
                                 sendEnabled: canSend,
                                 placeholder: secureEntry
@@ -984,7 +1070,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
 
   Future<void> _branch(int turn, bool regenerate) async {
     final id = _open;
-    if (_branching || id == null || _running) return;
+    if (!_synced || _branching || id == null || _running) return;
     if (regenerate) {
       final confirmed = await showTRAlertDialog<bool>(
         context: context,
@@ -1001,7 +1087,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
           ],
         ),
       );
-      if (confirmed != true || !mounted || _open != id || _running || _branching) return;
+      if (confirmed != true || !mounted || !_synced || _open != id || _running || _branching) return;
     }
     setState(() => _branching = true);
     try {
@@ -1018,7 +1104,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
 
   @override
   Widget _actions(int turn, String text, {required bool latest}) {
-    final enabled = !_branching && !_running && _open != null && _link == _Link.online;
+    final enabled = !_branching && !_running && _open != null && _synced;
     final actions = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1088,6 +1174,7 @@ class _ReadOnlyTranscriptState extends State<ReadOnlyTranscript> with _Transcrip
 mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
   CoreApi get api;
   RequestResponder? get _responder;
+  bool get _synced => false;
   Widget _actions(int turn, String text, {required bool latest});
   String? get _open => null;
   final _approvalNeeded = ValueNotifier(false);
@@ -1393,12 +1480,15 @@ mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
         final _RunItem child => _batchCard([child]),
         final _ToolItem tool => _Activity(steps: [tool], onInspect: _inspectActivity, activity: _activity),
         final _RequestItem r when _responder == null => ResolvedRequest(request: r.request, state: r.state),
-        final _RequestItem r => RequestCard(
-          key: ValueKey(r.id),
-          id: r.id,
-          request: r.request,
-          state: r.state,
-          responder: _responder!,
+        final _RequestItem r => AbsorbPointer(
+          absorbing: !_synced || r.responding,
+          child: RequestCard(
+            key: ValueKey((r.id, r.formVersion)),
+            id: r.id,
+            request: r.request,
+            state: r.state,
+            responder: _responder!,
+          ),
         ),
         _AttachmentItem(:final file) => Align(
           alignment: AlignmentDirectional.centerStart,

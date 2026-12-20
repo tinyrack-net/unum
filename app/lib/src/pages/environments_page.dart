@@ -13,6 +13,7 @@ import '../editor.dart';
 import '../widgets.dart';
 import '../session.dart';
 import '../demo/demo_session.dart';
+import '../live_resources.dart';
 import '../loading.dart';
 
 class EnvironmentsPage extends StatefulWidget {
@@ -26,17 +27,23 @@ class EnvironmentsPage extends StatefulWidget {
   State<EnvironmentsPage> createState() => _EnvironmentsPageState();
 }
 
-class _EnvironmentsPageState extends State<EnvironmentsPage> {
+class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources {
   late final CoreApi _api = widget.session.api;
   List<EnvInfo>? _envs;
   String? _error;
   String? _busy;
+  bool _loading = false;
+  bool get _idle => !_loading && _busy == null;
 
   @override
   void initState() {
     super.initState();
     _envs = widget.session.queries.peek(Queries.envs);
-
+    watchResources(widget.session, {'envs'}, () async {
+      if (!_idle) throw const RetryResource();
+      await _refresh();
+      if (_error != null) throw const RetryResource();
+    });
     _refresh();
   }
 
@@ -49,12 +56,15 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   }
 
   Future<void> _refresh() async {
-    if (!mounted) return;
-    if (_error != null) setState(() => _error = null);
+    if (!mounted || !_idle) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final envs = await widget.session.fetchEnvironments();
       if (!mounted) return;
-      setState(() => _envs = envs);
+      _envs = envs;
       widget.session.onScenario(context, 'env.create', _create);
       if (envs.isNotEmpty) {
         widget.session.onScenario(context, 'env.edit', () => _edit(envs.first));
@@ -63,10 +73,13 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     } on ApiException catch (e) {
       if (e.unauthorized) return widget.onUnauthorized();
       _toast(e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _run(String env, Future<String> Function() action) async {
+    if (!_idle) return;
     setState(() {
       _busy = env;
       _error = null;
@@ -119,7 +132,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   }
 
   Future<void> _toggle(EnvInfo env, bool enabled) async {
-    if (_busy != null) return;
+    if (!_idle) return;
     setState(() {
       _busy = env.name;
       _error = null;
@@ -161,21 +174,11 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   Widget build(BuildContext context) {
     final envs = _envs;
     return SettingsPage(
-      pattern: Collection(
-        create: (label: context.l10n.environmentsAdd, invoke: _busy == null ? _create : null),
-        secondary: [
-          TRPaneAction(
-            iconOnly: true,
-            label: context.l10n.environmentsRefresh,
-            icon: LucideIcons.refreshCw,
-            onPressed: _busy == null ? _refresh : null,
-          ),
-        ],
-      ),
+      pattern: Collection(create: (label: context.l10n.environmentsAdd, invoke: _idle ? _create : null)),
       leading: widget.leading,
       title: Text(context.l10n.settingsEnvironments),
       error: _error,
-      retry: envs == null ? _refresh : null,
+      retry: _refresh,
       children: [
         ...settingsCollection(
           items: envs,
@@ -195,7 +198,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
             context.l10n.environmentEmpty,
             description: context.l10n.environmentConnectHint,
             leading: const Icon(LucideIcons.server),
-            onPressed: _busy == null ? _create : null,
+            onPressed: _idle ? _create : null,
           ),
           content: (envs) => [
             TRSettingsGroup(
@@ -205,9 +208,9 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
                     context,
                     env: env,
                     busy: _busy == env.name,
-                    onToggle: _busy == null ? (v) => _toggle(env, v) : null,
-                    onEdit: _busy == null ? () => _edit(env) : null,
-                    onDelete: _busy == null ? () => _delete(env) : null,
+                    onToggle: _idle ? (v) => _toggle(env, v) : null,
+                    onEdit: _idle ? () => _edit(env) : null,
+                    onDelete: _idle ? () => _delete(env) : null,
                   ),
               ],
             ),

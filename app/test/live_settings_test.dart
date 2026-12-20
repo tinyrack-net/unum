@@ -1,0 +1,113 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/chat_markdown.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/pages/developer_page.dart';
+import 'package:unum_app/src/pages/instructions_page.dart';
+import 'package:unum_app/src/session.dart';
+
+class _Session extends AppSession {
+  _Session() : super.demo() {
+    stage = AppStage.ready;
+    developer = true;
+    activity.resources.reload = null;
+    emit(0);
+  }
+
+  @override
+  final _Api api = _Api();
+
+  void emit(int version) => activity.accept({
+    'type': version == 0 ? 'snapshot' : 'resources_changed',
+    'activities': [],
+    'resources': {
+      'instance_id': 'test',
+      'projects': 0,
+      'conversations': 0,
+      'collections': {'instructions': version},
+    },
+  });
+}
+
+class _Api implements CoreApi {
+  int previews = 0;
+  Completer<CustomInstructions>? pending;
+  String content = 'initial';
+
+  @override
+  Future<String> previewPrompt() async {
+    if (++previews == 1) throw const ApiException(503, 'Unavailable');
+    return 'preview $previews';
+  }
+
+  @override
+  Future<CustomInstructions> instructions([CustomInstructions? value]) async {
+    if (value != null) fail('Background sync must not write');
+    final read = pending;
+    pending = null;
+    if (read != null) return read.future;
+    return CustomInstructions(content: content);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
+}
+
+Future<_Session> _mount(WidgetTester t, Widget Function(_Session) page) async {
+  final session = _Session();
+  addTearDown(session.dispose);
+  await t.pumpWidget(
+    MaterialApp(
+      localizationsDelegates: appDelegates,
+      theme: TinyrackTheme.light(),
+      home: Scaffold(body: page(session)),
+    ),
+  );
+  await t.pumpAndSettle();
+  return session;
+}
+
+void main() {
+  testWidgets('prompt preview retries errors and coalesces repeated changes without a refresh button', (
+    t,
+  ) async {
+    final s = await _mount(t, (s) => DeveloperPage(session: s));
+    expect(find.byIcon(LucideIcons.refreshCw), findsNothing);
+    await t.ensureVisible(find.text('Retry'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Retry'));
+    await t.pumpAndSettle();
+    expect(t.widget<ChatMarkdown>(find.byType(ChatMarkdown)).data, 'preview 2');
+    s.emit(1);
+    s.emit(1);
+    await t.pump(const Duration(seconds: 2));
+    await t.pumpAndSettle();
+    expect(t.widget<ChatMarkdown>(find.byType(ChatMarkdown)).data, 'preview 3');
+    expect(find.byIcon(LucideIcons.refreshCw), findsNothing);
+  });
+
+  testWidgets('instructions refresh clean text but not a draft begun during a read', (t) async {
+    final s = await _mount(t, (s) => InstructionsPage(session: s));
+    final field = find.byType(EditableText);
+    String text() => t.widget<EditableText>(field).controller.text;
+    s.api.content = 'updated';
+    s.emit(1);
+    await t.pump(const Duration(seconds: 2));
+    await t.pumpAndSettle();
+    expect(text(), 'updated');
+    final read = s.api.pending = Completer<CustomInstructions>();
+    s.emit(2);
+    await t.pump(const Duration(seconds: 2));
+    expect(s.api.pending, isNull);
+    await t.enterText(field, 'local draft');
+    read.complete(const CustomInstructions(content: 'elsewhere'));
+    await t.pumpAndSettle();
+    expect(text(), 'local draft');
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+}

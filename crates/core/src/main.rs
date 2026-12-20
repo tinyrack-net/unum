@@ -166,6 +166,10 @@ async fn serve() -> Result<()> {
         warn!(dir = %args.web_dir.display(), "web client not found; only the API is served");
     }
     let conversations = chat::Conversations::load(db.clone()).await?;
+    let env_events = conversations.sidebar.clone();
+    hub.on_change(move || env_events.collection_changed("envs"));
+    let vault_events = conversations.sidebar.clone();
+    vault.on_change(move || vault_events.collection_changed("vault"));
     let runtime = Arc::new(runtime::Resources::new(&args.data_dir, db.clone()).await?);
     let app = Arc::new(App {
         diagnostics: diagnostics::Diagnostics::default(),
@@ -174,13 +178,13 @@ async fn serve() -> Result<()> {
         hub,
         vault: vault.clone(),
         store,
+        projects: projects::Projects::new(db.clone(), conversations.sidebar.clone()),
         conversations,
         attachments: attachments::Attachments::new(db.clone(), runtime.store.clone()),
         runtime,
         skills: std::sync::Arc::new(skills::Skills::new(db.clone())),
         mcp: mcp::Mcp::new(db.clone(), vault),
         devices: devices::Devices::default(),
-        projects: projects::Projects::new(db.clone()),
         browsers: browser::Browsers::new(
             args.browser_cdp_url.take(),
             browser_vault,

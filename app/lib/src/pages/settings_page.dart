@@ -1,3 +1,4 @@
+import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 
@@ -365,7 +366,7 @@ class ModelSettings extends StatefulWidget {
   State<ModelSettings> createState() => _ModelSettingsState();
 }
 
-class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction {
+class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   late final CoreApi _api = widget.session.api;
@@ -375,6 +376,11 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction 
   void initState() {
     super.initState();
     _connections = widget.session.queries.peek(Queries.providers);
+    watchResources(widget.session, {'providers'}, () async {
+      if (busy || ModalRoute.isCurrentOf(context) == false) throw const RetryResource();
+      await _load();
+      if (error != null) throw const RetryResource();
+    });
     _load();
   }
 
@@ -531,7 +537,7 @@ class AccountSettings extends StatefulWidget {
   State<AccountSettings> createState() => _AccountSettingsState();
 }
 
-class _AccountSettingsState extends State<AccountSettings> {
+class _AccountSettingsState extends State<AccountSettings> with LiveResources {
   late final CoreApi _api = widget.session.api;
   List<SessionInfo>? _sessions;
   String? _error;
@@ -540,20 +546,35 @@ class _AccountSettingsState extends State<AccountSettings> {
   void initState() {
     super.initState();
     _sessions = widget.session.queries.peek(Queries.sessions);
+    watchResources(widget.session, {'sessions'}, () async {
+      if (_revoking.isNotEmpty || _loading) throw const RetryResource();
+      await _load();
+      if (_error != null) throw const RetryResource();
+    });
     _load();
   }
 
-  Future<void> _load() => _guard(
-    widget.session,
-    (e) {
-      if (mounted) setState(() => _error = e);
-    },
-    () async {
-      if (_error != null) setState(() => _error = null);
-      final sessions = await widget.session.queries.fetch(Queries.sessions);
-      if (mounted) setState(() => _sessions = sessions);
-    },
-  );
+  bool _loading = false;
+  Future<void> _load() async {
+    if (_loading) return;
+    _loading = true;
+    try {
+      await _guard(
+        widget.session,
+        (e) {
+          if (mounted) setState(() => _error = e);
+        },
+        () async {
+          if (_error != null) setState(() => _error = null);
+          final previous = _sessions;
+          final sessions = await widget.session.queries.fetch(Queries.sessions);
+          if (mounted && _sessions == previous) setState(() => _sessions = sessions);
+        },
+      );
+    } finally {
+      _loading = false;
+    }
+  }
 
   final _revoking = <String>{};
   Future<void> _revoke(SessionInfo s) async {

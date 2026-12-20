@@ -1,10 +1,10 @@
+import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 
 import 'package:intl/intl.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_timezone/flutter_timezone.dart';
@@ -89,7 +89,7 @@ class SchedulesPage extends StatefulWidget {
   State<SchedulesPage> createState() => _SchedulesState();
 }
 
-class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn, SettingsAsyncAction {
+class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnReturn, SettingsAsyncAction {
   @override
   AppSession get actionSession => widget.session;
   @override
@@ -105,47 +105,77 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn, Settings
   List<ScheduleRun> runs = [];
   bool more = false;
   ScheduledTask? get task => index?.tasks.where((t) => t.id == selected).firstOrNull;
-  Timer? timer;
+  int _revision = 0;
+  bool _changing = false;
   bool historyReady = false, appending = false;
   @override
   void initState() {
     super.initState();
     if (widget.editor == ScheduleEditor.create) return;
-    index = widget.session.queries.peek(Queries.schedules);
-
+    // Do not initialize the editor with a stale cached revision and then
+    // silently substitute the new revision underneath its controllers.
+    if (!editing) index = widget.session.queries.peek(Queries.schedules);
     run(load);
-    if (editing) return;
-    timer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (ModalRoute.of(context)?.isCurrent == true && !busy && error == null) run(load, silent: true);
+    watchResources(widget.session, {'schedules'}, () async {
+      if (busy) throw const RetryResource();
+      if (editing && task != null) return;
+      final revision = _revision;
+      try {
+        await load(background: true);
+      } on ApiException catch (e) {
+        if (mounted && !busy && revision == _revision && error == null) {
+          setState(() => error = e.message);
+        }
+        rethrow;
+      }
     });
   }
 
   @override
-  void dispose() {
-    timer?.cancel();
-    super.dispose();
+  void settled() {
+    _revision++;
+    appending = false;
   }
 
-  @override
-  void settled() => appending = false;
-  Future<void> load() async {
+  Future<void> load({bool background = false}) async {
     final id = selected;
-    final next = await widget.session.queries.fetch(Queries.schedules);
+    final revision = _revision;
+    void check() {
+      if (background && (busy || revision != _revision || id != selected)) throw const RetryResource();
+    }
+
+    if (!background) _changing = false;
+    final next = background
+        ? await widget.session.queries.fresh(Queries.schedules)
+        : await widget.session.queries.fetch(Queries.schedules);
     if (!mounted) return;
-    index = next;
-    if (id == null) return;
-    if (task == null) {
-      if (ModalRoute.of(context)!.isCurrent) context.pop();
+    check();
+    if (id != null && !next.tasks.any((t) => t.id == id)) {
+      if (ModalRoute.of(context)!.isCurrent) {
+        context.pop();
+      } else if (background) {
+        throw const RetryResource();
+      }
       return;
     }
-    if (editing) return;
-    if (runs.length > 30) return;
-    final page = await api.scheduleHistory(id, 0);
-    if (selected == id) {
-      historyReady = true;
-      runs = page;
-      more = page.length == 30;
+    final history = <ScheduleRun>[];
+    var hasMore = false;
+    if (!editing && id != null) {
+      do {
+        final page = await api.scheduleHistory(id, history.length);
+        if (!mounted) return;
+        check();
+        history.addAll(page);
+        hasMore = page.length == 30;
+      } while (hasMore && history.length < runs.length);
     }
+    setState(() {
+      index = next;
+      if (!_changing) error = null;
+      historyReady = true;
+      runs = history;
+      more = hasMore;
+    });
   }
 
   void edit({bool copy = false}) {
@@ -156,8 +186,8 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn, Settings
   Future<void> change(String op) async {
     final t = task!;
 
+    _changing = true;
     await api.changeSchedule(t, op);
-    runs = [];
     await load();
   }
 
@@ -182,20 +212,11 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn, Settings
       );
     }
     final visible = data?.tasks.where((x) => filter == 'all' || x.state == filter).toList() ?? [];
-    final refresh = TRPaneAction(
-      iconOnly: true,
-      label: context.l10n.schedulesRefresh,
-      icon: LucideIcons.refreshCw,
-      onPressed: busy ? null : () => run(load),
-    );
     return SettingsPage(
       key: ValueKey(selected),
       pattern: selected == null
-          ? Collection(
-              secondary: [refresh],
-              create: (label: context.l10n.scheduleNew, invoke: data == null ? null : () => edit()),
-            )
-          : Detail(refresh: refresh),
+          ? Collection(create: (label: context.l10n.scheduleNew, invoke: data == null ? null : () => edit()))
+          : const Detail(),
       leading: widget.leading,
       title: Text(context.l10n.schedulesTitle),
       error: error,
@@ -211,6 +232,7 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn, Settings
                 onChanged: data == null || busy
                     ? null
                     : (v) => run(() async {
+                        _changing = true;
                         await api.scheduleSettings(v, data.access);
                         await load();
                       }),
@@ -231,6 +253,7 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn, Settings
                     'read_write': context.l10n.environmentsReadWrite,
                   },
                   (v) => run(() async {
+                    _changing = true;
                     await api.scheduleSettings(data.enabled, v);
                     await load();
                   }),
@@ -411,6 +434,7 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn, Settings
                     onPressed: busy
                         ? null
                         : () => run(() async {
+                            _changing = false;
                             appending = true;
                             final page = await api.scheduleHistory(t.id, runs.length);
                             if (selected == t.id) {

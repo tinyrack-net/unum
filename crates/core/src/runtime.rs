@@ -23,7 +23,7 @@ use worker::Worker;
 
 pub struct Resources {
     pub(crate) store: Arc<dyn ObjectStore>,
-    pool: sqlx::AnyPool,
+    db: crate::db::Db,
 }
 fn key(area: &str, name: &str) -> Result<Path> {
     ensure!(
@@ -46,7 +46,7 @@ impl Resources {
             std::fs::create_dir_all(&root)?;
             Arc::new(LocalFileSystem::new_with_prefix(root)?)
         };
-        let r = Self { store, pool: db.pool };
+        let r = Self { store, db };
         r.import_capsules().await?;
         Ok(r)
     }
@@ -492,6 +492,7 @@ async fn run(
         )
         .await?;
     }
+    let stored_keys = capsule.storage.len();
     let mut req = Execution {
         modules,
         live: true,
@@ -531,6 +532,10 @@ async fn run(
     if let Some(name) = capsule_name {
         let name = name.as_str().context("capsule name")?;
         r.commit_storage(name, original.as_deref().context("missing snapshot")?, &out.storage).await?;
+        // Capsule metadata exposes the key count, not values or execution generations.
+        if stored_keys != out.storage.len() {
+            r.db.changed("capsules");
+        }
     }
     for (name, bytes) in binary
         .into_iter()

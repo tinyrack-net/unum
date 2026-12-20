@@ -373,7 +373,7 @@ mod tests {
         parent.persist_logged().await;
         for _ in 0..2 {
             let restored = Conversations::load(db.clone()).await?;
-            assert_eq!(restored.list().await.len(), 1);
+            assert_eq!(restored.list().len(), 1);
             let conv = restored.get(parent.id).await.unwrap();
             let (interrupted, _) = conv.inspect_run(run.id).unwrap();
             assert_eq!(interrupted.response, detail.response);
