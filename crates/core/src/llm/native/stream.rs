@@ -11,7 +11,7 @@ struct Reply {
     calls: BTreeMap<u64, ToolCall>,
     parts: Vec<Value>,
     finished: bool,
-    truncated: bool,
+    abnormal_stop: bool,
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -41,11 +41,14 @@ impl Reply {
     // The terminal response contains complete arguments, including parallel calls.
     // Do not execute anything assembled from a partial delta stream.
     fn output(&mut self, v: &Value) -> Result<()> {
+        ensure!(v["error"].is_null() && v["incomplete_details"].is_null(), "incomplete response");
         ensure!(v["status"].as_str().is_none_or(|s| s == "completed"), "incomplete response");
         let mut full = String::new();
         for (i, item) in v["output"].as_array().context("missing response output")?.iter().enumerate() {
+            ensure!(item["status"].as_str().is_none_or(|s| s == "completed"), "incomplete response item");
             match field(item,"type")? {
                 "function_call"=>{
+                    ensure!(!field(item,"arguments")?.is_empty(), "missing tool arguments");
                     self.calls.insert(i as u64,call(field(item,"call_id")?,field(item,"name")?,field(item,"arguments")?.into()));
                 },
                 "message"=>for part in item["content"].as_array().context("missing message content")? {
@@ -55,7 +58,9 @@ impl Reply {
                 _=>{},
             }
         }
-        if self.text.is_empty() {
+        // The terminal snapshot can include text missing from earlier deltas.
+        if !full.is_empty() {
+            ensure!(full.starts_with(&self.text), "inconsistent response text");
             self.text = full;
         }
         self.finished = true;
@@ -72,6 +77,15 @@ impl Reply {
         }
         Ok(())
     }
+    fn check_stop(&mut self, reason: &Value) {
+        if !reason.is_null() {
+            self.abnormal_stop |= match reason.as_str() {
+                Some("end_turn" | "stop_sequence") => false,
+                Some("tool_use") => self.calls.is_empty(),
+                _ => true,
+            };
+        }
+    }
     fn messages(&mut self, v: &Value) -> Result<()> {
         let index = v["index"].as_u64().unwrap_or_default();
         match field(v, "type")? {
@@ -79,7 +93,7 @@ impl Reply {
                 for (i, b) in v["content"].as_array().context("missing message content")?.iter().enumerate() {
                     self.block(i as u64, b)?;
                 }
-                self.truncated = v["stop_reason"] == "max_tokens";
+                self.check_stop(&v["stop_reason"]);
                 self.finished = true;
             }
             "content_block_start" => self.block(index, &v["content_block"])?,
@@ -97,7 +111,7 @@ impl Reply {
                     _ => {}
                 }
             }
-            "message_delta" => self.truncated = v["delta"]["stop_reason"] == "max_tokens",
+            "message_delta" => self.check_stop(&v["delta"]["stop_reason"]),
             "message_stop" => self.finished = true,
             "error" => bail!("Messages stream failed"),
             _ => {}
@@ -143,7 +157,7 @@ impl Reply {
         progress: &mut impl FnMut(Option<&str>),
         summary: &mut impl FnMut(&str),
     ) -> Result<()> {
-        ensure!(v.get("error").is_none(), "LLM stream returned an error");
+        ensure!(v["error"].is_null(), "LLM stream returned an error");
         let before = self.text.len();
         let count = self.calls.len();
         match protocol {
@@ -173,7 +187,13 @@ impl Reply {
         Ok(())
     }
     fn finish(self, client: &LlmClient) -> Result<Message> {
-        ensure!(self.finished && !self.truncated, "LLM response interrupted or truncated");
+        ensure!(!self.abnormal_stop, "Messages generation did not finish normally");
+        if !self.finished {
+            return Err(anyhow::Error::new(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "LLM response ended before completion",
+            )));
+        }
         ensure!(!self.text.is_empty() || !self.calls.is_empty(), "LLM returned no text or tools");
         let mut reply = Message::assistant(self.text);
         let mut seen = std::collections::HashSet::new();
@@ -324,6 +344,29 @@ mod tests {
             }
             assert!(r.finish(&c).is_err());
         }
+    }
+
+    #[test]
+    fn missing_terminal_event_is_retryable_but_abnormal_stops_are_not() {
+        let c = client(Protocol::Messages);
+        let mut r = Reply::default();
+        r.block(0, &json!({"type":"text","text":"partial"})).unwrap();
+        let error = r.finish(&c).unwrap_err();
+        assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::UnexpectedEof);
+        for reason in ["max_tokens", "refusal", "model_context_window_exceeded", "pause_turn"] {
+            let mut r = Reply::default();
+            r.messages(&json!({"type":"message_delta","delta":{"stop_reason":reason}})).unwrap();
+            r.messages(&json!({"type":"message_delta","delta":{}})).unwrap();
+            r.messages(&json!({"type":"message_stop"})).unwrap();
+            r.text = "partial".into();
+            assert!(r.finish(&c).unwrap_err().downcast_ref::<std::io::Error>().is_none());
+        }
+    }
+
+    #[test]
+    fn completed_envelope_does_not_override_incomplete_call() {
+        let mut r = Reply::default();
+        assert!(r.output(&json!({"status":"completed","error":null,"output":[{"type":"function_call","status":"incomplete","call_id":"a","name":"env_list","arguments":"{}"}]})).is_err());
     }
 
     #[test]

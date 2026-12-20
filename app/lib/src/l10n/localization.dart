@@ -61,6 +61,8 @@ extension LocalizedMessages on AppLocalizations {
     "No occurrences remaining" => errorNoRuns,
     "Choose a future schedule" => errorFuture,
     "Enter a task name" => errorTaskName,
+    "No safe checkpoint. Check the last action before continuing." => resumeUnavailable,
+    "Timeout must be 0 (unlimited) or 1–60 minutes" => scheduleTimeoutHint,
     "Invalid timeout or grace period" => errorTimeout,
     "Project unavailable" => errorScope,
     "Invalid model" => errorModel,
@@ -89,7 +91,7 @@ extension LocalizedMessages on AppLocalizations {
       errorContextSpace,
     "Previous run still active" => errorTaskPrevious,
     "Missed execution window" => errorTaskMissed,
-    "/compact [focus] — summarize older messages\n/help — list commands\n// — send a literal slash" =>
+    "/compact [focus] — summarize older messages\n/resume — Continue an interrupted chat from saved results\n/help — list commands\n// — send a literal slash" =>
       commandHelpMessage,
     'sign in required' => errorSignIn,
     'session expired; sign in again' => errorExpired,

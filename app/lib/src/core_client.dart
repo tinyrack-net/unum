@@ -1672,7 +1672,7 @@ class ContextUsage extends CoreEvent {
   int get percent => (fraction * 100).round();
 }
 
-enum ChatCommand { compact, help }
+enum ChatCommand { compact, help, resume }
 
 sealed class CoreEvent {
   const CoreEvent();

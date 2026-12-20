@@ -256,14 +256,14 @@ mod tests {
         let conversations = Conversations::load(db.clone()).await?;
         let parent = conversations.create("parent", None).await?;
         let child = parent.child("delegated task".into());
-        child.commit_reply(&Message::assistant("private report")).await;
+        child.commit_reply(&Message::assistant("private report")).await?;
         assert_eq!(child.active_history().2.len(), 2);
         assert!(parent.active_history().2.is_empty());
         let batch = Uuid::new_v4();
         let reply: Message = serde_json::from_value(
             json!({"role":"assistant","tool_calls":[{"id":"delegate","type":"function","function":{"name":"subagent_run","arguments":"{}"}}]}),
         )?;
-        parent.commit_reply(&reply).await;
+        parent.commit_reply(&reply).await?;
         parent.tool_started(batch, "subagent_run", &json!({}));
         let run = Run {
             id: Uuid::new_v4(),

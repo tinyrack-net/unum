@@ -200,6 +200,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         chunks: list[tuple[float, dict]] = []  # (delay before, delta)
         finish = "stop"
         if verb == "fail":
+            if rest == '400 recover-on-resume' and 'The user requested resuming' in ctx['system']:
+                return self.send_json(200, {"choices":[{"message":{"role":"assistant", "content":"resumed " + ctx['last']}}]})
             status, _, msg = rest.partition(" ")
             return self.send_json(int(status), {"error": {"message": msg or "mock failure"}})
         if verb in ("call", "calls", "progress"):

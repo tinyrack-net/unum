@@ -751,8 +751,9 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     ClientToCore::ExecuteCommand { command, selection } => {
                         let notice = match command {
                             ChatCommand::Help => Some(
-                                "/compact [focus] — summarize older messages\n/help — list commands\n// — send a literal slash",
+                                "/compact [focus] — summarize older messages\n/resume — Continue an interrupted chat from saved results\n/help — list commands\n// — send a literal slash",
                             ),
+                            ChatCommand::Resume if current.is_none() => Some(chat::NO_RESUME),
                             _ if current.is_none() => Some("No conversation to compact yet."),
                             _ => None,
                         };
