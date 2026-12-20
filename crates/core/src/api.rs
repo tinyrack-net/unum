@@ -1671,6 +1671,7 @@ mod session_tests {
         let mut projection = CompactChat::default();
         let id = Uuid::new_v4();
         let mut opened = CoreToClient::Opened {
+            result_seq: 0,
             id: None,
             running: true,
             activity: None,
