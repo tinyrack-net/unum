@@ -180,6 +180,11 @@ void main() {
           expect(tester.getCenter(controls.first).dx, closeTo(tester.getCenter(controls.last).dx, 1));
           for (final (i, label) in labels.indexed) {
             expect(label.right, lessThanOrEqualTo(tester.getRect(controls.at(i)).left));
+            final menu = find.descendant(of: rows.at(i), matching: find.byType(TRMenu));
+            expect(
+              tester.getRect(menu).left - tester.getRect(controls.at(i)).right,
+              greaterThanOrEqualTo(TRSpacing.small),
+            );
             expect(tester.getSize(rows.at(i)).height, greaterThanOrEqualTo(64));
           }
         }

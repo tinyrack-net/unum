@@ -185,7 +185,11 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
             widths: [.42, .56],
             description: true,
             leading: Icon(LucideIcons.laptop),
-            trailing: Row(mainAxisSize: MainAxisSize.min, children: [loadingSwitch, loadingMenu]),
+            trailing: Row(
+              spacing: TRSpacing.small,
+              mainAxisSize: MainAxisSize.min,
+              children: [loadingSwitch, loadingMenu],
+            ),
           ),
           empty: SettingsEmptyState.action(
             context.l10n.environmentEmpty,
@@ -246,6 +250,7 @@ TRNavigationRow _environmentRow(
     label: Text(env.displayName),
     description: Text([meta.join(' · '), if (env.description.isNotEmpty) env.description].join('\n')),
     trailing: Row(
+      spacing: TRSpacing.small,
       mainAxisSize: MainAxisSize.min,
       children: [
         Semantics(

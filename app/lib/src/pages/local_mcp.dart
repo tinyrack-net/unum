@@ -109,6 +109,7 @@ class _LocalMcpSectionState extends State<LocalMcpSection> {
       ),
       leading: const Icon(LucideIcons.plug),
       trailing: Row(
+        spacing: TRSpacing.small,
         mainAxisSize: MainAxisSize.min,
         children: [
           if (pending == name)

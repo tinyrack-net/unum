@@ -450,7 +450,18 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Run commands').hitTestable(), findsNothing);
-    await tester.tap(find.text('Smart'));
+    final surface = tester.getRect(
+      find.ancestor(of: find.byType(TRRadioGroup), matching: find.byType(TRSettingsForm)),
+    );
+    final rows = find.byType(TRRadio);
+    expect(rows, findsNWidgets(3));
+    for (var i = 0; i < 3; i++) {
+      final row = tester.getRect(rows.at(i));
+      expect(row.left, surface.left);
+      expect(row.right, surface.right);
+      if (i > 0) expect(row.top - tester.getRect(rows.at(i - 1)).bottom, closeTo(1, .01));
+    }
+    await tester.tapAt(Offset(surface.right - 4, tester.getCenter(rows.at(1)).dy));
     await tester.pump();
     final next = session.api.writes.single;
     expect(next.mode, 'smart');

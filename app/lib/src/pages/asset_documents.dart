@@ -434,6 +434,8 @@ class _AssetContentState extends State<AssetContent> {
       wordWrap: d.wrap,
       style: CodeEditorStyle(
         fontFamily: TRTypography.code.fontFamily,
+        // The mono face lacks Hangul, including isolated IME consonants.
+        fontFamilyFallback: [TRTypography.body.fontFamily!],
         fontSize: TRTypography.code.fontSize,
         fontHeight: TRTypography.code.height,
         textColor: colors.text,

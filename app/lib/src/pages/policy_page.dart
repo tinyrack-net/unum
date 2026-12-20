@@ -30,7 +30,7 @@ class PermissionModePicker extends StatelessWidget {
   ];
   @override
   Widget build(BuildContext context) {
-    return TRRadioGroup(
+    final choices = TRRadioGroup(
       value: value,
       disabled: disabled,
       onValueChange: onChanged,
@@ -49,6 +49,8 @@ class PermissionModePicker extends StatelessWidget {
           ),
       ],
     );
+    final form = TRSettingsForm(children: [choices]);
+    return value == null ? LoadingRegion(child: form) : form;
   }
 }
 
@@ -226,15 +228,6 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
     loadPolicy();
   }
 
-  Widget _modeLabel(String name, String help) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: TRSpacing.extraSmall,
-    children: [
-      TRText(name, weight: TRTextWeight.medium),
-      TRText(help, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-    ],
-  );
-
   Future<void> _reset() async {
     final p = policy!;
     final ok = await confirmSettingsDanger(
@@ -266,37 +259,12 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
           Section(
             title: context.l10n.policyWhenShouldUnumAsk,
             description: context.l10n.policyAppliesToAllChatsChangesSaveAutomatically,
-            child: TRSettingsForm(
-              children: [
-                if (p == null)
-                  LoadingRegion(
-                    child: Column(
-                      spacing: TRSpacing.medium,
-                      children: [
-                        for (final (_, name, help) in PermissionModePicker.modes(context))
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            spacing: TRSpacing.small,
-                            children: [
-                              const SizedBox.square(
-                                dimension: TRSpacing.large,
-                                child: TRSkeleton(shape: TRSkeletonShape.circle),
-                              ),
-                              Expanded(child: _modeLabel(name, help)),
-                            ],
-                          ),
-                      ],
-                    ),
-                  )
-                else
-                  PermissionModePicker(
-                    value: p.mode,
-                    disabled: saving,
-                    onChanged: (v) {
-                      if (v != p.mode) save(p.change(mode: v));
-                    },
-                  ),
-              ],
+            child: PermissionModePicker(
+              value: p?.mode,
+              disabled: p == null || saving,
+              onChanged: (v) {
+                if (p != null && v != p.mode) save(p.change(mode: v));
+              },
             ),
           ),
           if (p != null)
