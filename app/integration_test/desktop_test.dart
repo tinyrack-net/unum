@@ -130,7 +130,8 @@ void main() {
     expect(find.text('Add folder'), findsNothing);
     final toggle = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == 'Use this computer');
     await t.ensureVisible(toggle);
-    await t.tap(toggle);
+    await t.pumpAndSettle();
+    await t.tap(toggle.hitTestable());
     await _until(t, () => computer.name != null);
     final name = computer.name!;
     await _until(t, () => computer.state == EnvdState.running, seconds: 30);
