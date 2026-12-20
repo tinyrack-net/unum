@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::{Notify, watch};
 use unum_proto::{
     features::SubagentSettings,
@@ -127,8 +127,8 @@ impl Worker<'_> {
         f(&mut r);
         self.parent.publish_run(&r);
     }
-    pub fn step(&self, n: usize) {
-        self.update(|r| r.steps = n as u32);
+    pub fn step(&self, n: u32) {
+        self.update(|r| r.steps = n);
     }
     pub fn tool(&self, name: &str, args: &Value) {
         self.update(|r| {
@@ -228,10 +228,8 @@ pub(crate) async fn batch(
         let (status,result)=tokio::select!{
             biased;
             _=agent::stopped(&mut cancel)=>(Status::Cancelled,String::new()),
-            _=tokio::time::sleep(Duration::from_secs(300))=>(Status::LimitReached,"Time limit reached".into()),
             res=worker.execute(parent)=>match res {
                 Ok(Outcome::Cancelled)=>(Status::Cancelled,String::new()),
-                Ok(Outcome::Limit)=>(Status::LimitReached,"Step limit reached".into()),
                 Ok(Outcome::Completed(s)) if s.trim_start().starts_with("BLOCKED:")=>(Status::Blocked,s),
                 Ok(Outcome::Completed(s))=>(Status::Completed,s),
                 Err(e)=>(Status::Failed,e.to_string()),
@@ -258,14 +256,14 @@ mod tests {
         let conversations = Conversations::load(db.clone()).await?;
         let parent = conversations.create("parent", None).await?;
         let child = parent.child("delegated task".into());
-        child.commit_reply(&Message::assistant("private report")).await;
+        child.commit_reply(&Message::assistant("private report")).await?;
         assert_eq!(child.active_history().2.len(), 2);
         assert!(parent.active_history().2.is_empty());
         let batch = Uuid::new_v4();
         let reply: Message = serde_json::from_value(
             json!({"role":"assistant","tool_calls":[{"id":"delegate","type":"function","function":{"name":"subagent_run","arguments":"{}"}}]}),
         )?;
-        parent.commit_reply(&reply).await;
+        parent.commit_reply(&reply).await?;
         parent.tool_started(batch, "subagent_run", &json!({}));
         let run = Run {
             id: Uuid::new_v4(),

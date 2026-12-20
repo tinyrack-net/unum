@@ -114,7 +114,7 @@
   "errorContextSpace": "Not enough space for messages. Check context window, project instructions and tools.",
   "errorTaskPrevious": "Previous run still active",
   "errorTaskMissed": "Missed execution window",
-  "commandHelpMessage": "/compact [focus] — summarize older messages\n/help — list commands\n// — send a literal slash",
+  "commandHelpMessage": "/compact [focus] — summarize older messages\n/resume — Continue an interrupted chat from saved results\n/help — list commands\n// — send a literal slash",
   "authCheckBrowser": "Check your browser",
   "authMatchCode": "Approve sign-in only if the code matches.",
   "authSignedOut": "Signed out",
@@ -1370,6 +1370,19 @@
       }
     }
   },
+  "outageHint": "The server may be temporarily unavailable. Check your network and try again.",
+  "outageSaved": "Your sign-in information is saved on this device.",
+  "outageRetry": "Retrying in {seconds}s",
+  "outageDetails": "Connection details",
+  "outageSignOut": "Sign out on this device?",
+  "outageWarning": "This removes your saved sign-in information and unsaved drafts. Your server session may remain active until it expires or is revoked.",
+  "@outageRetry": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
   "routerCannotReachTheServer": "Cannot reach the server",
   "routerRetry": "Retry",
   "capsuleTool": "Capsule tool",
@@ -1554,6 +1567,8 @@
   "agentsStop": "Stop agent",
   "commonCapsule": "Capsule",
   "commandSuggestions": "Commands",
+  "commandResume": "Continue an interrupted chat from saved results",
+  "resumeUnavailable": "No safe checkpoint. Check the last action before continuing.",
   "commandCompact": "Summarize older messages",
   "commandContext": "Show token budget",
   "commandHelp": "Show commands",
@@ -1692,7 +1707,7 @@
   "scheduleNever": "Never",
   "scheduleAdvanced": "Advanced options",
   "scheduleDefaultModel": "Default model",
-  "scheduleTimeoutHint": "Minutes · 1–60",
+  "scheduleTimeoutHint": "Timeout: 1–60 minutes. Set to 0 for no limit.",
   "scheduleGraceHint": "Minutes · 0 to skip missed runs",
   "scheduleGraceHelp": "Only the latest missed run is considered. Defaults: one hour, one minute for capsules, unlimited for one-time reminders.",
   "scheduleRestart": "Saving restarts the schedule and occurrence count.",
@@ -1811,7 +1826,6 @@
   "agentsDelegationHint": "Subagents inherit the parent’s model, tools and permissions. Each task uses a separate context and additional model calls. Turning this off stops active tasks.",
   "agentsEnable": "Enable subagents",
   "agentsConcurrent": "Maximum concurrent agents",
-  "agentsSteps": "Maximum steps per agent",
   "agentsMaxTasks": "Maximum tasks per turn",
   "agentsDisabled": "Disabled",
   "chatContextUsage": "~{percent}% context",

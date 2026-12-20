@@ -155,7 +155,7 @@ async fn serve() -> Result<()> {
         Some(code) if !code.is_empty() => code.to_uppercase(),
         _ => store::new_setup_code(),
     };
-    let needs_setup = !store.is_configured().await;
+    let needs_setup = !store.is_configured().await?;
     if desktop && needs_setup {
         anyhow::ensure!(args.listen.ip().is_loopback(), "finish setup locally before enabling sharing");
     }

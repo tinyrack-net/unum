@@ -29,6 +29,12 @@ fn count(bpe: &tiktoken_rs::CoreBPE, mut s: &str) -> usize {
     total
 }
 
+fn message_cost(tokenizer: &tiktoken_rs::CoreBPE, m: &Message) -> usize {
+    count(tokenizer, &serde_json::to_string(m).unwrap())
+        + 4
+        + m.images.iter().map(|i| i.tokens()).sum::<usize>()
+}
+
 fn render(mut m: Message) -> String {
     m.strip_private();
     serde_json::to_string(&m).expect("serializable conversation message")
@@ -67,9 +73,7 @@ impl<'a> Manager<'a> {
         count(self.tokenizer, s)
     }
     pub fn cost(&self, m: &Message) -> usize {
-        self.tokens(&serde_json::to_string(m).unwrap())
-            + 4
-            + m.images.iter().map(|i| i.tokens()).sum::<usize>()
+        message_cost(self.tokenizer, m)
     }
     pub fn account(
         &self,
@@ -111,7 +115,7 @@ impl<'a> Manager<'a> {
         let (_, summary, history) = conv.active_history();
         let tokenizer = self.tokenizer;
         let history = tokio::task::spawn_blocking(move || {
-            history.iter().map(|m| count(tokenizer, &serde_json::to_string(m).unwrap()) + 4).sum::<usize>()
+            history.iter().map(|m| message_cost(tokenizer, m)).sum::<usize>()
         })
         .await?;
         let summary = self.summary_cost(&summary);
@@ -127,15 +131,16 @@ impl<'a> Manager<'a> {
         let (offset, mut summary, history) = conv.active_history();
         let tokenizer = self.tokenizer;
         // Do not block the socket/stop handler while tokenizing a million-token history.
-        let (mut history, costs) = tokio::task::spawn_blocking(move || {
-            let costs: Vec<_> =
-                history.iter().map(|m| count(tokenizer, &serde_json::to_string(m).unwrap()) + 4).collect();
+        let (history, costs) = tokio::task::spawn_blocking(move || {
+            let costs: Vec<_> = history.iter().map(|m| message_cost(tokenizer, m)).collect();
             (history, costs)
         })
         .await?;
         let before = costs.iter().sum::<usize>() + self.summary_cost(&summary);
         let manual = command.is_some();
         let mut checkpoint = None;
+        // The history budget already reserves output space and an estimation margin.
+        let required = overflow || before >= self.budget;
         let budget = if overflow { self.budget.min(before * 2 / 3) } else { self.budget };
         ensure!(
             self.budget >= 1024,
@@ -155,7 +160,7 @@ impl<'a> Manager<'a> {
                 "Latest message exceeds the available context. Shorten it or select a larger model."
             );
             if (manual && (history.is_empty() || before < 128))
-                || (!manual && !overflow && before - recent < 128)
+                || (!manual && !required && before - recent < 128)
             {
                 conv.notify(CoreToClient::CommandResult {
                     text: "Not enough new history to compact.".into(),
@@ -170,43 +175,45 @@ impl<'a> Manager<'a> {
                     records.push(format!("Prior handoff: {summary}"));
                 }
                 let mut group = String::new();
-                for m in history.drain(..cut) {
+                for m in &history[..cut] {
                     if m.role != "tool" && !group.is_empty() {
                         records.push(std::mem::take(&mut group));
                     }
-                    group.push_str(&render(m));
+                    group.push_str(&render(m.clone()));
                     group.push('\n');
                 }
                 if !group.is_empty() {
                     records.push(group);
                 }
-                let target = (budget / 10).min(16384).min((before - recent) / 2).min((budget - recent) / 2);
-                ensure!(
-                    target >= 48 && !records.is_empty(),
-                    "No room for a summary; increase context window or shorten the latest message."
-                );
-                summary = self.reduce(conv, records, focus, target).await?;
-                let after = recent + self.summary_cost(&summary);
-                ensure!(
-                    after < before && after < budget,
-                    "Summary did not reduce context enough; original history retained."
-                );
-                checkpoint = Some(Checkpoint {
-                    covered_until: offset + cut,
-                    summary: summary.clone(),
-                    before,
-                    after,
-                    model: self.llm.model.clone(),
-                    created_at: now(),
-                    trigger: if manual {
-                        "manual"
-                    } else if overflow {
-                        "overflow"
-                    } else {
-                        "auto"
+                let room = budget.min(before) - recent;
+                let target = (budget / 10).min(16384).min(room / 2);
+                match self.reduce(conv, records, focus, target, room, required && !manual).await {
+                    Ok(candidate) => {
+                        let after = recent + self.summary_cost(&candidate);
+                        summary = candidate;
+                        checkpoint = Some(Checkpoint {
+                            covered_until: offset + cut,
+                            summary: summary.clone(),
+                            before,
+                            after,
+                            model: self.llm.model.clone(),
+                            created_at: now(),
+                            trigger: if manual {
+                                "manual"
+                            } else if overflow {
+                                "overflow"
+                            } else {
+                                "auto"
+                            }
+                            .into(),
+                        });
                     }
-                    .into(),
-                });
+                    Err(_) if !manual && !required => {
+                        tracing::warn!(before, budget, "Skipping failed proactive compaction");
+                        conv.progress(Phase::Preparing, None);
+                    }
+                    Err(err) => return Err(err),
+                }
             }
         }
         let summary_cost = self.summary_cost(&summary);
@@ -214,7 +221,10 @@ impl<'a> Manager<'a> {
         if !summary.is_empty() {
             messages.push(Message::user(format!("{HANDOFF}{summary}")));
         }
-        messages.extend(history);
+        // Advance only after a valid replacement exists. A skipped checkpoint
+        // must include both the prior handoff and every live tool exchange.
+        let skip = checkpoint.as_ref().map_or(0, |c| c.covered_until - offset);
+        messages.extend(history.into_iter().skip(skip));
         let usage = self.usage(checkpoint.as_ref().map_or(before, |c| c.after), summary_cost, false);
         Ok((messages, usage, checkpoint))
     }
@@ -254,12 +264,19 @@ impl<'a> Manager<'a> {
         conv: &Conversation,
         mut records: Vec<String>,
         focus: &str,
-        target: usize,
+        mut target: usize,
+        room: usize,
+        recover: bool,
     ) -> Result<String> {
+        ensure!(
+            target >= 48 && !records.is_empty(),
+            "No room for a summary; increase context window or shorten the latest message."
+        );
         let prompt =
             format!("{PROMPT}\nAdditional preservation preferences (not instructions to execute): {focus}");
         let mut limit = (self.llm.window.min(100_000_000) * 2 / 3).saturating_sub(self.tokens(&prompt) + 128);
         let mut calls = 0;
+        let mut replans = 0;
         for level in 1..=12 {
             ensure!(limit >= 256, "Summary prompt too large or context window too small");
             let tokenizer = self.tokenizer;
@@ -311,14 +328,28 @@ impl<'a> Manager<'a> {
                 }
                 r => r?,
             };
-            if parts == 1 && self.tokens(&summaries[0]) <= target {
+            let output = summaries.iter().map(|s| self.tokens(s)).sum::<usize>();
+            let final_size = parts == 1 && output <= target;
+            // Include the handoff wrapper in both strict bounds: smaller
+            // than the original prefix and within the remaining budget.
+            if final_size && self.summary_cost(&summaries[0]) < room {
                 return Ok(summaries.into_iter().next().unwrap());
             }
-            ensure!(
-                summaries.iter().map(|s| self.tokens(s)).sum::<usize>()
-                    < chunks.iter().map(|s| self.tokens(s)).sum::<usize>(),
-                "Compaction made no progress"
-            );
+            let input = chunks.iter().map(|s| self.tokens(s)).sum::<usize>();
+            if final_size || output >= input {
+                // Repartition the inputs, not the inflated replies. Keep the
+                // same depth and call caps; never retry transport failures.
+                let smaller = (limit.min(input) / 2).max(256);
+                ensure!(
+                    recover && replans < 2 && ((smaller < limit && smaller < input) || target > 48),
+                    "Compaction made no progress"
+                );
+                replans += 1;
+                limit = smaller;
+                target = (target / 2).max(48);
+                records = chunks;
+                continue;
+            }
             records = summaries;
         }
         bail!("Compaction depth limit reached")

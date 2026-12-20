@@ -104,13 +104,24 @@ pub fn preview(t: &Trigger) -> Result<Vec<i64>> {
     ensure!(!out.is_empty(), "Choose a future schedule");
     Ok(out)
 }
+fn timeout(minutes: Option<i64>) -> Result<Option<std::time::Duration>> {
+    match minutes.unwrap_or(15) {
+        0 => Ok(None),
+        n @ 1..=60 => Ok(Some(std::time::Duration::from_secs(n as u64 * 60))),
+        _ => bail!("Timeout must be 0 (unlimited) or 1–60 minutes"),
+    }
+}
+
+fn default_timeout(d: &mut Definition, previous: Option<&Definition>) {
+    if d.timeout_minutes.is_none() {
+        d.timeout_minutes = Some(previous.map_or(0, |old| old.timeout_minutes.unwrap_or(15)));
+    }
+}
+
 pub async fn validate(app: &App, d: &mut Definition) -> Result<i64> {
     ensure!(!d.name.trim().is_empty() && d.name.len() <= 256, "Enter a task name");
-    ensure!(
-        (1..=60).contains(&d.timeout_minutes.unwrap_or(15))
-            && (0..=525600).contains(&d.grace_minutes.unwrap_or(60)),
-        "Invalid timeout or grace period"
-    );
+    timeout(d.timeout_minutes)?;
+    ensure!((0..=525600).contains(&d.grace_minutes.unwrap_or(60)), "Invalid grace period");
     if let Some(id) = d.project_id {
         ensure!(app.projects.get(id).await?.is_some(), "Project unavailable");
     }
@@ -138,13 +149,15 @@ pub async fn validate(app: &App, d: &mut Definition) -> Result<i64> {
     Ok(preview(&d.trigger)?[0])
 }
 pub async fn create(db: &Db, d: &Definition, next: i64) -> Result<Uuid> {
+    let mut d = d.clone();
+    default_timeout(&mut d, None);
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO scheduled_tasks(id, definition, state, revision, next_at, created_at, updated_at) \
                  VALUES($1, $2, 'active', 1, $3, $4, $5)",
     )
     .bind(id.to_string())
-    .bind(serde_json::to_string(d)?)
+    .bind(serde_json::to_string(&d)?)
     .bind(next)
     .bind(now())
     .bind(now())
@@ -193,7 +206,7 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
         {
             ensure!(*digest == previous_digest, "Capsule changed. Review its new version first.");
         }
-        Some((serde_json::to_string(d)?, next))
+        Some(next)
     } else {
         None
     };
@@ -276,7 +289,10 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
                 .await?
                 .rows_affected(),
             "edit" => {
-                let (data, next) = edited.unwrap();
+                let next = edited.unwrap();
+                let edit = req.definition.as_mut().unwrap();
+                default_timeout(edit, Some(&d));
+                let data = serde_json::to_string(edit)?;
                 sqlx::query(
                     "UPDATE scheduled_tasks \
                                  SET definition=$1, next_at=$2, state=$3, occurrences=0, failures=0, revision=revision+1, updated_at=$4 \

@@ -1,6 +1,6 @@
 //! OpenAI-compatible Chat Completions, including non-streaming fallbacks.
 use super::{FunctionCall, LlmClient, Message, ToolCall, ToolSpec, Usage, function_type};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +67,7 @@ struct StreamOptions {
 /// One server-sent chunk of a streamed completion.
 #[derive(Deserialize)]
 struct StreamChunk {
+    error: Option<serde_json::Value>,
     usage: Option<Usage>,
     #[serde(default)]
     choices: Vec<StreamChoice>,
@@ -75,8 +76,7 @@ struct StreamChunk {
 #[derive(Deserialize)]
 struct StreamChoice {
     finish_reason: Option<String>,
-    #[serde(default)]
-    delta: StreamDelta,
+    delta: Option<StreamDelta>,
 }
 
 #[derive(Deserialize, Default)]
@@ -89,7 +89,7 @@ struct StreamDelta {
     #[serde(default)]
     reasoning_content: Option<String>,
     #[serde(default)]
-    tool_calls: Vec<ToolCallDelta>,
+    tool_calls: Option<Vec<ToolCallDelta>>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +112,7 @@ struct FunctionDelta {
 
 #[derive(Deserialize)]
 struct ChatResponse {
+    error: Option<serde_json::Value>,
     usage: Option<Usage>,
     choices: Vec<Choice>,
 }
@@ -134,6 +135,45 @@ struct ModelEntry {
     id: String,
 }
 
+fn unexpected_eof() -> anyhow::Error {
+    anyhow::Error::new(std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "LLM stream ended before completion",
+    ))
+}
+
+// A complete JSON body or [DONE] can stand in for an omitted reason, but
+// never overrides an explicit failure, even outside compaction requests.
+fn check_reason(reason: &str, has_calls: bool) -> Result<()> {
+    match reason {
+        "stop" | "end_turn" | "stop_sequence" => Ok(()),
+        "tool_calls" | "function_call" | "tool_use" if has_calls => Ok(()),
+        "length" | "max_tokens" => bail!("LLM response was truncated"),
+        "content_filter" => bail!("LLM response was filtered"),
+        _ => bail!("LLM generation did not finish normally"),
+    }
+}
+
+fn validate_reply(content: Option<&str>, calls: &mut [ToolCall]) -> Result<()> {
+    ensure!(content.is_some_and(|s| !s.is_empty()) || !calls.is_empty(), "LLM returned no text or tools");
+    let mut ids = std::collections::HashSet::new();
+    for (i, call) in calls.iter_mut().enumerate() {
+        // Some providers omit ids on streamed tool calls.
+        if call.id.is_empty() {
+            call.id = format!("call_{i}");
+        }
+        ensure!(
+            ids.insert(call.id.as_str()) && call.kind == "function" && !call.function.name.trim().is_empty(),
+            "invalid tool call"
+        );
+        ensure!(
+            serde_json::from_str::<serde_json::Value>(&call.function.arguments)?.is_object(),
+            "invalid tool arguments"
+        );
+    }
+    Ok(())
+}
+
 impl LlmClient {
     /// Streams a completion. `on_text` receives assistant text as it
     /// arrives; the assembled message (text, reasoning and tool calls) is
@@ -144,9 +184,9 @@ impl LlmClient {
         messages: &[Message],
         tools: &[ToolSpec],
         max_tokens: Option<usize>,
-        mut on_text: impl FnMut(&str),
-        mut on_progress: impl FnMut(Option<&str>),
-        mut on_summary: impl FnMut(&str),
+        on_text: impl FnMut(&str),
+        on_progress: impl FnMut(Option<&str>),
+        on_summary: impl FnMut(&str),
     ) -> Result<(Message, Usage)> {
         // Never serialize native continuation data into compatibility requests.
         let mut clean;
@@ -178,6 +218,16 @@ impl LlmClient {
         });
         let resp = self.transport.send_stream(req).await.context("LLM request failed")?;
         let resp = super::check_response(resp).await?;
+        self.decode_chat(resp, on_text, on_progress, on_summary).await
+    }
+
+    async fn decode_chat(
+        &self,
+        resp: reqwest::Response,
+        mut on_text: impl FnMut(&str),
+        mut on_progress: impl FnMut(Option<&str>),
+        mut on_summary: impl FnMut(&str),
+    ) -> Result<(Message, Usage)> {
         let is_sse = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -185,13 +235,13 @@ impl LlmClient {
             .is_some_and(|v| v.starts_with("text/event-stream"));
         if !is_sse {
             let body: ChatResponse = resp.json().await.context("invalid LLM response")?;
-            if max_tokens.is_some()
-                && body.choices.iter().any(|c| c.finish_reason.as_deref() == Some("length"))
-            {
-                bail!("Compaction response was truncated");
+            ensure!(body.error.is_none(), "LLM returned an error");
+            let choice = body.choices.into_iter().next().context("LLM returned no choices")?;
+            let mut msg = choice.message;
+            if let Some(reason) = choice.finish_reason {
+                check_reason(&reason, !msg.tool_calls.is_empty())?;
             }
-            let mut msg =
-                body.choices.into_iter().next().map(|c| c.message).context("LLM returned no choices")?;
+            validate_reply(msg.content.as_deref(), &mut msg.tool_calls)?;
             msg.continuation = msg.reasoning_content.as_ref().map(|_| self.continuation(vec![]));
             if let Some(text) = msg.content.as_deref() {
                 on_text(text);
@@ -199,32 +249,64 @@ impl LlmClient {
             return Ok((msg, body.usage.unwrap_or_default()));
         }
 
+        let mut finished = false;
         let mut tokens = Usage::default();
         let mut content = String::new();
         let mut reasoning = String::new();
         let mut calls: Vec<ToolCall> = Vec::new();
         let mut buf: Vec<u8> = Vec::new();
         let mut stream = resp.bytes_stream();
-        'outer: while let Some(chunk) = stream.next().await {
-            buf.extend_from_slice(&chunk.context("LLM stream failed")?);
+        'outer: loop {
+            let eof = match stream.next().await {
+                Some(chunk) => {
+                    buf.extend_from_slice(&chunk.context("LLM stream failed")?);
+                    false
+                }
+                None if buf.is_empty() => break,
+                None => {
+                    // Some compatible servers omit the final newline.
+                    buf.push(b'\n');
+                    true
+                }
+            };
             // SSE events are separated by a blank line; `data:` lines carry JSON.
             while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = buf.drain(..=pos).collect();
-                let line = String::from_utf8_lossy(&line);
+                let line = std::str::from_utf8(&line)?;
+                if line.trim().strip_prefix("event:").is_some_and(|s| s.trim() == "error") {
+                    bail!("LLM stream returned an error");
+                }
                 let Some(data) = line.trim().strip_prefix("data:") else { continue };
                 let data = data.trim();
                 if data == "[DONE]" {
+                    finished = true;
                     break 'outer;
                 }
-                let Ok(chunk) = serde_json::from_str::<StreamChunk>(data) else { continue };
+                if data.is_empty() {
+                    continue;
+                }
+                let chunk: StreamChunk = match serde_json::from_str(data) {
+                    Err(err) if eof && err.is_eof() => return Err(unexpected_eof()),
+                    result => result.context("invalid LLM stream event")?,
+                };
+                ensure!(chunk.error.is_none(), "LLM stream returned an error");
                 if let Some(u) = chunk.usage {
                     tokens = u;
                 }
+                // We request one choice. Never combine unrelated tool deltas.
+                ensure!(chunk.choices.len() <= 1, "unexpected multiple LLM choices");
                 for choice in chunk.choices {
-                    if max_tokens.is_some() && choice.finish_reason.as_deref() == Some("length") {
-                        bail!("Compaction response was truncated");
+                    let d = choice.delta.unwrap_or_default();
+                    let tool_calls = d.tool_calls.unwrap_or_default();
+                    ensure!(
+                        !finished
+                            || (d.content.as_deref().unwrap_or_default().is_empty() && tool_calls.is_empty()),
+                        "LLM data after finish"
+                    );
+                    if let Some(reason) = choice.finish_reason {
+                        check_reason(&reason, !calls.is_empty() || !tool_calls.is_empty())?;
+                        finished = true;
                     }
-                    let d = choice.delta;
                     if let Some(t) = d.content.filter(|t| !t.is_empty()) {
                         on_text(&t);
                         content.push_str(&t);
@@ -238,8 +320,9 @@ impl LlmClient {
                         on_progress(None);
                         reasoning.push_str(&r);
                     }
-                    for tc in d.tool_calls {
-                        while calls.len() <= tc.index {
+                    for tc in tool_calls {
+                        ensure!(tc.index <= calls.len(), "invalid tool call index");
+                        if calls.len() == tc.index {
                             calls.push(ToolCall {
                                 id: String::new(),
                                 kind: function_type(),
@@ -262,13 +345,16 @@ impl LlmClient {
                     }
                 }
             }
-        }
-        // Some providers omit ids on streamed tool calls.
-        for (i, call) in calls.iter_mut().enumerate() {
-            if call.id.is_empty() {
-                call.id = format!("call_{i}");
+            if eof {
+                break;
             }
         }
+        // Some servers close after finish_reason (and optional usage), others
+        // send only [DONE]. A bare transport EOF is not a completion signal.
+        if !finished {
+            return Err(unexpected_eof());
+        }
+        validate_reply(Some(&content), &mut calls)?;
         Ok((
             Message {
                 role: "assistant".into(),
@@ -294,5 +380,67 @@ impl LlmClient {
         let mut ids: Vec<_> = body.data.into_iter().map(|m| (m.id, super::detected(&m.metadata))).collect();
         ids.sort();
         Ok(ids)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n";
+    const CALL: &str = r#"data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"env_list","arguments":"{}"}}]}}]}
+
+"#;
+
+    async fn decode(body: String) -> Result<(Message, Usage)> {
+        let mime = if body.starts_with('{') { "application/json" } else { "text/event-stream" };
+        let response = axum::http::Response::builder().header("content-type", mime).body(body).unwrap();
+        LlmClient::new("http://example.test".into(), None, "test".into())
+            .decode_chat(response.into(), |_| {}, |_| {}, |_| {})
+            .await
+    }
+
+    #[tokio::test]
+    async fn eof_without_completion_never_commits_text_or_calls() {
+        for body in [TEXT, CALL, "data: {\"choices\":["] {
+            let error = decode(body.into()).await.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn either_terminal_signal_works_and_usage_survives() {
+        let (msg, _) = decode(format!("{CALL}data: [DONE]")).await.unwrap();
+        assert_eq!(msg.tool_calls[0].id, "call_0");
+        let stop = r#"data: {"choices":[{"finish_reason":"stop","delta":null}]}
+
+data: {"choices":[],"usage":{"completion_tokens":7}}
+
+"#;
+        let (msg, usage) = decode(format!("{TEXT}{stop}")).await.unwrap();
+        assert_eq!(msg.content.as_deref(), Some("hello"));
+        assert_eq!(usage.output, Some(7));
+    }
+
+    #[tokio::test]
+    async fn errors_and_invalid_calls_win_over_done() {
+        for event in [
+            r#"{"error":{"message":"failed"}}"#,
+            "{bad",
+            r#"{"choices":[{"finish_reason":"length"}]}"#,
+            r#"{"choices":[{"finish_reason":"content_filter"}]}"#,
+        ] {
+            for prefix in [TEXT, CALL] {
+                assert!(decode(format!("{prefix}data: {event}\n\ndata: [DONE]\n\n")).await.is_err());
+            }
+        }
+        let partial = CALL.replace("{}", "{");
+        assert!(decode(format!("{partial}data: [DONE]\n\n")).await.is_err());
+        let fallback =
+            r#"{"choices":[{"message":{"role":"assistant","content":"partial"},"finish_reason":"length"}]}"#;
+        assert!(decode(fallback.into()).await.is_err());
     }
 }

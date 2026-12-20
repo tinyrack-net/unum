@@ -1,0 +1,169 @@
+//! Retry only the current inference. No dispatcher, history replay or tool execution here.
+use super::{LlmClient, Message, ToolSpec, Usage};
+use anyhow::Result;
+use std::time::{Duration, SystemTime};
+
+#[derive(Debug)]
+pub(super) struct Transient {
+    pub status: reqwest::StatusCode,
+    pub after: Option<Duration>,
+}
+impl std::fmt::Display for Transient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LLM returned {}. Try again later.", self.status)
+    }
+}
+impl std::error::Error for Transient {}
+
+pub(super) fn retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    Some(httpdate::parse_http_date(value).ok()?.duration_since(SystemTime::now()).unwrap_or_default())
+}
+
+fn delay(error: &anyhow::Error, attempt: usize) -> Option<Duration> {
+    let backoff = Duration::from_secs(*[1, 2].get(attempt)?);
+    if let Some(e) = error.downcast_ref::<Transient>() {
+        let wait = backoff.max(e.after.unwrap_or_default());
+        // Don't violate long Retry-After directives or sleep indefinitely.
+        return (wait <= Duration::from_secs(60)).then_some(wait);
+    }
+    let network = error.chain().any(|cause| {
+        cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_body())
+            || cause.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::TimedOut
+                )
+            })
+            || cause
+                .downcast_ref::<vault::ApiError>()
+                .is_some_and(|e| e.0 == reqwest::StatusCode::BAD_GATEWAY)
+    });
+    network.then_some(backoff)
+}
+
+impl LlmClient {
+    pub async fn chat_stream(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSpec],
+        max_tokens: Option<usize>,
+        mut text: impl FnMut(&str),
+        mut progress: impl FnMut(Option<&str>),
+        mut summary: impl FnMut(&str),
+    ) -> Result<(Message, Usage)> {
+        let mut attempt = 0;
+        loop {
+            // Never append a second generation to a visible answer or public summary.
+            let mut emitted = false;
+            let mut summarized = false;
+            let result = self
+                .chat_once(
+                    messages,
+                    tools,
+                    max_tokens,
+                    |s| {
+                        emitted |= !s.is_empty();
+                        text(s);
+                    },
+                    &mut progress,
+                    |s| {
+                        summarized |= !s.is_empty();
+                        summary(s);
+                    },
+                )
+                .await;
+            let Err(error) = &result else { return result };
+            if (emitted || summarized) && max_tokens.is_none() {
+                return result;
+            }
+            let Some(wait) = delay(error, attempt) else { return result };
+            tracing::warn!(
+                attempt = attempt + 1,
+                ?wait,
+                "Transient inference failure; retrying model request"
+            );
+            attempt += 1;
+            tokio::time::sleep(wait).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn honors_retry_after_and_bounds_retries() {
+        let error = |value| {
+            anyhow::Error::new(Transient {
+                status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+                after: retry_after(value),
+            })
+        };
+        assert_eq!(delay(&error("10"), 0), Some(Duration::from_secs(10)));
+        assert_eq!(delay(&error("120"), 0), None);
+        assert_eq!(delay(&error("0"), 2), None);
+        assert_eq!(delay(&error("Sun, 06 Nov 1994 08:49:37 GMT"), 1), Some(Duration::from_secs(2)));
+        assert_eq!(delay(&anyhow::anyhow!("invalid credential"), 0), None);
+    }
+}
+
+#[cfg(test)]
+mod integration {
+    use super::*;
+    use axum::{Json, Router, response::IntoResponse, routing::post};
+    use serde_json::{Value, json};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[tokio::test]
+    async fn retry_only_before_visible_output() -> Result<()> {
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let client = LlmClient::new(format!("http://{}", listener.local_addr()?), None, "test".into());
+        let router = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let n = seen.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert_eq!(body["messages"][0]["content"], "test");
+                    match n {
+                        0 => reqwest::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        1 => Json(json!({"choices":[{"message":{"role":"assistant","content":"ok"}}]}))
+                            .into_response(),
+                        2 => (
+                            [("content-type", "text/event-stream")],
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+                        )
+                            .into_response(),
+                        _ => reqwest::StatusCode::UNAUTHORIZED.into_response(),
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let messages = [Message::user("test")];
+        let mut text = String::new();
+        for (n, expected) in [(2, true), (3, false), (4, false)] {
+            let response =
+                client.chat_stream(&messages, &[], None, |s| text.push_str(s), |_| {}, |_| {}).await;
+            assert_eq!(response.is_ok(), expected);
+            assert_eq!(count.load(Ordering::SeqCst), n);
+        }
+        assert_eq!(text, "okpartial");
+        server.abort();
+        Ok(())
+    }
+}

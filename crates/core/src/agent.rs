@@ -27,8 +27,6 @@ use crate::{
     tools,
 };
 
-const MAX_STEPS: usize = 40;
-
 const SYSTEM_PROMPT: &str = "You are Unum, the user’s personal AI agent. \
 You can use built-in capabilities, connected services, and user-operated environments. \
 Use env_list only for environment tasks, not for service or tool discovery. Rules:\n\
@@ -204,6 +202,9 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     });
     let mut system = System::default();
     system.text.push_str(SYSTEM_PROMPT);
+    if turn.conv.unattended() {
+        system.text.push_str("\nReport failures and missing results explicitly. Continue independent work where safe. Never repeat a failed write or bypass a denial.\n");
+    }
     if let (Some(p), Some(c)) = (turn.project, &project_ctx) {
         system.text.push_str(&c.prompt(p));
     }
@@ -251,6 +252,8 @@ pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatComma
     tokio::select! {_=stopped(&mut stop)=>return Ok(true),_=turn.mcp.rediscover(true)=>{}}
     let Prepared { catalog, system, inherited_prompt_len, specs, mcp, features, delegation } =
         prepare(turn).await?;
+    let resume = matches!(command, Some(unum_proto::client::ChatCommand::Resume));
+    let command = command.filter(|_| !resume);
     let runner = Runner {
         turn,
         features: &features,
@@ -260,9 +263,8 @@ pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatComma
         system: &system.text,
         inherited_prompt_len,
         worker: None,
-        limit: MAX_STEPS,
     };
-    Ok(matches!(runner.execute(command, &delegation).await?, Outcome::Cancelled))
+    Ok(matches!(runner.execute(command, &delegation, resume).await?, Outcome::Cancelled))
 }
 
 pub(crate) async fn scheduled(
@@ -282,7 +284,6 @@ pub(crate) async fn scheduled(
         system: &p.system.text,
         inherited_prompt_len: p.inherited_prompt_len,
         worker: None,
-        limit: 0,
     };
     let mut host = CodeHost::new(&runner);
     crate::runtime::scheduled(&mut host, turn, name, tool, args, digest).await
@@ -291,7 +292,6 @@ pub(crate) async fn scheduled(
 pub(crate) enum Outcome {
     Completed(String),
     Cancelled,
-    Limit,
 }
 
 const DELEGATED: &str = "\nYou are a delegated assistant. Work only on the supplied task. Do not delegate. Return a concise report with evidence. If blocked, start with BLOCKED:.";
@@ -309,7 +309,6 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
         .cloned()
         .collect();
     let system = format!("{}{DELEGATED}", &parent.system[..parent.inherited_prompt_len]);
-    let limit = settings.subagents.max_steps as usize;
     Runner {
         turn: &turn,
         features,
@@ -319,9 +318,8 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
         system: &system,
         inherited_prompt_len: system.len(),
         worker: Some(worker),
-        limit,
     }
-    .execute(None, &settings.subagents)
+    .execute(None, &settings.subagents, false)
     .await
 }
 
@@ -334,20 +332,22 @@ pub(crate) struct Runner<'a> {
     system: &'a str,
     inherited_prompt_len: usize,
     worker: Option<&'a crate::subagents::Worker<'a>>,
-    limit: usize,
 }
 impl Runner<'_> {
     async fn execute(
         &self,
         command: Option<&unum_proto::client::ChatCommand>,
         delegation: &unum_proto::features::SubagentSettings,
+        resume: bool,
     ) -> Result<Outcome> {
-        let Self { turn, worker, limit, .. } = *self;
+        let Self { turn, worker, .. } = *self;
         let conv = turn.conv;
         let mut remaining = delegation.max_runs_per_turn;
 
         let mut stop = conv.stop_signal();
-        for step in 0..limit {
+        // Progress is telemetry, not a budget. Stop on completion, cancellation or error.
+        let mut step = 0_u32;
+        loop {
             // Freeze one consistent view for the request and its entire batch of calls.
             let instructions;
             let live;
@@ -381,19 +381,28 @@ impl Runner<'_> {
                     system: &prepared.system.text,
                     inherited_prompt_len: prepared.inherited_prompt_len,
                     worker,
-                    limit,
                 };
                 &refreshed
             };
             let Runner { turn, mcp, specs, system, .. } = *active;
+            let continued;
+            let system = if resume {
+                continued = format!(
+                    "{system}\nThe user requested resuming the interrupted task. Continue from the saved results and any partial answer. Never replay completed actions or repeat an uncertain write. Verify external state or ask when unclear."
+                );
+                &continued
+            } else {
+                system
+            };
             let manager = crate::context::Manager::new(turn.llm, system, specs)?;
             if let Some(w) = worker {
-                w.step(step + 1);
+                w.step(step.saturating_add(1));
             }
             use unum_proto::client::Phase;
             if step > 0 {
                 conv.progress(Phase::Reviewing, None);
             }
+            step = step.saturating_add(1);
             let summary_id = Uuid::new_v4();
             let mut overflow = false;
             let (reply, usage) = loop {
@@ -411,6 +420,11 @@ impl Runner<'_> {
                 }
                 if command.is_some() {
                     return Ok(Outcome::Completed(String::new()));
+                }
+                if resume && messages.last().is_some_and(|m| m.role == "assistant") {
+                    messages.push(crate::llm::Message::user(
+                        "Continue after the partial response without repeating it.",
+                    ));
                 }
                 let key = turn.llm.window_key(&turn.llm.model);
                 let has_images = messages.iter().any(|m| !m.images.is_empty());
@@ -490,7 +504,7 @@ impl Runner<'_> {
                     }
                 }
             };
-            conv.commit_reply(&reply).await;
+            conv.commit_reply(&reply).await?;
             if worker.is_none() {
                 // The reply is part of the next request.
                 let mut next = usage;
@@ -518,11 +532,16 @@ impl Runner<'_> {
                 if let Some(w) = worker {
                     w.tool(name, &args);
                 }
+                let mut authorized = false;
                 let result = tokio::select! {
                     r = async {
                         if let Some(e)=&problem {bail!("{e}");}
                         if name=="tool_search" {return active.catalog.search(&args);}
+                        if resume && !repeatable_read(mcp, name) && conv.already_completed(name, &args) {
+                            bail!("Already completed. Use the saved result; do not repeat this action.");
+                        }
                         authorize(turn,mcp,name,&args,worker).await?;
+                        authorized = true;
                         if name=="subagent_run" {
                             return Box::pin(crate::subagents::batch(active, delegation, id, &args, &mut remaining)).await;
                         }
@@ -536,14 +555,14 @@ impl Runner<'_> {
                 let result = if problem.is_none()
                     && worker.is_none()
                     && name == "browser_request_help"
-                    && matches!(result, Some(Err(_)))
+                    && matches!(&result, Some(Err(e)) if e.is::<crate::browser::HandoffCancelled>())
                 {
                     None
                 } else {
                     result
                 };
                 let Some(result) = result else {
-                    if worker.is_none() && name == "browser_request_help" {
+                    if worker.is_none() && name == "browser_request_help" && *stop.borrow() {
                         turn.browsers.close(conv.id).await;
                     }
                     conv.tool_finished(id, &call.id, false, CANCELLED.into()).await;
@@ -562,7 +581,12 @@ impl Runner<'_> {
                 if let Some(w) = worker {
                     w.output(ok, &output);
                 }
-                if !ok && conv.unattended() && problem.is_none() && name != "tool_search" {
+                // An ordinary authorized tool error is evidence, not a reason to kill
+                // a scheduled agent. Never continue through a missing approval.
+                if conv.unattended()
+                    && (conv.needs_attention()
+                        || (!ok && !authorized && problem.is_none() && name != "tool_search"))
+                {
                     conv.tool_finished(id, &call.id, false, output.clone()).await;
                     for rest in calls {
                         let id = Uuid::new_v4();
@@ -574,12 +598,6 @@ impl Runner<'_> {
                 conv.tool_finished(id, &call.id, ok, output).await;
             }
         }
-        if conv.unattended() {
-            bail!("Reached step limit");
-        }
-        conv.on_text(&format!("Stopped after {limit} steps."));
-        conv.commit_partial().await;
-        Ok(Outcome::Limit)
     }
 }
 
@@ -591,6 +609,24 @@ pub(crate) fn service_key(mcp: &mcp_tools::McpTurn, name: &str) -> Option<String
 }
 pub(crate) fn is_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
     mcp.read_only.contains(name) && mcp.routes.contains_key(name)
+}
+
+fn repeatable_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
+    is_read(mcp, name)
+        || matches!(
+            name,
+            "env_read_file"
+                | "env_list"
+                | "env_list_dir"
+                | "env_status"
+                | "file_list"
+                | "file_read"
+                | "skill_read"
+                | "skill_list"
+                | "skill_tree"
+                | "notes_search"
+                | "notes_read"
+        )
 }
 
 mod code_host;

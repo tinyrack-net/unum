@@ -2,6 +2,7 @@
 pub mod catalog;
 mod native;
 mod openai_chat;
+mod retry;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Protocol {
@@ -65,6 +66,14 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<reqwest::Resp
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
+    }
+    if matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504) {
+        let after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(retry::retry_after);
+        return Err(retry::Transient { status, after }.into());
     }
     let body = resp.text().await.unwrap_or_default().to_ascii_lowercase();
     if status.as_u16() == 413

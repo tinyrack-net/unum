@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 impl LlmClient {
-    pub async fn chat_stream(
+    pub(super) async fn chat_once(
         &self,
         messages: &[Message],
         tools: &[ToolSpec],

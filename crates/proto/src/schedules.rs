@@ -59,6 +59,8 @@ pub struct Definition {
     pub project_id: Option<Uuid>,
     pub notify: Notify,
     pub grace_minutes: Option<i64>,
+    /// 0 disables the deadline; 1..=60 sets a limit. Missing/null in stored
+    /// definitions means 15 minutes. Omission on create defaults to 0; edits inherit.
     pub timeout_minutes: Option<i64>,
 }
 #[derive(Serialize, Deserialize)]

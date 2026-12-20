@@ -834,6 +834,8 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
     kinds = sorted(s["kind"] for s in (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json())
     check("login" in kinds and "browser_state" in kinds, f"the vault holds the sign-in and the saved state ({kinds})")
 
+    _, events = await chat(token, script(call('browser_request_help'), '@say continued'))
+    check(answer(events) == 'continued' and 'error:' in outputs(events), 'technical handoff failure does not cancel the turn')
     help_script = script(call("browser_open", {"url": f"{SITE}/help"}),
                          call("browser_request_help", {}),
                          "@say {{last}}")
@@ -1134,6 +1136,20 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
         text = "".join(i["text"] for i in opened["items"] if i["type"] == "assistant") + answer(rest)
         check(opened["running"] and text.rstrip().endswith("60"), f"reattached to a running turn (running={opened['running']})")
 
+    # Resume from the tool boundary in the same conversation, not a regeneration.
+    async with Chat(token) as retry:
+        await retry.open()
+        failed = await retry.turn(script(call('file_list'), '@fail 400 recover-on-resume'))
+        check(calls(failed) == ['file_list'] and any(e['type']=='error' for e in failed), 'failure after a saved result')
+        resume = json.dumps({'type':'execute_command', 'command':{'name':'resume'}})
+        await retry.ws.send(resume)
+        events = []
+        while (event := await retry.recv(8))['type'] != 'turn_done':
+            events.append(event)
+        check(not calls(events) and answer(events) == 'resumed []', 'resume reuses a saved result without replay')
+        await retry.ws.send(resume)
+        check((await retry.recv(8))['type']=='error', 'cannot resume a completed turn')
+
     # LLM errors surface as an error event.
     _, ev = await chat(token, "@fail 500 mock outage")
     # The created conversation title contains the user's script, not the upstream error.
@@ -1189,10 +1205,16 @@ async def subagent_checks(c, token, h):
         finally:
             await c.delete(BASE+'/api/mcp/'+server['id'],headers=h)
             await c.delete(BASE+'/api/skills/'+skill['id'],headers=h)
+        # Old clients still send max_steps. Neither the stored value nor the old
+        # fixed parent limit may truncate a running task.
         await configure(max_steps=1)
-        _, ev = await chat(token, script(delegate(call('notes_search')), '@say done'), on_request=approve)
-        check('limit_reached' in outputs(ev), 'child stops at step cap')
-        await configure(max_steps=20)
+        steps = [call('skill_list')] * 40
+        child = script(*steps, '@say child-finished')
+        _, ev = await chat(token, script(delegate(child), *steps, '@say parent-finished'), on_request=approve)
+        result = json.loads(next(e['output'] for e in ev if e['type'] == 'tool_result'))['results'][0]
+        check(result['status'] == 'completed' and result['steps'] == 41 and result['summary'] == 'child-finished',
+              'child continues beyond the legacy step budget')
+        check(answer(ev) == 'parent-finished' and len(calls(ev)) == 41, 'parent continues past 40 steps')
         cid, ev = await chat(token, script(delegate(script(execute('subagent_run'), '@say safe'), script(execute('notes_write', {'title':'Inherited','content':'child write'}), '@say safe')), '@say done'), on_request=approve)
         runs = [e['run'] for e in ev if e['type'] == 'subagent' and e['run']['status'] == 'completed']
         check(len(runs) == 2 and [r['activity'][0]['ok'] for r in sorted(runs, key=lambda r:r['task']['title'])] == [False, True] and calls(ev) == ['subagent_run'], 'recursion blocked and write inherited')
@@ -1335,7 +1357,13 @@ async def schedule_checks(c, token, h):
     finally:
         (await c.put(policy_url, headers=h, json={**policy, 'revision':saved.json()['revision']})).raise_for_status()
         await c.delete(BASE + '/api/capsules/scheduled-test', headers=h)
-    check((await change('delete', 5)).is_success, 'delete schedule')
+    definition['action'] = dict(type='agent', prompt=script(call('skill_read', {'name':'missing-fixture'}), call('file_list'), '@say report {{out:0}} {{out:1}}'))
+    check((await change('edit', 5, definition=definition)).is_success, 'configure independent scheduled checks')
+    await change('run', 6)
+    report = await result(6)
+    check(report['state'] == 'succeeded' and 'error:' in report['result'] and '[]' in report['result'],
+          'scheduled tool failure allows independent checks and a report')
+    check((await change('delete', 6)).is_success, 'delete schedule')
 
 
 async def note_checks(c, token, h):

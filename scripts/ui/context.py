@@ -182,6 +182,7 @@ async def main():
             await page.keyboard.type('/')
             compact = host.get_by_role('button', name='/compact').first
             await compact.wait_for()
+            await host.get_by_role('button', name='/resume').first.wait_for()
             assert '[focus]' not in await compact.inner_text()
             for scheme in ('dark', 'light'):
                 await page.emulate_media(color_scheme=scheme)
