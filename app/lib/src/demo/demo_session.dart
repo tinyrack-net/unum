@@ -378,22 +378,36 @@ class _DemoChat extends ChatConnection {
   @override
   void ping() => onReceive?.call();
   @override
-  void usage({ModelSelection? selection}) => _stream.add(
-    ContextUsage.fromJson({
-      'model': 'demo',
-      'window': 128000,
-      'fixed': 3000,
-      'history': 94000,
-      'budget': 125000,
-      'summary': 0,
-      'compact_at': 100000,
-    }),
+  void usage({required int requestId, ModelSelection? selection}) => _stream.add(
+    ContextUsage.fromJson(
+      {
+        'model': selection?.model ?? 'demo',
+        'window': 128000,
+        'fixed': 3000,
+        'history': 94000,
+        'budget': 125000,
+        'summary': 0,
+        'compact_at': 100000,
+      },
+      id: id,
+      revision: 0,
+      requestId: requestId,
+    ),
   );
   @override
-  void open(String? id, {String? project}) {
+  void open(String? id, {String? project, required int requestId, ModelSelection? selection}) {
     _turn++;
     this.id = id;
-    _stream.add(Opened(id, List.of(store.history[id] ?? []), running: id == 'demo' && store.running));
+    _stream.add(
+      Opened(
+        id,
+        List.of(store.history[id] ?? []),
+        running: id == 'demo' && store.running,
+        revision: 0,
+        requestId: requestId,
+      ),
+    );
+    usage(requestId: requestId, selection: selection);
   }
 
   @override

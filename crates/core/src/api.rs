@@ -48,6 +48,8 @@ mod schedules;
 
 pub fn router(app: AppState) -> Router {
     let web = ServeDir::new(&app.args.web_dir).fallback(ServeFile::new(app.args.web_dir.join("index.html")));
+    let (changes, _) = tokio::sync::watch::channel(());
+    let notify = changes.clone();
     let api = Router::new()
         .route("/status", get(status))
         .route("/setup", post(setup))
@@ -125,11 +127,29 @@ pub fn router(app: AppState) -> Router {
         .route("/envs/{name}/dir", get(list_env_dir))
         .route("/envs/{name}/search-dirs", get(search_env_dirs))
         // An unknown API path is an error, not the web client.
-        .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") });
+        .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such API endpoint") })
+        // Notify all open devices only after a successful context-affecting write.
+        .layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let notify = notify.clone();
+                async move {
+                    let changed = !req.method().is_safe()
+                        && matches!(
+                            req.uri().path().split('/').nth(1),
+                            Some("settings" | "skills" | "mcp" | "envs" | "capsules" | "files" | "projects")
+                        );
+                    let response = next.run(req).await;
+                    if changed && response.status().is_success() {
+                        notify.send_replace(());
+                    }
+                    response
+                }
+            },
+        ));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/oauth/callback", get(oauth_callback))
-        .route("/ws", get(ws_handler))
+        .route("/ws", get(ws_handler).layer(axum::Extension(changes)))
         .route(unum_proto::device::DEVICE_PATH, get(device_ws))
         .merge(app.hub.routes())
         .nest("/api", api)
@@ -669,15 +689,52 @@ async fn estimate_usage(
     crate::agent::usage(&deps.turn(conv)).await.map_err(|e| format!("{e:#}"))
 }
 
+/// A projection is private to the socket (a model choice may still be unsent).
+/// Rebuild the fixed prompt from current tools and instructions, reusing the
+/// conversation's tokenized history. Never hold up Stop or publish a projection
+/// that raced with a turn.
+fn preview_context(
+    app: AppState,
+    out: mpsc::Sender<CoreToClient>,
+    conv: Option<Arc<Conversation>>,
+    project: Option<Uuid>,
+    selection: Option<ModelSelection>,
+    request_id: Option<u64>,
+    revision: u64,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let result = match resolve_model(&app, conv.as_deref(), selection).await {
+            Ok((llm_for, _)) => estimate_usage(&app, conv.as_deref(), project, llm_for).await,
+            Err(e) => Err(e),
+        };
+        if conv.as_ref().is_some_and(|c| c.context_revision() != revision) {
+            return;
+        }
+        let msg = match result {
+            Ok(usage) => CoreToClient::ContextUsage { usage, id: conv.map(|c| c.id), revision, request_id },
+            Err(message) if request_id.is_none() => CoreToClient::Error { message },
+            // A background projection is not a chat turn (e.g. first setup).
+            Err(_) => return,
+        };
+        let _ = out.send(msg).await;
+    })
+}
+
 /// Browsers cannot set headers on WebSocket requests, so the token may also
 /// come from the `token` query parameter (see [`bearer`]).
-async fn ws_handler(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| chat_session(app, socket))
+async fn ws_handler(
+    State(app): State<AppState>,
+    _: Authed,
+    axum::Extension(changes): axum::Extension<tokio::sync::watch::Sender<()>>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| chat_session(app, socket, changes.subscribe()))
 }
 
 /// One WebSocket follows one conversation at a time. Turns run in their own
 /// task (see [`chat`]), so closing the socket does not cancel a reply.
-async fn chat_session(app: AppState, socket: WebSocket) {
+async fn chat_session(app: AppState, socket: WebSocket, mut changes: tokio::sync::watch::Receiver<()>) {
+    let mut subscribed = false;
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<CoreToClient>(256);
     let writer = tokio::spawn(async move {
@@ -693,7 +750,20 @@ async fn chat_session(app: AppState, socket: WebSocket) {
     // The project a new conversation (opened with id None) will belong to.
     let mut new_project: Option<Uuid> = None;
     let mut forward: Option<tokio::task::JoinHandle<()>> = None;
-    while let Some(Ok(msg)) = stream.next().await {
+    let mut preview: Option<tokio::task::JoinHandle<()>> = None;
+    let (lagged, mut resync) = mpsc::channel(1);
+    loop {
+        let Some(Ok(msg)) = (tokio::select! {
+            _ = resync.recv() => break,
+            result = changes.changed(), if subscribed => {
+                if result.is_err() { break; }
+                if out_tx.send(CoreToClient::ContextChanged).await.is_err() { break; }
+                continue;
+            },
+            msg = stream.next() => msg,
+        }) else {
+            break;
+        };
         let Message::Text(text) = msg else { continue };
         let send_error = |message: String| {
             let out = out_tx.clone();
@@ -701,11 +771,19 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                 let _ = out.send(CoreToClient::Error { message }).await;
             }
         };
-        match serde_json::from_str::<ClientToCore>(&text) {
+        let input = serde_json::from_str::<ClientToCore>(&text);
+        if matches!(input, Ok(ClientToCore::Open { .. } | ClientToCore::Usage { .. }))
+            && let Some(task) = preview.take()
+        {
+            task.abort();
+        }
+        match input {
             Ok(ClientToCore::Ping) => {
                 let _ = out_tx.send(CoreToClient::Pong).await;
             }
-            Ok(ClientToCore::Open { id, project }) => {
+            Ok(ClientToCore::Open { id, project, request_id, selection }) => {
+                changes.borrow_and_update();
+                subscribed = request_id.is_some();
                 if let Some(f) = forward.take() {
                     f.abort();
                 }
@@ -723,11 +801,25 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     let _ = out_tx
                         .send(CoreToClient::Opened {
                             id: None,
+                            request_id,
+                            revision: 0,
+                            usage: None,
                             items: vec![],
                             running: false,
                             activity: None,
                         })
                         .await;
+                    if request_id.is_some() {
+                        preview = Some(preview_context(
+                            app.clone(),
+                            out_tx.clone(),
+                            None,
+                            new_project,
+                            selection,
+                            request_id,
+                            0,
+                        ));
+                    }
                     continue;
                 };
                 let Some(conv) = app.conversations.get(id).await else {
@@ -735,6 +827,9 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     let _ = out_tx
                         .send(CoreToClient::Opened {
                             id: None,
+                            request_id,
+                            revision: 0,
+                            usage: None,
                             items: vec![],
                             running: false,
                             activity: None,
@@ -747,15 +842,42 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     send_error(e.to_string()).await;
                     continue;
                 }
+                // Commands can run under a temporary model. Don't restore a
+                // different model's snapshot as the next input after a reopen.
+                if !opened.running
+                    && let Some(saved) = &opened.usage
+                {
+                    let route = conv.route();
+                    if route.is_none_or(|r| {
+                        r.model != saved.model || r.context_window.is_some_and(|w| w != saved.window)
+                    }) {
+                        opened.usage = None;
+                    }
+                }
+                let needs_projection = !opened.running || opened.usage.is_none();
                 let _ = out_tx
                     .send(CoreToClient::Opened {
                         id: Some(id),
+                        request_id,
+                        revision: opened.revision,
+                        usage: if opened.running || selection.is_none() { opened.usage } else { None },
                         items: opened.items,
                         running: opened.running,
                         activity: opened.activity,
                     })
                     .await;
-                forward = Some(follow(opened.events, out_tx.clone()));
+                forward = Some(follow(opened.events, out_tx.clone(), lagged.clone()));
+                if request_id.is_some() && needs_projection {
+                    preview = Some(preview_context(
+                        app.clone(),
+                        out_tx.clone(),
+                        Some(conv.clone()),
+                        None,
+                        if opened.running { None } else { selection },
+                        request_id,
+                        opened.revision,
+                    ));
+                }
                 current = Some(conv);
             }
             Ok(input @ (ClientToCore::UserMessage { .. } | ClientToCore::ExecuteCommand { .. })) => {
@@ -781,6 +903,9 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     }
                     _ => unreachable!(),
                 };
+                if let Some(task) = preview.take() {
+                    task.abort();
+                }
                 let (llm_for, route) = match resolve_model(&app, current.as_deref(), selection).await {
                     Ok(r) => r,
                     Err(message) => {
@@ -793,7 +918,7 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     None => match app.conversations.create(&text, new_project).await {
                         Ok(c) => {
                             let _ = out_tx.send(CoreToClient::Created { conversation: c.summary() }).await;
-                            forward = Some(follow(c.open().events, out_tx.clone()));
+                            forward = Some(follow(c.open().events, out_tx.clone(), lagged.clone()));
                             current = Some(c.clone());
                             c
                         }
@@ -815,27 +940,17 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     send_error(format!("{e:#}")).await;
                 }
             }
-            Ok(ClientToCore::Usage { selection }) => {
-                let usage = match resolve_model(&app, current.as_deref(), selection).await {
-                    Ok((llm_for, _)) => {
-                        // The last reported usage is what the provider
-                        // counted; keep it while the model and window match.
-                        let probe = llm_for(Uuid::nil());
-                        match current.as_ref().and_then(|c| c.usage()) {
-                            Some(saved) if saved.model == probe.model && saved.window == probe.window => {
-                                Ok(saved)
-                            }
-                            _ => estimate_usage(&app, current.as_deref(), new_project, llm_for).await,
-                        }
-                    }
-                    Err(message) => Err(message),
-                };
-                match usage {
-                    Ok(usage) => {
-                        let _ = out_tx.send(CoreToClient::ContextUsage { usage }).await;
-                    }
-                    Err(message) => send_error(message).await,
-                }
+            Ok(ClientToCore::Usage { selection, request_id }) => {
+                let revision = current.as_ref().map_or(0, |c| c.context_revision());
+                preview = Some(preview_context(
+                    app.clone(),
+                    out_tx.clone(),
+                    current.clone(),
+                    new_project,
+                    selection,
+                    request_id,
+                    revision,
+                ));
             }
             Ok(ClientToCore::Stop) => {
                 if let Some(c) = &current {
@@ -858,6 +973,9 @@ async fn chat_session(app: AppState, socket: WebSocket) {
     }
     if let Some(f) = forward.take() {
         f.abort();
+    }
+    if let Some(task) = preview {
+        task.abort();
     }
     drop(out_tx);
     let _ = writer.await;
@@ -990,6 +1108,7 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
 fn follow(
     mut events: tokio::sync::broadcast::Receiver<CoreToClient>,
     out: mpsc::Sender<CoreToClient>,
+    lagged: mpsc::Sender<()>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -1001,13 +1120,9 @@ fn follow(
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     warn!("chat listener lagged by {n} events");
-                    let _ = out
-                        .send(CoreToClient::Error {
-                            message:
-                                "Some live updates were skipped. Reopen the conversation to see everything."
-                                    .into(),
-                        })
-                        .await;
+                    // Force a new atomic open rather than appending deltas to a corrupt snapshot.
+                    let _ = lagged.try_send(());
+                    break;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }

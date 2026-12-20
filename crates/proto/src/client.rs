@@ -28,6 +28,10 @@ pub enum ClientToCore {
     /// `Opened` and, for an existing conversation, its transcript.
     Open {
         #[serde(default)]
+        request_id: Option<u64>,
+        #[serde(default)]
+        selection: Option<ModelSelection>,
+        #[serde(default)]
         id: Option<Uuid>,
         /// For a new conversation (`id: None`): the project it belongs to.
         #[serde(default)]
@@ -49,6 +53,8 @@ pub enum ClientToCore {
     /// conversation, where only the system prompt and tools count. Answered
     /// with `ContextUsage`.
     Usage {
+        #[serde(default)]
+        request_id: Option<u64>,
         #[serde(default)]
         selection: Option<ModelSelection>,
     },
@@ -306,7 +312,15 @@ pub enum CoreToClient {
     Subagent {
         run: crate::subagents::Run,
     },
+    /// The fixed prompt or model settings changed; refresh the active selection.
+    ContextChanged,
     ContextUsage {
+        #[serde(default)]
+        request_id: Option<u64>,
+        #[serde(default)]
+        revision: u64,
+        #[serde(default)]
+        id: Option<Uuid>,
         usage: ContextUsage,
     },
     Compacted {
@@ -318,6 +332,12 @@ pub enum CoreToClient {
     /// Answer to `Open`. `items` is the transcript so far; `running` is true
     /// when a turn of this conversation is still in progress.
     Opened {
+        #[serde(default)]
+        request_id: Option<u64>,
+        #[serde(default)]
+        revision: u64,
+        #[serde(default)]
+        usage: Option<ContextUsage>,
         #[serde(default)]
         id: Option<Uuid>,
         items: Vec<TranscriptItem>,

@@ -12,9 +12,12 @@ const PROMPT: &str = "Unum context checkpoint. Summarize the supplied chronologi
 pub struct Manager<'a> {
     llm: &'a LlmClient,
     system: &'a str,
+    key: [u8; 32],
     fixed: usize,
     budget: usize,
     tokenizer: &'static tiktoken_rs::CoreBPE,
+    attachments: Option<&'a crate::attachments::Attachments>,
+    vision: bool,
     totals: std::sync::Mutex<unum_proto::subagents::TokenUsage>,
 }
 
@@ -29,10 +32,29 @@ fn count(bpe: &tiktoken_rs::CoreBPE, mut s: &str) -> usize {
     total
 }
 
-fn message_cost(tokenizer: &tiktoken_rs::CoreBPE, m: &Message) -> usize {
-    count(tokenizer, &serde_json::to_string(m).unwrap())
+pub(crate) fn tokenizer_for(model: &str) -> &'static tiktoken_rs::CoreBPE {
+    tiktoken_rs::bpe_for_model(model.rsplit('/').next().unwrap_or_default())
+        .unwrap_or_else(|_| tiktoken_rs::o200k_base_singleton())
+}
+
+pub(crate) fn message_cost(tokenizer: &tiktoken_rs::CoreBPE, m: &Message) -> usize {
+    // The attachment references (UUIDs, original dimensions, etc.) aren't
+    // sent as JSON to the model. Charge tiles instead, never base64.
+    let mut text;
+    let body = if m.images.is_empty() {
+        m
+    } else {
+        text = m.clone();
+        text.images.clear();
+        &text
+    };
+    count(tokenizer, &serde_json::to_string(body).unwrap())
         + 4
         + m.images.iter().map(|i| i.tokens()).sum::<usize>()
+}
+
+pub(crate) fn summary_cost(tokenizer: &tiktoken_rs::CoreBPE, s: &str) -> usize {
+    if s.is_empty() { 0 } else { message_cost(tokenizer, &Message::user(format!("{HANDOFF}{s}"))) }
 }
 
 fn render(mut m: Message) -> String {
@@ -60,14 +82,49 @@ fn cutoff(history: &[Message], costs: &[usize], limit: usize, manual: bool) -> u
 }
 
 impl<'a> Manager<'a> {
+    #[cfg(test)]
     pub fn new(llm: &'a LlmClient, system: &'a str, tools: &[ToolSpec]) -> Result<Self> {
-        let tokenizer = tiktoken_rs::bpe_for_model(llm.model.rsplit('/').next().unwrap_or_default())
-            .unwrap_or_else(|_| tiktoken_rs::o200k_base_singleton());
-        let system_tokens = count(tokenizer, system);
-        let fixed = system_tokens + count(tokenizer, &serde_json::to_string(tools)?) + 32;
+        Self::for_chat(None, llm, system, tools)
+    }
+    pub fn for_chat(
+        conv: Option<&Conversation>,
+        llm: &'a LlmClient,
+        system: &'a str,
+        tools: &[ToolSpec],
+    ) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        let tokenizer = tokenizer_for(&llm.model);
+        let tools = serde_json::to_string(tools)?;
+        let identity = Sha256::new()
+            .chain_update(llm.window_key(&llm.model))
+            .chain_update(llm.window.to_le_bytes())
+            .chain_update(&tools);
+        let exact = identity.clone().chain_update(system).finalize().into();
+        let compute = || count(tokenizer, system) + count(tokenizer, &tools) + 32;
+        let fixed = conv.map_or_else(compute, |c| c.fixed_cost(exact, compute));
+        // The scheduler injects a new clock reading on each preparation. Its
+        // actual size is counted above; it need not invalidate prefix calibration.
+        let key = if let Some((before, clock)) = system.rsplit_once("\nServer time: ")
+            && let Some((stamp, after)) = clock.split_once(". For scheduling confirm ambiguous time zones;")
+            && chrono::DateTime::parse_from_rfc3339(stamp).is_ok()
+        {
+            identity.chain_update(before).chain_update(after).finalize().into()
+        } else {
+            exact
+        };
         let window = llm.window.min(100_000_000);
         let budget = window.saturating_sub(fixed + window / 20 + (window / 8).min(16384));
-        Ok(Self { llm, system, fixed, budget, tokenizer, totals: Default::default() })
+        Ok(Self {
+            llm,
+            key,
+            system,
+            fixed,
+            budget,
+            tokenizer,
+            attachments: None,
+            vision: true,
+            totals: Default::default(),
+        })
     }
     fn tokens(&self, s: &str) -> usize {
         count(self.tokenizer, s)
@@ -88,11 +145,10 @@ impl<'a> Manager<'a> {
         totals.clone()
     }
     fn summary_cost(&self, s: &str) -> usize {
-        if s.is_empty() { 0 } else { self.cost(&Message::user(format!("{HANDOFF}{s}"))) }
+        summary_cost(self.tokenizer, s)
     }
-    /// Usage of a request with `history` message tokens, of which `summary`
-    /// are a compaction handoff. `measured` when the provider counted it.
-    pub fn usage(&self, history: usize, summary: usize, measured: bool) -> ContextUsage {
+    // Appended messages remain estimates even after prefix calibration.
+    fn usage(&self, history: usize, summary: usize) -> ContextUsage {
         ContextUsage {
             model: self.llm.model.clone(),
             window: self.llm.window,
@@ -102,24 +158,91 @@ impl<'a> Manager<'a> {
             compact_at: self.budget * 8 / 10,
             history,
             summary,
-            measured,
+            measured: false,
         }
     }
-    pub fn report(&self, conv: &Conversation, usage: ContextUsage) -> ContextUsage {
-        conv.set_usage(usage.clone());
-        usage
+    pub fn with_images(mut self, attachments: &'a crate::attachments::Attachments, vision: bool) -> Self {
+        self.attachments = Some(attachments);
+        self.vision = vision;
+        self
     }
 
-    /// The usage of the conversation's next request, without preparing it.
-    pub async fn estimate(&self, conv: &Conversation) -> Result<ContextUsage> {
-        let (_, summary, history) = conv.active_history();
+    // Resolve the image projection before budgeting, not just at inference.
+    // Availability may change even while the underlying history is immutable.
+    async fn projection(
+        &self,
+        conv: &Conversation,
+        prepare: bool,
+    ) -> Result<(usize, String, Vec<Message>, Vec<usize>)> {
         let tokenizer = self.tokenizer;
-        let history = tokio::task::spawn_blocking(move || {
-            history.iter().map(|m| message_cost(tokenizer, m)).sum::<usize>()
+        let (offset, summary, mut messages, mut costs) = conv.cost_snapshot(tokenizer, prepare);
+        for message in &mut messages {
+            if message.images.is_empty() {
+                continue;
+            }
+            if !self.vision {
+                *message = message.without_images();
+            } else if let Some(files) = self.attachments {
+                for image in std::mem::take(&mut message.images) {
+                    if files.find(image.attachment).await?.is_some() {
+                        message.images.push(image);
+                    }
+                }
+            }
+        }
+        if !costs.contains(&0) {
+            return Ok((offset, summary, messages, costs));
+        }
+        let (messages, costs) = tokio::task::spawn_blocking(move || {
+            // A preview only clones cache misses; prepare needs all messages.
+            let mut pending = messages.iter();
+            for (i, cost) in costs.iter_mut().enumerate() {
+                if *cost == 0 {
+                    let m = if prepare { &messages[i] } else { pending.next().unwrap() };
+                    *cost = message_cost(tokenizer, m);
+                }
+            }
+            (messages, costs)
         })
         .await?;
+        conv.cache_costs(tokenizer, offset, &costs);
+        Ok((offset, summary, messages, costs))
+    }
+
+    // The provider saw only the prefix. Add local costs for subsequent
+    // messages, never charge the observed prefix twice or mark the total exact.
+    fn calibrated(&self, conv: &Conversation, offset: usize, raw: usize, summary: usize) -> usize {
+        if let Some(o) = conv.observation()
+            && o.key == self.key
+            && o.offset == offset
+            && raw >= o.estimated
+        {
+            return (raw - o.estimated + o.actual).max(summary);
+        }
+        raw
+    }
+    pub fn observe(&self, conv: &Conversation, input: usize, messages: &[Message], usage: &ContextUsage) {
+        // Image availability can change independently of the immutable log.
+        if input <= self.fixed || input > self.llm.window || messages.iter().any(|m| !m.images.is_empty()) {
+            return;
+        }
+        let actual = input - self.fixed;
+        if actual < usage.summary {
+            return;
+        }
+        let mut raw = usage.history;
+        if let Some(o) = conv.observation()
+            && o.key == self.key
+            && raw >= o.actual
+        {
+            raw = raw - o.actual + o.estimated;
+        }
+        conv.observe(self.key, raw, actual);
+    }
+    pub async fn estimate(&self, conv: &Conversation) -> Result<ContextUsage> {
+        let (offset, summary, _, costs) = self.projection(conv, false).await?;
         let summary = self.summary_cost(&summary);
-        Ok(self.usage(history + summary, summary, false))
+        Ok(self.usage(self.calibrated(conv, offset, costs.iter().sum::<usize>() + summary, summary), summary))
     }
 
     pub async fn prepare(
@@ -128,20 +251,18 @@ impl<'a> Manager<'a> {
         command: Option<&ChatCommand>,
         overflow: bool,
     ) -> Result<(Vec<Message>, ContextUsage, Option<Checkpoint>)> {
-        let (offset, mut summary, history) = conv.active_history();
-        let tokenizer = self.tokenizer;
-        // Do not block the socket/stop handler while tokenizing a million-token history.
-        let (history, costs) = tokio::task::spawn_blocking(move || {
-            let costs: Vec<_> = history.iter().map(|m| message_cost(tokenizer, m)).collect();
-            (history, costs)
-        })
-        .await?;
-        let before = costs.iter().sum::<usize>() + self.summary_cost(&summary);
+        let (offset, mut summary, history, costs) = self.projection(conv, true).await?;
+        let mut summary_tokens = self.summary_cost(&summary);
+        let raw = costs.iter().sum::<usize>() + summary_tokens;
+        let before = self.calibrated(conv, offset, raw, summary_tokens);
+        // Publish before any fallible/interruptible compaction. Until a new
+        // checkpoint is durable the previous projection remains authoritative.
+        conv.set_usage(self.usage(before, summary_tokens));
         let manual = command.is_some();
         let mut checkpoint = None;
         // The history budget already reserves output space and an estimation margin.
         let required = overflow || before >= self.budget;
-        let budget = if overflow { self.budget.min(before * 2 / 3) } else { self.budget };
+        let budget = if overflow { self.budget.min(raw * 2 / 3) } else { self.budget };
         ensure!(
             self.budget >= 1024,
             "Not enough space for messages. Check context window, project instructions and tools."
@@ -151,7 +272,7 @@ impl<'a> Manager<'a> {
             if !manual && history.last().is_some_and(|m| m.role == "user") {
                 cut = cut.min(history.len() - 1);
             }
-            if manual && before - costs[cut..].iter().sum::<usize>() < 128 {
+            if manual && raw - costs[cut..].iter().sum::<usize>() < 128 {
                 cut = history.len();
             }
             let recent = costs[cut..].iter().sum::<usize>();
@@ -160,7 +281,7 @@ impl<'a> Manager<'a> {
                 "Latest message exceeds the available context. Shorten it or select a larger model."
             );
             if (manual && (history.is_empty() || before < 128))
-                || (!manual && !required && before - recent < 128)
+                || (!manual && !required && raw - recent < 128)
             {
                 conv.notify(CoreToClient::CommandResult {
                     text: "Not enough new history to compact.".into(),
@@ -185,11 +306,12 @@ impl<'a> Manager<'a> {
                 if !group.is_empty() {
                     records.push(group);
                 }
-                let room = budget.min(before) - recent;
+                let room = budget.min(raw) - recent;
                 let target = (budget / 10).min(16384).min(room / 2);
                 match self.reduce(conv, records, focus, target, room, required && !manual).await {
                     Ok(candidate) => {
-                        let after = recent + self.summary_cost(&candidate);
+                        summary_tokens = self.summary_cost(&candidate);
+                        let after = recent + summary_tokens;
                         summary = candidate;
                         checkpoint = Some(Checkpoint {
                             covered_until: offset + cut,
@@ -216,7 +338,6 @@ impl<'a> Manager<'a> {
                 }
             }
         }
-        let summary_cost = self.summary_cost(&summary);
         let mut messages = vec![Message::system(self.system.to_owned())];
         if !summary.is_empty() {
             messages.push(Message::user(format!("{HANDOFF}{summary}")));
@@ -225,7 +346,7 @@ impl<'a> Manager<'a> {
         // must include both the prior handoff and every live tool exchange.
         let skip = checkpoint.as_ref().map_or(0, |c| c.covered_until - offset);
         messages.extend(history.into_iter().skip(skip));
-        let usage = self.usage(checkpoint.as_ref().map_or(before, |c| c.after), summary_cost, false);
+        let usage = self.usage(checkpoint.as_ref().map_or(before, |c| c.after), summary_tokens);
         Ok((messages, usage, checkpoint))
     }
 
@@ -358,3 +479,69 @@ impl<'a> Manager<'a> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod accounting_tests {
+    use super::*;
+    use crate::{chat::Conversations, db::Db, llm::ImagePart};
+
+    #[tokio::test]
+    async fn vision_projection_is_shared_by_estimate_prepare_and_cutoff() -> Result<()> {
+        let conv =
+            Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+        let llm = LlmClient::new(String::new(), None, "test".into());
+        let mut manager = Manager::new(&llm, "system", &[])?;
+        let mut user = Message::user("photo");
+        let text = manager.cost(&user);
+        user.images.push(ImagePart {
+            attachment: uuid::Uuid::new_v4(),
+            mime: "image/png".into(),
+            width: 1024,
+            height: 1024,
+            data: None,
+        });
+        let expected = text + user.images[0].tokens();
+        conv.commit_reply(&user).await?;
+        assert_eq!(manager.estimate(&conv).await?.history, expected);
+        let (messages, usage, _) = manager.prepare(&conv, None, false).await?;
+        assert_eq!(usage.history, expected);
+        assert_eq!(cutoff(&messages[1..], &[usage.history], expected - 1, false), 1);
+        manager.vision = false;
+        let fallback = manager.cost(&user.without_images());
+        assert!(fallback < expected);
+        assert_eq!(manager.estimate(&conv).await?.history, fallback);
+        let (messages, usage, _) = manager.prepare(&conv, None, false).await?;
+        assert!(messages[1].images.is_empty());
+        assert_eq!(usage.history, fallback);
+        assert_eq!(conv.active_history().2[0].images.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn provider_input_is_not_a_measurement_of_the_next_turn() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
+        let llm = LlmClient::new(String::new(), None, "test".into());
+        let manager = Manager::new(&llm, "system", &[])?;
+        conv.commit_reply(&Message::user("hello")).await?;
+        let (messages, initial, _) = manager.prepare(&conv, None, false).await?;
+        manager.observe(&conv, initial.fixed + 42, &messages, &initial);
+        let reply = Message::assistant("ready");
+        let totals = manager.account(&crate::llm::Usage { input: Some(12345), output: Some(4) }, 0, &reply);
+        assert_eq!(totals.input, 12345);
+        conv.commit_reply(&reply).await?;
+        let usage = conv.open().usage.unwrap();
+        assert!(!usage.measured);
+        assert_eq!(usage.history, 42 + manager.cost(&reply));
+        assert_eq!(manager.estimate(&conv).await?.history, usage.history);
+        let restored = Conversations::load(db).await?.get(conv.id).await.unwrap();
+        assert_eq!(manager.estimate(&restored).await?.history, usage.history);
+        let (messages, next, _) = manager.prepare(&conv, None, false).await?;
+        assert_eq!(next.history, usage.history);
+        manager.observe(&conv, next.fixed + 21, &messages, &next);
+        assert_eq!(manager.estimate(&conv).await?.history, 21);
+        let other = Manager::new(&llm, "changed", &[])?;
+        assert_eq!(other.estimate(&conv).await?.history, initial.history + manager.cost(&reply));
+        Ok(())
+    }
+}

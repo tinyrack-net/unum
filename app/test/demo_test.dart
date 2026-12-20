@@ -96,7 +96,7 @@ void main() {
     expect(await s.api.envs(), hasLength(2));
     final socket = ChatConnection(s.config!);
     addTearDown(socket.close);
-    socket.open('demo');
+    socket.open('demo', requestId: 1);
     gate.arm(NextResult.forbidden);
     final event = socket.events.first;
     socket.send('Hello');
@@ -154,7 +154,7 @@ void main() {
     addTearDown(socket.close);
     await socket.connect();
     final opened = socket.events.first;
-    socket.open('demo');
+    socket.open('demo', requestId: 1);
     expect(((await opened as Opened).items.last as RequestItem).state, isA<RequestPending>());
     final events = socket.events.take(2).toList();
     socket.approve('review');

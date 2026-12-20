@@ -16,67 +16,106 @@ class ContextMeter extends StatefulWidget {
 
 class _ContextMeterState extends State<ContextMeter> {
   final controller = TRPopoverController();
+  // Drawer routes and anchored overlays live outside the composer's subtree.
+  late final _details = ValueNotifier(widget);
+  ModalRoute<void>? _drawer;
+
+  @override
+  void didUpdateWidget(ContextMeter oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.usage == widget.usage && (oldWidget.compact == null) == (widget.compact == null)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _details.value = widget;
+    });
+  }
+
   @override
   void dispose() {
+    final route = _drawer;
+    if (route != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (route.isActive) route.navigator?.removeRoute(route);
+      });
+    }
+    _details.dispose();
     controller.dispose();
     super.dispose();
   }
+
+  String _totals(ContextUsage u, NumberFormat numbers) =>
+      '${u.measured ? '' : '~'}${numbers.format(u.used)} / ${numbers.format(u.window)}';
+
+  Widget _content() => ValueListenableBuilder(
+    valueListenable: _details,
+    builder: (context, meter, _) {
+      final u = meter.usage;
+      if (u == null) return const SizedBox.shrink();
+      final l = context.l10n;
+      final numbers = NumberFormat.decimalPattern(l.localeName);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: TRSpacing.small,
+        children: [
+          TRText(u.model),
+          TRText(_totals(u, numbers)),
+          TRText('${l.chatFixed}: ${numbers.format(u.fixed)}'),
+          TRText('${l.chatHistory}: ${numbers.format(u.history)}'),
+          TRText('${l.chatCompactAt}: ${numbers.format(u.fixed + u.compactAt)}'),
+        ],
+      );
+    },
+  );
+
+  bool _canCompact(ContextMeter meter) => meter.compact != null && (meter.usage?.history ?? 0) > 0;
+
+  Widget _actions(VoidCallback close) => ValueListenableBuilder(
+    valueListenable: _details,
+    builder: (context, meter, _) => TRButton(
+      onPressed: !_canCompact(meter)
+          ? null
+          : () {
+              if (!mounted || !_canCompact(widget)) return;
+              close();
+              widget.compact!();
+            },
+      child: Text(context.l10n.commandCompact),
+    ),
+  );
+
+  void _showDrawer() => showTRDrawer<void>(
+    context: context,
+    builder: (ctx) {
+      _drawer = ModalRoute.of<void>(ctx);
+      return TRDrawer(
+        title: Text(ctx.l10n.chatContext),
+        content: _content(),
+        actions: _actions(() => Navigator.pop(ctx)),
+      );
+    },
+  );
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
     final u = widget.usage;
-    final source = u?.measured == true ? l.chatMeasured : l.chatEstimated;
     final numbers = NumberFormat.decimalPattern(l.localeName);
     final percent = NumberFormat.decimalPercentPattern(locale: l.localeName, decimalDigits: 1);
-    final totals = u == null ? '' : '${numbers.format(u.used)} / ${numbers.format(u.window)} · $source';
-    final label = u == null ? l.chatContext : '${l.chatContext} ${percent.format(u.fraction)} · $totals';
-    final title = Text(l.chatContext);
-    final details = u == null
-        ? Text(l.chatContext)
-        : Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: TRSpacing.small,
-            children: [
-              TRText(u.model),
-              TRText(totals),
-              TRText('${l.chatFixed}: ${numbers.format(u.fixed)}'),
-              TRText('${l.chatHistory}: ${numbers.format(u.history)}'),
-              TRText('${l.chatCompactAt}: ${numbers.format(u.fixed + u.compactAt)}'),
-              TRText(
-                '${l.chatWindowSource}: ${switch (u.windowSource) {
-                  WindowSource.configured => l.chatConfigured,
-                  WindowSource.provider => l.chatProvider,
-                  WindowSource.known => l.chatKnown,
-                  WindowSource.fallback => l.chatFallback,
-                }}',
-              ),
-            ],
-          );
-    Widget actions(VoidCallback close) => TRButton(
-      onPressed: widget.compact == null || u == null || u.history == 0
-          ? null
-          : () {
-              close();
-              widget.compact?.call();
-            },
-      child: Text(l.commandCompact),
-    );
-    void drawer() => showTRDrawer<void>(
-      context: context,
-      builder: (ctx) => TRDrawer(title: title, content: details, actions: actions(() => Navigator.pop(ctx))),
-    );
+    final label = u == null
+        ? l.chatContext
+        : '${l.chatContext} ${percent.format(u.fraction)} · ${_totals(u, numbers)}';
     final small = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
-    if (u != null) widget.onReady?.call(small ? drawer : controller.toggle);
-    if (small) return TRChatUsageMeter(value: u?.fraction, label: label, onPressed: drawer);
+    final open = small ? _showDrawer : controller.toggle;
+    if (u != null) widget.onReady?.call(open);
+    final trigger = TRChatUsageMeter(value: u?.fraction, label: label, onPressed: open);
+    if (small) return trigger;
     return TRPopover(
       controller: controller,
       placement: TRLayerPlacement.topEnd,
-      trigger: TRChatUsageMeter(value: u?.fraction, label: label, onPressed: controller.toggle),
-      title: title,
-      content: details,
-      actions: actions(controller.close),
+      trigger: trigger,
+      title: Text(l.chatContext),
+      content: _content(),
+      actions: _actions(controller.close),
     );
   }
 }

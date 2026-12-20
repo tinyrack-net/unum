@@ -377,8 +377,10 @@ Old uploads remain available as stored; discarded originals cannot be restored.
 
 ## Conversation context
 
-Type `/` in the composer for commands. `/context` reports the estimated input
-budget, `/compact [focus]` requests a handoff without starting a normal reply,
+The composer meter estimates the next input, excluding unsent text and files.
+Opening or reconnecting restores a conversation snapshot and follows live changes,
+including committed tool results and compaction. Open the meter for details.
+Type `/` for commands. `/compact [focus]` requests a handoff without starting a normal reply,
 and `/help` lists commands. Escape a leading slash with `//`.
 
 Core checks the active model before each generation, including after tools.

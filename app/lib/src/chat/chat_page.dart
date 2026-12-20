@@ -29,6 +29,7 @@ import 'commands.dart';
 import 'attachments.dart';
 import '../files/viewer.dart';
 import 'context_meter.dart';
+import 'context_state.dart';
 
 import 'file_drop.dart';
 
@@ -255,7 +256,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   /// The conversation's model; null for a new chat, which starts with the
   /// default model.
-  ModelSelection? _selection;
+  ModelSelection? _savedModel;
 
   /// A model the user chose that the server has not saved yet.
   ModelSelection? _pendingModel;
@@ -266,16 +267,53 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   // Settings no longer remounts the chat when a provider changes.
   late final _providerRevision = widget.session.queries.providerRevision;
 
+  final _meter = ChatContextState();
+  bool _refreshPending = false;
+
+  void _onProvidersChanged() {
+    setState(() {
+      _refreshPending = true;
+      _meter.invalidatePreview(clear: !_running);
+    });
+    _checkProviders();
+  }
+
   Future<void> _checkProviders() async {
+    final revision = _providerRevision.value;
     try {
       final data = await widget.session.queries.fetch(Queries.providers);
-      if (mounted) setState(() => _needsModel = data.providers.isEmpty);
+      if (!mounted || revision != _providerRevision.value) return;
+      setState(() {
+        _needsModel = data.providers.isEmpty;
+        if (_pendingModel != null && !data.providers.any((p) => p.id == _pendingModel!.provider)) {
+          _pendingModel = null;
+          _refreshPending = true;
+        }
+        if (_refreshPending && !_running && !_meter.opening) _previewUsage();
+      });
     } on ApiException catch (e) {
       if (mounted && e.unauthorized) await widget.session.unauthorized();
     }
   }
 
-  ContextUsage? _usage;
+  void _previewUsage() {
+    if (_needsModel || _link != _Link.online) return;
+    _refreshPending = false;
+    _conn?.usage(requestId: _meter.preview(), selection: _pendingModel);
+  }
+
+  void _openChat({bool reconnect = false}) {
+    final requestId = _meter.open(_open, reconnect: reconnect);
+    if (_link != _Link.online) return;
+    _refreshPending = false;
+    _conn?.open(
+      _open,
+      requestId: requestId,
+      project: _open == null ? widget.projectId : null,
+      selection: _pendingModel,
+    );
+  }
+
   final _commands = TRInlineSuggestionsController<ChatCommand>();
   bool _lastSlash = false;
 
@@ -299,7 +337,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void initState() {
     super.initState();
     HardwareKeyboard.instance.addHandler(_paste);
-    _providerRevision.addListener(_checkProviders);
+    _providerRevision.addListener(_onProvidersChanged);
     _checkProviders();
     _input.addListener(() {
       if (_input.text.startsWith('/') || _lastSlash) {
@@ -320,13 +358,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final id = widget.conversationId;
     if (id == null && _open == null && widget.projectId != old.projectId) {
       // Same unsent draft: change the socket scope, not the model, files or focus.
-      _usage = null;
-      if (_link == _Link.online) _conn?.open(null, project: widget.projectId);
+      _openChat();
       return;
     }
     if (id != _open) {
       _pendingModel = null;
-      _selection = null;
+      _savedModel = null;
       if (TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)) {
         if (id != null) {
           _inputFocus.unfocus();
@@ -342,7 +379,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   @override
   void dispose() {
-    _providerRevision.removeListener(_checkProviders);
+    _providerRevision.removeListener(_onProvidersChanged);
     HardwareKeyboard.instance.removeHandler(_paste);
     _draft.dispose();
     _monitor.dispose();
@@ -368,7 +405,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       await conn.connect();
       if (!mounted || !identical(conn, _conn)) return;
       _monitor.connected();
-      conn.open(_open, project: _open == null ? widget.projectId : null);
+      _openChat(reconnect: true);
     } catch (_) {
       if (identical(conn, _conn)) _monitor.lost();
     }
@@ -379,7 +416,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   /// and drops the keystroke in flight.
   void _switchTo(String? id) {
     _draft.clear();
-    _usage = null;
     _open = id;
     setState(() {
       _items.clear();
@@ -389,7 +425,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _loading = id != null;
       _followBottom = true;
     });
-    if (_link == _Link.online) _conn?.open(id, project: id == null ? widget.projectId : null);
+    _openChat();
   }
 
   /// The project of the open conversation, or of the new chat.
@@ -454,21 +490,32 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _monitor.lost();
       return;
     }
+    if (_link != _Link.online) return;
+    if (e is Opened) {
+      if (!_meter.opened(e)) return;
+    } else if (e is ContextUsage) {
+      if (!_meter.update(e)) return;
+    } else if (_meter.opening && e is! CoreError) {
+      // The previous subscription can still have frames queued before opened.
+      return;
+    }
     setState(() {
       switch (e) {
-        case Opened(:final id, :final items, :final running):
-          // Replies to an older `open` are dropped.
-          if (id != _open) return;
-          _selection = _pendingModel ?? ModelSelection.restore(items);
+        case Opened(:final items, :final running):
+          _savedModel = ModelSelection.restore(items);
+          if (running) _pendingModel = null;
           _items
             ..clear()
             ..addAll(items.map(_fromTranscript));
-          if (!running && !_needsModel) _conn?.usage(selection: _selection);
+          if (!running && (e.revision == null || _refreshPending)) _previewUsage();
           _running = running;
           _activity = e.activity;
           _loading = false;
+        case ContextChanged():
+          _refreshPending = true;
+          if (!_running) _previewUsage();
         case ContextUsage():
-          _usage = e;
+          break;
         case Compacted(:final checkpoint):
           _items.add(_SummaryItem.compacted(checkpoint));
         case CommandResult(:final text):
@@ -476,6 +523,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _items.add(_CommandItem(text));
         case Created(:final conversation):
           _open = conversation.id;
+          _meter.created(conversation.id);
           widget.session.addConversation(conversation);
           // Give the new chat its address without rebuilding the page.
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -484,7 +532,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             }
           });
         case TurnActivity():
-          if (!_running || _activity == null) _pendingModel = null;
+          _meter.invalidatePreview();
+          if (!_running || _activity == null) {
+            _savedModel = _pendingModel ?? _savedModel;
+            _pendingModel = null;
+          }
           _activity = e;
           _running = true;
         case ThoughtEvent(:final seconds):
@@ -534,11 +586,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _activity = null;
           _running = false;
           _items.removeWhere((i) => i is _AssistantItem && i.text.trim().isEmpty);
+          if (_refreshPending || _meter.usage == null) _previewUsage();
           if (stopped) _items.add(_NoticeItem(context.l10n.chatStopped));
           final id = _open;
           if (id != null) widget.session.touchConversation(id);
         case CoreError(:final message):
-          if (_activity == null) _running = false;
+          if (_activity == null) {
+            _running = false;
+            if (!_meter.opening && _refreshPending) _previewUsage();
+          }
           _items.add(_ErrorItem(message));
           _loading = false;
       }
@@ -548,15 +604,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void _chooseModel(ModelChoice choice) {
     final result = ModelSelection(choice.provider, choice.model);
     setState(() {
-      _selection = result;
-      _usage = null;
       _pendingModel = result;
-      _conn?.usage(selection: result);
+      _meter.invalidatePreview(clear: true);
+      _previewUsage();
     });
   }
 
   void _send(String text) {
-    if (_loading || _running || _link != _Link.online) return;
+    if (_loading || _meter.opening || _running || _link != _Link.online) return;
     if (_open == null && widget.projectId != null && _project == null) return;
     final parsed = parseCommand(text);
     if (parsed != null || text == '/') {
@@ -571,6 +626,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         _running = true;
         _followBottom = true;
       });
+      if (command != ChatCommand.help) _meter.invalidatePreview();
       _conn?.execute(command, args, _pendingModel);
       _scrollToBottom();
       return;
@@ -584,6 +640,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _running = true;
       _followBottom = true;
     });
+    _meter.invalidatePreview();
     _conn?.send(text, selection: _pendingModel, attachments: files);
     _scrollToBottom();
   }
@@ -642,7 +699,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
-    final canSend = _link == _Link.online && !_loading && !missingProject && _draft.ready;
+    final ready = _link == _Link.online && !_meter.opening && !_loading && !missingProject;
+    final canSend = ready && _draft.ready;
     final choices = !secureEntry && !_running && canSend && !_input.value.composing.isValid
         ? suggestions(_input.text)
         : const <ChatCommand>[];
@@ -799,11 +857,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                 attachments: _draft.chips(context),
                                 canSendEmpty: _draft.hasFiles && _draft.ready,
                                 accessory: ContextMeter(
-                                  usage: _usage,
+                                  usage: _meter.usage,
                                   onReady: (open) => widget.session.onScenario(context, 'chat.context', open),
-                                  compact: _running || _loading || _link != _Link.online
-                                      ? null
-                                      : () => _send('/compact'),
+                                  compact: !ready || _running || secureEntry ? null : () => _send('/compact'),
                                 ),
                                 sendLabel: context.l10n.requestSend,
                                 stopLabel: context.l10n.chatStop,
@@ -826,7 +882,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                   key: ValueKey(_providerRevision.value),
                                   session: widget.session,
                                   compact: true,
-                                  value: switch (_selection) {
+                                  value: switch (_pendingModel ?? _savedModel) {
                                     final s? => (provider: s.provider, model: s.model),
                                     null => null,
                                   },

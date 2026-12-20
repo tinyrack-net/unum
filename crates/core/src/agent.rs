@@ -243,8 +243,13 @@ pub async fn preview(turn: &Turn<'_>) -> Result<String> {
 /// tools as this turn would build them, and its history.
 pub async fn usage(turn: &Turn<'_>) -> Result<unum_proto::client::ContextUsage> {
     let prepared = prepare(turn).await?;
-    let manager = crate::context::Manager::new(turn.llm, &prepared.system.text, &prepared.specs)?;
-    manager.estimate(turn.conv).await
+    let manager =
+        crate::context::Manager::for_chat(Some(turn.conv), turn.llm, &prepared.system.text, &prepared.specs)?;
+    let key = turn.llm.window_key(&turn.llm.model);
+    manager
+        .with_images(&turn.server.attachments, turn.server.models.get(&key).vision != Some(false))
+        .estimate(turn.conv)
+        .await
 }
 
 pub async fn run(turn: &Turn<'_>, command: Option<&unum_proto::client::ChatCommand>) -> Result<bool> {
@@ -394,7 +399,7 @@ impl Runner<'_> {
             } else {
                 system
             };
-            let manager = crate::context::Manager::new(turn.llm, system, specs)?;
+            let key = turn.llm.window_key(&turn.llm.model);
             if let Some(w) = worker {
                 w.step(step.saturating_add(1));
             }
@@ -405,7 +410,10 @@ impl Runner<'_> {
             step = step.saturating_add(1);
             let summary_id = Uuid::new_v4();
             let mut overflow = false;
-            let (reply, usage) = loop {
+            let mut manager = crate::context::Manager::for_chat(Some(conv), turn.llm, system, specs)?;
+            let reply = loop {
+                let vision = turn.server.models.get(&key).vision != Some(false);
+                manager = manager.with_images(&turn.server.attachments, vision);
                 let (mut messages, usage, checkpoint) = tokio::select! {
                     biased;
                     _=stopped(&mut stop)=>return Ok(Outcome::Cancelled),
@@ -415,9 +423,6 @@ impl Runner<'_> {
                     conv.checkpoint(cp).await?;
                     conv.progress(Phase::Preparing, None);
                 }
-                if !messages.is_empty() && worker.is_none() {
-                    manager.report(conv, usage.clone());
-                }
                 if command.is_some() {
                     return Ok(Outcome::Completed(String::new()));
                 }
@@ -426,27 +431,18 @@ impl Runner<'_> {
                         "Continue after the partial response without repeating it.",
                     ));
                 }
-                let key = turn.llm.window_key(&turn.llm.model);
                 let has_images = messages.iter().any(|m| !m.images.is_empty());
-                let vision = has_images && turn.server.models.get(&key).vision != Some(false);
                 let inference = async {
                     if has_images {
                         use base64::{Engine, engine::general_purpose::STANDARD};
                         for message in &mut messages {
-                            if !vision {
-                                *message = message.without_images();
-                                continue;
-                            }
-                            for mut image in std::mem::take(&mut message.images) {
-                                if turn.server.attachments.find(image.attachment).await?.is_some() {
-                                    let (bytes, mime, width, height) =
-                                        turn.server.attachments.model_image(image.attachment).await?;
-                                    image.mime = mime.to_owned();
-                                    image.width = width;
-                                    image.height = height;
-                                    image.data = Some(STANDARD.encode(bytes));
-                                    message.images.push(image);
-                                }
+                            for image in &mut message.images {
+                                let (bytes, mime, width, height) =
+                                    turn.server.attachments.model_image(image.attachment).await?;
+                                image.mime = mime.to_owned();
+                                image.width = width;
+                                image.height = height;
+                                image.data = Some(STANDARD.encode(bytes));
                             }
                         }
                     }
@@ -483,34 +479,23 @@ impl Runner<'_> {
                     r = inference => r,
                 };
                 match result {
-                    Err(e) if vision && e.is::<crate::llm::ImagesUnsupported>() => {
+                    Err(e) if has_images && e.is::<crate::llm::ImagesUnsupported>() => {
                         turn.server.models.record_vision(&key, false).await?;
                         continue;
                     }
                     Err(e) if !overflow && e.is::<crate::llm::Overflow>() => overflow = true,
                     r => {
                         let (reply, actual) = r?;
-                        let mut usage = usage;
                         if let Some(w) = worker {
                             w.usage(manager.account(&actual, usage.fixed + usage.history, &reply));
+                        } else if !resume && let Some(input) = actual.input {
+                            manager.observe(conv, input, &messages, &usage);
                         }
-                        // The provider's count includes everything the
-                        // request carried; prefer it to the estimate.
-                        if let Some(n) = actual.input {
-                            usage.history = n.saturating_sub(usage.fixed);
-                            usage.measured = true;
-                        }
-                        break (reply, usage);
+                        break reply;
                     }
                 }
             };
             conv.commit_reply(&reply).await?;
-            if worker.is_none() {
-                // The reply is part of the next request.
-                let mut next = usage;
-                next.history += manager.cost(&reply);
-                manager.report(conv, next);
-            }
             if reply.tool_calls.is_empty() {
                 return Ok(Outcome::Completed(reply.content.unwrap_or_default()));
             }

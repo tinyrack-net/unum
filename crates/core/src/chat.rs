@@ -19,8 +19,8 @@ use tokio::sync::{RwLock, broadcast, oneshot, watch};
 use tracing::warn;
 use unum_proto::{
     client::{
-        Activity, ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse, RequestState,
-        TranscriptItem, TurnModel,
+        Activity, ContextUsage, ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse,
+        RequestState, TranscriptItem, TurnModel,
     },
     vault::PutSecret,
 };
@@ -59,9 +59,11 @@ struct Stored {
     history: Vec<Message>,
     /// Client-facing transcript.
     items: Vec<TranscriptItem>,
-    /// Context usage of the latest request.
+    /// Next-input estimate for committed history only.
     #[serde(default)]
-    usage: Option<unum_proto::client::ContextUsage>,
+    usage: Option<ContextUsage>,
+    #[serde(default)]
+    observation: Option<Observation>,
 }
 
 pub(crate) const NO_RESUME: &str = "No safe checkpoint. Check the last action before continuing.";
@@ -142,7 +144,14 @@ impl Stored {
         if let Some(i) = self.history.iter().rposition(|m| m.role != "tool") {
             for call in self.history[i].tool_calls.clone() {
                 if !self.history[i + 1..].iter().any(|m| m.tool_call_id.as_ref() == Some(&call.id)) {
-                    self.history.push(Message::tool(call.id, INTERRUPTED));
+                    let missing = Message::tool(call.id, INTERRUPTED);
+                    if let Some(usage) = &mut self.usage {
+                        usage.history += crate::context::message_cost(
+                            crate::context::tokenizer_for(&usage.model),
+                            &missing,
+                        );
+                    }
+                    self.history.push(missing);
                 }
             }
         }
@@ -150,7 +159,53 @@ impl Stored {
     }
 }
 
+// Absolute history indices are stable across compaction. Zero means uncached.
+// Only one tokenizer is retained so previews can't grow memory without bound.
+#[derive(Default)]
+struct Costs {
+    tokenizer: Option<&'static tiktoken_rs::CoreBPE>,
+    values: Vec<usize>,
+}
+impl Costs {
+    fn select(&mut self, tokenizer: &'static tiktoken_rs::CoreBPE, len: usize) {
+        if !self.tokenizer.is_some_and(|t| std::ptr::eq(t, tokenizer)) {
+            self.tokenizer = Some(tokenizer);
+            self.values.clear();
+        }
+        self.values.resize(len, 0);
+    }
+}
+
+#[derive(Default)]
+struct StreamCost {
+    last: Option<std::time::Instant>,
+    tokens: usize,
+}
+
+// An observation applies to one immutable prefix under the same model,
+// tool schema and checkpoint. Never carry a correction across a compaction.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Observation {
+    pub key: [u8; 32],
+    pub offset: usize,
+    pub estimated: usize,
+    pub actual: usize,
+}
+
+// Flatten the old usage JSON so previous releases can still read these rows.
+#[derive(Serialize, Deserialize)]
+struct SavedProjection {
+    #[serde(flatten)]
+    usage: ContextUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation: Option<Observation>,
+}
+
 struct State {
+    fixed_cost: Option<([u8; 32], usize)>,
+    costs: Costs,
+    stream: StreamCost,
+    revision: u64,
     stored: Stored,
     activity: Option<Activity>,
     /// Requests the running turn is waiting on.
@@ -165,6 +220,29 @@ struct State {
     deleted: bool,
     unattended: bool,
     attention: bool,
+}
+
+impl State {
+    fn visible_usage(&self) -> Option<ContextUsage> {
+        let mut usage = self.stored.usage.clone()?;
+        usage.history += self.stream.tokens;
+        Some(usage)
+    }
+    fn handoff(&self) -> (usize, String) {
+        self.stored
+            .items
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                TranscriptItem::Compacted { checkpoint: c }
+                    if c.covered_until <= self.stored.history.len() =>
+                {
+                    Some((c.covered_until, c.summary.clone()))
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
 }
 
 pub struct Conversation {
@@ -265,7 +343,14 @@ impl Conversations {
         };
         let mut draft = Conversation::new(
             self.db.clone(),
-            Stored { summary, history: vec![], items: vec![], scheduled: false, usage: None },
+            Stored {
+                summary,
+                history: vec![],
+                items: vec![],
+                scheduled: false,
+                observation: None,
+                usage: None,
+            },
         );
         draft.ephemeral = true;
         draft
@@ -293,6 +378,7 @@ impl Conversations {
             },
             history: vec![],
             items: vec![],
+            observation: None,
             usage: None,
         };
         let c = Arc::new(Conversation::new(self.db.clone(), stored));
@@ -328,6 +414,7 @@ impl Conversations {
             Ok(Stored {
                 summary,
                 scheduled: false,
+                observation: None,
                 usage: None,
                 items: original.items[..if request.regenerate { start + 1 } else { end }].to_vec(),
                 history: original.history[..if request.regenerate { prompt + 1 } else { limit }].to_vec(),
@@ -417,6 +504,13 @@ impl Conversations {
 }
 
 fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
+    let saved = row
+        .try_get::<Option<String>, _>("usage")
+        .ok()
+        .flatten()
+        .and_then(|u| serde_json::from_str::<SavedProjection>(&u).ok())
+        // Old rows sometimes mixed a measured input with estimated output.
+        .filter(|u| !u.usage.measured);
     Ok(Stored {
         scheduled: row.try_get::<i64, _>("scheduled")? != 0,
         summary: ConversationSummary {
@@ -428,16 +522,15 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
         },
         history: serde_json::from_str(&row.get::<String, _>("history"))?,
         items: serde_json::from_str(&row.get::<String, _>("items"))?,
-        usage: row
-            .try_get::<Option<String>, _>("usage")
-            .ok()
-            .flatten()
-            .and_then(|u| serde_json::from_str(&u).ok()),
+        observation: saved.as_ref().and_then(|p| p.observation.clone()),
+        usage: saved.map(|p| p.usage),
     })
 }
 
 /// What a client receives when it opens a conversation.
 pub struct Opened {
+    pub usage: Option<ContextUsage>,
+    pub revision: u64,
     pub items: Vec<TranscriptItem>,
     pub running: bool,
     pub activity: Option<Activity>,
@@ -453,6 +546,10 @@ impl Conversation {
             id: stored.summary.id,
             db,
             state: Mutex::new(State {
+                fixed_cost: None,
+                costs: Costs::default(),
+                stream: StreamCost::default(),
+                revision: 0,
                 stored,
                 activity: None,
                 waiting: HashMap::new(),
@@ -482,6 +579,7 @@ impl Conversation {
                 history: vec![Message::user(task)],
                 items: vec![],
                 scheduled: false,
+                observation: None,
                 usage: None,
             },
         );
@@ -535,6 +633,8 @@ impl Conversation {
             items.push(TranscriptItem::Assistant { text: p.to_owned() });
         }
         Opened {
+            usage: st.visible_usage(),
+            revision: st.revision,
             items,
             running: st.activity.is_some(),
             activity: st.activity.clone(),
@@ -556,7 +656,7 @@ impl Conversation {
     }
 
     async fn persist(&self) -> Result<()> {
-        self.save_with(None, None).await
+        self.save_with(None, None, None).await
     }
 
     // Stage the timeline marker and checkpoint in the same existing row. Publish only
@@ -565,6 +665,7 @@ impl Conversation {
         &self,
         checkpoint: Option<unum_proto::client::Checkpoint>,
         file: Option<unum_proto::client::Attachment>,
+        after: Option<ContextUsage>,
     ) -> Result<()> {
         anyhow::ensure!(!self.ephemeral || file.is_none(), "cannot send files from a temporary conversation");
         if self.ephemeral {
@@ -596,7 +697,20 @@ impl Conversation {
                 },
                 st.stored.scheduled,
                 i64::from(st.activity.is_some()),
-                st.stored.usage.as_ref().map(serde_json::to_string).transpose()?,
+                after
+                    .as_ref()
+                    .or(st.stored.usage.as_ref())
+                    .map(|usage| {
+                        serde_json::to_string(&SavedProjection {
+                            usage: usage.clone(),
+                            observation: if checkpoint.is_some() {
+                                None
+                            } else {
+                                st.stored.observation.clone()
+                            },
+                        })
+                    })
+                    .transpose()?,
             )
         };
         let mut tx = self.db.pool.begin().await?;
@@ -634,6 +748,9 @@ impl Conversation {
             self.with(|st| {
                 st.stored.items.push(TranscriptItem::Compacted { checkpoint: checkpoint.clone() });
                 self.emit_locked(st, CoreToClient::Compacted { checkpoint });
+                st.stored.observation = None;
+                st.stored.usage = after;
+                self.publish_usage(st);
             });
         }
         Ok(())
@@ -647,38 +764,138 @@ impl Conversation {
 
     // ---- turn steps, used by the agent loop
 
+    #[cfg(test)]
     pub(crate) fn active_history(&self) -> (usize, String, Vec<Message>) {
         self.with(|st| {
-            let (offset, summary) = st
-                .stored
-                .items
-                .iter()
-                .rev()
-                .find_map(|i| match i {
-                    TranscriptItem::Compacted { checkpoint: c }
-                        if c.covered_until <= st.stored.history.len() =>
-                    {
-                        Some((c.covered_until, c.summary.clone()))
-                    }
-                    _ => None,
-                })
-                .unwrap_or_default();
+            let (offset, summary) = st.handoff();
             (offset, summary, st.stored.history[offset..].to_vec())
         })
     }
-    pub(crate) async fn checkpoint(&self, cp: unum_proto::client::Checkpoint) -> Result<()> {
-        self.save_with(Some(cp), None).await
+
+    pub(crate) fn fixed_cost(&self, key: [u8; 32], compute: impl FnOnce() -> usize) -> usize {
+        if let Some((_, cost)) = self.with(|st| st.fixed_cost.filter(|(k, _)| *k == key)) {
+            return cost;
+        }
+        let cost = compute();
+        self.with(|st| st.fixed_cost = Some((key, cost)));
+        cost
     }
-    /// Records and publishes the context usage of the latest request. It is
-    /// written with the conversation's next save.
-    pub(crate) fn set_usage(&self, usage: unum_proto::client::ContextUsage) {
+
+    pub(crate) fn observation(&self) -> Option<Observation> {
+        self.with(|st| st.stored.observation.clone())
+    }
+    pub(crate) fn observe(&self, key: [u8; 32], estimated: usize, actual: usize) {
         self.with(|st| {
-            st.stored.usage = Some(usage.clone());
-            self.emit_locked(st, CoreToClient::ContextUsage { usage });
+            let offset = st.handoff().0;
+            st.stored.observation = Some(Observation { key, offset, estimated, actual });
+            if let Some(u) = &mut st.stored.usage {
+                u.history = actual;
+                self.publish_usage(st);
+            }
         });
     }
-    pub fn usage(&self) -> Option<unum_proto::client::ContextUsage> {
-        self.with(|st| st.stored.usage.clone())
+
+    pub(crate) fn cost_snapshot(
+        &self,
+        tokenizer: &'static tiktoken_rs::CoreBPE,
+        all: bool,
+    ) -> (usize, String, Vec<Message>, Vec<usize>) {
+        self.with(|st| {
+            let (offset, summary) = st.handoff();
+            st.costs.select(tokenizer, st.stored.history.len());
+            let costs = st.costs.values[offset..].to_vec();
+            let messages = st.stored.history[offset..]
+                .iter()
+                .zip(&costs)
+                .filter(|(_, cost)| all || **cost == 0)
+                .map(|(m, _)| m.clone())
+                .collect();
+            (offset, summary, messages, costs)
+        })
+    }
+
+    pub(crate) fn cache_costs(
+        &self,
+        tokenizer: &'static tiktoken_rs::CoreBPE,
+        offset: usize,
+        costs: &[usize],
+    ) {
+        self.with(|st| {
+            if !st.costs.tokenizer.is_some_and(|t| std::ptr::eq(t, tokenizer)) {
+                return;
+            }
+            for (i, cost) in costs.iter().enumerate() {
+                // A removed attachment or changed vision capability alters projection.
+                if st.stored.history[offset + i].images.is_empty() {
+                    st.costs.values[offset + i] = *cost;
+                }
+            }
+        });
+    }
+
+    pub(crate) async fn checkpoint(&self, cp: unum_proto::client::Checkpoint) -> Result<()> {
+        let after = self.usage().map(|mut usage| {
+            usage.summary =
+                crate::context::summary_cost(crate::context::tokenizer_for(&usage.model), &cp.summary);
+            usage.history = cp.after;
+            usage
+        });
+        self.save_with(Some(cp), None, after).await
+    }
+
+    fn publish_usage(&self, st: &mut State) {
+        st.revision += 1;
+        if let Some(usage) = st.visible_usage() {
+            self.emit_locked(
+                st,
+                CoreToClient::ContextUsage {
+                    usage,
+                    id: Some(self.id),
+                    revision: st.revision,
+                    request_id: None,
+                },
+            );
+        }
+    }
+    pub(crate) fn set_usage(&self, usage: ContextUsage) {
+        if self.ephemeral {
+            return;
+        }
+        self.with(|st| {
+            st.stored.usage = Some(usage);
+            st.stream = StreamCost::default();
+            self.publish_usage(st);
+        });
+    }
+    pub fn context_revision(&self) -> u64 {
+        self.with(|st| st.revision)
+    }
+    pub fn usage(&self) -> Option<ContextUsage> {
+        self.with(|st| st.visible_usage())
+    }
+
+    // Tokenize only the appended record, outside the conversation lock.
+    async fn priced(&self, message: Message) -> (Message, usize) {
+        let Some(model) = self.with(|st| st.stored.usage.as_ref().map(|u| u.model.clone())) else {
+            return (message, 0);
+        };
+        tokio::task::spawn_blocking(move || {
+            let cost = crate::context::message_cost(crate::context::tokenizer_for(&model), &message);
+            (message, cost)
+        })
+        .await
+        .expect("message tokenizer")
+    }
+    fn append(&self, st: &mut State, (message, cost): (Message, usize)) {
+        st.stored.history.push(message);
+        st.stream = StreamCost::default();
+        if let Some(usage) = &mut st.stored.usage {
+            usage.history += cost;
+            let len = st.stored.history.len();
+            st.costs.select(crate::context::tokenizer_for(&usage.model), len);
+            st.costs.values[len - 1] = cost;
+            self.publish_usage(st);
+        }
     }
     pub(crate) fn notify(&self, event: CoreToClient) {
         self.with(|st| self.emit_locked(st, event));
@@ -752,13 +969,28 @@ impl Conversation {
             }
             st.partial.as_mut().unwrap().push_str(text);
             self.emit_locked(st, CoreToClient::AssistantDelta { text: text.to_string() });
+            // A transient overlay: never persist uncommitted tokens. Use a
+            // constant-time approximation during streaming; commit replaces it
+            // with one exact local tokenization outside the lock.
+            if st.stored.usage.is_none() {
+                return;
+            }
+            let now = std::time::Instant::now();
+            let last = st.stream.last.get_or_insert(now);
+            if now.duration_since(*last) < std::time::Duration::from_millis(200) {
+                return;
+            }
+            *last = now;
+            st.stream.tokens = st.partial.as_ref().unwrap().len().div_ceil(4);
+            self.publish_usage(st);
         });
     }
 
     /// Commits the model's reply of one step.
     pub(crate) async fn commit_reply(&self, reply: &Message) -> Result<()> {
+        let priced = self.priced(reply.clone()).await;
         self.with(|st| {
-            st.stored.history.push(reply.clone());
+            self.append(st, priced);
             let streamed = st.partial.take().unwrap_or_default();
             let offset = std::mem::take(&mut st.displayed);
             let text = if streamed.trim().is_empty() {
@@ -781,18 +1013,22 @@ impl Conversation {
 
     /// Keeps text streamed before a stop or an error as an assistant message.
     pub(crate) async fn commit_partial(&self) {
-        let changed = self.with(|st| {
-            let Some(text) = st.partial.take().filter(|t| !t.trim().is_empty()) else { return false };
+        let Some(text) = self.with(|st| st.partial.clone()) else { return };
+        let priced =
+            if text.trim().is_empty() { None } else { Some(self.priced(Message::assistant(text)).await) };
+        self.with(|st| {
+            let text = st.partial.take().unwrap_or_default();
             let tail = &text[std::mem::take(&mut st.displayed)..];
             if !tail.trim().is_empty() {
                 st.stored.items.push(TranscriptItem::Assistant { text: tail.to_owned() });
             }
-            st.stored.history.push(Message::assistant(text));
-            true
+            if let Some(priced) = priced {
+                self.append(st, priced);
+            } else if std::mem::take(&mut st.stream).tokens != 0 {
+                self.publish_usage(st);
+            }
         });
-        if changed {
-            self.persist_logged().await;
-        }
+        self.persist_logged().await;
     }
 
     pub(crate) fn tool_started(&self, id: Uuid, name: &str, arguments: &serde_json::Value) {
@@ -813,7 +1049,7 @@ impl Conversation {
     }
 
     pub(crate) async fn show_attachment(&self, file: unum_proto::client::Attachment) -> Result<()> {
-        self.save_with(None, Some(file)).await
+        self.save_with(None, Some(file), None).await
     }
 
     /// Shows an image in the transcript (not sent to the model).
@@ -834,12 +1070,19 @@ impl Conversation {
     }
 
     pub(crate) async fn tool_finished(&self, id: Uuid, call_id: &str, ok: bool, output: String) {
-        self.finish_activity(id, Some(call_id), ok, output);
+        let priced = self.priced(Message::tool(call_id, output.clone())).await;
+        self.finish_activity(id, Some(priced), ok, output);
         self.persist_logged().await;
     }
 
     // Nested calls have UI events but no provider call ID or model history entry.
-    pub(crate) fn finish_activity(&self, id: Uuid, call_id: Option<&str>, ok: bool, output: String) {
+    pub(crate) fn finish_activity(
+        &self,
+        id: Uuid,
+        priced: Option<(Message, usize)>,
+        ok: bool,
+        output: String,
+    ) {
         self.with(|st| {
             for item in st.stored.items.iter_mut().rev() {
                 if let TranscriptItem::Tool { id: tid, ok: o, output: out, .. } = item
@@ -850,10 +1093,10 @@ impl Conversation {
                     break;
                 }
             }
-            if let Some(call_id) = call_id {
-                st.stored.history.push(Message::tool(call_id, output.clone()));
-            }
             self.emit_locked(st, CoreToClient::ToolResult { id, ok, output });
+            if let Some(priced) = priced {
+                self.append(st, priced);
+            }
         });
     }
 
@@ -1155,6 +1398,10 @@ pub async fn prepare_turn(
         st.unattended = scheduled;
         st.attention = false;
         st.stored.scheduled = scheduled;
+        // A new route or user record invalidates the previous projection.
+        st.stored.usage = None;
+        st.stream = StreamCost::default();
+        st.revision += 1;
         st.activity = Some(activity.clone());
         conv.emit_locked(st, CoreToClient::Activity { activity });
         st.partial = None;
@@ -1206,10 +1453,21 @@ pub async fn execute_turn(
     } else {
         crate::agent::run(&turn, command.as_ref()).await
     };
+    // Also covers a stop between retries, outside the streaming select.
+    conv.commit_partial().await;
     if let Err(e) = &outcome {
         warn!(id=%conv.id,"turn failed: {e:#}");
-        conv.commit_partial().await;
         conv.error(format!("{e:#}")).await;
+    }
+    // A stop may win even before the first projection, e.g. during MCP
+    // discovery. Don't leave a previous turn's estimate on the new transcript.
+    if (conv.usage().is_none()
+        || !matches!(outcome, Ok(false))
+        || matches!(command, Some(unum_proto::client::ChatCommand::Resume)))
+        && let Ok(Ok(usage)) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), crate::agent::usage(&turn)).await
+    {
+        conv.set_usage(usage);
     }
     conv.finish(matches!(outcome, Ok(true))).await;
     outcome
@@ -1222,6 +1480,88 @@ mod recovery_tests {
     use unum_proto::client::ChatCommand;
 
     #[tokio::test]
+    async fn streaming_snapshot_reconciles_once_before_done() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
+        let route = TurnModel { provider: Uuid::nil(), model: "test".into(), context_window: None };
+        prepare_turn(&conv, "work".into(), None, route, false, vec![]).await?;
+        let llm = LlmClient::new(String::new(), None, "test".into());
+        let manager = crate::context::Manager::new(&llm, "system", &[])?;
+        let (_, initial, _) = manager.prepare(&conv, None, false).await?;
+        let start = conv.open();
+        conv.on_text("part");
+        assert_eq!(conv.open().revision, start.revision);
+        conv.with(|st| st.stream.last = Some(std::time::Instant::now() - std::time::Duration::from_secs(1)));
+        conv.on_text("ial");
+        let mut live = conv.open();
+        assert!(live.running && live.revision > start.revision);
+        assert!(live.usage.unwrap().history > initial.history);
+        assert_eq!(conv.with(|st| st.stored.usage.as_ref().unwrap().history), initial.history);
+        conv.commit_partial().await;
+        conv.finish(true).await;
+        let final_snapshot = conv.open();
+        let expected = initial.history + manager.cost(&Message::assistant("partial"));
+        assert_eq!(final_snapshot.usage.unwrap().history, expected);
+        assert_eq!(manager.estimate(&conv).await?.history, expected);
+        assert!(conv.cost_snapshot(crate::context::tokenizer_for("test"), false).2.is_empty());
+        assert!(matches!(live.events.try_recv()?, CoreToClient::ContextUsage {
+            id: Some(id), revision, request_id: None, usage
+        } if id == conv.id && revision == final_snapshot.revision && revision > live.revision && !usage.measured && usage.history == expected));
+        assert!(matches!(live.events.try_recv()?, CoreToClient::TurnDone { stopped: true }));
+        let restored = Conversations::load(db).await?.get(conv.id).await.unwrap();
+        assert_eq!(restored.open().usage.unwrap().history, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checkpoint_and_meter_are_durable_together() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
+        let llm = LlmClient::new(String::new(), None, "test".into());
+        let manager = crate::context::Manager::new(&llm, "system", &[])?;
+        conv.commit_reply(&Message::assistant(" old".repeat(500))).await?;
+        let recent = Message::user("continue");
+        conv.commit_reply(&recent).await?;
+        let (_, before, _) = manager.prepare(&conv, None, false).await?;
+        let handoff = crate::context::summary_cost(crate::context::tokenizer_for("test"), "brief");
+        let after = handoff + manager.cost(&recent);
+        conv.checkpoint(unum_proto::client::Checkpoint {
+            covered_until: 1,
+            summary: "brief".into(),
+            before: before.history,
+            after,
+            model: "test".into(),
+            created_at: now(),
+            trigger: "manual".into(),
+        })
+        .await?;
+        let restored = Conversations::load(db).await?.get(conv.id).await.unwrap();
+        let usage = restored.open().usage.unwrap();
+        assert_eq!((usage.history, usage.summary), (after, handoff));
+        assert_eq!(manager.estimate(&restored).await?.history, after);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_committed_tool_results_advance_history() -> Result<()> {
+        let conv =
+            Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+        let llm = LlmClient::new(String::new(), None, "test".into());
+        let manager = crate::context::Manager::new(&llm, "system", &[])?;
+        manager.prepare(&conv, None, false).await?;
+        let before = conv.open();
+        conv.finish_activity(Uuid::new_v4(), None, true, "nested".into());
+        assert_eq!(conv.open().revision, before.revision);
+        conv.tool_finished(Uuid::new_v4(), "t", false, "cancelled".into()).await;
+        let after = conv.open();
+        assert!(after.revision > before.revision);
+        let expected = manager.cost(&Message::tool("t", "cancelled"));
+        assert_eq!(after.usage.unwrap().history, expected);
+        assert_eq!(manager.estimate(&conv).await?.history, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn restart_preserves_results_but_blocks_uncertain_calls() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let route = TurnModel { provider: Uuid::nil(), model: "test".into(), context_window: None };
@@ -1229,6 +1569,9 @@ mod recovery_tests {
             let conversations = Conversations::load(db.clone()).await?;
             let conv = conversations.create("test", None).await?;
             prepare_turn(&conv, "work".into(), None, route.clone(), false, vec![]).await?;
+            let llm = LlmClient::new(String::new(), None, "test".into());
+            let manager = crate::context::Manager::new(&llm, "system", &[])?;
+            manager.prepare(&conv, None, false).await?;
             let msg = serde_json::from_value(
                 json!({"role":"assistant","tool_calls":[{"id":"t","type":"function","function":{"name":"env_exec","arguments":"{}"}}]}),
             )?;
@@ -1240,6 +1583,7 @@ mod recovery_tests {
             }
             let restored = Conversations::load(db.clone()).await?.get(conv.id).await.unwrap();
             assert!(!restored.open().running);
+            assert_eq!(restored.open().usage.unwrap().history, manager.estimate(&restored).await?.history);
             let resume = prepare_turn(
                 &restored,
                 String::new(),

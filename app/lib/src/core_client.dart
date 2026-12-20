@@ -1675,8 +1675,12 @@ class CommandResult extends CoreEvent {
 /// Where a context window comes from (`WindowSource` in crates/proto).
 enum WindowSource { configured, provider, known, fallback }
 
+class ContextChanged extends CoreEvent {
+  const ContextChanged();
+}
+
 class ContextUsage extends CoreEvent {
-  ContextUsage.fromJson(Map<String, dynamic> j)
+  ContextUsage.fromJson(Map<String, dynamic> j, {this.id, this.revision, this.requestId})
     : model = j['model'],
       window = j['window'],
       windowSource = WindowSource.values.asNameMap()[j['window_source']] ?? WindowSource.fallback,
@@ -1687,6 +1691,8 @@ class ContextUsage extends CoreEvent {
       compactAt = j['compact_at'] as int? ?? 0,
       measured = j['measured'] as bool? ?? false;
   final String model;
+  final String? id;
+  final int? revision, requestId;
   final int window, fixed, history, budget, summary, compactAt;
   final WindowSource windowSource;
 
@@ -1710,11 +1716,20 @@ sealed class CoreEvent {
       j['id'] as String?,
       [for (final i in j['items'] as List) TranscriptItem.fromJson(i as Map<String, dynamic>)],
       running: j['running'] as bool,
+      revision: j['revision'],
+      requestId: j['request_id'],
+      usage: j['usage'] == null ? null : ContextUsage.fromJson(j['usage']),
       activity: j['activity'] == null ? null : TurnActivity.fromJson(j['activity']),
     ),
     'compacted' => Compacted(Checkpoint.fromJson(j['checkpoint'])),
     'command_result' => CommandResult(j['text']),
-    'context_usage' => ContextUsage.fromJson(j['usage']),
+    'context_changed' => const ContextChanged(),
+    'context_usage' => ContextUsage.fromJson(
+      j['usage'],
+      id: j['id'],
+      revision: j['revision'],
+      requestId: j['request_id'],
+    ),
     'activity' => TurnActivity.fromJson(j['activity']),
     'thought' => ThoughtEvent(j['seconds'] as int),
     'summary_delta' => SummaryDelta(j['id'] as String, j['text'] as String),
@@ -1778,7 +1793,17 @@ class TurnActivity extends CoreEvent {
 }
 
 class Opened extends CoreEvent {
-  const Opened(this.id, this.items, {required this.running, this.activity});
+  const Opened(
+    this.id,
+    this.items, {
+    required this.running,
+    this.activity,
+    this.usage,
+    this.revision,
+    this.requestId,
+  });
+  final ContextUsage? usage;
+  final int? revision, requestId;
   final TurnActivity? activity;
   final String? id;
   final List<TranscriptItem> items;
@@ -1879,8 +1904,16 @@ class ChatConnection {
 
   /// Switches to a conversation; null starts a new one, in [project] when
   /// given.
-  void open(String? id, {String? project}) =>
-      _channel?.sink.add(jsonEncode({'type': 'open', 'id': id, 'project': project}));
+  void open(String? id, {String? project, required int requestId, ModelSelection? selection}) =>
+      _channel?.sink.add(
+        jsonEncode({
+          'type': 'open',
+          'id': id,
+          'project': project,
+          'request_id': requestId,
+          'selection': ?selection?.toJson(),
+        }),
+      );
 
   void execute(ChatCommand command, String instructions, ModelSelection? selection) => _channel?.sink.add(
     jsonEncode({
@@ -1903,8 +1936,9 @@ class ChatConnection {
 
   /// Asks for the open conversation's context usage with [selection] (or its
   /// own model). The answer arrives as a [ContextUsage] event.
-  void usage({ModelSelection? selection}) =>
-      _channel?.sink.add(jsonEncode({'type': 'usage', 'selection': ?selection?.toJson()}));
+  void usage({required int requestId, ModelSelection? selection}) => _channel?.sink.add(
+    jsonEncode({'type': 'usage', 'request_id': requestId, 'selection': ?selection?.toJson()}),
+  );
 
   void approve(String request, {ApprovalScope scope = ApprovalScope.once}) => _respond(request, {
     'type': switch (scope) {
