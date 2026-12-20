@@ -96,10 +96,14 @@ class Chat:
 
     async def open(self, cid: str | None = None, project: str | None = None) -> dict:
         await self.ws.send(json.dumps({"type": "open", "id": cid, "project": project}))
-        return json.loads(await self.ws.recv())
+        return await self.recv()
 
     async def recv(self, timeout=60) -> dict:
-        return json.loads(await asyncio.wait_for(self.ws.recv(), timeout))
+        # Other suites mutate the conversation list on the same account.
+        while True:
+            event = json.loads(await asyncio.wait_for(self.ws.recv(), timeout))
+            if event["type"] != "conversations_changed":
+                return event
 
     async def turn(self, text: str, on_request=None, timeout=60, selection=None) -> list[dict]:
         message = {"type": "user_message", "text": text}
@@ -316,7 +320,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
         copied = next(i['file'] for i in (await ch.open(branch['id']))['items'] if i['type'] == 'assistant_attachment')
     check(copied['id'] != sent['id'] and (await c.get(f"{BASE}/api/attachments/{copied['id']}", headers=h)).content == b"deep\n",
           "branch has an independent copy of a delivered file")
-    (await c.delete(f"{BASE}/api/conversations/{branch['id']}", headers=h)).raise_for_status()
+    archived_branch = f"{BASE}/api/conversations/{branch['id']}/archive"
+    (await c.post(archived_branch, headers=h)).raise_for_status()
     url = f"{BASE}/api/attachments/{sent['id']}"
     check((await c.get(url, headers=h)).content == b"deep\n" and (await c.get(url)).status_code == 401,
           "delivered file downloads only when signed in")
@@ -357,6 +362,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check((await c.delete(f"{BASE}/api/projects/{proj['id']}", headers=h)).status_code == 204, "project deleted")
     check(all(x["id"] != cid for x in (await c.get(f"{BASE}/api/conversations", headers=h)).json()),
           "its conversations are deleted with it")
+    check((await c.get(archived_branch, headers=h)).status_code == 404,
+          "project deletion also clears archived conversations")
     _, ev = await chat(token, script(call("env_exec", {"env": ENV, "cmd": f"test -f {root}/AGENTS.md && echo kept"}),
                                      "@say {{last}}"), on_request=lambda e: {"type": "approve"})
     check("kept" in answer(ev), "the folder's files are kept")
@@ -1048,6 +1055,31 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
         check(kinds == ["user", "assistant", "user", "assistant"], f"reopen replays the transcript ({kinds})")
         check(not opened["running"], "reopened conversation is idle")
 
+    base = f"{BASE}/api/conversations"
+    archive = f"{base}/{cid}/archive"
+    async with Chat(token) as observer:
+        await observer.open(cid)
+        check((await c.post(archive, headers=h)).status_code == 204, "archive an idle conversation")
+        check(json.loads(await asyncio.wait_for(observer.ws.recv(), 5)) == {"type": "conversations_changed"},
+              "a second client observes a conversation list change")
+        await observer.ws.send(json.dumps({"type": "user_message", "text": "@say stale"}))
+        check((await observer.recv(5))["type"] == "error", "an already open socket cannot edit the archive")
+        check((await observer.open(cid))["type"] == "error", "archived chats cannot be opened for editing")
+        await observer.ws.send(json.dumps({"type": "user_message", "text": "@say stale"}))
+        check((await observer.recv(5))["type"] == "error", "a failed open cannot create a new chat")
+    check(all(x["id"] != cid for x in (await c.get(base, headers=h)).json()), "archive hides the chat")
+    listing = (await c.get(f"{base}/archived", headers=h)).raise_for_status().json()
+    entry = next(x for x in listing["conversations"] if x["conversation"]["id"] == cid)
+    check(abs(entry["archived_at"] - time.time()) < 60, "archive timestamp uses Unix seconds")
+    check((await c.get(archive, headers=h)).json() == opened["items"], "archive is a read-only transcript")
+    retention = {"days": listing["days"], "max_deletions": 0}
+    check((await c.put(f"{base}/retention", headers=h, json=retention)).status_code == 204,
+          "save retention without deleting chats")
+    check((await c.post(f"{base}/{cid}/restore", headers=h)).status_code == 204, "restore archived chat")
+    check((await c.get(archive, headers=h)).status_code == 404, "restored chat leaves the archive")
+    async with Chat(token) as ch:
+        check((await ch.open(cid))["items"] == opened["items"], "restore preserves transcript and identity")
+
     branch_url = f"{BASE}/api/conversations/{cid}/branch"
     for regenerate in [False, True]:
         response = await c.post(branch_url, headers=h, json={"turn": 0, "regenerate": regenerate})
@@ -1063,6 +1095,10 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
                   f"branch preserves exactly the selected turn (regenerate={regenerate})")
         async with Chat(token) as ch:
             check((await ch.open(cid))["items"] == opened["items"], "original remains unchanged")
+        (await c.post(f"{base}/{branch}/archive", headers=h)).raise_for_status()
+        (await c.delete(f"{base}/{branch}", headers=h)).raise_for_status()
+        check((await c.post(f"{base}/{branch}/restore", headers=h)).status_code == 404,
+              "deleting an archived branch is permanent")
     check((await c.post(branch_url, headers=h, json={"turn": 99, "regenerate": False})).is_error,
           "invalid branch point rejected")
 

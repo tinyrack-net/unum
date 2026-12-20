@@ -22,6 +22,7 @@ const _destinations = {
   SettingsCategory.environments: 'environments',
   SettingsCategory.mcp: 'mcp',
   SettingsCategory.files: 'files',
+  SettingsCategory.archive: 'archive',
   SettingsCategory.policy: 'policy',
   SettingsCategory.vault: 'vault',
   SettingsCategory.account: 'account',

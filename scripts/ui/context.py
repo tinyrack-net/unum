@@ -208,7 +208,12 @@ async def attachments(token):
             return r.raise_for_status().json()['id']
         async def send(**request):
             await ws.send(json.dumps(request))
-            return json.loads(await asyncio.wait_for(ws.recv(), 5))
+            # Archive changes are delivered independently of the request reply.
+            async with asyncio.timeout(5):
+                while True:
+                    event = json.loads(await ws.recv())
+                    if event['type'] != 'conversations_changed':
+                        return event
         async def turn(model, ids, text):
             event = await send(type='user_message', text=text, attachments=ids,
                                selection={'mode':'pinned','provider':provider,'model':model})
