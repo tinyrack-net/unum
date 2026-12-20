@@ -249,6 +249,25 @@ void main() {
       }
 
       await check('/settings');
+      final search = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Search settings');
+      await t.tap(search);
+      await t.pumpAndSettle();
+      final filter = find.descendant(
+        of: find.byType(SettingsCategoryList),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(filter, 'signed-in devices');
+      await t.pumpAndSettle();
+      expect(
+        find.descendant(of: find.byType(SettingsCategoryList), matching: find.text('Account')),
+        findsOneWidget,
+      );
+      await t.enterText(filter, 'no-such-setting');
+      await t.pumpAndSettle();
+      expect(find.text('No matching settings'), findsOneWidget);
+      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Close').first);
+      await check('/settings');
+      expect(filter, findsNothing);
       if (width < 600) {
         await t.tap(find.text('Language model'));
         await check('/settings/model');

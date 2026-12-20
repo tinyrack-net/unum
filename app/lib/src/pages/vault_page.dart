@@ -127,9 +127,14 @@ class _VaultSettingsState extends State<VaultSettings> {
                     ),
                   )
                 : secrets.isEmpty
-                ? TRText(
-                    '${context.l10n.vaultNothingStoredYet} ${context.l10n.vaultSetupHint}',
-                    color: TRTextColor.muted,
+                ? TRSettingsGroup(
+                    children: [
+                      TRNavigationRow.staticContent(
+                        leading: const Icon(LucideIcons.keyRound),
+                        label: Text(context.l10n.vaultNothingStoredYet),
+                        description: Text(context.l10n.vaultSetupHint),
+                      ),
+                    ],
                   )
                 : TRSettingsGroup(
                     children: [
@@ -273,15 +278,19 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
             variant: TRTextVariant.bodySm,
             color: TRTextColor.muted,
           ),
-          for (final (i, f) in _fields.keys.indexed)
-            TRTextField(
-              label: _label(f),
-              controller: _fields[f],
-              textInputAction: i == _fields.length - 1 ? TextInputAction.done : TextInputAction.next,
-              obscureText: _masked(f),
-              maxLines: 1,
-              autofocus: i == 0,
-            ),
+          TRSettingsForm(
+            children: [
+              for (final (i, f) in _fields.keys.indexed)
+                TRTextField(
+                  label: _label(f),
+                  controller: _fields[f],
+                  textInputAction: i == _fields.length - 1 ? TextInputAction.done : TextInputAction.next,
+                  obscureText: _masked(f),
+                  maxLines: 1,
+                  autofocus: i == 0,
+                ),
+            ],
+          ),
           if (_error != null) ErrorAlert(_error!),
         ],
       ),

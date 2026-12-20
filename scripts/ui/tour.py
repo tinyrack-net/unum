@@ -349,17 +349,11 @@ async def settings_part(page: Page):
             await page.wait_for_timeout(350)
             await page.screenshot(path=OUT / f"12f-settings-exceptions-{size}-{scheme}.png")
         await page.mouse.move(w * .7, h * .7)
-        # Code permissions are the last two rows before Notes.
-        # Flutter refreshes the visible semantics window in batches. Scroll
-        # back a little if the first refresh already passed the code rows.
-        labels = ('Run code', 'Test code', 'Search saved notes')
-        for _ in range(18):
-            tree = await sem(page).aria_snapshot()
-            if all(label in tree for label in labels):
-                break
-            await page.mouse.wheel(0, -120 if 'Search saved notes' in tree else 180)
-            await page.wait_for_timeout(250)
-        assert all(label in tree for label in labels), tree
+        # Aim at the end of the 19-row workspace group in one scroll.
+        # Small repeated wheel events leave Flutter web semantics stale.
+        await page.mouse.wheel(0, 1400)
+        for label in ('Run code', 'Test code', 'Search saved notes'):
+            await sem(page).get_by_role('button', name=re.compile('^' + label)).first.wait_for(timeout=3500)
         for scheme in ('dark', 'light'):
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(350)

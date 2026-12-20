@@ -105,7 +105,11 @@ class _ModelSelectState extends State<ModelSelect> {
       return LoadingRegion(
         child: widget.compact
             ? LoadingSlot(TRButton(onPressed: null, child: Text(label)))
-            : LoadingField(label: label),
+            : TRSettingsGroup(
+                children: [
+                  TRNavigationRow.staticContent(label: Text(label), description: const LoadingLine(.5)),
+                ],
+              ),
       );
     }
     if (data == null) {
@@ -162,13 +166,26 @@ class _ModelSelectState extends State<ModelSelect> {
         if (choice != null && choice != selected && widget.enabled) widget.onChanged(choice);
       },
     );
-    if (!partial) return select;
+    if (!partial) return widget.compact ? select : TRSettingsForm(children: [select]);
     final retry = TRIconButton(
       label: '${l.modelFailed} · ${l.routerRetry}',
       icon: const Icon(LucideIcons.refreshCw),
       appearance: TRAppearance.ghost,
       onPressed: widget.enabled ? _reload : null,
     );
+    if (!widget.compact) {
+      return TRSettingsForm(
+        children: [
+          select,
+          TRNavigationRow(
+            label: Text(l.modelFailed),
+            description: Text(l.routerRetry),
+            disclosure: false,
+            onPressed: widget.enabled ? _reload : null,
+          ),
+        ],
+      );
+    }
     return Row(
       mainAxisSize: widget.compact ? MainAxisSize.min : MainAxisSize.max,
       crossAxisAlignment: widget.compact ? CrossAxisAlignment.center : CrossAxisAlignment.end,

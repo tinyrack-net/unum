@@ -50,6 +50,7 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
   List<Project> projects = [];
   List<Note> notes = [];
   String? access, project, error;
+  String appliedSearch = '';
   bool busy = false, more = false;
   Note? current;
   bool initialized = false, appending = false, fetching = false;
@@ -127,9 +128,11 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
       appending = append;
       fetching = true;
     });
-    final (rows, hasMore) = project == null && search.text.isEmpty && !append
+    final term = append ? appliedSearch : search.text.trim();
+    final (rows, hasMore) = project == null && term.isEmpty && !append
         ? await widget.session.queries.fetch(Queries.notes)
-        : await api.searchNotes(project, search.text, append ? notes.length : 0);
+        : await api.searchNotes(project, term, append ? notes.length : 0);
+    appliedSearch = term;
     notes = append ? [...notes, ...rows] : rows;
     more = hasMore;
   }
@@ -229,7 +232,9 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
               ),
             )
           else ...[
-            TRTextField(label: context.l10n.notesName, controller: title, enabled: !busy),
+            TRSettingsForm(
+              children: [TRTextField(label: context.l10n.notesName, controller: title, enabled: !busy)],
+            ),
             MarkdownDraft(
               controller: body,
               initiallyPreview: current != null,
@@ -238,83 +243,109 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
               enabled: !busy,
             ),
           ],
-        ] else if (!editing) ...[
-          TRNavigationSection(
-            label: Semantics(header: true, child: Text(context.l10n.notesAccess)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRSpacing.small,
-              children: [
-                TRText(context.l10n.notesAccessHint, color: TRTextColor.muted),
-                !initialized
-                    ? (error == null ? const LoadingRegion(child: LoadingField()) : const SizedBox.shrink())
-                    : TRSelect<String>.controlled(
-                        presentation: TRSelectPresentation.adaptive(context),
-                        enabled: !busy,
-                        value: access,
-                        items: [
-                          TRSelectItem(value: 'off', label: context.l10n.mcpOff),
-                          TRSelectItem(value: 'read', label: context.l10n.commonReadOnly),
-                          TRSelectItem(value: 'read_write', label: context.l10n.environmentsReadWrite),
-                        ],
-                        onValueChange: (v) {
-                          if (v != null) {
-                            run(() async {
-                              await api.setNoteAccess(v);
-                              access = v;
-                            });
-                          }
-                        },
-                      ),
-              ],
-            ),
-          ),
-          TRNavigationSection(
-            label: Semantics(header: true, child: Text(context.l10n.notesSaved)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRSpacing.medium,
-              children: [
-                TRText(context.l10n.notesScopeHint, color: TRTextColor.muted),
+        ] else if (!editing && (initialized || busy)) ...[
+          TRSettingsForm(
+            children: [
+              if (!initialized && busy)
+                TRNavigationRow.staticContent(
+                  label: Text(context.l10n.notesAccess),
+                  description: const LoadingLine(.4),
+                )
+              else if (initialized)
                 TRSelect<String>.controlled(
+                  label: context.l10n.notesAccess,
                   presentation: TRSelectPresentation.adaptive(context),
-                  enabled: initialized && !busy,
-                  value: project ?? '',
+                  enabled: !busy,
+                  value: access,
                   items: [
-                    TRSelectItem(value: '', label: context.l10n.notesGlobal),
-                    for (final p in projects) TRSelectItem(value: p.id, label: p.name),
+                    TRSelectItem(value: 'off', label: context.l10n.mcpOff),
+                    TRSelectItem(value: 'read', label: context.l10n.commonReadOnly),
+                    TRSelectItem(value: 'read_write', label: context.l10n.environmentsReadWrite),
                   ],
                   onValueChange: (v) {
-                    if (v != null) {
+                    if (v != null && v != access) {
                       run(() async {
-                        project = v.isEmpty ? null : v;
-                        notes = [];
-                        more = false;
-                        await load();
+                        await api.setNoteAccess(v);
+                        access = v;
                       });
                     }
                   },
                 ),
-                TRTextField(
-                  label: context.l10n.notesSearch,
-                  controller: search,
-                  trailingAction: TRFieldAction(
-                    label: context.l10n.commonSearch,
-                    icon: LucideIcons.search,
-                    onPressed: () => run(load),
+            ],
+          ),
+          TRText(context.l10n.notesAccessHint, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(context.l10n.notesSaved)),
+            child: TRSettingsForm(
+              children: [
+                if (projects.isNotEmpty || project != null)
+                  TRSelect<String>.controlled(
+                    label: context.l10n.scheduleScope,
+                    presentation: TRSelectPresentation.adaptive(context),
+                    enabled: initialized && !busy,
+                    value: project ?? '',
+                    items: [
+                      TRSelectItem(value: '', label: context.l10n.notesGlobal),
+                      for (final p in projects) TRSelectItem(value: p.id, label: p.name),
+                    ],
+                    onValueChange: (v) {
+                      if (v != null && v != (project ?? "")) {
+                        run(() async {
+                          project = v.isEmpty ? null : v;
+                          notes = [];
+                          more = false;
+                          await load();
+                        });
+                      }
+                    },
                   ),
+                TRTextField(
+                  placeholder: context.l10n.notesSearch,
+                  onChanged: (_) => setState(() {}),
+                  enabled: initialized && !busy,
+                  controller: search,
+                  trailingAction: appliedSearch.isNotEmpty && appliedSearch == search.text.trim()
+                      ? TRFieldAction(
+                          label: context.l10n.filesClear,
+                          icon: LucideIcons.x,
+                          onPressed: () {
+                            search.clear();
+                            run(load);
+                          },
+                        )
+                      : TRFieldAction(
+                          label: context.l10n.commonSearch,
+                          icon: LucideIcons.search,
+                          onPressed: () => run(load),
+                        ),
                   onEditingComplete: search.clearComposing,
                   onSubmitted: (_) => run(load),
                 ),
               ],
             ),
           ),
+          TRText(context.l10n.notesScopeHint, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
           if (notes.isEmpty && busy && (!initialized || fetching))
             const LoadingRegion(
               child: LoadingRows(settings: true, description: true, trailing: Icon(LucideIcons.chevronRight)),
             ),
           if (notes.isEmpty && !busy && error == null)
-            TRText(context.l10n.notesEmpty, color: TRTextColor.muted),
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow(
+                  label: Text(context.l10n.notesEmpty),
+                  description: Text(appliedSearch.isEmpty ? context.l10n.notesNew : context.l10n.filesClear),
+                  onPressed: () {
+                    if (appliedSearch.isEmpty) {
+                      open(null);
+                    } else {
+                      search.clear();
+                      run(load);
+                    }
+                  },
+                ),
+              ],
+            ),
           if (notes.isNotEmpty)
             TRSettingsGroup(
               children: [
@@ -332,7 +363,7 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
             ),
           if (appending)
             const LoadingRegion(child: LoadingRows(settings: true, description: true, widths: [.52, .36]))
-          else if (more)
+          else if (more && search.text.trim() == appliedSearch)
             TRButton(
               onPressed: busy ? null : () => run(() => load(append: true)),
               child: Text(context.l10n.commonLoadMore),

@@ -74,7 +74,9 @@ class _AboutPageState extends State<AboutPage> {
                 TRNavigationRow(
                   leading: const Icon(LucideIcons.tag),
                   label: Text(l.appVersionLabel),
-                  trailing: TRText(snapshot.data?.version ?? '…', color: TRTextColor.muted),
+                  description: Text(
+                    snapshot.data?.version ?? (snapshot.hasError ? l.commonUnavailable : '…'),
+                  ),
                   disclosure: false,
                   onPressed: tap,
                 ),

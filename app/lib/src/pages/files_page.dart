@@ -255,10 +255,7 @@ class _FilesState extends State<FilesSettings> {
         builder: (ctx, change) => TRDialog(
           title: Text(l.filesSettings),
           description: Text(l.filesTotal(data.count, _bytes(data.bytes))),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.medium,
+          content: TRSettingsForm(
             children: [
               TRSelect<int>.controlled(
                 presentation: TRSelectPresentation.adaptive(ctx),
@@ -284,7 +281,7 @@ class _FilesState extends State<FilesSettings> {
               ),
               TRButton(
                 intent: TRIntent.primary,
-                onPressed: () => Navigator.pop(c, days),
+                onPressed: days == data.days ? null : () => Navigator.pop(c, days),
                 child: Text(l.commonSave),
               ),
             ],
@@ -471,63 +468,67 @@ class _FilesState extends State<FilesSettings> {
       ),
       children: [
         if (error != null) ErrorAlert(error!),
-        TRText(
-          data == null
-              ? l.filesAll
-              : [
-                  l.filesTotal(data.count, _bytes(data.bytes)),
-                  if (data.days != 0) l.filesFor(durationLabel(data.days)),
-                ].join(' · '),
-          color: TRTextColor.muted,
-          variant: TRTextVariant.bodySm,
-        ),
-        Row(
-          spacing: TRSpacing.small,
+        TRSettingsForm(
           children: [
-            Expanded(
-              child: TRTextField(
-                controller: search,
-                placeholder: l.filesSearch,
-                leadingIcon: LucideIcons.search,
-                onChanged: updateQuery,
-                trailingAction: search.text.isEmpty
-                    ? null
-                    : TRFieldAction(
-                        label: l.filesClear,
-                        icon: LucideIcons.x,
-                        onPressed: () {
-                          search.clear();
-                          updateQuery('');
-                        },
-                      ),
-              ),
+            if (data != null)
+              TRNavigationRow(
+                label: Text(l.filesTotal(data.count, _bytes(data.bytes))),
+                description: Text('${l.filesRetention} · ${durationLabel(data.days)}'),
+                onPressed: busy ? null : () => settings(data),
+              )
+            else if (busy)
+              TRNavigationRow.staticContent(label: Text(l.filesAll), description: const LoadingLine(.4))
+            else
+              TRNavigationRow(label: Text(l.routerRetry), onPressed: refresh, disclosure: false),
+            Row(
+              spacing: TRSpacing.small,
+              children: [
+                Expanded(
+                  child: TRTextField(
+                    controller: search,
+                    placeholder: l.filesSearch,
+                    leadingIcon: LucideIcons.search,
+                    onChanged: updateQuery,
+                    trailingAction: search.text.isEmpty
+                        ? null
+                        : TRFieldAction(
+                            label: l.filesClear,
+                            icon: LucideIcons.x,
+                            onPressed: () {
+                              search.clear();
+                              updateQuery('');
+                            },
+                          ),
+                  ),
+                ),
+                filterButton(),
+              ],
             ),
-            filterButton(),
+            if (filters.isNotEmpty)
+              Wrap(
+                spacing: TRSpacing.small,
+                runSpacing: TRSpacing.small,
+                children: [
+                  for (final f in filters)
+                    TRButton(
+                      uiSize: TRUiSize.sm,
+                      appearance: TRAppearance.outline,
+                      leading: const Icon(LucideIcons.x),
+                      onPressed: () => updateFilters({...filters}..remove(f)),
+                      child: Text(f.label(l)),
+                    ),
+                  TRButton(
+                    uiSize: TRUiSize.sm,
+                    appearance: TRAppearance.ghost,
+                    onPressed: () => updateFilters({}),
+                    child: Text(l.instructionsReset),
+                  ),
+                ],
+              ),
+            if (data != null && (filters.isNotEmpty || query.isNotEmpty))
+              TRText(l.filesResults(matches), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
           ],
         ),
-        if (filters.isNotEmpty)
-          Wrap(
-            spacing: TRSpacing.small,
-            runSpacing: TRSpacing.small,
-            children: [
-              for (final f in filters)
-                TRButton(
-                  uiSize: TRUiSize.sm,
-                  appearance: TRAppearance.outline,
-                  leading: const Icon(LucideIcons.x),
-                  onPressed: () => updateFilters({...filters}..remove(f)),
-                  child: Text(f.label(l)),
-                ),
-              TRButton(
-                uiSize: TRUiSize.sm,
-                appearance: TRAppearance.ghost,
-                onPressed: () => updateFilters({}),
-                child: Text(l.instructionsReset),
-              ),
-            ],
-          ),
-        if (data != null && (filters.isNotEmpty || query.isNotEmpty))
-          TRText(l.filesResults(matches), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
         if (data == null && busy)
           LoadingRegion(
             child: TRNavigationSection(
@@ -549,7 +550,22 @@ class _FilesState extends State<FilesSettings> {
             ),
           )
         else if (data != null && groups.isEmpty)
-          TRText(data.transfers.isEmpty ? l.filesNoSharedFilesYet : l.filesNoMatch, color: TRTextColor.muted),
+          TRSettingsGroup(
+            children: [
+              if (filters.isNotEmpty || query.isNotEmpty)
+                TRNavigationRow(
+                  label: Text(l.filesNoMatch),
+                  description: Text(l.instructionsReset),
+                  onPressed: () {
+                    search.clear();
+                    updateQuery("");
+                    updateFilters({});
+                  },
+                )
+              else
+                TRNavigationRow.staticContent(label: Text(l.filesNoSharedFilesYet)),
+            ],
+          ),
         for (final group in groups.entries)
           TRNavigationSection(
             label: Semantics(header: true, child: Text(group.key)),

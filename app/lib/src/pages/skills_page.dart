@@ -178,7 +178,15 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
           )
         else if (skills != null) ...[
           if (skills.isEmpty)
-            TRText(context.l10n.skillsNoSkillsYetCreateOneOrImport, color: TRTextColor.muted)
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow(
+                  label: Text(context.l10n.skillsNewSkill),
+                  description: Text(context.l10n.skillsNoSkillsYetCreateOneOrImport),
+                  onPressed: () => context.go(Routes.skill("new")),
+                ),
+              ],
+            )
           else ...[
             TRSettingsGroup(
               children: [
@@ -423,123 +431,114 @@ class _SkillEditorState extends State<SkillEditor> {
       save: _save,
       child: AbsorbPointer(
         absorbing: _saving,
-        child: PageBody(
-          header: TRPaneHeader(
-            leading: widget.leading,
-            title: Text(
-              _isNew
-                  ? context.l10n.skillsNewSkill
-                  : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
-            ),
-            contentMaxWidth: pageMaxWidth,
-            paneActions: [
-              if (!_isNew && !_loading && !_loadFailed)
-                TRPaneAction(
-                  iconOnly: true,
-                  label: context.l10n.requestDeleteSkill,
-                  icon: LucideIcons.trash2,
-                  onPressed: _delete,
-                ),
-              TRPaneAction(
-                intent: TRIntent.primary,
-                loading: _saving,
-                onPressed: _loading || _loadFailed || _saving ? null : _save,
-                label: context.l10n.commonSave,
+        child: ExcludeFocus(
+          excluding: _saving,
+          child: PageBody(
+            header: TRPaneHeader(
+              leading: widget.leading,
+              title: Text(
+                _isNew
+                    ? context.l10n.skillsNewSkill
+                    : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
               ),
-            ],
-          ),
-          children: [
-            if (_error != null) ErrorAlert(_error!),
-            if (_loadFailed)
-              TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
-            else if (_loading) ...[
-              Section(
-                title: context.l10n.skillsAbout,
-                child: LoadingRegion(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: TRSpacing.large,
-                    children: [
-                      for (final (label, help) in [
-                        (context.l10n.commonName, context.l10n.skillsLowercaseLettersDigitsAndDashes),
-                        (context.l10n.skillsWhenToUseIt, context.l10n.skillsSelectionHint),
-                      ])
-                        Stack(
-                          children: [
-                            Visibility(
-                              visible: false,
-                              maintainSize: true,
-                              maintainState: true,
-                              maintainAnimation: true,
-                              child: TRTextField(label: label, helperText: help),
-                            ),
-                            Positioned.fill(child: LoadingField(label: label)),
-                          ],
-                        ),
-                      TRSettingsGroup(
-                        children: [
-                          TRNavigationRow.staticContent(
-                            label: Text(context.l10n.skillsUseThisSkill),
-                            trailing: loadingSwitch,
+              contentMaxWidth: pageMaxWidth,
+              paneActions: [
+                if (!_isNew && !_loading && !_loadFailed)
+                  TRPaneAction(
+                    iconOnly: true,
+                    label: context.l10n.requestDeleteSkill,
+                    icon: LucideIcons.trash2,
+                    onPressed: _saving ? null : _delete,
+                  ),
+                TRPaneAction(
+                  intent: TRIntent.primary,
+                  loading: _saving,
+                  onPressed: _loading || _loadFailed || _saving ? null : _save,
+                  label: context.l10n.commonSave,
+                ),
+              ],
+            ),
+            children: [
+              if (_error != null) ErrorAlert(_error!),
+              if (_loadFailed)
+                TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
+              else if (_loading) ...[
+                Section(
+                  title: context.l10n.skillsAbout,
+                  child: LoadingRegion(
+                    child: TRSettingsForm(
+                      children: [
+                        for (final (label, help) in [
+                          (context.l10n.commonName, context.l10n.skillsLowercaseLettersDigitsAndDashes),
+                          (context.l10n.skillsWhenToUseIt, context.l10n.skillsSelectionHint),
+                        ])
+                          Stack(
+                            children: [
+                              Visibility(
+                                visible: false,
+                                maintainSize: true,
+                                maintainState: true,
+                                maintainAnimation: true,
+                                child: TRTextField(label: label, helperText: help),
+                              ),
+                              Positioned.fill(child: LoadingField(label: label)),
+                            ],
                           ),
-                        ],
+                        TRNavigationRow.staticContent(
+                          label: Text(context.l10n.skillsUseThisSkill),
+                          trailing: loadingSwitch,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Section(
+                  title: context.l10n.draftContent,
+                  child: const SizedBox(
+                    height: TRMeasurements.inlinePanelWidth,
+                    child: LoadingRegion(
+                      child: TRDocumentLayout(
+                        toolbar: TRDocumentToolbar(title: LoadingLine(.3)),
+                        child: TRSkeleton(shape: TRSkeletonShape.rectangle),
+                      ),
+                    ),
+                  ),
+                ),
+              ] else ...[
+                Section(
+                  title: context.l10n.skillsAbout,
+                  child: TRSettingsForm(
+                    children: [
+                      TRTextField(
+                        label: context.l10n.commonName,
+                        controller: _name,
+                        placeholder: 'pdf-report',
+                        helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
+                      ),
+                      TRTextField(
+                        label: context.l10n.skillsWhenToUseIt,
+                        controller: _description,
+                        placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
+                        helperText: context.l10n.skillsSelectionHint,
+                      ),
+                      TRNavigationRow.toggle(
+                        label: Text(context.l10n.skillsUseThisSkill),
+                        checked: _enabled,
+                        onChanged: _saving ? null : (v) => setState(() => _enabled = v),
                       ),
                     ],
                   ),
                 ),
-              ),
-              Section(
-                title: context.l10n.draftContent,
-                child: const SizedBox(
-                  height: TRMeasurements.inlinePanelWidth,
-                  child: LoadingRegion(
-                    child: TRDocumentLayout(
-                      toolbar: TRDocumentToolbar(title: LoadingLine(.3)),
-                      child: TRSkeleton(shape: TRSkeletonShape.rectangle),
-                    ),
+                Section(
+                  title: context.l10n.draftContent,
+                  child: SizedBox(
+                    height: TRMeasurements.inlinePanelWidth,
+                    child: _expanded ? null : AssetContent(_draft, expand: _expand),
                   ),
                 ),
-              ),
-            ] else ...[
-              Section(
-                title: context.l10n.skillsAbout,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: TRSpacing.large,
-                  children: [
-                    TRTextField(
-                      label: context.l10n.commonName,
-                      controller: _name,
-                      placeholder: 'pdf-report',
-                      helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
-                    ),
-                    TRTextField(
-                      label: context.l10n.skillsWhenToUseIt,
-                      controller: _description,
-                      placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
-                      helperText: context.l10n.skillsSelectionHint,
-                    ),
-                    TRSettingsGroup(
-                      children: [
-                        TRNavigationRow.toggle(
-                          label: Text(context.l10n.skillsUseThisSkill),
-                          checked: _enabled,
-                          onChanged: _saving ? null : (v) => setState(() => _enabled = v),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              Section(
-                title: context.l10n.draftContent,
-                child: SizedBox(
-                  height: TRMeasurements.inlinePanelWidth,
-                  child: _expanded ? null : AssetContent(_draft, expand: _expand),
-                ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

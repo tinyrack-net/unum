@@ -260,7 +260,8 @@ TRNavigationRow _environmentRow(
       'WSL ${wsl.version} · ${wsl.parentEnv}'
     else
       isNode ? context.l10n.environmentsComputer : context.l10n.environmentsSandbox,
-    if (env.hostname != null && isNode) env.hostname!,
+    if (env.hostname != null && isNode && env.hostname != env.displayName && env.hostname != env.name)
+      env.hostname!,
   ];
 
   return TRNavigationRow.staticContent(
@@ -329,18 +330,27 @@ class _EditEnvironmentState extends State<_EditEnvironment> {
         spacing: TRSpacing.medium,
         children: [
           TRText(l.environmentPurposeHint, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-          TRTextField(
-            label: '${l.environmentDisplayName} ($nameLength/80)',
-            initialValue: widget.env.displayName,
-            autofocus: true,
-            onChanged: (v) => setState(() => name = v),
-          ),
-          TRText('${l.environmentDescription} ($length/1000)', variant: TRTextVariant.label),
-          TRTextarea(
-            name: l.environmentDescription,
-            initialValue: widget.env.description,
-            minLines: 3,
-            onChanged: (v) => setState(() => description = v),
+          TRSettingsForm(
+            children: [
+              TRTextField(
+                label: '${l.environmentDisplayName} ($nameLength/80)',
+                initialValue: widget.env.displayName,
+                autofocus: true,
+                onChanged: (v) => setState(() => name = v),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TRText('${l.environmentDescription} ($length/1000)', variant: TRTextVariant.label),
+                  TRTextarea(
+                    name: l.environmentDescription,
+                    initialValue: widget.env.description,
+                    minLines: 3,
+                    onChanged: (v) => setState(() => description = v),
+                  ),
+                ],
+              ),
+            ],
           ),
         ],
       ),
@@ -348,7 +358,10 @@ class _EditEnvironmentState extends State<_EditEnvironment> {
       changed: name != widget.env.displayName || description != widget.env.description,
       primaryAction: TRButton(
         intent: TRIntent.primary,
-        onPressed: valid ? () => Navigator.pop(context, (name.trim(), description.trim())) : null,
+        onPressed:
+            valid && (name.trim() != widget.env.displayName || description.trim() != widget.env.description)
+            ? () => Navigator.pop(context, (name.trim(), description.trim()))
+            : null,
         child: Text(l.commonSave),
       ),
     );
@@ -393,15 +406,13 @@ class _CreateDialogState extends State<_CreateDialog> {
   Widget build(BuildContext context) {
     return AppEditor(
       title: Text(context.l10n.environmentsAddEnvironment),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.large,
+      content: TRSettingsForm(
         children: [
           TRTextField(
             label: context.l10n.commonName,
             controller: _name,
             errorText: _nameError,
+            helperText: context.l10n.environmentsUseLowercaseLettersDigitsAndMax,
             autofocus: true,
             onChanged: (_) => setState(() => _nameError = null),
             onEditingComplete: _name.clearComposing,

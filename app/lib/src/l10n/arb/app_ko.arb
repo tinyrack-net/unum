@@ -184,6 +184,8 @@
   "chatNewConversation": "새 대화",
   "settingsLanguage": "언어",
   "settingsSystem": "시스템 기본값 ({language})",
+  "settingsSearch": "설정 검색",
+  "settingsNoMatch": "일치하는 설정이 없습니다.",
   "settingsTitle": "설정",
   "commonContinue": "계속",
   "commonBack": "뒤로",

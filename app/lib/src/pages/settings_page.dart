@@ -115,18 +115,7 @@ class SettingsShell extends StatelessWidget {
     final selected = SettingsCategory.parse(Uri.parse(location).pathSegments.elementAtOrNull(1));
     return TRAdaptiveNavigationLayout(
       navigationPaneWidth: TRMeasurements.measureLg,
-      navigationPane: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TRPaneHeader(leading: const _SettingsBack(), title: Text(context.l10n.settingsTitle)),
-          Expanded(
-            child: SettingsCategoryList(
-              session: session,
-              selected: selected ?? SettingsCategory.values.first,
-            ),
-          ),
-        ],
-      ),
+      navigationPane: _SettingsIndex(session: session, selected: selected ?? SettingsCategory.values.first),
       contentPane: TRUiDensityScope.of(context) == TRUiDensity.comfortable
           ? child
           : TRUiDensityScope(controlSize: TRUiSize.md, child: child),
@@ -134,9 +123,89 @@ class SettingsShell extends StatelessWidget {
   }
 }
 
+class _SettingsIndex extends StatefulWidget {
+  const _SettingsIndex({required this.session, this.selected});
+  final AppSession session;
+  final SettingsCategory? selected;
+  @override
+  State<_SettingsIndex> createState() => _SettingsIndexState();
+}
+
+class _SettingsIndexState extends State<_SettingsIndex> {
+  String? query;
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TRPaneHeader(
+          leading: const _SettingsBack(),
+          title: Text(l.settingsTitle),
+          actions: [
+            TRIconButton(
+              appearance: TRAppearance.ghost,
+              label: query == null ? l.settingsSearch : l.windowClose,
+              icon: Icon(query == null ? LucideIcons.search : LucideIcons.x),
+              onPressed: () => setState(() => query = query == null ? '' : null),
+            ),
+          ],
+        ),
+        Expanded(
+          child: SettingsCategoryList(
+            key: ValueKey(query != null),
+            session: widget.session,
+            compact: widget.selected == null,
+            selected: widget.selected,
+            query: query,
+            onSearch: (v) => setState(() => query = v),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class SettingsCategoryList extends StatelessWidget {
   final AppSession session;
-  const SettingsCategoryList({required this.session, this.selected, this.compact = false, super.key});
+  const SettingsCategoryList({
+    required this.session,
+    this.selected,
+    this.compact = false,
+    this.query,
+    this.onSearch,
+    super.key,
+  });
+  final String? query;
+  final ValueChanged<String>? onSearch;
+  bool matches(SettingsCategory c, AppLocalizations l) {
+    if (c == SettingsCategory.developer && !session.developer) return false;
+    final term = query?.trim().toLowerCase() ?? '';
+    if (term.isEmpty) return true;
+    final keywords = switch (c) {
+      SettingsCategory.account => [
+        l.settingsDevices,
+        if (session.status?.oidcOnly != true) l.settingsChangePassword,
+        l.settingsSignOut,
+      ],
+      SettingsCategory.thisDevice => [l.settingsLanguage, l.chatGroupTools],
+      SettingsCategory.model => [l.providerList, l.providerDefault],
+      SettingsCategory.about => [l.authAddress, l.appVersionLabel],
+      SettingsCategory.files => [l.filesRetention],
+      SettingsCategory.policy => [l.policyAdvancedPermissions],
+      SettingsCategory.notes => [l.notesAccess],
+      SettingsCategory.subagents => [l.agentsConcurrent, l.agentsSteps, l.agentsMaxTasks],
+      SettingsCategory.scheduledTasks => [l.scheduleNew, l.schedulesHistory, l.schedulesAccess],
+      SettingsCategory.mcp => [l.mcpServers, l.mcpAddServer],
+      SettingsCategory.environments => [l.environmentsAddEnvironment, l.environmentDisconnect],
+      SettingsCategory.skills => [l.skillsNewSkill, l.skillsImport],
+      SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
+      SettingsCategory.capsules => [l.capsuleTools, l.sourceFiles],
+      SettingsCategory.developer => [l.promptInspector, l.demoTitle],
+      SettingsCategory.instructions => [l.instructionsEnable],
+    };
+    return [c.label(l), c._group.label(l), ...keywords].any((s) => s.toLowerCase().contains(term));
+  }
 
   final SettingsCategory? selected;
 
@@ -151,27 +220,41 @@ class SettingsCategoryList extends StatelessWidget {
     listenable: session,
     builder: (context, _) => TRNavigationPane(
       children: [
-        for (final group in _SettingsGroup.values)
-          TRNavigationSection(
-            label: Semantics(header: true, child: Text(group.label(context.l10n))),
-            child: _categoryGroup([
-              for (final c in SettingsCategory.values.where(
-                (c) => c._group == group && (c != SettingsCategory.developer || session.developer),
-              ))
-                TRNavigationRow(
-                  leading: Icon(c.icon),
-                  label: Text(c.label(context.l10n)),
-                  // A chevron promises a deeper page: true on phones, where the
-                  // category is pushed; beside the content it switches in place.
-                  disclosure: compact,
-                  selected: c == selected,
-                  // `go`, not `push`: /settings/<category> is a child route, so the
-                  // router stacks it over the list (with the push transition) and the
-                  // address bar and browser history follow.
-                  onPressed: () => context.go(Routes.settingsCategory(c)),
-                ),
-            ]),
+        if (query != null)
+          TRSettingsForm(
+            children: [
+              TRTextField(
+                autofocus: true,
+                placeholder: context.l10n.settingsSearch,
+                onChanged: onSearch,
+                textInputAction: TextInputAction.search,
+              ),
+            ],
           ),
+        if (!SettingsCategory.values.any((c) => matches(c, context.l10n)))
+          TRText(context.l10n.settingsNoMatch, color: TRTextColor.muted),
+        for (final group in _SettingsGroup.values)
+          if (SettingsCategory.values.any((c) => c._group == group && matches(c, context.l10n)))
+            TRNavigationSection(
+              label: Semantics(header: true, child: Text(group.label(context.l10n))),
+              child: _categoryGroup([
+                for (final c in SettingsCategory.values.where(
+                  (c) => c._group == group && matches(c, context.l10n),
+                ))
+                  TRNavigationRow(
+                    leading: Icon(c.icon),
+                    label: Text(c.label(context.l10n)),
+                    // A chevron promises a deeper page: true on phones, where the
+                    // category is pushed; beside the content it switches in place.
+                    disclosure: compact,
+                    selected: c == selected,
+                    // `go`, not `push`: /settings/<category> is a child route, so the
+                    // router stacks it over the list (with the push transition) and the
+                    // address bar and browser history follow.
+                    onPressed: () => context.go(Routes.settingsCategory(c)),
+                  ),
+              ]),
+            ),
       ],
     ),
   );
@@ -198,13 +281,7 @@ class SettingsIndexPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final compact = TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact;
     if (!compact) return SettingsCategoryPage(session: session, category: SettingsCategory.values.first);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TRPaneHeader(leading: const _SettingsBack(), title: Text(context.l10n.settingsTitle)),
-        Expanded(child: SettingsCategoryList(session: session, compact: true)),
-      ],
-    );
+    return _SettingsIndex(session: session);
   }
 }
 
@@ -406,7 +483,11 @@ class _ModelSettingsState extends State<ModelSettings> {
                   TRNavigationRow(
                     leading: const Icon(LucideIcons.server),
                     label: Text(p.name),
-                    description: Text(p.baseUrl, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    description: Text(
+                      [if (p.id == c.defaultId) l.commonDefault, p.baseUrl].join(' · '),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     disclosure: false,
                     onPressed: _saving ? null : () => _edit(p),
                     trailing: _saving
@@ -453,7 +534,16 @@ class _ModelSettingsState extends State<ModelSettings> {
       ),
       children: [
         if (_error != null) ErrorAlert(_error!),
-        if (connections != null && connections.providers.isEmpty) TRText(context.l10n.setupChatHint),
+        if (connections != null && connections.providers.isEmpty)
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                label: Text(context.l10n.providerAdd),
+                description: Text(context.l10n.setupChatHint),
+                onPressed: _saving ? null : () => _edit(),
+              ),
+            ],
+          ),
         if (connections != null && connections.providers.isNotEmpty) ...[
           _defaultModel(connections),
           _providers(connections),
@@ -461,7 +551,16 @@ class _ModelSettingsState extends State<ModelSettings> {
         if (connections == null && _error != null)
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         if (connections == null && _error == null) ...[
-          LoadingRegion(child: LoadingField(label: context.l10n.providerDefault)),
+          LoadingRegion(
+            child: TRSettingsGroup(
+              children: [
+                TRNavigationRow.staticContent(
+                  label: Text(context.l10n.providerDefault),
+                  description: const LoadingLine(.5),
+                ),
+              ],
+            ),
+          ),
           _providers(null),
         ],
       ],
@@ -707,20 +806,24 @@ class _PasswordDialogState extends State<_PasswordDialog> {
         spacing: TRSpacing.large,
         children: [
           TRText(context.l10n.settingsOnePasswordProtectsThisServerEveryApp),
-          TRTextField(
-            label: context.l10n.settingsCurrentPassword,
-            controller: _current,
-            textInputAction: TextInputAction.next,
-            obscureText: true,
-            autofocus: true,
-          ),
-          TRTextField(
-            label: context.l10n.settingsNewPassword,
-            helperText: context.l10n.setupLength,
-            controller: _next,
-            obscureText: true,
-            onEditingComplete: _next.clearComposing,
-            onSubmitted: (_) => _submit(),
+          TRSettingsForm(
+            children: [
+              TRTextField(
+                label: context.l10n.settingsCurrentPassword,
+                controller: _current,
+                textInputAction: TextInputAction.next,
+                obscureText: true,
+                autofocus: true,
+              ),
+              TRTextField(
+                label: context.l10n.settingsNewPassword,
+                helperText: context.l10n.setupLength,
+                controller: _next,
+                obscureText: true,
+                onEditingComplete: _next.clearComposing,
+                onSubmitted: (_) => _submit(),
+              ),
+            ],
           ),
           if (_error != null) ErrorAlert(_error!),
         ],

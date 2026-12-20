@@ -125,7 +125,7 @@ class _InstructionsPageState extends State<InstructionsPage> {
         if (error != null) ErrorAlert(error!),
         if (saved == null && !busy) TRButton(onPressed: request, child: Text(l.routerRetry)),
         if (saved != null) ...[
-          TRSettingsGroup(
+          TRSettingsForm(
             children: [
               TRNavigationRow.toggle(
                 label: Text(l.instructionsEnable),
@@ -138,40 +138,40 @@ class _InstructionsPageState extends State<InstructionsPage> {
                         confirmed = false;
                       }),
               ),
-            ],
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.medium,
-            children: [
-              TRTextarea(
-                controller: controller,
-                enabled: !busy,
-                placeholder: l.instructionsExample,
-                minLines: 8,
-                onChanged: (_) => setState(() => confirmed = false),
-              ),
-              TRText('$count / ${CustomInstructions.limit}', color: TRTextColor.muted),
-              if (invalid) ErrorAlert(l.instructionsLimit),
-              Wrap(
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: TRSpacing.small,
-                runSpacing: TRSpacing.small,
                 children: [
-                  TRButton(
-                    appearance: TRAppearance.ghost,
-                    onPressed: busy || !dirty ? null : () => setState(restore),
-                    child: Text(l.commonCancel),
+                  TRTextarea(
+                    controller: controller,
+                    enabled: !busy,
+                    placeholder: l.instructionsExample,
+                    minLines: 8,
+                    onChanged: (_) => setState(() => confirmed = false),
                   ),
-                  TRButton(
-                    appearance: TRAppearance.ghost,
-                    onPressed: busy ? null : reset,
-                    child: Text(l.instructionsReset),
-                  ),
+                  TRText('$count / ${CustomInstructions.limit}', color: TRTextColor.muted),
+                  if (invalid) ErrorAlert(l.instructionsLimit),
                 ],
               ),
-              if (confirmed) TRText(l.instructionsSaved),
             ],
           ),
+          Wrap(
+            spacing: TRSpacing.small,
+            runSpacing: TRSpacing.small,
+            children: [
+              TRButton(
+                appearance: TRAppearance.ghost,
+                onPressed: busy || !dirty ? null : () => setState(restore),
+                child: Text(l.commonCancel),
+              ),
+              TRButton(
+                appearance: TRAppearance.ghost,
+                onPressed: busy || (controller.text.isEmpty && enabled) ? null : reset,
+                child: Text(l.instructionsReset),
+              ),
+            ],
+          ),
+          if (confirmed) TRText(l.instructionsSaved),
         ],
       ],
     );

@@ -72,6 +72,11 @@ async def main():
                     settings = (await (await response.value).json())['subagents']
                     assert settings['enabled'] == enabled and 'agents' not in settings
                     await expect(toggle).to_be_checked(checked=enabled)
+                    limits = host.get_by_role('button', name=re.compile('^Maximum concurrent agents'))
+                    await expect(limits).to_have_count(1 if enabled else 0)
+                    if enabled:
+                        switch_box, limit_box = await toggle.bounding_box(), await limits.bounding_box()
+                        assert switch_box['y'] + switch_box['height'] <= limit_box['y'] + 1
                 await capture('settings')
                 tasks = [{'title': 'Check files', 'task': '@say Found files'},
                          {'title': 'Review changes', 'task': '@say Reviewed'}]

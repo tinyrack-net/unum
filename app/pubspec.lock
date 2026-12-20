@@ -1221,8 +1221,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/ui_flutter"
-      ref: "0cde0a30c910323ce64c2a0857e8f60e22b2703d"
-      resolved-ref: "0cde0a30c910323ce64c2a0857e8f60e22b2703d"
+      ref: a587561e187854941826e0bb430b806a2a11d947
+      resolved-ref: a587561e187854941826e0bb430b806a2a11d947
       url: "https://github.com/tinyrack-net/design.git"
     source: git
     version: "0.74.0"

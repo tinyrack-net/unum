@@ -23,7 +23,7 @@ class _EditorState extends State<_Editor> {
   String getText(String key) => fields[key]!.text.trim();
   String frequency = 'once', type = 'agent', project = '', notify = 'always', capsule = '';
   Set<int> weekdays = {1, 2, 3, 4, 5};
-  bool last = false, busy = false;
+  bool last = false, busy = false, zoneEdited = false;
   String? error;
   List<int> upcoming = [];
   List<String> capsules = [], tools = [];
@@ -104,7 +104,7 @@ class _EditorState extends State<_Editor> {
       if (widget.task == null) {
         try {
           final zone = (await FlutterTimezone.getLocalTimezone()).identifier;
-          if (mounted && fields['Time zone']!.text == 'UTC') {
+          if (mounted && !zoneEdited && !busy && fields['Time zone']!.text == 'UTC') {
             _initialFields['Time zone'] = zone;
             fields['Time zone']!.text = zone;
           }
@@ -229,11 +229,11 @@ class _EditorState extends State<_Editor> {
     absorbing: busy,
     child: ExcludeFocus(
       excluding: busy,
-      child: _stack([
-        Semantics(header: true, child: TRText(title, variant: TRTextVariant.headingSm)),
-        TRText(hint, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
-        ...children,
-      ]),
+      child: Section(
+        title: title,
+        description: hint,
+        child: TRSettingsForm(children: children),
+      ),
     ),
   );
   Widget field(String key, [String? hint]) => TRTextField(
@@ -241,6 +241,7 @@ class _EditorState extends State<_Editor> {
     controller: fields[key],
     placeholder: hint,
     onChanged: (_) {
+      if (key == "Time zone") zoneEdited = true;
       if (upcoming.isNotEmpty) update(() {});
     },
   );
@@ -265,7 +266,7 @@ class _EditorState extends State<_Editor> {
         if (updating) TRText(context.l10n.scheduleRestart, color: TRTextColor.muted),
         _group(context.l10n.scheduleTask, context.l10n.scheduleSafety, [
           field('Name'),
-          _select(context.l10n.scheduleAction, type, {
+          _select(context, context.l10n.scheduleAction, type, {
             'agent': context.l10n.scheduleAgent,
             'reminder': context.l10n.scheduleReminder,
             'capsule': context.l10n.commonCapsule,
@@ -275,6 +276,7 @@ class _EditorState extends State<_Editor> {
               Text(context.l10n.scheduleInstallFirst)
             else
               _select(
+                context,
                 context.l10n.scheduleInstalledCapsule,
                 capsule,
                 {
@@ -293,7 +295,7 @@ class _EditorState extends State<_Editor> {
                 },
               ),
             if (tools.isNotEmpty || tool.isNotEmpty)
-              _select(context.l10n.capsuleTool, tool, {
+              _select(context, context.l10n.capsuleTool, tool, {
                 '': context.l10n.requestChoose,
                 if (tool.isNotEmpty && !tools.contains(tool)) tool: context.l10n.commonUnavailable,
                 for (final key in tools) key: key,
@@ -301,13 +303,18 @@ class _EditorState extends State<_Editor> {
             field('Arguments', context.l10n.scheduleJson),
             Text(context.l10n.scheduleApprove),
           ] else ...[
-            Text(_fieldLabel(type == 'agent' ? 'Instructions' : 'Message')),
-            TRTextarea(
-              controller: fields[type == 'agent' ? 'Instructions' : 'Message'],
-              minLines: 3,
-              placeholder: type == 'agent'
-                  ? context.l10n.scheduleAgentHint
-                  : context.l10n.scheduleReminderHint,
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(_fieldLabel(type == 'agent' ? 'Instructions' : 'Message')),
+                TRTextarea(
+                  controller: fields[type == 'agent' ? 'Instructions' : 'Message'],
+                  minLines: 3,
+                  placeholder: type == 'agent'
+                      ? context.l10n.scheduleAgentHint
+                      : context.l10n.scheduleReminderHint,
+                ),
+              ],
             ),
           ],
           if (updating)
@@ -317,13 +324,14 @@ class _EditorState extends State<_Editor> {
               ),
             )
           else
-            _select(context.l10n.scheduleScope, project, {
+            _select(context, context.l10n.scheduleScope, project, {
               ...projectMap,
               if (!projectMap.containsKey(project)) project: context.l10n.scheduleMissingProject,
             }, (v) => update(() => project = v)),
         ]),
         _group(context.l10n.scheduleTitle, context.l10n.scheduleDateHint, [
           _select(
+            context,
             context.l10n.scheduleFrequency,
             frequency,
             _frequencies,
@@ -343,14 +351,10 @@ class _EditorState extends State<_Editor> {
                 ),
             ]),
           if (frequency == 'monthly')
-            TRSettingsGroup(
-              children: [
-                TRNavigationRow.toggle(
-                  label: Text(context.l10n.scheduleMonthEnd),
-                  checked: last,
-                  onChanged: (v) => update(() => last = v),
-                ),
-              ],
+            TRNavigationRow.toggle(
+              label: Text(context.l10n.scheduleMonthEnd),
+              checked: last,
+              onChanged: (v) => update(() => last = v),
             ),
           field('Start date', 'YYYY-MM-DD'),
           field('Time', 'HH:MM'),
@@ -364,12 +368,13 @@ class _EditorState extends State<_Editor> {
             Text(context.l10n.scheduleUpcoming((upcoming.map(_local).join('\n')).toString())),
         ]),
         _group(context.l10n.scheduleResults, context.l10n.scheduleNotificationHint, [
-          _select(context.l10n.scheduleNotify, notify, {
+          _select(context, context.l10n.scheduleNotify, notify, {
             'always': context.l10n.scheduleAlways,
             'failure': context.l10n.scheduleFailureOnly,
             'never': context.l10n.scheduleNever,
           }, (v) => update(() => notify = v)),
           TRCollapsible(
+            embedded: true,
             trigger: Text(context.l10n.scheduleAdvanced),
             content: _stack([
               if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),

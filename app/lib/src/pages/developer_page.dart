@@ -120,17 +120,16 @@ class _DeveloperPageState extends State<DeveloperPage> {
                 TRIconButton(
                   label: l.commonCopy,
                   icon: const Icon(LucideIcons.copy),
-                  onPressed: () => copy(text),
+                  onPressed: busy || error != null ? null : () => copy(text),
                 ),
             ],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.medium,
+          child: TRSettingsForm(
             children: [
               if (error != null) ErrorAlert(error!),
               if (busy) const Center(child: TRSpinner()),
-              if (prompt case final text?) SelectionArea(child: ChatMarkdown(text)),
+              if (prompt case final text?)
+                if (error == null) SelectionArea(child: ChatMarkdown(text)),
             ],
           ),
         ),

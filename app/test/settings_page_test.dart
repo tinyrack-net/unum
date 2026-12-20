@@ -364,6 +364,10 @@ void main() {
     await tester.tap(find.text('Add provider'));
     await tester.pumpAndSettle();
     final fields = find.descendant(of: find.byType(TRDialog), matching: find.byType(EditableText));
+    await tester.enterText(fields.at(2), 'first-key');
+    await tester.enterText(fields.at(1), 'https://other.test');
+    await tester.pumpAndSettle();
+    expect(tester.widget<EditableText>(fields.at(2)).controller.text, isEmpty);
     await tester.enterText(fields.at(2), 'previous-key');
     final preset = find.descendant(of: find.byType(TRDialog), matching: find.byType(TRSelect<String>));
     tester.widget<TRSelect<String>>(preset).onValueChange!('go');
@@ -425,6 +429,8 @@ void main() {
       expect(control(1).value, 'auto'); // exact rule
       expect(control(2).value, 'inherit');
       final change = control(0).onValueChange!;
+      change('inherit');
+      expect(session.api.writes, isEmpty);
       change('ask');
       change('auto');
       await tester.pump();

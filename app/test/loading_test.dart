@@ -10,6 +10,7 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/loading.dart';
 import 'package:unum_app/src/pages/files_page.dart';
+import 'package:unum_app/src/pages/notes_page.dart';
 import 'package:unum_app/src/pages/home_shell.dart';
 import 'package:unum_app/src/pages/project_dialog.dart';
 import 'package:unum_app/src/pages/skills_page.dart';
@@ -42,6 +43,21 @@ class _Api implements CoreApi {
   Future<int> unreadSchedules() async => 0;
 
   final files = <Completer<FileTimeline>>[];
+  final projectsPending = <Completer<List<Project>>>[];
+  @override
+  Future<List<Project>> projects() {
+    projectsPending.add(Completer<List<Project>>());
+    return projectsPending.last.future;
+  }
+
+  @override
+  Future<String> noteAccess() async => 'read';
+  @override
+  Future<(List<Note>, bool)> searchNotes(String? project, String query, int offset) async {
+    searches.add(query);
+    return (<Note>[], false);
+  }
+
   final access = Completer<String>();
   final rows = Completer<List<SkillSummary>>();
   final environments = <Completer<List<EnvInfo>>>[];
@@ -125,12 +141,46 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final notes in [true, false]) {
+    testWidgets('${notes ? "Notes" : "Files"} stops loading on error and retries', (tester) async {
+      final session = _Session();
+      final api = session.api;
+      await tester.pumpWidget(_app(notes ? NotesPage(session: session) : FilesSettings(session: session)));
+      const error = ApiException(500, 'Offline');
+      if (notes) {
+        api.projectsPending.single.completeError(error);
+      } else {
+        api.files.single.completeError(error);
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(TRSkeleton), findsNothing);
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      if (notes) {
+        api.projectsPending.last.complete([]);
+      } else {
+        api.files.last.complete(FileTimeline(0, 0, 0, []));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text(notes ? 'No notes found.' : 'No files exchanged yet.'), findsOneWidget);
+      if (notes) {
+        await tester.enterText(find.byType(EditableText), '  meeting  ');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(api.searches.last, 'meeting');
+        await tester.tap(find.text('No notes found.'));
+        await tester.pumpAndSettle();
+        expect(api.searches.last, '');
+      }
+    });
+  }
+
   testWidgets('pending files reserve the real rows; refresh keeps data until empty response', (tester) async {
     final session = _Session();
     await tester.pumpWidget(_app(FilesSettings(session: session)));
     expect(find.byType(TRSpinner), findsNothing);
     expect(find.bySemanticsLabel('Loading page'), findsOneWidget);
-    final rows = find.byType(TRNavigationRow);
+    final rows = find.descendant(of: find.byType(TRSettingsGroup), matching: find.byType(TRNavigationRow));
     expect(rows, findsNWidgets(3));
     final bounds = tester.getRect(rows.first);
     final next = tester.getRect(rows.at(1));

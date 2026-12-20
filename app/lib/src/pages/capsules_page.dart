@@ -194,7 +194,14 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
               ),
             )
           else if (names?.isEmpty ?? false)
-            Text(l.capsulesEmpty)
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow.staticContent(
+                  label: Text(l.capsulesEmpty),
+                  description: Text(l.capsulesIntroduction),
+                ),
+              ],
+            )
           else if (names != null)
             TRSettingsGroup(
               children: [
@@ -206,7 +213,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
                   ),
               ],
             ),
-          TRText(l.capsulesIntroduction, color: TRTextColor.muted),
+          if (names?.isNotEmpty == true) TRText(l.capsulesIntroduction, color: TRTextColor.muted),
         ],
         if (opening != null) ...[
           Section.list(
@@ -235,12 +242,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
           ),
           Section(
             title: l.capsulesRequestedAccess,
-            child: LoadingRegion(
-              child: DefaultTextStyle.merge(
-                style: TRTypography.resolve(context, TRTextVariant.body),
-                child: const LoadingLine(.4),
-              ),
-            ),
+            child: const LoadingRegion(child: TRSettingsForm(children: [LoadingLine(.4)])),
           ),
           const LoadingRegion(
             child: LoadingRows(
@@ -304,7 +306,14 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
           if (script != null || tools is Map)
             Section(
               title: l.capsulesRequestedAccess,
-              child: TRText.selectable(grants.isEmpty ? l.mcpNone : grants.join('\n')),
+              child: TRSettingsForm(
+                children: [
+                  if (grants.isEmpty)
+                    Text(l.mcpNone)
+                  else
+                    for (final grant in grants) TRText.selectable(grant),
+                ],
+              ),
             ),
           if (sources.isNotEmpty)
             TRSettingsGroup(
@@ -320,16 +329,13 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
           Section(
             title: l.sourceData,
             description: l.capsulesPrivateStorage(selected!['stored_keys'].toString()),
-            child: Wrap(
-              spacing: TRSpacing.medium,
-              runSpacing: TRSpacing.small,
+            child: TRSettingsGroup(
               children: [
                 for (final (reset, action) in [(true, l.capsulesResetData), (false, l.capsulesUninstall)])
-                  TRButton(
-                    intent: TRIntent.danger,
-                    appearance: TRAppearance.ghost,
+                  TRNavigationRow(
+                    label: TRText(action, color: TRTextColor.danger),
+                    disclosure: false,
                     onPressed: busy ? null : () => load(name: name, reset: reset),
-                    child: Text(action),
                   ),
               ],
             ),

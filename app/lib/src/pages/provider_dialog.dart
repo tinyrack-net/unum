@@ -140,37 +140,41 @@ class _ProviderDialogState extends State<ProviderDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.large,
         children: [
-          if (saved == null)
-            TRSelect<String>.controlled(
-              presentation: TRSelectPresentation.adaptive(context),
-              label: context.l10n.providerPreset,
-              width: double.infinity,
-              value: preset.id,
-              enabled: !busy,
-              items: [
-                for (final p in presets)
-                  TRSelectItem(
-                    value: p.id,
-                    label: p.id == 'custom' ? context.l10n.settingsOpenAICompatibleProvider : p.name,
-                  ),
-              ],
-              onValueChange: changePreset,
-            ),
-          if (preset.id == 'opencode-go')
-            TRText(
-              context.l10n.providerSessionHeader,
-              variant: TRTextVariant.bodySm,
-              color: TRTextColor.muted,
-            ),
-          TRTextField(
-            label: context.l10n.providerName,
-            controller: name,
-            textInputAction: TextInputAction.next,
-            enabled: !busy,
+          TRSettingsForm(
+            children: [
+              if (saved == null)
+                TRSelect<String>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
+                  label: context.l10n.providerPreset,
+                  width: double.infinity,
+                  value: preset.id,
+                  enabled: !busy,
+                  items: [
+                    for (final p in presets)
+                      TRSelectItem(
+                        value: p.id,
+                        label: p.id == 'custom' ? context.l10n.settingsOpenAICompatibleProvider : p.name,
+                      ),
+                  ],
+                  onValueChange: changePreset,
+                ),
+              if (preset.id == 'opencode-go')
+                TRText(
+                  context.l10n.providerSessionHeader,
+                  variant: TRTextVariant.bodySm,
+                  color: TRTextColor.muted,
+                ),
+              TRTextField(
+                label: context.l10n.providerName,
+                controller: name,
+                textInputAction: TextInputAction.next,
+                enabled: !busy,
+              ),
+            ],
           ),
-          if (hasSecrets)
-            TRSettingsGroup(
-              children: [
+          TRSettingsForm(
+            children: [
+              if (hasSecrets)
                 TRNavigationRow.toggle(
                   label: Text(context.l10n.providerReplace),
                   description: Text(
@@ -199,75 +203,79 @@ class _ProviderDialogState extends State<ProviderDialog> {
                           });
                         },
                 ),
-              ],
-            ),
-          TRTextField(
-            label: context.l10n.modelUrl,
-            controller: url,
-            enabled: !busy && !keep,
-            keyboardType: TextInputType.url,
-            textInputAction: TextInputAction.next,
-            onChanged: (_) => setState(() {
-              models = [];
-              keyField.clear();
-              for (final h in headers) {
-                h.value.clear();
-              }
-            }),
-          ),
-          if (!keep) ...[
-            TRTextField(
-              label: context.l10n.modelKey,
-              controller: keyField,
-              textInputAction: TextInputAction.next,
-              enabled: !busy,
-              obscureText: true,
-              maxLines: 1,
-              placeholder: switch (preset.id) {
-                'anthropic' => context.l10n.providerAnthropicKey,
-                'gemini' => context.l10n.providerGoogleKey,
-                _ => context.l10n.providerBearer,
-              },
-            ),
-            ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(() {})),
-          ],
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            spacing: TRSpacing.small,
-            children: [
-              Expanded(
-                child: TRTextField(
-                  label: context.l10n.modelIdentifier,
-                  enabled: !busy,
-                  controller: model,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => save(),
-                ),
+              TRTextField(
+                label: context.l10n.modelUrl,
+                controller: url,
+                enabled: !busy && !keep,
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => setState(() {
+                  models = [];
+                  keyField.clear();
+                  for (final h in headers) {
+                    h.value.clear();
+                  }
+                }),
               ),
-              if (canLoad)
-                TRIconButton(
-                  label: context.l10n.providerListSaved,
-                  icon: const Icon(LucideIcons.refreshCw),
-                  loading: loading,
-                  onPressed: busy || loading ? null : load,
+              if (!keep) ...[
+                TRTextField(
+                  label: context.l10n.modelKey,
+                  controller: keyField,
+                  textInputAction: TextInputAction.next,
+                  enabled: !busy,
+                  obscureText: true,
+                  maxLines: 1,
+                  placeholder: switch (preset.id) {
+                    'anthropic' => context.l10n.providerAnthropicKey,
+                    'gemini' => context.l10n.providerGoogleKey,
+                    _ => context.l10n.providerBearer,
+                  },
+                ),
+                ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(() {})),
+              ],
+            ],
+          ),
+          TRSettingsForm(
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                spacing: TRSpacing.small,
+                children: [
+                  Expanded(
+                    child: TRTextField(
+                      label: context.l10n.modelIdentifier,
+                      enabled: !busy,
+                      controller: model,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => save(),
+                    ),
+                  ),
+                  if (canLoad)
+                    TRIconButton(
+                      label: context.l10n.providerListSaved,
+                      icon: const Icon(LucideIcons.refreshCw),
+                      loading: loading,
+                      onPressed: busy || loading ? null : load,
+                    ),
+                ],
+              ),
+              if (canLoad && loading && models.isEmpty)
+                LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable))
+              else if (canLoad && models.isNotEmpty)
+                TRSelect<String>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
+                  width: double.infinity,
+                  label: context.l10n.modelAvailable,
+                  searchable: true,
+                  enabled: !busy,
+                  value: models.contains(model.text) ? model.text : null,
+                  items: [for (final id in models) TRSelectItem(value: id, label: id)],
+                  onValueChange: (v) {
+                    if (v != null) setState(() => model.text = v);
+                  },
                 ),
             ],
           ),
-          if (canLoad && loading && models.isEmpty)
-            LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable))
-          else if (canLoad && models.isNotEmpty)
-            TRSelect<String>.controlled(
-              presentation: TRSelectPresentation.adaptive(context),
-              width: double.infinity,
-              label: context.l10n.modelAvailable,
-              searchable: true,
-              enabled: !busy,
-              value: models.contains(model.text) ? model.text : null,
-              items: [for (final id in models) TRSelectItem(value: id, label: id)],
-              onValueChange: (v) {
-                if (v != null) setState(() => model.text = v);
-              },
-            ),
           if (error != null) ErrorAlert(error!),
         ],
       ),

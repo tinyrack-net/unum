@@ -65,14 +65,13 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
           contentMaxWidth: pageMaxWidth,
         ),
         children: [
-          Semantics(container: true, child: const LanguagePicker()),
           ValueListenableBuilder<bool>(
             valueListenable: widget.session.groupTools,
-            builder: (context, checked, _) => TRSettingsGroup(
+            builder: (context, checked, _) => TRSettingsForm(
               children: [
+                ?LanguagePicker.choice(context),
                 TRNavigationRow.toggle(
                   label: Text(context.l10n.chatGroupTools),
-                  leading: const Icon(LucideIcons.layers),
                   checked: checked,
                   onChanged: widget.session.setGroupTools,
                 ),

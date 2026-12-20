@@ -6,6 +6,7 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/queries.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
+import 'package:unum_app/src/pages/subagents_page.dart';
 import 'package:unum_app/src/pages/environments_page.dart';
 import 'package:unum_app/src/router.dart';
 
@@ -31,6 +32,9 @@ const _destinations = {
 
 class _Api implements CoreApi {
   final revoked = <String>[];
+  @override
+  Future<SubagentSettings> subagentSettings() async =>
+      const SubagentSettings(enabled: true, maxConcurrent: 3, maxSteps: 20, maxRunsPerTurn: 6);
   @override
   Future<void> revokeSession(String id) async {
     revoked.add(id);
@@ -92,6 +96,49 @@ Widget _app(Widget child) => MaterialApp(
 
 void main() {
   for (final locale in ['ko', 'ja', 'en']) {
+    testWidgets('limits align with the switch and remain distinct ($locale)', (t) async {
+      final session = _Session();
+      addTearDown(session.dispose);
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      for (final width in [320.0, 390.0, 430.0, 768.0, 1280.0]) {
+        await t.binding.setSurfaceSize(Size(width, 3000));
+        for (final scale in [1.0, 1.3, 2.0]) {
+          await t.pumpWidget(
+            MaterialApp(
+              locale: Locale(locale),
+              supportedLocales: AppLocalizations.supportedLocales,
+              localizationsDelegates: appDelegates,
+              theme: TinyrackTheme.light(),
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => MediaQuery(
+                    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+                    child: TRUiDensityScope(
+                      density: width < 600 ? TRUiDensity.comfortable : TRUiDensity.standard,
+                      child: SubagentsPage(session: session),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await t.pumpAndSettle();
+          expect(t.takeException(), isNull);
+          final l = t.element(find.byType(SubagentsPage)).l10n;
+          final rail = t.getRect(find.text(l.agentsEnable)).left;
+          final choices = find.byType(TRSelect<int>);
+          expect(choices, findsNWidgets(3));
+          final form = t.getRect(find.byType(TRSettingsForm));
+          for (final (i, label) in [l.agentsConcurrent, l.agentsSteps, l.agentsMaxTasks].indexed) {
+            final rect = t.getRect(choices.at(i));
+            expect(rect.width, closeTo(form.width, 1));
+            expect(rect.height, greaterThanOrEqualTo(63.99));
+            expect(t.getRect(find.text(label)).left, closeTo(rail, 1));
+            if (i > 0) expect(rect.top - t.getRect(choices.at(i - 1)).bottom, closeTo(1, .001));
+          }
+        }
+      }
+    });
     testWidgets('environment names wrap without displacing actions ($locale)', (tester) async {
       final session = _Session();
       addTearDown(session.dispose);

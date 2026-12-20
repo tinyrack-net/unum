@@ -53,33 +53,26 @@ class _LocalServerSettingsState extends State<LocalServerSettings> {
           child: Text(l.desktopRestart),
         ),
       ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.medium,
+      child: TRSettingsForm(
         children: [
           if (widget.session.error case final error?) ErrorAlert(error),
-          TRSettingsGroup(
-            children: [
-              TRNavigationRow.staticContent(
-                label: Text(l.desktopShare),
-                description: Text(l.desktopShareHint),
-                trailing: TRSwitch(
-                  checked: shared,
-                  onCheckedChange: (v) => setState(() => shared = v),
-                  semanticLabel: l.desktopShare,
-                ),
-              ),
-            ],
+          TRNavigationRow.staticContent(
+            label: Text(l.desktopShare),
+            description: Text(l.desktopShareHint),
+            trailing: TRSwitch(
+              checked: shared,
+              onCheckedChange: (v) => setState(() => shared = v),
+              semanticLabel: l.desktopShare,
+            ),
           ),
           TRTextField(
             label: l.desktopBrowser,
             controller: browser,
             placeholder: 'http://127.0.0.1:9222',
-            helperText: l.desktopBrowserHint,
+            helperText: [l.desktopBrowserHint, l.desktopRestartHint].join(" "),
             errorText: valid ? null : l.desktopInvalid,
             onChanged: (_) => setState(() {}),
           ),
-          TRText(l.desktopRestartHint, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
         ],
       ),
     );

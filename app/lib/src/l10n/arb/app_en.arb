@@ -193,6 +193,8 @@
       }
     }
   },
+  "settingsSearch": "Search settings",
+  "settingsNoMatch": "No matching settings",
   "settingsTitle": "Settings",
   "commonContinue": "Continue",
   "commonBack": "Back",

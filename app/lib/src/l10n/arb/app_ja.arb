@@ -184,6 +184,8 @@
   "chatNewConversation": "新しいチャット",
   "settingsLanguage": "言語",
   "settingsSystem": "システムのデフォルト（{language}）",
+  "settingsSearch": "設定を検索",
+  "settingsNoMatch": "一致する設定がありません",
   "settingsTitle": "設定",
   "commonContinue": "続ける",
   "commonBack": "戻る",

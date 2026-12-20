@@ -168,14 +168,21 @@ class _AssetContentState extends State<AssetContent> {
                   ? l.draftMove
                   : l.skillsAddFile,
             ),
-            content: TRTextField(
-              label: l.skillsPath,
-              autofocus: true,
-              initialValue: value,
-              placeholder: 'references/guide.md',
-              errorText: invalid ? l.draftPathError : null,
-              onChanged: (v) => value = v,
-              onSubmitted: (_) => submit(),
+            content: TRSettingsForm(
+              children: [
+                TRTextField(
+                  label: l.skillsPath,
+                  autofocus: true,
+                  initialValue: value,
+                  placeholder: 'references/guide.md',
+                  errorText: invalid ? l.draftPathError : null,
+                  onChanged: (v) {
+                    value = v;
+                    if (invalid) update(() => invalid = false);
+                  },
+                  onSubmitted: (_) => submit(),
+                ),
+              ],
             ),
             actions: Wrap(
               alignment: WrapAlignment.end,

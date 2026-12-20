@@ -83,7 +83,7 @@ void main() {
       'capsules_page': 'AlertDialog',
       'document_toolbar': 'Menu Dialog Menu',
       'environments_page': 'Editor Viewer Editor AlertDialog Menu',
-      'files_page': 'Drawer Dialog Select AlertDialog Menu',
+      'files_page': 'Drawer Popover Dialog Select AlertDialog Menu',
       'instructions_page': 'AlertDialog',
       'llm_fields': 'Select',
       'local_mcp': 'Editor AlertDialog Menu Select',
@@ -109,7 +109,7 @@ void main() {
       ...expected.keys.where((k) => k.startsWith('../')),
     }..removeAll(['home_shell', 'project_dialog', 'setup_page', 'connect_page', 'login_page']);
     final entry = RegExp(
-      r'\b(?:showTR(\w+)|TR(Menu|Select)|((?:showDialog|showModalBottomSheet|showMenu|showGeneralDialog)))(?=\s*[<.(])',
+      r'\b(?:showTR(\w+)|TR(Menu|Select|Popover)|((?:showDialog|showModalBottomSheet|showMenu|showGeneralDialog)))(?=\s*[<.(])',
     );
     final actual = <String, String>{};
     for (final source in sources) {

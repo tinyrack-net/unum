@@ -251,31 +251,31 @@ class _EditorState extends State<_Editor> {
           TRText(l.localMcpHint, variant: TRTextVariant.bodySm),
           if (widget.importing) ...[
             TRText(l.localMcpMerge),
-            TRTextarea(controller: inputs['json'], minLines: 6),
+            TRSettingsForm(children: [TRTextarea(controller: inputs['json'], minLines: 6)]),
           ] else ...[
-            field('name', l.commonName),
-            if (target.id == null)
-              TRSelect<String>.controlled(
-                label: l.localMcpTransport,
-                width: double.infinity,
-                presentation: TRSelectPresentation.adaptive(context),
-                value: http ? 'http' : 'stdio',
-                items: const [
-                  TRSelectItem(value: 'stdio', label: 'stdio'),
-                  TRSelectItem(value: 'http', label: 'Streamable HTTP'),
-                ],
-                onValueChange: (v) => setState(() => http = v == 'http'),
-              ),
-            if (http)
-              field('url', l.mcpServerURL, sensitive: initialHttp)
-            else ...[
-              field('command', l.localMcpCommand),
-              field('args', l.localMcpArgs, sensitive: widget.name != null),
-              field('cwd', l.localMcpCwd),
-              field('env', l.localMcpEnv, sensitive: true, hint: r'{"TOKEN":"${env:MY_TOKEN}"}'),
-            ],
-            TRSettingsGroup(
+            TRSettingsForm(
               children: [
+                field('name', l.commonName),
+                if (target.id == null)
+                  TRSelect<String>.controlled(
+                    label: l.localMcpTransport,
+                    width: double.infinity,
+                    presentation: TRSelectPresentation.adaptive(context),
+                    value: http ? 'http' : 'stdio',
+                    items: const [
+                      TRSelectItem(value: 'stdio', label: 'stdio'),
+                      TRSelectItem(value: 'http', label: 'Streamable HTTP'),
+                    ],
+                    onValueChange: (v) => setState(() => http = v == 'http'),
+                  ),
+                if (http)
+                  field('url', l.mcpServerURL, sensitive: initialHttp)
+                else ...[
+                  field('command', l.localMcpCommand),
+                  field('args', l.localMcpArgs, sensitive: widget.name != null),
+                  field('cwd', l.localMcpCwd),
+                  field('env', l.localMcpEnv, sensitive: true, hint: r'{"TOKEN":"${env:MY_TOKEN}"}'),
+                ],
                 TRNavigationRow.toggle(
                   label: Text(l.localMcpReveal),
                   checked: reveal,

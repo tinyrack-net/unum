@@ -210,24 +210,34 @@ class _McpSettingsState extends State<McpSettings> {
             child: LoadingIdentities(icon: Icon(LucideIcons.plug), actions: [loadingSwitch, loadingMenu]),
           )
         else if (servers != null && servers.isEmpty)
-          TRText(context.l10n.mcpNoServersYet, color: TRTextColor.muted)
-        else if (servers != null)
-          Section.list(
-            title: context.l10n.mcpServers,
+          TRSettingsGroup(
             children: [
-              for (final s in servers)
-                _ServerRow(
-                  key: ValueKey(s.id),
-                  session: widget.session,
-                  server: s,
-                  busy: _busy.contains(s.id),
-                  onSignIn: () => _run(s.id, () async => signInMcp(_api, s.id)),
-                  onToken: () => _token(s),
-                  onRefresh: () => _run(s.id, () async => _api.refreshMcp(s.id)),
-                  onToggle: (v) => _run(s.id, () async => _api.setMcpEnabled(s.id, v)),
-                  onDelete: () => _delete(s),
-                ),
+              TRNavigationRow(
+                label: Text(context.l10n.mcpAddServer),
+                description: Text(context.l10n.mcpNoServersYet),
+                onPressed: _add,
+              ),
             ],
+          )
+        else if (servers != null)
+          Section(
+            title: context.l10n.mcpServers,
+            child: TRSettingsForm(
+              children: [
+                for (final s in servers)
+                  _ServerRow(
+                    key: ValueKey(s.id),
+                    session: widget.session,
+                    server: s,
+                    busy: _busy.contains(s.id),
+                    onSignIn: () => _run(s.id, () async => signInMcp(_api, s.id)),
+                    onToken: () => _token(s),
+                    onRefresh: () => _run(s.id, () async => _api.refreshMcp(s.id)),
+                    onToggle: (v) => _run(s.id, () async => _api.setMcpEnabled(s.id, v)),
+                    onDelete: () => _delete(s),
+                  ),
+              ],
+            ),
           ),
         for (final env in _envs)
           if (env.mcpTools.isNotEmpty)
@@ -403,11 +413,12 @@ class _ServerRowState extends State<_ServerRow> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
                         spacing: TRSpacing.small,
+                        runSpacing: TRSpacing.extraSmall,
                         children: [
                           TRText(t.name, variant: TRTextVariant.code),
-                          if (t.readOnly) const TRBadge(child: Text('read-only')),
+                          if (t.readOnly) TRBadge(child: Text(context.l10n.commonReadOnly)),
                         ],
                       ),
                       if (t.description.isNotEmpty)
@@ -484,50 +495,66 @@ class _AddDialogState extends State<_AddDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.large,
         children: [
-          TRTextField(
-            label: context.l10n.commonName,
-            controller: _title,
-            textInputAction: TextInputAction.next,
-            placeholder: 'GitHub',
-            autofocus: true,
-          ),
-          TRTextField(
-            label: context.l10n.mcpServerURL,
-            controller: _url,
-            placeholder: 'https://api.example.com/mcp',
-            keyboardType: TextInputType.url,
-          ),
-          TRSelect<String>.controlled(
-            presentation: TRSelectPresentation.adaptive(context),
-            label: context.l10n.mcpSignIn,
-            width: double.infinity,
-            value: _auth,
-            items: [
-              TRSelectItem(value: 'oauth', label: context.l10n.mcpSignInWithAnAccountOAuth),
-              TRSelectItem(value: 'token', label: context.l10n.mcpAccessTokenOrAPIKey),
-              TRSelectItem(value: 'none', label: context.l10n.mcpNone),
+          TRSettingsForm(
+            children: [
+              TRTextField(
+                label: context.l10n.commonName,
+                controller: _title,
+                textInputAction: TextInputAction.next,
+                placeholder: 'GitHub',
+                autofocus: true,
+              ),
+              TRTextField(
+                label: context.l10n.mcpServerURL,
+                controller: _url,
+                placeholder: 'https://api.example.com/mcp',
+                keyboardType: TextInputType.url,
+                onChanged: (_) => _token.clear(),
+              ),
             ],
-            onValueChange: (v) => setState(() => _auth = v ?? _auth),
           ),
-          if (_auth == 'token') ...[
-            TRTextField(
-              label: context.l10n.mcpToken,
-              controller: _token,
-              textInputAction: TextInputAction.next,
-              obscureText: true,
-              maxLines: 1,
-            ),
-            TRTextField(
-              label: context.l10n.mcpHeader,
-              controller: _header,
-              textInputAction: TextInputAction.next,
-            ),
-            TRTextField(
-              label: context.l10n.mcpValue,
-              controller: _scheme,
-              helperText: context.l10n.mcpTokenReplacement('{token}'),
-            ),
-          ],
+          TRSettingsForm(
+            children: [
+              TRSelect<String>.controlled(
+                presentation: TRSelectPresentation.adaptive(context),
+                label: context.l10n.mcpSignIn,
+                width: double.infinity,
+                value: _auth,
+                items: [
+                  TRSelectItem(value: 'oauth', label: context.l10n.mcpSignInWithAnAccountOAuth),
+                  TRSelectItem(value: 'token', label: context.l10n.mcpAccessTokenOrAPIKey),
+                  TRSelectItem(value: 'none', label: context.l10n.mcpNone),
+                ],
+                onValueChange: (v) {
+                  if (v != null && v != _auth) {
+                    setState(() {
+                      _token.clear();
+                      _auth = v;
+                    });
+                  }
+                },
+              ),
+              if (_auth == 'token') ...[
+                TRTextField(
+                  label: context.l10n.mcpToken,
+                  controller: _token,
+                  textInputAction: TextInputAction.next,
+                  obscureText: true,
+                  maxLines: 1,
+                ),
+                TRTextField(
+                  label: context.l10n.mcpHeader,
+                  controller: _header,
+                  textInputAction: TextInputAction.next,
+                ),
+                TRTextField(
+                  label: context.l10n.mcpValue,
+                  controller: _scheme,
+                  helperText: context.l10n.mcpTokenReplacement('{token}'),
+                ),
+              ],
+            ],
+          ),
           if (_auth == 'oauth')
             TRText(
               context.l10n.mcpAfterAddingASignInWindowOpens,
@@ -597,10 +624,7 @@ class _TokenDialogState extends State<_TokenDialog> {
   @override
   Widget build(BuildContext context) => AppEditor(
     title: Text(context.l10n.mcpTokenFor(widget.server.title.toString())),
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.large,
+    content: TRSettingsForm(
       children: [
         TRTextField(
           label: context.l10n.mcpToken,

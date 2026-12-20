@@ -52,24 +52,17 @@ class _SubagentsPageState extends State<SubagentsPage> {
     }
   }
 
-  Widget number(String label, int value, int max, ValueChanged<int> change) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    spacing: TRSpacing.small,
-    children: [
-      TRText(label),
-      TRSelect<int>.controlled(
-        presentation: TRSelectPresentation.adaptive(context),
-        enabled: !busy,
-        value: value,
-        items: [for (int n = 1; n <= max; n++) TRSelectItem(value: n, label: '$n')],
-        onValueChange: (n) {
-          if (n != null) change(n);
-        },
-      ),
-    ],
+  Widget number(String label, int value, int max, ValueChanged<int> change) => TRSelect<int>.controlled(
+    label: label,
+    presentation: TRSelectPresentation.adaptive(context),
+    enabled: !busy,
+    value: value,
+    items: [for (int n = 1; n <= max; n++) TRSelectItem(value: n, label: '$n')],
+    onValueChange: (n) {
+      if (n != null && n != value) change(n);
+    },
   );
-  Widget group(List<Widget> children) =>
-      Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: TRSpacing.large, children: children);
+  Widget group(List<Widget> children) => TRSettingsForm(children: children);
   @override
   Widget build(BuildContext context) {
     final s = settings;
@@ -111,7 +104,7 @@ class _SubagentsPageState extends State<SubagentsPage> {
                   context.l10n.agentsSteps,
                   context.l10n.agentsMaxTasks,
                 ])
-                  LoadingField(label: label),
+                  TRNavigationRow.staticContent(label: Text(label), description: const LoadingLine(.2)),
               ]),
             )
           else if (s.enabled)

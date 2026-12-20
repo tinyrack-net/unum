@@ -294,7 +294,7 @@ class Section extends StatelessWidget {
     spacing: TRSpacing.medium,
     children: [
       TRSectionHeader(title: title, description: description, trailing: trailing),
-      if (rows case final items?) TRDividedRows(children: items),
+      if (rows case final items?) TRSettingsForm(children: items),
       ?child,
       if (footer case final actions?)
         Wrap(
