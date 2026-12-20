@@ -41,6 +41,7 @@ class _Session extends AppSession {
       }
       final Object data = switch (r.url.path) {
         '/api/schedules/unread' => 0,
+        '/api/conversations/archived' => {'days': 0, 'conversations': []},
         '/api/files' => {'days': 0, 'count': 0, 'bytes': 0, 'transfers': []},
         '/api/diagnostics/prompt' => {'text': 'New chat preview'},
         '/api/settings/providers' => {
@@ -344,7 +345,7 @@ void main() {
           checkHeaderActions(url);
           final expected = switch (c) {
             SettingsCategory.instructions => Editing,
-            SettingsCategory.files => Workspace,
+            SettingsCategory.files || SettingsCategory.archive => Workspace,
             SettingsCategory.about => Information,
             SettingsCategory.account ||
             SettingsCategory.thisDevice ||

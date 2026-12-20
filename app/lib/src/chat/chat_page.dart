@@ -211,11 +211,12 @@ class ChatPage extends StatefulWidget {
   State<ChatPage> createState() => _ChatPageState();
 }
 
-class _ChatPageState extends State<ChatPage> implements RequestResponder {
+class _ChatPageState extends State<ChatPage> with _TranscriptRendering implements RequestResponder {
+  @override
+  RequestResponder get _responder => this;
   ChatConnection? _conn;
   StreamSubscription<CoreEvent>? _sub;
-  final _items = <_Item>[];
-  final _approvalNeeded = ValueNotifier(false);
+
   late final _store = widget.session.drafts;
   late ChatDraft _current;
   DraftAttachments get _draft => _current.files;
@@ -261,15 +262,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
-  late final _scroll = _TranscriptController(() => _following.value);
-  final _following = ValueNotifier(true);
-  // Only a locally submitted question gets a viewport. Replayed history
-  // continues to open at its real end, without any trailing blank space.
-  _UserItem? _anchor;
-  bool _running = false;
-  TurnActivity? _activity;
   bool _loading = false;
-  _Link _link = _Link.connecting;
+
   late final ConnectionMonitor _monitor = ConnectionMonitor(
     reconnect: _connect,
     ping: () => _conn?.ping(),
@@ -287,6 +281,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   /// The conversation the socket follows. Differs from the route right after
   /// the first message of a new chat, until the router catches up.
+  @override
   String? _open;
 
   // For legacy/demo transcripts without a sequence use the last known
@@ -407,9 +402,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _input.dispose();
     _inputFocus.dispose();
     _paintTimer?.cancel();
-    _scroll.dispose();
-    _following.dispose();
-    _approvalNeeded.dispose();
+
     super.dispose();
   }
 
@@ -491,26 +484,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       }
     });
   }
-
-  static _Item _fromTranscript(TranscriptItem i) => switch (i) {
-    UserItem(:final text, :final attachments) => _UserItem(text, attachments),
-    CompactItem(:final checkpoint) => _SummaryItem.compacted(checkpoint),
-    ThoughtItem(:final seconds) => _ThoughtItem(seconds),
-    SummaryItem(:final id, :final text) => _SummaryItem(id, text),
-    AssistantItem(:final text) => _AssistantItem(text),
-    SubagentItem(:final run) => _RunItem(run),
-    ToolItem(:final id, :final name, :final arguments, :final ok, :final output) => _ToolItem(
-      id,
-      name,
-      arguments,
-      ok: ok,
-      output: output,
-    ),
-    ErrorItem(:final message) => _ErrorItem(message),
-    RequestItem(:final id, :final request, :final state) => _RequestItem(id, request, state),
-    AssistantAttachmentItem(:final file) => _AttachmentItem(file),
-    ImageItem(:final data, :final ratio) => _ImageItem(data, ratio),
-  };
 
   // Coalesce socket bursts without polling. A structural event always sees
   // the canonical text, even when it precedes the next display tick.
@@ -992,57 +965,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _inputFocus.requestFocus();
   }
 
-  void _inspectActivity() {
-    // Opening details is a reading action, not new output. Don't jump past
-    // the command to the bottom of its result.
-    if (!_following.value) return;
-    _following.value = false;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _scroll.hasClients && _scroll.position.extentAfter <= 1) {
-        _following.value = true;
-      }
-    });
-  }
-
-  Widget _batchCard(List<_RunItem> children) => Builder(
-    builder: (host) {
-      final runs = children.map((child) => child.run).toList();
-      final conversation = _open;
-      return SubagentList(
-        key: ValueKey(runs.first.batch),
-        runs: runs,
-        onSelect: (run) {
-          if (conversation == null) return;
-          FocusScope.of(host).unfocus();
-          showWorkspacePanel(
-            host,
-            (close, toggle, expanded) => _Inspector(
-              key: ValueKey(run.id),
-              api: api,
-              conversation: conversation,
-              runs: runs,
-              initial: run,
-              approval: _approvalNeeded,
-              close: close,
-              toggle: toggle,
-              expanded: expanded,
-            ),
-          );
-        },
-        onStopAll: () async {
-          try {
-            await Future.wait([
-              for (final r in runs)
-                if (r.active) api.stopSubagent(r.id),
-            ]);
-          } on ApiException catch (e) {
-            if (mounted && _open == conversation) setState(() => _items.add(_ErrorItem(e.message)));
-          }
-        },
-      );
-    },
-  );
-
   bool _branching = false;
 
   Future<void> _branch(int turn, bool regenerate) async {
@@ -1079,6 +1001,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
+  @override
   Widget _actions(int turn, String text, {required bool latest}) {
     final enabled = !_branching && !_running && _open != null && _link == _Link.online;
     final actions = Row(
@@ -1111,6 +1034,138 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       child: actions,
     );
   }
+}
+
+/// Displays a snapshot without opening a socket or binding a draft, composer,
+/// model picker or any live request handlers.
+class ReadOnlyTranscript extends StatefulWidget {
+  const ReadOnlyTranscript({required this.session, required this.items, super.key});
+  final AppSession session;
+  final List<TranscriptItem> items;
+  @override
+  State<ReadOnlyTranscript> createState() => _ReadOnlyTranscriptState();
+}
+
+class _ReadOnlyTranscriptState extends State<ReadOnlyTranscript> with _TranscriptRendering {
+  @override
+  CoreApi get api => widget.session.api;
+  @override
+  RequestResponder? get _responder => null;
+
+  @override
+  void initState() {
+    super.initState();
+    _following.value = false;
+    _items.addAll(widget.items.map(_fromTranscript));
+  }
+
+  @override
+  Widget _actions(int turn, String text, {required bool latest}) =>
+      CopyIconButton(text: text, label: context.l10n.chatCopyMessage);
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: widget.session.groupTools,
+    builder: (context, grouped, _) => _transcript(context, grouped),
+  );
+}
+
+mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
+  CoreApi get api;
+  RequestResponder? get _responder;
+  Widget _actions(int turn, String text, {required bool latest});
+  String? get _open => null;
+  final _approvalNeeded = ValueNotifier(false);
+  final _items = <_Item>[];
+  _Link _link = _Link.connecting;
+  late final _scroll = _TranscriptController(() => _following.value);
+  final _following = ValueNotifier(true);
+  // Only a locally submitted question gets a viewport. Replayed history
+  // continues to open at its real end, without any trailing blank space.
+  _UserItem? _anchor;
+  bool _running = false;
+  TurnActivity? _activity;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _following.dispose();
+    _approvalNeeded.dispose();
+    super.dispose();
+  }
+
+  _Item _fromTranscript(TranscriptItem i) => switch (i) {
+    UserItem(:final text, :final attachments) => _UserItem(text, attachments),
+    CompactItem(:final checkpoint) => _SummaryItem.compacted(checkpoint),
+    ThoughtItem(:final seconds) => _ThoughtItem(seconds),
+    SummaryItem(:final id, :final text) => _SummaryItem(id, text),
+    AssistantItem(:final text) => _AssistantItem(text),
+    SubagentItem(:final run) => _RunItem(run),
+    ToolItem(:final id, :final name, :final arguments, :final ok, :final output) => _ToolItem(
+      id,
+      name,
+      arguments,
+      ok: ok,
+      output: output,
+    ),
+    ErrorItem(:final message) => _ErrorItem(message),
+    RequestItem(:final id, :final request, :final state) => _RequestItem(id, request, state),
+    AssistantAttachmentItem(:final file) => _AttachmentItem(file),
+    ImageItem(:final data, :final ratio) => _ImageItem(data, ratio),
+  };
+
+  void _inspectActivity() {
+    // Opening details is a reading action, not new output. Don't jump past
+    // the command to the bottom of its result.
+    if (_responder == null || !_following.value) return;
+    _following.value = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients && _scroll.position.extentAfter <= 1) {
+        _following.value = true;
+      }
+    });
+  }
+
+  Widget _batchCard(List<_RunItem> children) => Builder(
+    builder: (host) {
+      final runs = children.map((child) => child.run).toList();
+      final conversation = _open;
+      return SubagentList(
+        key: ValueKey(runs.first.batch),
+        runs: runs,
+        onSelect: (run) {
+          if (conversation == null && _responder != null) return;
+          FocusScope.of(host).unfocus();
+          showWorkspacePanel(
+            host,
+            (close, toggle, expanded) => _Inspector(
+              key: ValueKey(run.id),
+              api: api,
+              conversation: conversation,
+              runs: runs,
+              initial: run,
+              approval: _approvalNeeded,
+              close: close,
+              toggle: toggle,
+              expanded: expanded,
+            ),
+          );
+        },
+        onStopAll: _responder == null
+            ? null
+            : () async {
+                try {
+                  await Future.wait([
+                    for (final r in runs)
+                      if (r.active) api.stopSubagent(r.id),
+                  ]);
+                } on ApiException catch (e) {
+                  if (mounted && _open == conversation) setState(() => _items.add(_ErrorItem(e.message)));
+                }
+              },
+      );
+    },
+  );
 
   Widget _transcript(BuildContext context, bool grouped) {
     final children = <Widget>[];
@@ -1200,6 +1255,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         );
       }
       if (turn >= 0 &&
+          (_responder != null || answer.isNotEmpty) &&
           item is! _AssistantItem &&
           (i + 1 == items.length ? !_running : items[i + 1] is _UserItem)) {
         children.add(
@@ -1273,10 +1329,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Wrap(
-                      children: [
-                        for (final file in files)
-                          SentAttachment(widget.session.api, file, key: ValueKey(file.id)),
-                      ],
+                      children: [for (final file in files) SentAttachment(api, file, key: ValueKey(file.id))],
                     ),
                     if (text.isNotEmpty) Text(text),
                   ],
@@ -1320,16 +1373,17 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         ),
         final _RunItem child => _batchCard([child]),
         final _ToolItem tool => _Activity(steps: [tool], onInspect: _inspectActivity, activity: _activity),
+        final _RequestItem r when _responder == null => ResolvedRequest(request: r.request, state: r.state),
         final _RequestItem r => RequestCard(
           key: ValueKey(r.id),
           id: r.id,
           request: r.request,
           state: r.state,
-          responder: this,
+          responder: _responder!,
         ),
         _AttachmentItem(:final file) => Align(
           alignment: AlignmentDirectional.centerStart,
-          child: SentAttachment(widget.session.api, file, key: ValueKey(file.id)),
+          child: SentAttachment(api, file, key: ValueKey(file.id)),
         ),
         _ImageItem(:final bytes, :final ratio) => _Screenshot(bytes: bytes, ratio: ratio),
         _CommandItem(:final text) => TRText(context.l10n.serverError(text)),

@@ -190,9 +190,18 @@ async fn serve() -> Result<()> {
         args,
     });
 
+    let changes = tokio::sync::broadcast::Sender::new(1);
+    let expiry_changes = changes.clone();
     let cleanup = app.clone();
     tokio::spawn(async move {
         loop {
+            match cleanup.conversations.expire_archives().await {
+                Ok(0) => (),
+                Ok(_) => {
+                    let _ = expiry_changes.send(());
+                }
+                Err(e) => tracing::warn!("archive cleanup: {e}"),
+            }
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             if let Err(e) = cleanup.attachments.expire().await {
                 tracing::warn!("attachment cleanup: {e}");
@@ -202,7 +211,7 @@ async fn serve() -> Result<()> {
     let setup_for_app = app.setup_code.clone();
     let listen = listener.local_addr()?;
     tokio::spawn(scheduler::worker(app.clone()));
-    let router = api::router(app);
+    let router = api::router(app, changes);
     if desktop {
         use std::io::Write;
         println!("UNUM_READY {}", if needs_setup { setup_for_app.as_str() } else { "-" });

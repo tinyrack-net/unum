@@ -76,10 +76,16 @@ class _HomeShellState extends State<HomeShell> {
   Timer? _poll;
   int _unread = 0;
   String _returnLocation = Routes.chat;
+  bool _leavingRemovedChat = false;
 
   @override
   void didUpdateWidget(HomeShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.location != widget.location) _leavingRemovedChat = false;
+    if (oldWidget.session != widget.session) {
+      oldWidget.session.removeListener(_checkOpenChat);
+      widget.session.addListener(_checkOpenChat);
+    }
     if (oldWidget.settings != null && widget.settings == null) _leavingSettings = oldWidget.settings;
     if (!oldWidget.location.startsWith(Routes.settings) && widget.location.startsWith(Routes.settings)) {
       _returnLocation = oldWidget.location;
@@ -89,7 +95,54 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
+    widget.session.addListener(_checkOpenChat);
     _refreshUnread();
+  }
+
+  void _checkOpenChat() {
+    final settings = widget.settings != null;
+    final location = settings ? _returnLocation : widget.location;
+    final parts = Uri.parse(location).pathSegments;
+    if (parts.length != 2 || parts.first != 'c' || !widget.session.conversationRemoved(parts.last)) return;
+    if (settings) {
+      _returnLocation = Routes.chat;
+    } else if (!_leavingRemovedChat && GoRouter.of(context).state.uri.path == location) {
+      _leavingRemovedChat = true;
+      _go(Routes.chat);
+    }
+  }
+
+  // A successful archive may already have closed the mobile drawer via WS.
+  // Own Undo here, not in the transient sidebar or the removed row.
+  Future<void> _archive(ConversationSummary c) async {
+    final session = widget.session;
+    if (session.archiveBusy(c.id)) return;
+    final config = session.config;
+    try {
+      await session.archiveConversation(c.id);
+      if (!mounted || !identical(session.config, config)) return;
+      final id = 'archive:${c.id}';
+      snack(
+        context,
+        context.l10n.conversationArchived,
+        id: id,
+        action: TRButton(
+          appearance: TRAppearance.ghost,
+          onPressed: () async {
+            if (!mounted || !identical(session.config, config)) return;
+            context.getInheritedWidgetOfExactType<AppToasts>()?.controller.dismiss(id);
+            try {
+              await session.restoreConversation(c.id);
+            } on ApiException catch (e) {
+              if (mounted) snack(context, e.message, error: true);
+            }
+          },
+          child: Text(context.l10n.undoArchive),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (mounted) snack(context, e.message, error: true);
+    }
   }
 
   Future<void> _refreshUnread() async {
@@ -110,6 +163,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    widget.session.removeListener(_checkOpenChat);
     _poll?.cancel();
     _shell.dispose();
     super.dispose();
@@ -158,8 +212,13 @@ class _HomeShellState extends State<HomeShell> {
           bucket: _sidebarStorage,
           child: ListenableBuilder(
             listenable: Listenable.merge([widget.session, widget.session.activity]),
-            builder: (context, _) =>
-                _Sidebar(unread: _unread, session: widget.session, location: widget.location, onGo: _go),
+            builder: (context, _) => _Sidebar(
+              onArchive: _archive,
+              unread: _unread,
+              session: widget.session,
+              location: widget.location,
+              onGo: _go,
+            ),
           ),
         ),
       ),
@@ -217,7 +276,14 @@ bool _mobile(BuildContext context) => TRAppShellBreakpoint.sm.isMobile(MediaQuer
 
 class _Sidebar extends StatelessWidget {
   final int unread;
-  const _Sidebar({required this.unread, required this.session, required this.location, required this.onGo});
+  final ValueChanged<ConversationSummary> onArchive;
+  const _Sidebar({
+    required this.onArchive,
+    required this.unread,
+    required this.session,
+    required this.location,
+    required this.onGo,
+  });
 
   final AppSession session;
   final String location;
@@ -271,12 +337,26 @@ class _Sidebar extends StatelessWidget {
   }
 
   Future<void> _deleteProject(BuildContext context, Project p) async {
+    final ArchiveList archive;
+    try {
+      archive = await session.api.archiveList();
+    } on ApiException catch (e) {
+      if (context.mounted) snack(context, e.message, error: true);
+      return;
+    }
+    if (!context.mounted) return;
+    final archived = archive.conversations.where((row) => row.conversation.project == p.id).length;
     final count = session.conversations?.where((c) => c.project == p.id).length ?? 0;
     final confirmed = await showTRAlertDialog<bool>(
       context: context,
       builder: (context) => TRAlertDialog(
         title: Text(context.l10n.commonDeletePrompt(p.name.toString())),
-        description: Text(context.l10n.projectDeleteConsequences(count, p.path.toString())),
+        description: Text(
+          [
+            context.l10n.projectDeleteConsequences(count, p.path.toString()),
+            if (archived > 0) context.l10n.deleteProjectArchived(archived),
+          ].join('\n\n'),
+        ),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
@@ -292,9 +372,7 @@ class _Sidebar extends StatelessWidget {
       ),
     );
     if (confirmed != true || !context.mounted) return;
-    final open =
-        _openProject == p.id ||
-        (session.conversations?.any((c) => c.id == _openConversation && c.project == p.id) ?? false);
+    final open = _openProject == p.id;
     try {
       await session.deleteProject(p.id);
       if (open && context.mounted) onGo(Routes.chat);
@@ -326,10 +404,8 @@ class _Sidebar extends StatelessWidget {
       ),
     );
     if (confirmed != true || !context.mounted) return;
-    final wasOpen = _openConversation == c.id;
     try {
       await session.deleteConversation(c.id);
-      if (wasOpen && context.mounted) onGo(Routes.chat);
     } on ApiException catch (e) {
       if (context.mounted) {
         snack(context, e.message, error: true);
@@ -434,6 +510,8 @@ class _Sidebar extends StatelessWidget {
                                 openConversation: open,
                                 newChatOpen: _openProject == p.id,
                                 onGo: onGo,
+                                archiveBusy: session.archiveBusy,
+                                onArchive: onArchive,
                                 onDelete: (c) => _delete(context, c),
                                 onRename: () => _renameProject(context, p),
                                 onDeleteProject: () => _deleteProject(context, p),
@@ -459,6 +537,7 @@ class _Sidebar extends StatelessWidget {
                                   activity: session.activity[c.id],
                                   selected: c.id == open,
                                   onOpen: () => onGo(Routes.conversation(c.id)),
+                                  onArchive: session.archiveBusy(c.id) ? null : () => onArchive(c),
                                   onDelete: () => _delete(context, c),
                                 ),
                             ],
@@ -613,7 +692,9 @@ class _ProjectGroup extends StatefulWidget {
     required this.openConversation,
     required this.newChatOpen,
     required this.onGo,
+    required this.onArchive,
     required this.onDelete,
+    required this.archiveBusy,
     required this.onRename,
     required this.onDeleteProject,
   });
@@ -625,6 +706,8 @@ class _ProjectGroup extends StatefulWidget {
   final String? openConversation;
   final bool newChatOpen;
   final ValueChanged<String> onGo;
+  final bool Function(String) archiveBusy;
+  final ValueChanged<ConversationSummary> onArchive;
   final ValueChanged<ConversationSummary> onDelete;
   final VoidCallback onRename;
   final VoidCallback onDeleteProject;
@@ -736,6 +819,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
                     activity: widget.session.activity[c.id],
                     selected: c.id == widget.openConversation,
                     onOpen: () => widget.onGo(Routes.conversation(c.id)),
+                    onArchive: widget.archiveBusy(c.id) ? null : () => widget.onArchive(c),
                     onDelete: () => widget.onDelete(c),
                   ),
               ],
@@ -770,6 +854,7 @@ class _ConversationRow extends StatelessWidget {
     required this.activity,
     required this.selected,
     required this.onOpen,
+    required this.onArchive,
     required this.onDelete,
   });
 
@@ -777,6 +862,7 @@ class _ConversationRow extends StatelessWidget {
   final ConversationActivity? activity;
   final bool selected;
   final VoidCallback onOpen;
+  final VoidCallback? onArchive;
   final VoidCallback onDelete;
 
   @override
@@ -784,6 +870,11 @@ class _ConversationRow extends StatelessWidget {
     final mobile = _mobile(context);
     final label = context.l10n.commonOptions(conversation.title);
     final actions = [
+      TRMenuItem(
+        leadingIcon: const Icon(LucideIcons.archive),
+        onPressed: onArchive,
+        child: Text(context.l10n.archiveConversation),
+      ),
       TRMenuItem(
         leadingIcon: const Icon(LucideIcons.trash2),
         onPressed: onDelete,

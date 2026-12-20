@@ -14,7 +14,8 @@ abstract interface class LocalBackend {
 
 /// A server address plus, once signed in, a session token.
 class CoreConfig {
-  const CoreConfig({required this.baseUrl, this.token, this.local = false, this.backend});
+  const CoreConfig({required this.baseUrl, this.token, this.local = false, this.backend, this.chatObserver});
+  final ChatObserver? chatObserver;
   final LocalBackend? backend;
   final bool local;
 
@@ -545,6 +546,30 @@ class CoreApi {
       config.http('/api/conversations/$id/read'),
       headers: _headers,
       body: jsonEncode({'result_seq': seq}),
+    ),
+  );
+
+  Future<ArchiveList> archiveList() async => ArchiveList.fromJson(
+    await _json(_http.get(config.http('/api/conversations/archived'), headers: _headers))
+        as Map<String, dynamic>,
+  );
+
+  Future<List<TranscriptItem>> archivedItems(String id) async {
+    final items = await _json(_http.get(config.http('/api/conversations/$id/archive'), headers: _headers));
+    return [for (final item in items as List) TranscriptItem.fromJson(item as Map<String, dynamic>)];
+  }
+
+  Future<void> archiveConversation(String id) =>
+      _json(_http.post(config.http('/api/conversations/$id/archive'), headers: _headers));
+
+  Future<void> restoreConversation(String id) =>
+      _json(_http.post(config.http('/api/conversations/$id/restore'), headers: _headers));
+
+  Future<void> setArchiveDays(int days, int maxDeletions) => _json(
+    _http.put(
+      config.http('/api/conversations/retention'),
+      headers: _headers,
+      body: jsonEncode({'days': days, 'max_deletions': maxDeletions}),
     ),
   );
 
@@ -1128,6 +1153,27 @@ class CoreApi {
 
 // ---------------------------------------------------------------------------
 // Chat (mirrors proto::client::{CoreToClient, TranscriptItem, ConversationSummary})
+
+class ArchiveList {
+  ArchiveList.fromJson(Map<String, dynamic> j)
+    : days = j['days'] as int,
+      conversations = [
+        for (final row in j['conversations'] as List)
+          ArchivedConversation.fromJson(row as Map<String, dynamic>),
+      ];
+
+  final int days;
+  final List<ArchivedConversation> conversations;
+}
+
+class ArchivedConversation {
+  ArchivedConversation.fromJson(Map<String, dynamic> j)
+    : conversation = ConversationSummary.fromJson(j['conversation'] as Map<String, dynamic>),
+      archivedAt = j['archived_at'] as int;
+
+  final ConversationSummary conversation;
+  final int archivedAt;
+}
 
 class ConversationSummary {
   ConversationSummary.fromJson(Map<String, dynamic> j)
@@ -1912,6 +1958,13 @@ class CoreError extends CoreEvent {
   final String message;
 }
 
+/// Session-level notifications are independent of the transcript being streamed.
+abstract interface class ChatObserver {
+  void conversationsChanged();
+  void runningChanged(String? id);
+  String? sendError(String id);
+}
+
 class ChatConnection {
   factory ChatConnection(CoreConfig config, {void Function()? onReceive}) =>
       config.backend?.chat(config, onReceive) ?? ChatConnection.transport(config, onReceive: onReceive);
@@ -1923,6 +1976,9 @@ class ChatConnection {
   static const disconnected = 'disconnected from the server';
 
   final CoreConfig config;
+  ChatObserver? get _observer => config.chatObserver;
+  String? _openId;
+  bool _opening = false;
   WebSocketChannel? _channel;
   final _events = StreamController<CoreEvent>.broadcast();
 
@@ -1946,9 +2002,33 @@ class ChatConnection {
           for (final run in json['runs'] as List) {
             _events.add(SubagentEvent(SubagentRun.fromJson(run as Map<String, dynamic>)));
           }
-        } else if (json['type'] != 'pong') {
-          _events.add(CoreEvent.fromJson(json));
+          return;
         }
+        if (json['type'] == 'pong') return;
+        if (json['type'] == 'conversations_changed') {
+          _observer?.conversationsChanged();
+          return;
+        }
+        if (_opening && json['type'] == 'error') {
+          // An archive may have occurred while this socket was offline.
+          _observer?.conversationsChanged();
+        }
+        final event = CoreEvent.fromJson(json);
+        switch (event) {
+          case Opened(:final id, :final running) when id == _openId:
+            _opening = false;
+            _observer?.runningChanged(running ? id : null);
+          case Created(:final conversation) when _openId == null:
+            _openId = conversation.id;
+            _observer?.runningChanged(_openId);
+          case TurnActivity():
+            _observer?.runningChanged(_openId);
+          case TurnDone() || CommandResult() || CoreError():
+            _observer?.runningChanged(null);
+          default:
+            break;
+        }
+        _events.add(event);
       },
       onError: (Object e) {
         if (!_events.isClosed) _events.add(const CoreError(disconnected));
@@ -1961,25 +2041,46 @@ class ChatConnection {
 
   /// Switches to a conversation; null starts a new one, in [project] when
   /// given.
-  void open(String? id, {String? project}) =>
-      _channel?.sink.add(jsonEncode({'type': 'open', 'id': id, 'project': project}));
+  void open(String? id, {String? project}) {
+    _openId = id;
+    _opening = id != null;
+    _channel?.sink.add(jsonEncode({'type': 'open', 'id': id, 'project': project}));
+  }
 
-  void execute(ChatCommand command, String instructions, ModelSelection? selection) => _channel?.sink.add(
-    jsonEncode({
-      'type': 'execute_command',
-      'selection': ?selection?.toJson(),
-      'command': {'name': command.name, if (command == ChatCommand.compact) 'instructions': instructions},
-    }),
-  );
-  void send(String text, {ModelSelection? selection, List<ChatAttachment> attachments = const []}) =>
-      _channel?.sink.add(
-        jsonEncode({
-          'type': 'user_message',
-          'text': text,
-          'selection': ?selection?.toJson(),
-          if (attachments.isNotEmpty) 'attachments': attachments.map((a) => a.id).toList(),
-        }),
-      );
+  // The route can still display the old composer until the next frame.
+  bool _canSend() {
+    final id = _openId;
+    if (id == null) return true;
+    final error = _opening ? currentMessages.errorConversation : _observer?.sendError(id);
+    if (error == null) return true;
+    _events.add(CoreError(error));
+    return false;
+  }
+
+  void execute(ChatCommand command, String instructions, ModelSelection? selection) {
+    if (!_canSend()) return;
+    _observer?.runningChanged(_openId);
+    _channel?.sink.add(
+      jsonEncode({
+        'type': 'execute_command',
+        'selection': ?selection?.toJson(),
+        'command': {'name': command.name, if (command == ChatCommand.compact) 'instructions': instructions},
+      }),
+    );
+  }
+
+  void send(String text, {ModelSelection? selection, List<ChatAttachment> attachments = const []}) {
+    if (!_canSend()) return;
+    _observer?.runningChanged(_openId);
+    _channel?.sink.add(
+      jsonEncode({
+        'type': 'user_message',
+        'text': text,
+        'selection': ?selection?.toJson(),
+        if (attachments.isNotEmpty) 'attachments': attachments.map((a) => a.id).toList(),
+      }),
+    );
+  }
 
   void stop() => _channel?.sink.add(jsonEncode({'type': 'stop'}));
 

@@ -79,6 +79,7 @@ void main() {
   test('inventory adaptive overlay entry points, including shared editors', () {
     // One entry per call site. Repeated kinds represent distinct operations.
     const expected = {
+      'archive_page': 'Danger Danger Menu Select',
       'asset_documents': 'Dialog Danger Drawer',
       'capsules_page': 'Zone',
       'document_toolbar': 'Menu Dialog Menu',

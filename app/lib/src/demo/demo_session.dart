@@ -156,6 +156,14 @@ class DemoBackend implements LocalBackend {
       summary('tests', 'Integration tests'),
     ],
   ];
+  int archiveDays = 0;
+  late final archives = <_Json>[
+    for (final (i, title) in ['Release notes', 'Project roadmap', 'Design review'].indexed.take(size(3)))
+      {
+        'conversation': summary('archive-$i', title),
+        'archived_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 - (i + 1) * 86400,
+      },
+  ];
   int nextId = 0;
   late final history = <String, List<TranscriptItem>>{
     if (scenario == 'chat.activity') ...{
@@ -272,6 +280,43 @@ class DemoBackend implements LocalBackend {
       if (flags.contains(DemoFlag.loading)) return Completer<http.Response>().future;
       if (flags.contains(DemoFlag.error)) return reply({'error': 'Demo · HTTP 503'}, 503);
     }
+    _Json body() => jsonDecode(request.body) as _Json;
+    if (path == '/api/conversations/archived') return reply({'days': archiveDays, 'conversations': archives});
+    if (method == 'PUT' && path == '/api/conversations/retention') {
+      archiveDays = body()['days'] as int;
+      if (archiveDays > 0) {
+        archives.removeWhere(
+          (a) =>
+              (a['archived_at'] as int) <=
+              DateTime.now().millisecondsSinceEpoch ~/ 1000 - archiveDays * 86400,
+        );
+      }
+      return reply({});
+    }
+    if (path.startsWith('/api/conversations/') && request.url.pathSegments.length == 4) {
+      final id = request.url.pathSegments[2];
+      final archived = archives.where((a) => a['conversation']['id'] == id).firstOrNull;
+      if (path.endsWith('/archive') && method == 'GET' && archived != null) {
+        return reply([
+          {'type': 'user', 'text': 'Summarize the review.'},
+          {'type': 'assistant', 'text': 'The release checklist is complete.'},
+        ]);
+      }
+      if (path.endsWith('/archive') && method == 'POST') {
+        final chat = summaries.firstWhere((s) => s['id'] == id);
+        archives.insert(0, {
+          'conversation': chat,
+          'archived_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        });
+        summaries.remove(chat);
+        return reply({});
+      }
+      if (path.endsWith('/restore') && method == 'POST' && archived != null) {
+        summaries.add(archived['conversation'] as _Json);
+        archives.remove(archived);
+        return reply({});
+      }
+    }
     if (method == 'GET' && path == '/api/files') return reply(fixtures.timeline);
     if (method == 'GET' && path == '/api/attachments/report') {
       return http.Response('# Release review', 200, request: request);
@@ -288,7 +333,6 @@ class DemoBackend implements LocalBackend {
       }
       return reply(resources[path]!);
     }
-    _Json body() => jsonDecode(request.body) as _Json;
     if (method == 'POST') {
       switch (path) {
         case '/api/auth/login':
@@ -386,6 +430,7 @@ class DemoBackend implements LocalBackend {
     if (method == 'DELETE' && path.startsWith('/api/conversations/')) {
       final id = request.url.pathSegments.last;
       summaries.removeWhere((s) => s['id'] == id);
+      archives.removeWhere((a) => a['conversation']['id'] == id);
       history.remove(id);
       return reply({});
     }

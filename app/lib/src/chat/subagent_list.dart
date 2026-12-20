@@ -11,7 +11,7 @@ class SubagentList extends StatelessWidget {
 
   final List<SubagentRun> runs;
   final ValueChanged<SubagentRun> onSelect;
-  final VoidCallback onStopAll;
+  final VoidCallback? onStopAll;
 
   @override
   Widget build(BuildContext context) {
@@ -25,7 +25,7 @@ class SubagentList extends StatelessWidget {
           maintainState: true,
           maintainAnimation: true,
           maintainSize: true,
-          visible: active,
+          visible: active && onStopAll != null,
           child: TRIconButton(
             appearance: TRAppearance.ghost,
             icon: const Icon(LucideIcons.square),

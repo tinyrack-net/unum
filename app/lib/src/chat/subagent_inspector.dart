@@ -14,7 +14,7 @@ class _Inspector extends StatefulWidget {
   });
   final CoreApi api;
   final ValueNotifier<bool> approval;
-  final String conversation;
+  final String? conversation;
   final List<SubagentRun> runs;
   final SubagentRun initial;
   final VoidCallback close;
@@ -55,7 +55,11 @@ class _InspectorState extends State<_Inspector> {
     follow = offset == null && next.active;
     scroll = _TranscriptController(() => follow);
     bool restored = false;
-    subscription = widget.api.watchSubagent(widget.conversation, next.id).listen((value) {
+    final conversation = widget.conversation;
+    final snapshots = conversation == null
+        ? Stream.value(next)
+        : widget.api.watchSubagent(conversation, next.id);
+    subscription = snapshots.listen((value) {
       setState(() => run = value);
       if (!restored && offset != null) {
         restored = true;
@@ -118,7 +122,7 @@ class _InspectorState extends State<_Inspector> {
               icon: Icon(widget.expanded ? LucideIcons.minimize : LucideIcons.maximize),
               onPressed: widget.toggle,
             ),
-          if (run.active)
+          if (widget.conversation != null && run.active)
             TRIconButton(
               appearance: TRAppearance.ghost,
               label: l.agentsStop,

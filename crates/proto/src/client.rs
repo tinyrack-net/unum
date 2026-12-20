@@ -312,6 +312,8 @@ pub enum CoreToClient {
     SubagentBatch {
         runs: Vec<crate::subagents::Run>,
     },
+    /// Invalidate active and archived conversation lists on every device.
+    ConversationsChanged {},
     Subagent {
         run: crate::subagents::Run,
     },
@@ -564,6 +566,27 @@ pub struct ConversationSummary {
     /// The project it belongs to; None for a global conversation.
     #[serde(default)]
     pub project: Option<Uuid>,
+}
+
+/// `GET /api/conversations/archived`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveList {
+    pub days: i64,
+    pub conversations: Vec<ArchivedConversation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchivedConversation {
+    pub conversation: ConversationSummary,
+    /// Unix seconds.
+    pub archived_at: i64,
+}
+
+/// `PUT /api/conversations/retention`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PutArchiveRetention {
+    pub days: i64,
+    pub max_deletions: i64,
 }
 
 /// A folder in an environment the agent works in (`GET /api/projects`).
@@ -843,4 +866,12 @@ pub struct ConversationActivity {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ReadConversation {
     pub result_seq: u64,
+}
+
+#[test]
+fn conversation_invalidation_has_no_payload() {
+    assert_eq!(
+        serde_json::to_value(CoreToClient::ConversationsChanged {}).unwrap(),
+        serde_json::json!({"type": "conversations_changed"})
+    );
 }
