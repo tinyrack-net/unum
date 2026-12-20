@@ -1,7 +1,7 @@
 name: unum_app
 description: "Unum — Your one and only agent."
 publish_to: 'none'
-version: 0.1.10+11
+version: 0.1.11+12
 
 environment:
   sdk: ^3.14.0
