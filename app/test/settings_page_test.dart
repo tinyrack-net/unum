@@ -206,7 +206,7 @@ void main() {
     });
   }
 
-  testWidgets('split settings headers share a divider and title centre', (tester) async {
+  testWidgets('split settings headers share resting bounds and title centre', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
@@ -222,7 +222,10 @@ void main() {
                 const Expanded(
                   child: TRUiDensityScope(
                     controlSize: TRUiSize.lg,
-                    child: TRPaneHeader(title: Text('Settings')),
+                    child: TRFloatingPane(
+                      header: TRPaneHeader(title: Text('Settings')),
+                      body: SizedBox.shrink(),
+                    ),
                   ),
                 ),
                 Expanded(
@@ -385,7 +388,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Initial connection'), findsWidgets);
-    expect(find.text('Add provider'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Add provider'), findsOneWidget);
     expect(find.text('Default model'), findsWidgets);
     expect(find.text('Use'), findsNothing);
     expect(find.byType(EditableText), findsNothing);
@@ -419,7 +422,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Add provider'));
+    await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Add provider'));
     await tester.pumpAndSettle();
     final fields = find.descendant(of: find.byType(TRDialog), matching: find.byType(EditableText));
     await tester.enterText(fields.at(2), 'first-key');

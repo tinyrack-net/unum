@@ -650,38 +650,42 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final title = widget.session.conversations?.where((c) => c.id == _open).firstOrNull?.title;
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TRPaneHeader(
-          leading: HomeShell.menuButton,
-          title: Row(
-            children: [
-              Expanded(
-                child: _loading && title == null
-                    ? const LoadingRegion(child: LoadingLine(.42))
-                    : Text(
-                        title ?? context.l10n.chatNewConversation,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-              ),
-              TRChatConnectionDot(
-                state: switch (_link) {
-                  _Link.online => TRChatConnection.connected,
-                  _Link.connecting => TRChatConnection.connecting,
-                  _Link.offline => TRChatConnection.disconnected,
-                },
-                label: switch (_link) {
-                  _Link.online => context.l10n.requestConnected,
-                  _Link.offline => context.l10n.chatOfflineReconnecting,
-                  _Link.connecting => context.l10n.chatConnecting,
-                },
-              ),
-            ],
-          ),
+    return TRFloatingPane(
+      key: ValueKey(_loading || empty),
+      keepTitle: _link != _Link.online,
+      header: TRPaneHeader(
+        leading: HomeShell.menuButton,
+        title: Row(
+          children: [
+            Expanded(
+              child: _loading && title == null
+                  ? const LoadingRegion(child: LoadingLine(.42))
+                  : Text(
+                      title ?? context.l10n.chatNewConversation,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+            ),
+            TRChatConnectionDot(
+              state: switch (_link) {
+                _Link.online => TRChatConnection.connected,
+                _Link.connecting => TRChatConnection.connecting,
+                _Link.offline => TRChatConnection.disconnected,
+              },
+              label: switch (_link) {
+                _Link.online => context.l10n.requestConnected,
+                _Link.offline => context.l10n.chatOfflineReconnecting,
+                _Link.connecting => context.l10n.chatConnecting,
+              },
+            ),
+          ],
         ),
-        Expanded(
+      ),
+      body: Builder(
+        builder: (context) => Padding(
+          padding: _loading || empty
+              ? EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))
+              : EdgeInsets.zero,
           child: ChatFileDrop(
             enabled: !secureEntry && !_needsModel && !widget.session.isDemo,
             conversation: (_open, widget.projectId),
@@ -724,7 +728,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                             FocusScope(
                               child: ValueListenableBuilder<bool>(
                                 valueListenable: widget.session.groupTools,
-                                builder: (_, grouped, _) => _transcript(grouped),
+                                builder: (context, grouped, _) => _transcript(context, grouped),
                               ),
                             ),
                             Positioned(
@@ -840,7 +844,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             ),
           ),
         ),
-      ],
+      ),
     );
   }
 
@@ -1038,7 +1042,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     );
   }
 
-  Widget _transcript(bool grouped) {
+  Widget _transcript(BuildContext context, bool grouped) {
     final children = <Widget>[];
     // Tools that only exist to ask the user are shown as their request card.
     final current = _items.reversed.takeWhile((i) => i is! _UserItem);
@@ -1131,7 +1135,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     // into unrelated messages. Keep each message and result selectable.
     return ListView(
       controller: _scroll,
-      padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge),
+      padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge)
+          .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
       children: [
         for (final c in children)
           _centered(
@@ -1274,6 +1279,7 @@ class ChatBootLoading extends StatelessWidget {
       children: [
         TRPaneHeader(
           leading: HomeShell.menuButton,
+          divider: false,
           title: conversation ? const LoadingLine(.38) : Text(context.l10n.chatNewConversation),
         ),
         Expanded(

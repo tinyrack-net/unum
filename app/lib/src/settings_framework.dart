@@ -34,7 +34,13 @@ final class Collection extends SettingsPattern {
   List<TRPaneAction> get actions => [
     ...secondary,
     if (create case final add?)
-      TRPaneAction(label: add.label, icon: LucideIcons.plus, intent: TRIntent.primary, onPressed: add.invoke),
+      TRPaneAction(
+        label: add.label,
+        iconOnly: true,
+        icon: LucideIcons.plus,
+        intent: TRIntent.primary,
+        onPressed: add.invoke,
+      ),
   ];
 }
 
@@ -84,6 +90,7 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final body = PageBody(
+      keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
       header: TRPaneHeader(
         title: title,
         leading: leading,

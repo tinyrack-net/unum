@@ -198,28 +198,27 @@ class _FullText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TRSurface.page(
-    child: Column(
-      children: [
-        TRPaneHeader(
-          leading: TRIconButton(
-            appearance: TRAppearance.ghost,
-            label: context.l10n.commonBack,
-            icon: const Icon(LucideIcons.arrowLeft),
-            onPressed: () => Navigator.pop(context),
-          ),
-          title: Text(context.l10n.chatViewFullText),
-          actions: [CopyIconButton(text: text)],
+    child: TRFloatingPane(
+      header: TRPaneHeader(
+        leading: TRIconButton(
+          appearance: TRAppearance.ghost,
+          label: context.l10n.commonBack,
+          icon: const Icon(LucideIcons.arrowLeft),
+          onPressed: () => Navigator.pop(context),
         ),
-        Expanded(
-          child: SelectionArea(
-            child: ListView.builder(
-              padding: EdgeInsets.all(TRPaneHeader.inlineInsetFor(MediaQuery.sizeOf(context).width)),
-              itemCount: lines.length,
-              itemBuilder: (context, index) => TRText(lines[index], variant: TRTextVariant.code),
-            ),
+        title: Text(context.l10n.chatViewFullText),
+        actions: [CopyIconButton(text: text)],
+      ),
+      body: Builder(
+        builder: (context) => SelectionArea(
+          child: ListView.builder(
+            padding: EdgeInsets.all(TRPaneHeader.inlineInsetFor(MediaQuery.sizeOf(context).width))
+                .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
+            itemCount: lines.length,
+            itemBuilder: (context, index) => TRText(lines[index], variant: TRTextVariant.code),
           ),
         ),
-      ],
+      ),
     ),
   );
 }

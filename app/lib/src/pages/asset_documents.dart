@@ -542,6 +542,7 @@ class _AssetPageState extends State<_AssetPage> with SettingsEditorController {
             child: Column(
               children: [
                 TRPaneHeader(
+                  divider: false,
                   leading: TRIconButton(
                     appearance: TRAppearance.ghost,
                     icon: const Icon(LucideIcons.arrowLeft),

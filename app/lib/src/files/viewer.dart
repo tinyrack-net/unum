@@ -158,92 +158,96 @@ class _ViewerState extends State<_Viewer> {
         if (file.name.contains('.') && file.extension.length <= 10) file.extension.toUpperCase(),
         if (size != null) byteLabel(size),
       ].join('  ·  ');
+      final header = TRPaneHeader(
+        divider: false,
+        leadingAlignment: TRPaneHeaderLeadingAlignment.box,
+        leading: Icon(icon, color: tint),
+        title: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        description: details.isEmpty ? null : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: [
+          if (widget.toggle != null)
+            TRIconButton(
+              appearance: TRAppearance.ghost,
+              label: widget.expanded ? l.viewerRestore : l.viewerExpand,
+              icon: Icon(widget.expanded ? LucideIcons.minimize : LucideIcons.maximize),
+              onPressed: widget.toggle,
+            ),
+          if (external)
+            TRIconButton(
+              appearance: TRAppearance.ghost,
+              label: l.viewerOpen,
+              icon: const Icon(LucideIcons.externalLink),
+              onPressed: busy ? null : () => save(true),
+            ),
+          TRIconButton(
+            appearance: TRAppearance.ghost,
+            label: saveLabel,
+            icon: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
+            onPressed: busy || !file.canExport ? null : () => save(),
+          ),
+          TRIconButton(
+            appearance: TRAppearance.ghost,
+            label: l.windowClose,
+            icon: const Icon(LucideIcons.x),
+            onPressed: widget.close,
+          ),
+        ],
+      );
+      final body = ColoredBox(
+        color: colors.surfaceMuted,
+        child: error != null
+            ? Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: TRSpacing.large,
+                  children: [
+                    Icon(LucideIcons.fileWarning, color: colors.textMuted),
+                    Text(switch (error) {
+                      ApiException(status: 404) => l.viewerDeleted,
+                      ApiException(status: 401 || 403) => l.viewerDenied,
+                      _ => l.coreDownloadFailed,
+                    }),
+                    TRButton(
+                      onPressed: () => setState(() => future = loadPreview(file)),
+                      child: Text(l.routerRetry),
+                    ),
+                  ],
+                ),
+              )
+            : preview == null
+            ? const Center(child: TRSpinner())
+            : preview.kind == FileKind.unknown
+            ? Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: TRSpacing.medium,
+                  children: [
+                    Icon(
+                      LucideIcons.fileQuestion,
+                      color: colors.textMuted,
+                      size: TRControlMetrics.heightOf(TRUiSize.xl),
+                    ),
+                    Text(preview.truncated ? l.viewerLarge : l.viewerUnsupported),
+                    if (external)
+                      TRButton(onPressed: busy ? null : () => save(true), child: Text(l.viewerOpen)),
+                    TRButton(
+                      intent: TRIntent.primary,
+                      leading: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
+                      onPressed: busy || !file.canExport ? null : () => save(),
+                      child: Text(saveLabel),
+                    ),
+                  ],
+                ),
+              )
+            : PreviewBody(preview: preview),
+      );
+      if (preview?.kind == FileKind.image || preview?.kind == FileKind.video) {
+        return TRFloatingPane(alwaysFloating: true, header: header, body: body);
+      }
       return Column(
         children: [
-          TRPaneHeader(
-            leadingAlignment: TRPaneHeaderLeadingAlignment.box,
-            leading: Icon(icon, color: tint),
-            title: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            description: details.isEmpty ? null : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
-            actions: [
-              if (widget.toggle != null)
-                TRIconButton(
-                  appearance: TRAppearance.ghost,
-                  label: widget.expanded ? l.viewerRestore : l.viewerExpand,
-                  icon: Icon(widget.expanded ? LucideIcons.minimize : LucideIcons.maximize),
-                  onPressed: widget.toggle,
-                ),
-              if (external)
-                TRIconButton(
-                  appearance: TRAppearance.ghost,
-                  label: l.viewerOpen,
-                  icon: const Icon(LucideIcons.externalLink),
-                  onPressed: busy ? null : () => save(true),
-                ),
-              TRIconButton(
-                appearance: TRAppearance.ghost,
-                label: saveLabel,
-                icon: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
-                onPressed: busy || !file.canExport ? null : () => save(),
-              ),
-              TRIconButton(
-                appearance: TRAppearance.ghost,
-                label: l.windowClose,
-                icon: const Icon(LucideIcons.x),
-                onPressed: widget.close,
-              ),
-            ],
-          ),
-          Expanded(
-            child: ColoredBox(
-              color: colors.surfaceMuted,
-              child: error != null
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: TRSpacing.large,
-                        children: [
-                          Icon(LucideIcons.fileWarning, color: colors.textMuted),
-                          Text(switch (error) {
-                            ApiException(status: 404) => l.viewerDeleted,
-                            ApiException(status: 401 || 403) => l.viewerDenied,
-                            _ => l.coreDownloadFailed,
-                          }),
-                          TRButton(
-                            onPressed: () => setState(() => future = loadPreview(file)),
-                            child: Text(l.routerRetry),
-                          ),
-                        ],
-                      ),
-                    )
-                  : preview == null
-                  ? const Center(child: TRSpinner())
-                  : preview.kind == FileKind.unknown
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: TRSpacing.medium,
-                        children: [
-                          Icon(
-                            LucideIcons.fileQuestion,
-                            color: colors.textMuted,
-                            size: TRControlMetrics.heightOf(TRUiSize.xl),
-                          ),
-                          Text(preview.truncated ? l.viewerLarge : l.viewerUnsupported),
-                          if (external)
-                            TRButton(onPressed: busy ? null : () => save(true), child: Text(l.viewerOpen)),
-                          TRButton(
-                            intent: TRIntent.primary,
-                            leading: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
-                            onPressed: busy || !file.canExport ? null : () => save(),
-                            child: Text(saveLabel),
-                          ),
-                        ],
-                      ),
-                    )
-                  : PreviewBody(preview: preview),
-            ),
-          ),
+          header,
+          Expanded(child: body),
         ],
       );
     },
