@@ -205,7 +205,7 @@ class DemoBackend implements LocalBackend {
     },
     '/api/settings/features': <String, dynamic>{
       'notes': 'read_write',
-      'subagents': {'enabled': true, 'max_concurrent': 3, 'max_steps': 10, 'max_runs_per_turn': 5},
+      'subagents': {'enabled': true, 'max_concurrent': 3, 'max_runs_per_turn': 5},
     },
     '/api/diagnostics/prompt': {'text': '# Unum Demo'},
     '/api/schedules/unread': 0,

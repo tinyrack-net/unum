@@ -1189,10 +1189,16 @@ async def subagent_checks(c, token, h):
         finally:
             await c.delete(BASE+'/api/mcp/'+server['id'],headers=h)
             await c.delete(BASE+'/api/skills/'+skill['id'],headers=h)
+        # Old clients still send max_steps. Neither the stored value nor the old
+        # fixed parent limit may truncate a running task.
         await configure(max_steps=1)
-        _, ev = await chat(token, script(delegate(call('notes_search')), '@say done'), on_request=approve)
-        check('limit_reached' in outputs(ev), 'child stops at step cap')
-        await configure(max_steps=20)
+        steps = [call('skill_list')] * 40
+        child = script(*steps, '@say child-finished')
+        _, ev = await chat(token, script(delegate(child), *steps, '@say parent-finished'), on_request=approve)
+        result = json.loads(next(e['output'] for e in ev if e['type'] == 'tool_result'))['results'][0]
+        check(result['status'] == 'completed' and result['steps'] == 41 and result['summary'] == 'child-finished',
+              'child continues beyond the legacy step budget')
+        check(answer(ev) == 'parent-finished' and len(calls(ev)) == 41, 'parent continues past 40 steps')
         cid, ev = await chat(token, script(delegate(script(execute('subagent_run'), '@say safe'), script(execute('notes_write', {'title':'Inherited','content':'child write'}), '@say safe')), '@say done'), on_request=approve)
         runs = [e['run'] for e in ev if e['type'] == 'subagent' and e['run']['status'] == 'completed']
         check(len(runs) == 2 and [r['activity'][0]['ok'] for r in sorted(runs, key=lambda r:r['task']['title'])] == [False, True] and calls(ev) == ['subagent_run'], 'recursion blocked and write inherited')

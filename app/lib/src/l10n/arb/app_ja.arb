@@ -1081,7 +1081,6 @@
   "agentsDelegationHint": "親のモデル、ツール、権限を引き継ぎます。タスクごとに独立したコンテキストでモデルを追加で呼び出します。オフにすると実行中のタスクは停止します。",
   "agentsEnable": "サブエージェントを有効にする",
   "agentsConcurrent": "同時実行エージェント数の上限",
-  "agentsSteps": "エージェントごとのステップ数の上限",
   "agentsMaxTasks": "ターンごとのタスク数の上限",
   "agentsDisabled": "無効",
   "chatContextUsage": "コンテキスト約{percent}%",

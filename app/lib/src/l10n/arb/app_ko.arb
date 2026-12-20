@@ -1081,7 +1081,6 @@
   "agentsDelegationHint": "부모의 모델, 도구, 권한을 그대로 상속합니다. 작업마다 별도 컨텍스트에서 모델을 추가로 호출합니다. 끄면 진행 중인 작업이 중지됩니다.",
   "agentsEnable": "하위 에이전트 사용",
   "agentsConcurrent": "최대 동시 실행 에이전트 수",
-  "agentsSteps": "에이전트별 최대 단계 수",
   "agentsMaxTasks": "턴당 최대 작업 수",
   "agentsDisabled": "사용 안 함",
   "chatContextUsage": "컨텍스트 약 {percent}%",
