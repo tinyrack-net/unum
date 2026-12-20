@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -27,6 +28,25 @@ class DeviceLink extends ChangeNotifier {
   CoreConfig? _config;
   WebSocketChannel? _channel;
   bool online = false;
+  String _version = '';
+  String? _updateState;
+  String? _host;
+  void reportHost(String? name) {
+    if (_closed || name == _host) return;
+    _host = name;
+    if (online) _channel?.sink.add(jsonEncode(DeviceUpdateWire.updateHost(name)));
+  }
+
+  VoidCallback? onRequestUpdate;
+  bool get busy => _running.isNotEmpty;
+  int _sessionEpoch = 0;
+  int get sessionEpoch => _sessionEpoch;
+  void reportUpdate(String state) {
+    if (_closed || _updateState == state) return;
+    _updateState = state;
+    if (online) _channel?.sink.add(jsonEncode(DeviceUpdateWire.updateState(state)));
+  }
+
   VoidCallback? onOffline;
   ConnectionMonitor? _monitor;
   bool _closed = false;
@@ -42,6 +62,11 @@ class DeviceLink extends ChangeNotifier {
 
   /// Loads the stored choices, checks support and applies them.
   Future<void> init() async {
+    try {
+      _version = (await PackageInfo.fromPlatform()).version;
+    } catch (_) {
+      // Missing platform metadata must not block sign-in.
+    }
     final prefs = await SharedPreferences.getInstance();
     for (final f in features) {
       bool ok;
@@ -90,10 +115,12 @@ class DeviceLink extends ChangeNotifier {
   /// Connects (or reconnects) for a signed-in server; null disconnects.
   void connectTo(CoreConfig? config) {
     if (config?.baseUrl == _config?.baseUrl && config?.token == _config?.token) return;
+    _sessionEpoch++;
     _config = config;
     _disconnect();
     if (config?.token != null) {
       _monitor = ConnectionMonitor(
+        keepAliveWhenHidden: !kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS),
         reconnect: _connect,
         ping: () => _channel?.sink.add(jsonEncode({'type': 'ping'})),
         changed: () {
@@ -135,8 +162,15 @@ class DeviceLink extends ChangeNotifier {
     if (_channel != channel) return;
     _monitor?.connected();
     channel.sink.add(
-      jsonEncode({'type': 'hello', 'platform': platform, 'app_version': '1', 'tools': _tools()}),
+      jsonEncode({
+        'type': 'hello',
+        'platform': platform,
+        'app_version': _version,
+        'update_state': ?_updateState,
+        'tools': _tools(),
+      }),
     );
+    if (_host != null) channel.sink.add(jsonEncode(DeviceUpdateWire.updateHost(_host)));
     channel.stream.listen(
       (data) {
         if (_channel != channel) return;
@@ -158,6 +192,8 @@ class DeviceLink extends ChangeNotifier {
 
   Future<void> _onMessage(WebSocketChannel channel, Map<String, dynamic> msg) async {
     switch (msg['type']) {
+      case DeviceUpdateWire.requestUpdate:
+        if (_updateState != null) onRequestUpdate?.call();
       case 'call':
         final id = msg['id'] as String;
         final name = msg['tool'] as String;
@@ -187,6 +223,7 @@ class DeviceLink extends ChangeNotifier {
 
   @override
   void dispose() {
+    _sessionEpoch++;
     _closed = true;
     _disconnect();
     super.dispose();

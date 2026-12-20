@@ -81,11 +81,19 @@ jobs:
           echo "$GITHUB_WORKSPACE/.flutter-sdk/bin" >> "$GITHUB_PATH"
       - if: runner.os == 'macOS'
         run: flutter config --enable-macos-arm64-only
+      - name: Validate optional update public key
+        id: updates
+        shell: bash
+        env:
+          UPDATE_KEY: ${{ vars.UNUM_UPDATE_PUBLIC_KEY }}
+        run: |
+          [[ -z "$UPDATE_KEY" || "$UPDATE_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]
+          echo "key=$UPDATE_KEY" >> "$GITHUB_OUTPUT"
       - name: Build native release
         working-directory: app
         run: |
           flutter pub get --enforce-lockfile
-          flutter build ${{ inputs.os }} --release --dart-define=UNUM_DISTRIBUTION=github --no-pub ${{ runner.os == 'Windows' && '--verbose' || '' }}
+          flutter build ${{ inputs.os }} --release --dart-define=UNUM_DISTRIBUTION=github --dart-define=UNUM_UPDATE_PUBLIC_KEY=${{ steps.updates.outputs.key }} --no-pub ${{ runner.os == 'Windows' && '--verbose' || '' }}
       - if: runner.os == 'Linux'
         env:
           GH_TOKEN: ${{ github.token }}
