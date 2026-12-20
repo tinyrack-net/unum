@@ -6,6 +6,7 @@
 import asyncio
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -56,9 +57,14 @@ async def check_multiline(page, host, size, trigger):
         await host.evaluate('el => el.inert = true')
     for direction, expected in [(-1, first), (1, last)]:
         if size == 'mobile':
-            for _ in range(3):
+            # Cover the full hidden text even with no inertial fling. Base
+            # the gesture on measured line height, not the previous font.
+            line_height = eight['height'] - seven['height']
+            distance = eight['height'] * .75
+            drags = math.ceil((len(lines) - 8) * line_height / (distance - 24)) + 1
+            for _ in range(drags):
                 for i in range(9):
-                    point = dict(x=x, y=y + direction * (4 - i) * 14)
+                    point = dict(x=x, y=y + direction * (4 - i) * distance / 8)
                     await cdp.send('Input.dispatchTouchEvent', dict(
                         type='touchStart' if i == 0 else 'touchMove', touchPoints=[point]))
                     await page.wait_for_timeout(12)

@@ -17,9 +17,16 @@ import '../widgets.dart' show secondaryActionSize;
 /// current material_ui theme into the legacy one, and the stylesheet below
 /// sets every role explicitly so nothing depends on those defaults.
 class ChatMarkdown extends StatelessWidget {
-  const ChatMarkdown(this.data, {this.localOnly = false, this.onRelativeLink, super.key});
+  const ChatMarkdown(
+    this.data, {
+    this.localOnly = false,
+    this.transcript = false,
+    this.onRelativeLink,
+    super.key,
+  });
   final ValueChanged<String>? onRelativeLink;
   final bool localOnly;
+  final bool transcript;
 
   final String data;
 
@@ -51,20 +58,21 @@ class ChatMarkdown extends StatelessWidget {
     await launchUrl(uri);
   }
 
-  static MarkdownStyleSheet _styleSheet(BuildContext context) {
+  MarkdownStyleSheet _styleSheet(BuildContext context) {
     final colors = context.tinyrackTheme;
-    TextStyle role(TRTextVariant v) => TRTypography.resolve(context, v).copyWith(color: colors.text);
+    TextStyle role(TRTextVariant v, TextStyle reading) =>
+        (transcript ? reading : TRTypography.resolve(context, v)).copyWith(color: colors.text);
     final compact =
         TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
-    final body = role(TRTextVariant.body);
+    final body = role(TRTextVariant.body, TRChatTypography.body);
     final strong = body.copyWith(fontWeight: TRTypography.bold);
     return MarkdownStyleSheet(
       p: body,
       pPadding: EdgeInsets.zero,
       a: body.copyWith(color: colors.primaryForeground, decoration: TextDecoration.underline),
-      h1: role(TRTextVariant.headingLg),
-      h2: role(TRTextVariant.headingMd),
-      h3: role(TRTextVariant.headingSm),
+      h1: role(TRTextVariant.headingLg, TRChatTypography.h1),
+      h2: role(TRTextVariant.headingMd, TRChatTypography.h2),
+      h3: role(TRTextVariant.headingSm, TRChatTypography.h3),
       h4: strong,
       h5: strong,
       h6: strong,
@@ -74,10 +82,14 @@ class ChatMarkdown extends StatelessWidget {
       em: body.copyWith(fontStyle: FontStyle.italic),
       strong: strong,
       del: body.copyWith(decoration: TextDecoration.lineThrough),
-      code: role(TRTextVariant.code).copyWith(backgroundColor: colors.surfaceMuted),
+      code: role(TRTextVariant.code, TRChatTypography.code).copyWith(backgroundColor: colors.surfaceMuted),
       listBullet: body,
-      listIndent: compact ? TRSpacing.large : TRSpacing.extraLarge,
-      blockSpacing: TRSpacing.small,
+      listIndent: transcript
+          ? TRChatTypography.listIndent
+          : compact
+          ? TRSpacing.large
+          : TRSpacing.extraLarge,
+      blockSpacing: transcript ? TRChatTypography.blockSpacing : TRSpacing.small,
       blockquote: body.copyWith(color: colors.textMuted),
       blockquotePadding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium, vertical: TRSpacing.small),
       blockquoteDecoration: BoxDecoration(

@@ -13,12 +13,7 @@ void main() {
     home: Scaffold(
       body: MediaQuery(
         data: MediaQueryData(disableAnimations: reduce),
-        child: StreamingReply(
-          text: text,
-          streaming: !done,
-          complete: done,
-          progress: done ? null : const Text('Writing'),
-        ),
+        child: StreamingReply(text: text, streaming: !done, complete: done),
       ),
     ),
   );
@@ -91,5 +86,23 @@ void main() {
     expect(visible(tester), long);
     await tester.pumpWidget(reply('$long\n```dart\nfinal n = 1;\n```'));
     expect(visible(tester), endsWith('```'));
+  });
+  testWidgets('streaming retains prior paragraphs and never splits fenced code', (tester) async {
+    tester.view.physicalSize = const Size(1200, 2200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final prefix = '${'본문 ' * 180}\n\n';
+    final source = '${prefix}Example\n\n```txt\n${'a' * 400}\n\ninside\n```';
+    await tester.pumpWidget(reply(source));
+    final first = tester.widgetList<ChatMarkdown>(find.byType(ChatMarkdown)).toList();
+    expect(first.map((e) => e.data), [prefix, source.substring(prefix.length)]);
+    await tester.pumpWidget(reply('$source\n\n다음'));
+    final next = tester.widgetList<ChatMarkdown>(find.byType(ChatMarkdown));
+    expect(identical(first.first, next.first), isTrue);
+    expect(next.map((e) => e.data).join(), '$source\n\n다음');
+    await tester.pumpWidget(reply(source, done: true));
+    expect(visible(tester), source);
+    await tester.pumpAndSettle();
   });
 }

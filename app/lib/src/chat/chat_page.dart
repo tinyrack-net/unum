@@ -22,7 +22,7 @@ import '../router.dart';
 import '../pages/settings_page.dart' show SettingsCategory;
 import '../session.dart';
 import '../demo/demo_session.dart';
-import '../widgets.dart' show pageMaxWidth, secondaryActionSize;
+import '../widgets.dart' show secondaryActionSize;
 import '../loading.dart';
 import 'activity.dart';
 import 'commands.dart';
@@ -50,8 +50,10 @@ class _UserItem extends _Item {
 }
 
 class _AssistantItem extends _Item {
-  _AssistantItem(this.text);
-  String text;
+  _AssistantItem(String initial) : live = ValueNotifier(initial);
+  final ValueNotifier<String> live;
+  String get text => live.value;
+  set text(String value) => live.value = value;
 }
 
 class _ThoughtItem extends _Item {
@@ -228,11 +230,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
-  late final _scroll = _TranscriptController(() => _followBottom);
+  late final _scroll = _TranscriptController(() => _following.value);
+  final _following = ValueNotifier(true);
+  // Only a locally submitted question gets a viewport. Replayed history
+  // continues to open at its real end, without any trailing blank space.
+  _UserItem? _anchor;
   bool _running = false;
   TurnActivity? _activity;
   bool _loading = false;
-  bool _followBottom = true;
   _Link _link = _Link.connecting;
   late final ConnectionMonitor _monitor = ConnectionMonitor(
     reconnect: _connect,
@@ -351,7 +356,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _commands.dispose();
     _input.dispose();
     _inputFocus.dispose();
+    _paintTimer?.cancel();
     _scroll.dispose();
+    _following.dispose();
     super.dispose();
   }
 
@@ -378,16 +385,18 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   /// the user is already typing restarts the text input connection on the web
   /// and drops the keystroke in flight.
   void _switchTo(String? id) {
+    _flushText();
     _draft.clear();
     _usage = null;
     _open = id;
     setState(() {
+      _anchor = null;
       _items.clear();
       _expandedBatches.clear();
       _activity = null;
       _running = false;
       _loading = id != null;
-      _followBottom = true;
+      _following.value = true;
     });
     if (_link == _Link.online) _conn?.open(id, project: id == null ? widget.projectId : null);
   }
@@ -407,21 +416,21 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final pos = _scroll.position;
     final atBottom = pos.extentAfter <= 1;
     final byUser = pos.userScrollDirection != ScrollDirection.idle;
-    if (atBottom && !_followBottom && pos.userScrollDirection == ScrollDirection.reverse) {
-      setState(() => _followBottom = true);
-    } else if (!atBottom && _followBottom && byUser) {
-      setState(() => _followBottom = false);
+    if (atBottom && !_following.value && pos.userScrollDirection == ScrollDirection.reverse) {
+      _following.value = true;
+    } else if (!atBottom && _following.value && byUser) {
+      _following.value = false;
     }
   }
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients || !_followBottom) return;
+      if (!mounted || !_scroll.hasClients || !_following.value) return;
       final pos = _scroll.position;
       // A long animated jump targets a stale estimate when large, unbuilt
       // messages enter the viewport. Jump idle so the position can correct
       // the estimate during layout before painting the destination.
-      if (pos.extentAfter > pos.viewportDimension * 2) {
+      if (MediaQuery.disableAnimationsOf(context) || pos.extentAfter > pos.viewportDimension * 2) {
         _scroll.jumpTo(pos.maxScrollExtent);
       } else if (pos.extentAfter > 0) {
         _scroll.animateTo(pos.maxScrollExtent, duration: TRMotion.normal, curve: TRMotion.standard);
@@ -449,7 +458,37 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     ImageItem(:final data, :final ratio) => _ImageItem(data, ratio),
   };
 
+  // Coalesce socket bursts without polling. A structural event always sees
+  // the canonical text, even when it precedes the next display tick.
+  final _pendingText = StringBuffer();
+  _AssistantItem? _pendingOwner;
+  Timer? _paintTimer;
+  void _flushText() {
+    _paintTimer?.cancel();
+    _paintTimer = null;
+    if (_pendingText.isEmpty) return;
+    _pendingOwner!.text += _pendingText.toString();
+    _pendingOwner = null;
+    _pendingText.clear();
+  }
+
   void _onEvent(CoreEvent e) {
+    final last = _items.lastOrNull;
+    if (e is AssistantDelta && last is _AssistantItem && last.text.trim().isNotEmpty) {
+      _pendingOwner = last;
+      _pendingText.write(e.text);
+      _paintTimer ??= Timer(const Duration(milliseconds: 48), _flushText);
+      return;
+    }
+    if (e is TurnActivity && _running && _activity?.phase == e.phase && _activity?.tool == e.tool) {
+      _activity = e;
+      return;
+    }
+    if (e is SummaryDelta && last is _SummaryItem && last.id == e.id && !last.open) {
+      last.text += e.text;
+      return;
+    }
+    _flushText();
     if (e is CoreError && e.message == ChatConnection.disconnected) {
       _monitor.lost();
       return;
@@ -459,6 +498,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         case Opened(:final id, :final items, :final running):
           // Replies to an older `open` are dropped.
           if (id != _open) return;
+          _anchor = null;
           _selection = _pendingModel ?? ModelSelection.restore(items);
           _items
             ..clear()
@@ -569,7 +609,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       }
       setState(() {
         _running = true;
-        _followBottom = true;
+        _following.value = true;
       });
       _conn?.execute(command, args, _pendingModel);
       _scrollToBottom();
@@ -579,10 +619,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (!_draft.ready) return;
     final files = _draft.take();
     setState(() {
-      _items.add(_UserItem(text, files));
+      _items.add(_anchor = _UserItem(text, files));
       _activity = null;
       _running = true;
-      _followBottom = true;
+      _following.value = true;
     });
     _conn?.send(text, selection: _pendingModel, attachments: files);
     _scrollToBottom();
@@ -698,7 +738,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           child: TRButton(onPressed: _monitor.start, child: Text(context.l10n.routerRetry)),
                         )
                       : _loading
-                      ? const TranscriptLoading()
+                      ? const _DelayedReveal(delay: Duration(milliseconds: 150), child: TranscriptLoading())
                       : empty
                       ? _needsModel
                             ? Center(
@@ -731,13 +771,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                               left: 0,
                               right: 0,
                               bottom: 0,
-                              child: TRChatJumpButton(
-                                visible: !_followBottom,
-                                label: context.l10n.chatScrollToLatest,
-                                onPressed: () {
-                                  setState(() => _followBottom = true);
-                                  _scrollToBottom();
-                                },
+                              child: ValueListenableBuilder<bool>(
+                                valueListenable: _following,
+                                builder: (_, following, _) => TRChatJumpButton(
+                                  visible: !following,
+                                  label: context.l10n.chatScrollToLatest,
+                                  onPressed: () {
+                                    _following.value = true;
+                                    _scrollToBottom();
+                                  },
+                                ),
                               ),
                             ),
                           ],
@@ -747,9 +790,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                   _centered(
                     Padding(
                       padding: const EdgeInsets.fromLTRB(
-                        TRSpacing.large,
+                        TRSpacing.extraLarge,
                         TRSpacing.small,
-                        TRSpacing.large,
+                        TRSpacing.extraLarge,
                         TRSpacing.large,
                       ),
                       child: Focus(
@@ -868,11 +911,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void _inspectActivity() {
     // Opening details is a reading action, not new output. Don't jump past
     // the command to the bottom of its result.
-    if (!_followBottom) return;
-    setState(() => _followBottom = false);
+    if (!_following.value) return;
+    _following.value = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _scroll.hasClients && _scroll.position.extentAfter <= 1) {
-        setState(() => _followBottom = true);
+        _following.value = true;
       }
     });
   }
@@ -1085,18 +1128,26 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             (items.last is _SummaryItem && (items.last as _SummaryItem).checkpoint == null))) {
       items.add(_NoticeItem(context.l10n.chatEmptyAnswer));
     }
-    final progress = _running && _link == _Link.online && !waiting
-        ? _Ticker(
-            builder: (now) {
-              final duration = elapsed(_activity, now, messages: context.l10n);
-              final label = progressLabel(_activity, now, messages: context.l10n);
-              return TRChatStatusRow(
-                label: duration.isEmpty ? label : '$label · $duration',
-                status: TRChatToolStatus.running,
-              );
-            },
+    final busyRow = current.any(
+      (i) => i is _ToolItem && i.status == TRChatToolStatus.running || i is _RunItem && i.run.active,
+    );
+    final live = _running && _link == _Link.online && !waiting;
+    final progress = live && !busyRow && items.lastOrNull is! _AssistantItem
+        ? _DelayedReveal(
+            delay: const Duration(milliseconds: 300),
+            child: _Ticker(
+              builder: (now) {
+                final duration = elapsed(_activity, now, messages: context.l10n);
+                final label = progressLabel(_activity, now, messages: context.l10n);
+                return TRChatStatusRow(
+                  label: duration.isEmpty ? label : '$label · $duration',
+                  status: TRChatToolStatus.running,
+                );
+              },
+            ),
           )
         : null;
+    int? anchorIndex;
     var turn = -1;
     final answer = <String>[];
     for (var i = 0; i < items.length; i++) {
@@ -1109,6 +1160,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       }
       final prev = i > 0 ? items[i - 1] : null;
       if (prev != null) children.add(SizedBox(height: _gap(prev, item)));
+      if (identical(item, _anchor)) anchorIndex = children.length;
       if (item is _RunItem && batches[item.run.batch]!.length > 1) {
         children.add(_batchCard(batches[item.run.batch]!));
       } else if (grouped && item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
@@ -1124,7 +1176,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _buildItem(
             item,
             endsTurn: endsTurn,
-            progress: next == null ? progress : null,
+            streaming: next == null && live,
             actions: endsTurn && turn >= 0 && item is _AssistantItem
                 ? _actions(turn, answer.join('\n\n'))
                 : null,
@@ -1138,49 +1190,66 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       }
     }
     // Before the first token, use the same response slot and gap as the answer.
-    if (progress != null && items.lastOrNull is! _AssistantItem) {
+    if (progress != null) {
       if (items.isNotEmpty) children.add(SizedBox(height: _gap(items.last, null)));
       children.add(TRChatResponse(footer: progress));
     }
     // A drag that starts on an activity button must not extend a selection
     // into unrelated messages. Keep each message and result selectable.
-    return ListView(
-      controller: _scroll,
-      padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge)
-          .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
-      children: [
-        for (final c in children)
-          _centered(
-            _hPad(
-              c is _Activity || c is SizedBox
-                  ? c
-                  : SelectionArea(
-                      onSelectionChanged: (selection) {
-                        if (selection != null && selection.plainText.isNotEmpty && _followBottom) {
-                          setState(() => _followBottom = false);
-                        }
-                      },
-                      child: c,
-                    ),
-            ),
+    final padding = const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge)
+        .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context)));
+    final rows = <Widget>[
+      for (final c in children)
+        _centered(
+          _hPad(
+            c is _Activity || c is SizedBox
+                ? c
+                : SelectionArea(
+                    onSelectionChanged: (selection) {
+                      if (selection != null && selection.plainText.isNotEmpty) _following.value = false;
+                    },
+                    child: c,
+                  ),
           ),
-      ],
+        ),
+    ];
+    final start = anchorIndex;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return ListView(
+          controller: _scroll,
+          padding: padding,
+          children: start == null
+              ? rows
+              : [
+                  ...rows.take(start),
+                  // Grow into the reserved area first. Once full the transcript's
+                  // normal follow policy takes over; keep the space on completion.
+                  ConstrainedBox(
+                    constraints: constraints
+                        .deflate(padding)
+                        .copyWith(minWidth: 0, maxWidth: double.infinity, maxHeight: double.infinity),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: rows.sublist(start)),
+                  ),
+                ],
+        );
+      },
     );
   }
 
   double _gap(_Item previous, _Item? next) {
     if (next is _UserItem) return TRSpacing.twoExtraLarge;
-    if (previous is _UserItem) return TRSpacing.extraLarge;
+    if (previous is _UserItem) return TRSpacing.twoExtraLarge;
     if (previous is _RequestItem || next is _RequestItem) return TRSpacing.large;
     if (previous is _ToolItem && next is _ToolItem) return 0;
     return TRSpacing.small;
   }
 
-  Widget _buildItem(_Item item, {required bool endsTurn, Widget? progress, Widget? actions}) =>
+  Widget _buildItem(_Item item, {required bool endsTurn, required bool streaming, Widget? actions}) =>
       switch (item) {
         _UserItem(:final text, :final files) => _userBubble(
           files.isEmpty
-              ? TRText(text)
+              ? Text(text)
               : Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.end,
@@ -1191,7 +1260,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           SentAttachment(widget.session.api, file, key: ValueKey(file.id)),
                       ],
                     ),
-                    if (text.isNotEmpty) TRText(text),
+                    if (text.isNotEmpty) Text(text),
                   ],
                 ),
         ),
@@ -1219,13 +1288,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           },
           details: TRText(summary.text),
         ),
-        _AssistantItem(:final text) => StreamingReply(
+        _AssistantItem(:final live) => ValueListenableBuilder<String>(
           key: ObjectKey(item),
-          text: text,
-          streaming: progress != null,
-          complete: endsTurn,
-          actions: actions,
-          progress: progress,
+          valueListenable: live,
+          builder: (_, text, _) =>
+              StreamingReply(text: text, streaming: streaming, complete: endsTurn, actions: actions),
         ),
         _ErrorItem(:final message) => TRAlert(
           variant: TRStatusVariant.danger,
@@ -1256,12 +1323,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       };
 }
 
-/// Centers a column of at most [pageMaxWidth] and makes [child] fill it,
+/// Centers a column at the chat reading width and makes [child] fill it,
 /// so content inside starts at the column's left edge instead of being
 /// shrink-wrapped and centered.
 Widget _centered(Widget child) => Center(
   child: ConstrainedBox(
-    constraints: const BoxConstraints(maxWidth: pageMaxWidth + TRSpacing.twoExtraLarge),
+    constraints: const BoxConstraints(maxWidth: TRChatTypography.columnWidth),
     child: SizedBox(width: double.infinity, child: child),
   ),
 );
@@ -1294,7 +1361,9 @@ class ChatBootLoading extends StatelessWidget {
           title: conversation ? const LoadingLine(.38) : Text(context.l10n.chatNewConversation),
         ),
         Expanded(
-          child: conversation ? const TranscriptLoading() : _EmptyState(onPick: (_) {}, loading: true),
+          child: conversation
+              ? const _DelayedReveal(delay: Duration(milliseconds: 150), child: TranscriptLoading())
+              : _EmptyState(onPick: (_) {}, loading: true),
         ),
         _centered(
           Padding(
@@ -1325,6 +1394,40 @@ class ChatBootLoading extends StatelessWidget {
   );
 }
 
+class _DelayedReveal extends StatefulWidget {
+  const _DelayedReveal({required this.delay, required this.child});
+  final Duration delay;
+  final Widget child;
+  @override
+  State<_DelayedReveal> createState() => _DelayedRevealState();
+}
+
+class _DelayedRevealState extends State<_DelayedReveal> {
+  Timer? _delay;
+  bool _visible = false;
+  @override
+  void initState() {
+    super.initState();
+    _delay = Timer(widget.delay, () => setState(() => _visible = true));
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => !_visible
+      ? const SizedBox.shrink()
+      : TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: 1),
+          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TRMotion.fast,
+          builder: (_, opacity, child) => Opacity(opacity: opacity, child: child),
+          child: widget.child,
+        );
+}
+
 class TranscriptLoading extends StatelessWidget {
   const TranscriptLoading({super.key});
 
@@ -1339,7 +1442,7 @@ class TranscriptLoading extends StatelessWidget {
           _centered(
             _hPad(_userBubble(FractionallySizedBox(widthFactor: width, child: const LoadingLine(1)))),
           ),
-          const SizedBox(height: TRSpacing.extraLarge),
+          const SizedBox(height: TRSpacing.twoExtraLarge),
           _centered(
             _hPad(Column(children: [const LoadingLine(.94), const LoadingLine(.86), LoadingLine(width)])),
           ),
@@ -1351,7 +1454,7 @@ class TranscriptLoading extends StatelessWidget {
 }
 
 Widget _hPad(Widget child) => Padding(
-  padding: const EdgeInsets.symmetric(horizontal: TRSpacing.large),
+  padding: const EdgeInsets.symmetric(horizontal: TRSpacing.extraLarge),
   child: child,
 );
 

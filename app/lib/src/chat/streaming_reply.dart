@@ -11,7 +11,6 @@ class StreamingReply extends StatefulWidget {
     required this.text,
     required this.streaming,
     required this.complete,
-    this.progress,
     this.actions,
     super.key,
   });
@@ -19,7 +18,6 @@ class StreamingReply extends StatefulWidget {
   final String text;
   final bool streaming;
   final bool complete;
-  final Widget? progress;
   final Widget? actions;
 
   @override
@@ -53,7 +51,7 @@ class _StreamingReplyState extends State<StreamingReply> with SingleTickerProvid
     // Don't reparse an entire long document every frame, or expose partial
     // Markdown blocks in a pasted multi-line chunk.
     final pending = widget.text.substring(_shown.length);
-    if (pending.length > 128 || pending.contains('\n') || widget.text.length > 8192) {
+    if (pending.length > 128 || pending.contains('\n') || widget.text.length > 512) {
       _flush();
       return;
     }
@@ -83,7 +81,9 @@ class _StreamingReplyState extends State<StreamingReply> with SingleTickerProvid
   Widget build(BuildContext context) {
     final done = widget.complete && _shown == widget.text;
     return TRChatResponse(
-      body: ChatMarkdown(_shown),
+      body: widget.streaming && _shown.length > 512
+          ? _LiveDocument(_shown)
+          : ChatMarkdown(_shown, transcript: true),
       footer: done
           ? TweenAnimationBuilder<double>(
               tween: Tween(begin: _finishing && !_reduceMotion ? 0 : 1, end: 1),
@@ -91,7 +91,9 @@ class _StreamingReplyState extends State<StreamingReply> with SingleTickerProvid
               builder: (_, value, child) => Opacity(opacity: value, child: child),
               child: widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage),
             )
-          : widget.progress ?? (widget.complete ? const SizedBox.shrink() : null),
+          : widget.complete || widget.streaming
+          ? const SizedBox.shrink()
+          : null,
     );
   }
 
@@ -99,5 +101,63 @@ class _StreamingReplyState extends State<StreamingReply> with SingleTickerProvid
   void dispose() {
     _reveal.dispose();
     super.dispose();
+  }
+}
+
+/// Reuse the painted prefix while the model appends more paragraphs. Split
+/// only before an unindented paragraph, outside fences. Reference definitions
+/// and HTML require document-wide context; leave those to the full parser.
+/// On completion the ordinary renderer always receives the original source.
+class _LiveDocument extends StatefulWidget {
+  const _LiveDocument(this.source);
+  final String source;
+  @override
+  State<_LiveDocument> createState() => _LiveDocumentState();
+}
+
+class _LiveDocumentState extends State<_LiveDocument> {
+  final _blocks = <Widget>[];
+  int _start = 0;
+  String _prefix = '';
+  static final _context = RegExp(r'^ {0,3}(?:\[.+?\]:|<)', multiLine: true);
+  static final _fence = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
+  static final _boundary = RegExp(r'^[^\s>~`*+\-\d|]', unicode: true);
+
+  @override
+  Widget build(BuildContext context) {
+    final text = widget.source;
+    if (!text.startsWith(_prefix) || _context.hasMatch(text)) {
+      _blocks.clear();
+      _start = 0;
+      _prefix = '';
+      return ChatMarkdown(text, transcript: true);
+    }
+    if (text.length - _start > 512) {
+      var offset = _start;
+      String? fence;
+      var blank = false;
+      for (final line in text.substring(_start).split('\n')) {
+        if (blank && fence == null && offset - _start >= 384 && _boundary.hasMatch(line)) {
+          _blocks.add(RepaintBoundary(child: ChatMarkdown(text.substring(_start, offset), transcript: true)));
+          _start = offset;
+          _prefix = text.substring(0, offset);
+        }
+        final marker = _fence.firstMatch(line);
+        if (marker != null) {
+          if (fence == null) {
+            fence = marker[1]!;
+          } else if (marker[1]!.startsWith(fence) && marker[2]!.trim().isEmpty) {
+            fence = null;
+          }
+        }
+        blank = line.isEmpty;
+        offset += line.length + 1;
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: TRChatTypography.blockSpacing,
+      children: [..._blocks, ChatMarkdown(text.substring(_start), transcript: true)],
+    );
   }
 }
