@@ -1,0 +1,122 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:unum_app/src/demo/demo_panel.dart';
+import 'package:unum_app/src/demo/options.dart';
+import 'package:unum_app/src/pages/settings_page.dart';
+import 'package:unum_app/src/router.dart';
+import 'package:unum_app/src/session.dart';
+
+// Check the actual route tree, not just the convenience URL builders.
+Iterable<String> _paths(List<RouteBase> routes, [String parent = '']) sync* {
+  for (final route in routes) {
+    var path = parent;
+    if (route is GoRoute) {
+      path = route.path.startsWith('/') ? route.path : '$parent/${route.path}';
+      if (path.startsWith('/settings/')) yield path;
+    }
+    yield* _paths(route.routes, path);
+  }
+}
+
+void main() {
+  testWidgets('settings routes include only inventoried destinations and redirects', (t) async {
+    final session = AppSession();
+    final router = buildRouter(session);
+    addTearDown(router.dispose);
+    expect(
+      _paths(router.configuration.routes),
+      unorderedEquals([
+        for (final c in SettingsCategory.values) Routes.settingsCategory(c),
+        for (final suffix in [
+          'devices',
+          'features',
+          ':unknown',
+          'skills/:id',
+          'notes/:id',
+          'capsules/:name',
+          'scheduled-tasks/new',
+          'scheduled-tasks/:task',
+          'scheduled-tasks/:task/edit',
+          'scheduled-tasks/:task/duplicate',
+        ])
+          '/settings/$suffix',
+      ]),
+    );
+  });
+
+  test('each category and collection state is reachable in the offline demo', () {
+    final routes = Scenario.all.map((s) => s.route).toSet();
+    for (final category in SettingsCategory.values) {
+      expect(routes, contains(Routes.settingsCategory(category)));
+    }
+    for (final slug in [
+      'notes',
+      'skills',
+      'mcp',
+      'files',
+      'capsules',
+      'vault',
+      'scheduled-tasks',
+      'account',
+      'environments',
+    ]) {
+      final id = slug == 'environments' ? 'env.default' : 'settings.$slug';
+      expect(Scenario.find(id)?.route, '/settings/$slug');
+      expect(
+        availableFlags(id),
+        containsAll([DemoFlag.loading, DemoFlag.error, DemoFlag.longNames]),
+        reason: id,
+      );
+      // The signed-in user always has at least the current session.
+      if (slug != 'account') {
+        expect(Scenario.find(slug == 'environments' ? 'env.empty' : '$id.empty')?.route, '/settings/$slug');
+      }
+    }
+  });
+
+  test('inventory adaptive overlay entry points, including shared editors', () {
+    // One entry per call site. Repeated kinds represent distinct operations.
+    const expected = {
+      'asset_documents': 'Dialog AlertDialog Drawer',
+      'capsules_page': 'AlertDialog',
+      'document_toolbar': 'Menu Dialog Menu',
+      'environments_page': 'Editor Viewer Editor AlertDialog Menu',
+      'files_page': 'Drawer Popover Dialog Select AlertDialog Menu',
+      'instructions_page': 'AlertDialog',
+      'llm_fields': 'Select',
+      'local_mcp': 'Editor AlertDialog Menu Select',
+      'mcp_page': 'Editor Editor AlertDialog Menu Select',
+      'notes_page': 'AlertDialog Select Select',
+      'policy_page': 'Select AlertDialog',
+      'provider_dialog': 'Select Select',
+      'schedules_page': 'Select AlertDialog Select',
+      'settings_page': 'Editor AlertDialog Menu AlertDialog Editor',
+      'skills_page': 'AlertDialog',
+      'subagents_page': 'Select',
+      'vault_page': 'AlertDialog Editor Menu',
+      '../editor': 'AlertDialog',
+      '../device/updates': 'AlertDialog',
+      '../files/viewer': 'Viewer',
+      '../chat/model_picker': 'Select',
+      '../l10n/localization': 'Select',
+    };
+    const pages = 'lib/src/pages';
+    final sources = {
+      for (final f in Directory(pages).listSync().whereType<File>())
+        if (f.path.endsWith('.dart')) f.uri.pathSegments.last.replaceFirst('.dart', ''),
+      ...expected.keys.where((k) => k.startsWith('../')),
+    }..removeAll(['home_shell', 'project_dialog', 'setup_page', 'connect_page', 'login_page']);
+    final entry = RegExp(
+      r'\b(?:showTR(\w+)|TR(Menu|Select|Popover)|((?:showDialog|showModalBottomSheet|showMenu|showGeneralDialog)))(?=\s*[<.(])',
+    );
+    final actual = <String, String>{};
+    for (final source in sources) {
+      final code = File('$pages/$source.dart').readAsStringSync().replaceAll(RegExp(r'//[^\n]*'), '');
+      final kinds = entry.allMatches(code).map((m) => m[1] ?? m[2] ?? m[3]!);
+      if (kinds.isNotEmpty) actual[source] = kinds.join(' ');
+    }
+    expect(actual, expected);
+  });
+}

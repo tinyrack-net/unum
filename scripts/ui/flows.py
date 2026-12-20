@@ -80,8 +80,8 @@ async def type_into(page: Page, text: str):
 
 
 async def phone_list(page: Page) -> bool:
-    """The phone category list: rows named "<label> <description>"."""
-    return await sem(page).get_by_role("button", name="Environments Sandboxes and connected computers").count() == 1
+    """Only the phone index exposes the category buttons on a compact screen."""
+    return await sem(page).get_by_role("button", name="Environments", exact=True).count() == 1
 
 
 async def wait_text(page: Page, text: str, timeout=60, exact=False) -> bool:
@@ -116,19 +116,19 @@ async def desktop(page: Page):
     # Settings: two-level navigation, history and deep links.
     await button(page, "Settings")
     check(path(page) == "/settings", f"settings opens /settings ({path(page)})")
-    check(await has(page, "Language model") and await has(page, "Signed-in devices"), "settings shows its category list")
+    check(await has(page, "Language model") and await has(page, "Account"), "settings shows its category list")
     categories = await sem(page).aria_snapshot()
     check(await sem(page).get_by_role("button", name="New chat", exact=True).count() == 0,
           "settings replaces the main navigation")
-    check(all(label in categories for label in ("Unum", "Features", "Capsules", "Notes", "Vault", "Workspace", "Access & security", "Permissions", "MCP services")), "settings groups are visible")
-    await button(page, "Signed-in devices")
-    check(path(page) == "/settings/devices", f"category has its own address ({path(page)})")
+    check(all(label in categories for label in ("Unum", "Features", "Capsules", "Notes", "Vault", "Connections & workspace", "Privacy & security", "Permissions", "MCP services", "App")), "settings groups are visible")
+    await button(page, "Account")
+    check(path(page) == "/settings/account", f"category has its own address ({path(page)})")
     check(await wait_text(page, "Signed-in devices", 10, exact=False), "devices page content")
     await button(page, "Environments")
     check(path(page) == "/settings/environments", f"switch category ({path(page)})")
     await page.go_back()
     await page.wait_for_timeout(1200)
-    check(path(page) == "/settings/devices" and await wait_text(page, "Signed-in devices", 10, exact=False), f"browser back returns to the previous category ({path(page)})")
+    check(path(page) == "/settings/account" and await wait_text(page, "Signed-in devices", 10, exact=False), f"browser back returns to the previous category ({path(page)})")
     await page.go_forward()
     await page.wait_for_timeout(1200)
     check(path(page) == "/settings/environments", f"browser forward ({path(page)})")
@@ -242,8 +242,8 @@ async def phone(page: Page):
     # Scroll the security section into Flutter's semantics tree before selecting it.
     await page.mouse.move(195, 650)
     await page.mouse.wheel(0, 600)
-    await button(page, "Signed-in devices")
-    check(path(page) == "/settings/devices" and await wait_text(page, "Signed-in devices", 10, exact=False), f"phone pushes the category ({path(page)})")
+    await button(page, "Account")
+    check(path(page) == "/settings/account" and await wait_text(page, "Signed-in devices", 10, exact=False), f"phone pushes the category ({path(page)})")
     check(not await phone_list(page), "phone category hides the list")
     await page.go_back()
     await page.wait_for_timeout(1200)
@@ -255,8 +255,9 @@ async def phone(page: Page):
     await button(page, "Back to settings")
     check(path(page) == "/settings" and await phone_list(page), f"phone in-app Back shows the list ({path(page)})")
     # Deep link, then Back with no history inside the app.
-    await page.goto(f"{BASE}/settings/account")
+    await page.goto(f"{BASE}/settings/devices")
     await ready(page)
+    check(path(page) == "/settings/account", "old devices link opens account")
     check(await has(page, "Change password"), "phone deep link opens the category")
     await button(page, "Back to settings")
     check(path(page) == "/settings", f"phone Back from a deep link reaches the list ({path(page)})")

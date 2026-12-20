@@ -112,21 +112,37 @@ class _VaultSettingsState extends State<VaultSettings> {
       children: [
         TRText(context.l10n.vaultIntroduction, color: TRTextColor.muted),
         if (_error != null) ErrorAlert(_error!),
-        Section.list(
-          title: context.l10n.vaultStoredCredentials,
-          description: context.l10n.vaultSetupHint,
-          children: [
-            if (secrets == null)
-              _error != null
-                  ? TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
-                  : const LoadingRegion(child: LoadingIdentities(icon: Icon(LucideIcons.keyRound)))
-            else if (secrets.isEmpty)
-              TRText(context.l10n.vaultNothingStoredYet, color: TRTextColor.muted)
-            else
-              for (final s in secrets)
-                _SecretRow(secret: s, onReplace: () => _replace(s), onDelete: () => _delete(s)),
-          ],
-        ),
+        if (secrets == null && _error != null)
+          TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
+        else
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(context.l10n.vaultStoredCredentials)),
+            child: secrets == null
+                ? const LoadingRegion(
+                    child: LoadingRows(
+                      settings: true,
+                      leading: Icon(LucideIcons.keyRound),
+                      description: true,
+                      trailing: loadingMenu,
+                    ),
+                  )
+                : secrets.isEmpty
+                ? TRSettingsGroup(
+                    children: [
+                      TRNavigationRow.staticContent(
+                        leading: const Icon(LucideIcons.keyRound),
+                        label: Text(context.l10n.vaultNothingStoredYet),
+                        description: Text(context.l10n.vaultSetupHint),
+                      ),
+                    ],
+                  )
+                : TRSettingsGroup(
+                    children: [
+                      for (final s in secrets)
+                        _secretRow(context, s, onReplace: () => _replace(s), onDelete: () => _delete(s)),
+                    ],
+                  ),
+          ),
       ],
     );
   }
@@ -134,71 +150,51 @@ class _VaultSettingsState extends State<VaultSettings> {
 
 String _host(String origin) => Uri.tryParse(origin)?.host ?? origin;
 
-class _SecretRow extends StatelessWidget {
-  const _SecretRow({required this.secret, required this.onReplace, required this.onDelete});
-
-  final SecretInfo secret;
-  final VoidCallback onReplace;
-  final VoidCallback onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = secret;
-    final kind = switch (s.kind) {
-      'login' => context.l10n.mcpSignIn,
-      'api_token' => context.l10n.vaultAPIToken,
-      'o_auth' => context.l10n.vaultConnectedAccount,
-      'browser_state' => context.l10n.vaultSavedBrowserSignIn,
-      _ => s.kind,
-    };
-    final used = s.kind == 'browser_state'
-        ? context.l10n.vaultUpdatedAt(context.l10n.relativeTime(s.updatedAt))
-        : s.lastUsedAt == null
-        ? context.l10n.vaultNeverUsed
-        : context.l10n.vaultUsedAt(context.l10n.relativeTime(s.lastUsedAt!));
-    return Row(
-      spacing: TRSpacing.medium,
-      children: [
-        Icon(switch (s.kind) {
-          'login' => LucideIcons.keyRound,
-          'o_auth' => LucideIcons.link,
-          'browser_state' => LucideIcons.cookie,
-          _ => LucideIcons.keySquare,
-        }, color: context.tinyrackTheme.textMuted),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: TRSpacing.extraSmall,
-            children: [
-              TRText(s.name),
-              TRText(
-                '$kind · ${_host(s.origin)} · $used',
-                variant: TRTextVariant.bodySm,
-                color: TRTextColor.muted,
-              ),
-            ],
+TRNavigationRow _secretRow(
+  BuildContext context,
+  SecretInfo s, {
+  required VoidCallback onReplace,
+  required VoidCallback onDelete,
+}) {
+  final kind = switch (s.kind) {
+    'login' => context.l10n.mcpSignIn,
+    'api_token' => context.l10n.vaultAPIToken,
+    'o_auth' => context.l10n.vaultConnectedAccount,
+    'browser_state' => context.l10n.vaultSavedBrowserSignIn,
+    _ => s.kind,
+  };
+  final used = s.kind == 'browser_state'
+      ? context.l10n.vaultUpdatedAt(context.l10n.relativeTime(s.updatedAt))
+      : s.lastUsedAt == null
+      ? context.l10n.vaultNeverUsed
+      : context.l10n.vaultUsedAt(context.l10n.relativeTime(s.lastUsedAt!));
+  return TRNavigationRow.staticContent(
+    label: Text(s.name),
+    description: Text('$kind · ${_host(s.origin)} · $used'),
+    leading: Icon(switch (s.kind) {
+      'login' => LucideIcons.keyRound,
+      'o_auth' => LucideIcons.link,
+      'browser_state' => LucideIcons.cookie,
+      _ => LucideIcons.keySquare,
+    }),
+    trailing: TRMenu.icon(
+      icon: const Icon(LucideIcons.ellipsis),
+      label: context.l10n.commonOptions(s.name.toString()),
+      menuChildren: [
+        if (s.kind != 'o_auth' && s.kind != 'browser_state')
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.refreshCw),
+            onPressed: onReplace,
+            child: Text(context.l10n.filesReplace),
           ),
-        ),
-        TRMenu.icon(
-          icon: const Icon(LucideIcons.ellipsis),
-          label: context.l10n.commonOptions(s.name.toString()),
-          menuChildren: [
-            if (s.kind != 'o_auth' && s.kind != 'browser_state')
-              TRMenuItem(
-                leadingIcon: const Icon(LucideIcons.refreshCw),
-                onPressed: onReplace,
-                child: Text(context.l10n.filesReplace),
-              ),
-            TRMenuItem(
-              leadingIcon: const Icon(LucideIcons.trash2),
-              onPressed: onDelete,
-              child: Text(context.l10n.commonDelete),
-            ),
-          ],
+        TRMenuItem(
+          leadingIcon: const Icon(LucideIcons.trash2),
+          onPressed: onDelete,
+          child: Text(context.l10n.commonDelete),
         ),
       ],
-    );
-  }
+    ),
+  );
 }
 
 /// Enters new values for an existing secret. Fields start empty: the stored
@@ -240,6 +236,7 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
   static bool _masked(String field) => !const {'username', 'email', 'user'}.contains(field);
 
   Future<void> _submit() async {
+    if (_busy) return;
     final values = {
       for (final e in _fields.entries)
         if (e.value.text.isNotEmpty) e.key: e.value.text,
@@ -258,10 +255,12 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
-      for (final c in _fields.values) {
-        c.clear();
+      if (mounted) {
+        for (final c in _fields.values) {
+          c.clear();
+        }
+        setState(() => _busy = false);
       }
-      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -279,15 +278,19 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
             variant: TRTextVariant.bodySm,
             color: TRTextColor.muted,
           ),
-          for (final (i, f) in _fields.keys.indexed)
-            TRTextField(
-              label: _label(f),
-              controller: _fields[f],
-              textInputAction: i == _fields.length - 1 ? TextInputAction.done : TextInputAction.next,
-              obscureText: _masked(f),
-              maxLines: 1,
-              autofocus: i == 0,
-            ),
+          TRSettingsForm(
+            children: [
+              for (final (i, f) in _fields.keys.indexed)
+                TRTextField(
+                  label: _label(f),
+                  controller: _fields[f],
+                  textInputAction: i == _fields.length - 1 ? TextInputAction.done : TextInputAction.next,
+                  obscureText: _masked(f),
+                  maxLines: 1,
+                  autofocus: i == 0,
+                ),
+            ],
+          ),
           if (_error != null) ErrorAlert(_error!),
         ],
       ),

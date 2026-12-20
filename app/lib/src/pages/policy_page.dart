@@ -164,20 +164,21 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
           ],
         );
 
-  Widget rule(String key, String label, {String? description, bool readOnly = false}) {
+  Widget _selector(String key, {bool readOnly = false, String? label}) {
     final p = policy!;
     final remembered = 'read:$key';
     final value = p.rules[key] ?? (readOnly ? p.rules[remembered] : null) ?? 'inherit';
-    final select = TRSelect<String>.controlled(
+    return TRSelect<String>.controlled(
       presentation: TRSelectPresentation.adaptive(context),
       enabled: !saving,
+      label: label,
       items: [
         TRSelectItem(value: 'inherit', label: context.l10n.policyUseDefault),
         for (final item in _labels.entries) TRSelectItem(value: item.key, label: item.value),
       ],
       value: value,
       onValueChange: (v) {
-        if (v == null || saving) return;
+        if (v == null || saving || v == value) return;
         final rules = {...p.rules}
           ..remove(key)
           ..remove(remembered);
@@ -185,6 +186,12 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
         save(p.change(rules: rules));
       },
     );
+  }
+
+  Widget _setting(String key, String label) => _selector(key, label: label);
+
+  Widget rule(String key, String label, {String? description, bool readOnly = false}) {
+    final select = _selector(key, readOnly: readOnly);
     return _ruleLayout(
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -282,9 +289,7 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
           Section(
             title: context.l10n.policyWhenShouldUnumAsk,
             description: context.l10n.policyAppliesToAllChatsChangesSaveAutomatically,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRSpacing.medium,
+            child: TRSettingsForm(
               children: [
                 if (p == null)
                   LoadingRegion(
@@ -322,6 +327,7 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
               container: true,
               explicitChildNodes: true,
               child: TRCollapsible(
+                embedded: true,
                 trigger: Text(
                   p.rules.isEmpty
                       ? context.l10n.policyAdvancedPermissions
@@ -337,26 +343,30 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
                       color: TRTextColor.muted,
                     ),
                     for (final group in _groups.entries)
-                      Section.list(
-                        title: group.key,
-                        children: [for (final (key, label) in group.value) rule(key, label)],
+                      TRNavigationSection(
+                        label: Semantics(header: true, child: Text(group.key)),
+                        child: TRSettingsForm(
+                          children: [for (final (key, label) in group.value) _setting(key, label)],
+                        ),
                       ),
                     if (others.isNotEmpty)
-                      Section.list(
-                        title: context.l10n.policyPreviousExceptions,
-                        children: [
-                          for (final key in others)
-                            rule(
-                              key,
-                              key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
-                            ),
-                        ],
+                      TRNavigationSection(
+                        label: Semantics(header: true, child: Text(context.l10n.policyPreviousExceptions)),
+                        child: TRSettingsForm(
+                          children: [
+                            for (final key in others)
+                              _setting(
+                                key,
+                                key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
+                              ),
+                          ],
+                        ),
                       ),
                     Align(
                       alignment: AlignmentDirectional.centerStart,
                       child: TRButton(
                         appearance: TRAppearance.outline,
-                        onPressed: saving ? null : _reset,
+                        onPressed: saving || p.rules.isEmpty ? null : _reset,
                         child: Text(context.l10n.policyResetAction),
                       ),
                     ),

@@ -255,10 +255,7 @@ class _FilesState extends State<FilesSettings> {
         builder: (ctx, change) => TRDialog(
           title: Text(l.filesSettings),
           description: Text(l.filesTotal(data.count, _bytes(data.bytes))),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.medium,
+          content: TRSettingsForm(
             children: [
               TRSelect<int>.controlled(
                 presentation: TRSelectPresentation.adaptive(ctx),
@@ -272,8 +269,9 @@ class _FilesState extends State<FilesSettings> {
               TRText(l.filesRetentionHelp, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
             ],
           ),
-          actions: Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          actions: Wrap(
+            alignment: WrapAlignment.end,
+            runSpacing: TRSpacing.small,
             spacing: TRSpacing.small,
             children: [
               TRButton(
@@ -283,7 +281,7 @@ class _FilesState extends State<FilesSettings> {
               ),
               TRButton(
                 intent: TRIntent.primary,
-                onPressed: () => Navigator.pop(c, days),
+                onPressed: days == data.days ? null : () => Navigator.pop(c, days),
                 child: Text(l.commonSave),
               ),
             ],
@@ -366,7 +364,7 @@ class _FilesState extends State<FilesSettings> {
     }
   }
 
-  Widget row(FileTransfer t) {
+  TRNavigationRow row(FileTransfer t) {
     final l = context.l10n;
     final f = t.file;
     final expires = t.expiresAt;
@@ -470,85 +468,109 @@ class _FilesState extends State<FilesSettings> {
       ),
       children: [
         if (error != null) ErrorAlert(error!),
-        TRText(
-          data == null
-              ? l.filesAll
-              : [
-                  l.filesTotal(data.count, _bytes(data.bytes)),
-                  if (data.days != 0) l.filesFor(durationLabel(data.days)),
-                ].join(' · '),
-          color: TRTextColor.muted,
-          variant: TRTextVariant.bodySm,
-        ),
-        Row(
-          spacing: TRSpacing.small,
+        TRSettingsForm(
           children: [
-            Expanded(
-              child: TRTextField(
-                controller: search,
-                placeholder: l.filesSearch,
-                leadingIcon: LucideIcons.search,
-                onChanged: updateQuery,
-                trailingAction: search.text.isEmpty
-                    ? null
-                    : TRFieldAction(
-                        label: l.filesClear,
-                        icon: LucideIcons.x,
-                        onPressed: () {
-                          search.clear();
-                          updateQuery('');
-                        },
-                      ),
-              ),
+            if (data != null)
+              TRNavigationRow(
+                label: Text(l.filesTotal(data.count, _bytes(data.bytes))),
+                description: Text('${l.filesRetention} · ${durationLabel(data.days)}'),
+                onPressed: busy ? null : () => settings(data),
+              )
+            else if (busy)
+              TRNavigationRow.staticContent(label: Text(l.filesAll), description: const LoadingLine(.4))
+            else
+              TRNavigationRow(label: Text(l.routerRetry), onPressed: refresh, disclosure: false),
+            Row(
+              spacing: TRSpacing.small,
+              children: [
+                Expanded(
+                  child: TRTextField(
+                    controller: search,
+                    placeholder: l.filesSearch,
+                    leadingIcon: LucideIcons.search,
+                    onChanged: updateQuery,
+                    trailingAction: search.text.isEmpty
+                        ? null
+                        : TRFieldAction(
+                            label: l.filesClear,
+                            icon: LucideIcons.x,
+                            onPressed: () {
+                              search.clear();
+                              updateQuery('');
+                            },
+                          ),
+                  ),
+                ),
+                filterButton(),
+              ],
             ),
-            filterButton(),
+            if (filters.isNotEmpty)
+              Wrap(
+                spacing: TRSpacing.small,
+                runSpacing: TRSpacing.small,
+                children: [
+                  for (final f in filters)
+                    TRButton(
+                      uiSize: TRUiSize.sm,
+                      appearance: TRAppearance.outline,
+                      leading: const Icon(LucideIcons.x),
+                      onPressed: () => updateFilters({...filters}..remove(f)),
+                      child: Text(f.label(l)),
+                    ),
+                  TRButton(
+                    uiSize: TRUiSize.sm,
+                    appearance: TRAppearance.ghost,
+                    onPressed: () => updateFilters({}),
+                    child: Text(l.instructionsReset),
+                  ),
+                ],
+              ),
+            if (data != null && (filters.isNotEmpty || query.isNotEmpty))
+              TRText(l.filesResults(matches), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
           ],
         ),
-        if (filters.isNotEmpty)
-          Wrap(
-            spacing: TRSpacing.small,
-            runSpacing: TRSpacing.small,
-            children: [
-              for (final f in filters)
-                TRButton(
-                  uiSize: TRUiSize.sm,
-                  appearance: TRAppearance.outline,
-                  leading: const Icon(LucideIcons.x),
-                  onPressed: () => updateFilters({...filters}..remove(f)),
-                  child: Text(f.label(l)),
-                ),
-              TRButton(
-                uiSize: TRUiSize.sm,
-                appearance: TRAppearance.ghost,
-                onPressed: () => updateFilters({}),
-                child: Text(l.instructionsReset),
-              ),
-            ],
-          ),
-        if (data != null && (filters.isNotEmpty || query.isNotEmpty))
-          TRText(l.filesResults(matches), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
         if (data == null && busy)
           LoadingRegion(
-            child: Section.list(
-              title: l.filesAll,
-              children: [
-                for (final width in [.58, .38, .69])
-                  TRNavigationRow(
-                    leading: const Icon(LucideIcons.arrowDownLeft),
-                    label: LoadingLine(width),
-                    description: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [LoadingLine(1 - width / 2), LoadingLine(width)],
+            child: TRNavigationSection(
+              label: Semantics(header: true, child: Text(l.filesAll)),
+              child: TRSettingsGroup(
+                children: [
+                  for (final width in [.58, .38, .69])
+                    TRNavigationRow(
+                      leading: const Icon(LucideIcons.arrowDownLeft),
+                      label: LoadingLine(width),
+                      description: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [LoadingLine(1 - width / 2), LoadingLine(width)],
+                      ),
+                      trailing: loadingMenu,
                     ),
-                    trailing: loadingMenu,
-                  ),
-              ],
+                ],
+              ),
             ),
           )
         else if (data != null && groups.isEmpty)
-          TRText(data.transfers.isEmpty ? l.filesNoSharedFilesYet : l.filesNoMatch, color: TRTextColor.muted),
+          TRSettingsGroup(
+            children: [
+              if (filters.isNotEmpty || query.isNotEmpty)
+                TRNavigationRow(
+                  label: Text(l.filesNoMatch),
+                  description: Text(l.instructionsReset),
+                  onPressed: () {
+                    search.clear();
+                    updateQuery("");
+                    updateFilters({});
+                  },
+                )
+              else
+                TRNavigationRow.staticContent(label: Text(l.filesNoSharedFilesYet)),
+            ],
+          ),
         for (final group in groups.entries)
-          Section.list(title: group.key, children: group.value.map(row).toList()),
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(group.key)),
+            child: TRSettingsGroup(children: group.value.map(row).toList()),
+          ),
         if (matches > limit)
           TRButton(onPressed: () => setState(() => limit += 50), child: Text(l.commonLoadMore)),
       ],

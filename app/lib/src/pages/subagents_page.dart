@@ -52,24 +52,17 @@ class _SubagentsPageState extends State<SubagentsPage> {
     }
   }
 
-  Widget number(String label, int value, int max, ValueChanged<int> change) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    spacing: TRSpacing.small,
-    children: [
-      TRText(label),
-      TRSelect<int>.controlled(
-        presentation: TRSelectPresentation.adaptive(context),
-        enabled: !busy,
-        value: value,
-        items: [for (int n = 1; n <= max; n++) TRSelectItem(value: n, label: '$n')],
-        onValueChange: (n) {
-          if (n != null) change(n);
-        },
-      ),
-    ],
+  Widget number(String label, int value, int max, ValueChanged<int> change) => TRSelect<int>.controlled(
+    label: label,
+    presentation: TRSelectPresentation.adaptive(context),
+    enabled: !busy,
+    value: value,
+    items: [for (int n = 1; n <= max; n++) TRSelectItem(value: n, label: '$n')],
+    onValueChange: (n) {
+      if (n != null && n != value) change(n);
+    },
   );
-  Widget group(List<Widget> children) =>
-      Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: TRSpacing.large, children: children);
+  Widget group(List<Widget> children) => TRSettingsForm(children: children);
   @override
   Widget build(BuildContext context) {
     final s = settings;
@@ -81,57 +74,61 @@ class _SubagentsPageState extends State<SubagentsPage> {
       ),
       children: [
         if (error != null) ErrorAlert(error!),
-        if (s == null && busy) ...[
-          Section(
-            title: context.l10n.agentsDelegation,
-            description: context.l10n.agentsDelegationHint,
-            trailing: const LoadingRegion(child: loadingSwitch),
-            child: LoadingRegion(
+        if (s == null && !busy)
+          TRButton(onPressed: load, child: Text(context.l10n.routerRetry))
+        else ...[
+          TRSettingsGroup(
+            children: [
+              if (s == null)
+                TRNavigationRow.staticContent(
+                  label: Text(context.l10n.agentsEnable),
+                  description: Text(context.l10n.agentsDelegationHint),
+                  trailing: const LoadingRegion(child: loadingSwitch),
+                )
+              else
+                TRNavigationRow.toggle(
+                  label: Text(context.l10n.agentsEnable),
+                  description: Text(context.l10n.agentsDelegationHint),
+                  checked: s.enabled,
+                  onChanged: busy
+                      ? null
+                      : (v) => run(() async => settings = await api.updateSubagents(enabled: v)),
+                ),
+            ],
+          ),
+          if (s == null)
+            LoadingRegion(
               child: group([
                 for (final label in [
                   context.l10n.agentsConcurrent,
                   context.l10n.agentsSteps,
                   context.l10n.agentsMaxTasks,
                 ])
-                  LoadingField(label: label),
+                  TRNavigationRow.staticContent(label: Text(label), description: const LoadingLine(.2)),
               ]),
-            ),
-          ),
+            )
+          else if (s.enabled)
+            group([
+              number(
+                context.l10n.agentsConcurrent,
+                s.maxConcurrent,
+                8,
+                (n) => run(() async => settings = await api.updateSubagents(maxConcurrent: n)),
+              ),
+              number(
+                context.l10n.agentsSteps,
+                s.maxSteps,
+                40,
+                (n) => run(() async => settings = await api.updateSubagents(maxSteps: n)),
+              ),
+              number(
+                context.l10n.agentsMaxTasks,
+                s.maxRunsPerTurn,
+                16,
+                (n) => run(() async => settings = await api.updateSubagents(maxRunsPerTurn: n)),
+              ),
+            ]),
         ],
-        if (s == null && !busy) TRButton(onPressed: load, child: Text(context.l10n.routerRetry)),
-        if (s != null)
-          Section(
-            title: context.l10n.agentsDelegation,
-            description: context.l10n.agentsDelegationHint,
-            trailing: TRSwitch(
-              semanticLabel: context.l10n.agentsEnable,
-              checked: s.enabled,
-              disabled: busy,
-              onCheckedChange: (v) => run(() async => settings = await api.updateSubagents(enabled: v)),
-            ),
-            child: !s.enabled
-                ? null
-                : group([
-                    number(
-                      context.l10n.agentsConcurrent,
-                      s.maxConcurrent,
-                      8,
-                      (n) => run(() async => settings = await api.updateSubagents(maxConcurrent: n)),
-                    ),
-                    number(
-                      context.l10n.agentsSteps,
-                      s.maxSteps,
-                      40,
-                      (n) => run(() async => settings = await api.updateSubagents(maxSteps: n)),
-                    ),
-                    number(
-                      context.l10n.agentsMaxTasks,
-                      s.maxRunsPerTurn,
-                      16,
-                      (n) => run(() async => settings = await api.updateSubagents(maxRunsPerTurn: n)),
-                    ),
-                  ]),
-          ),
       ],
     );
   }

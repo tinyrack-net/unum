@@ -21,7 +21,15 @@ class ProviderDialog extends StatefulWidget {
 
 class _ProviderDialogState extends State<ProviderDialog> {
   LlmProviderView? get saved => widget.provider;
-  late LlmPreset preset = widget.presets.firstWhere((p) => p.id == (saved?.preset ?? 'custom'));
+  // A server upgrade can retire a preset without removing its saved providers.
+  late final presets = [
+    ...widget.presets,
+    if (!widget.presets.any((p) => p.id == 'custom'))
+      LlmPreset.fromJson({'id': 'custom', 'name': 'Custom', 'base_url': ''}),
+    if (saved != null && saved!.preset != 'custom' && !widget.presets.any((p) => p.id == saved!.preset))
+      LlmPreset.fromJson({'id': saved!.preset, 'name': saved!.preset, 'base_url': saved!.baseUrl}),
+  ];
+  late LlmPreset preset = presets.firstWhere((p) => p.id == (saved?.preset ?? 'custom'));
   late final name = TextEditingController(text: saved?.name);
   late final url = TextEditingController(text: saved?.baseUrl ?? preset.baseUrl);
   late final model = TextEditingController(text: saved?.model);
@@ -47,7 +55,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
   void changePreset(String? id) {
     if (id == null || id == preset.id) return;
     setState(() {
-      final next = widget.presets.firstWhere((p) => p.id == id);
+      final next = presets.firstWhere((p) => p.id == id);
       if (name.text.trim().isEmpty || name.text == preset.name) name.text = next.name;
       preset = next;
       url.text = preset.baseUrl;
@@ -132,138 +140,142 @@ class _ProviderDialogState extends State<ProviderDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.large,
         children: [
-          if (saved == null)
-            TRSelect<String>.controlled(
-              presentation: TRSelectPresentation.adaptive(context),
-              label: context.l10n.providerPreset,
-              width: double.infinity,
-              value: preset.id,
-              enabled: !busy,
-              items: [
-                for (final p in widget.presets)
-                  TRSelectItem(
-                    value: p.id,
-                    label: p.id == 'custom' ? context.l10n.settingsOpenAICompatibleProvider : p.name,
-                  ),
-              ],
-              onValueChange: changePreset,
-            ),
-          if (preset.id == 'opencode-go')
-            TRText(
-              context.l10n.providerSessionHeader,
-              variant: TRTextVariant.bodySm,
-              color: TRTextColor.muted,
-            ),
-          TRTextField(
-            label: context.l10n.providerName,
-            controller: name,
-            textInputAction: TextInputAction.next,
-            enabled: !busy,
+          TRSettingsForm(
+            children: [
+              if (saved == null)
+                TRSelect<String>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
+                  label: context.l10n.providerPreset,
+                  width: double.infinity,
+                  value: preset.id,
+                  enabled: !busy,
+                  items: [
+                    for (final p in presets)
+                      TRSelectItem(
+                        value: p.id,
+                        label: p.id == 'custom' ? context.l10n.settingsOpenAICompatibleProvider : p.name,
+                      ),
+                  ],
+                  onValueChange: changePreset,
+                ),
+              if (preset.id == 'opencode-go')
+                TRText(
+                  context.l10n.providerSessionHeader,
+                  variant: TRTextVariant.bodySm,
+                  color: TRTextColor.muted,
+                ),
+              TRTextField(
+                label: context.l10n.providerName,
+                controller: name,
+                textInputAction: TextInputAction.next,
+                enabled: !busy,
+              ),
+            ],
           ),
-          if (hasSecrets)
-            Row(
-              spacing: TRSpacing.small,
-              children: [
-                Expanded(child: TRText(context.l10n.providerReplace, weight: TRTextWeight.medium)),
-                TRSwitch(
-                  semanticLabel: context.l10n.providerReplace,
+          TRSettingsForm(
+            children: [
+              if (hasSecrets)
+                TRNavigationRow.toggle(
+                  label: Text(context.l10n.providerReplace),
+                  description: Text(
+                    keep
+                        ? context.l10n.providerKeeping(
+                            ([
+                              if (saved!.keySource != 'none') context.l10n.modelKey,
+                              ...saved!.headerNames,
+                            ].join(', ')).toString(),
+                          )
+                        : context.l10n.providerSecretsWarning,
+                  ),
                   checked: replacing,
-                  onCheckedChange: (v) {
-                    if (busy) return;
-                    setState(() {
-                      keyField.clear();
-                      for (final h in headers) {
-                        h.dispose();
-                      }
-                      headers.clear();
-                      replacing = v;
-                      url.text = saved!.baseUrl;
-                      models = [];
-                    });
+                  onChanged: busy
+                      ? null
+                      : (v) {
+                          setState(() {
+                            keyField.clear();
+                            for (final h in headers) {
+                              h.dispose();
+                            }
+                            headers.clear();
+                            replacing = v;
+                            url.text = saved!.baseUrl;
+                            models = [];
+                          });
+                        },
+                ),
+              TRTextField(
+                label: context.l10n.modelUrl,
+                controller: url,
+                enabled: !busy && !keep,
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => setState(() {
+                  models = [];
+                  keyField.clear();
+                  for (final h in headers) {
+                    h.value.clear();
+                  }
+                }),
+              ),
+              if (!keep) ...[
+                TRTextField(
+                  label: context.l10n.modelKey,
+                  controller: keyField,
+                  textInputAction: TextInputAction.next,
+                  enabled: !busy,
+                  obscureText: true,
+                  maxLines: 1,
+                  placeholder: switch (preset.id) {
+                    'anthropic' => context.l10n.providerAnthropicKey,
+                    'gemini' => context.l10n.providerGoogleKey,
+                    _ => context.l10n.providerBearer,
                   },
                 ),
+                ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(() {})),
               ],
-            ),
-          if (hasSecrets)
-            TRText(
-              keep
-                  ? context.l10n.providerKeeping(
-                      ([
-                        if (saved!.keySource != 'none') context.l10n.modelKey,
-                        ...saved!.headerNames,
-                      ].join(', ')).toString(),
-                    )
-                  : context.l10n.providerSecretsWarning,
-              variant: TRTextVariant.bodySm,
-              color: TRTextColor.muted,
-            ),
-          TRTextField(
-            label: context.l10n.modelUrl,
-            controller: url,
-            enabled: !busy && !keep,
-            keyboardType: TextInputType.url,
-            textInputAction: TextInputAction.next,
-            onChanged: (_) => setState(() {
-              models = [];
-              keyField.clear();
-              for (final h in headers) {
-                h.value.clear();
-              }
-            }),
+            ],
           ),
-          if (!keep) ...[
-            TRTextField(
-              label: context.l10n.modelKey,
-              controller: keyField,
-              textInputAction: TextInputAction.next,
-              enabled: !busy,
-              obscureText: true,
-              maxLines: 1,
-              placeholder: switch (preset.id) {
-                'anthropic' => context.l10n.providerAnthropicKey,
-                'gemini' => context.l10n.providerGoogleKey,
-                _ => context.l10n.providerBearer,
-              },
-            ),
-            ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(() {})),
-          ],
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            spacing: TRSpacing.small,
+          TRSettingsForm(
             children: [
-              Expanded(
-                child: TRTextField(
-                  label: context.l10n.modelIdentifier,
-                  enabled: !busy,
-                  controller: model,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => save(),
-                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                spacing: TRSpacing.small,
+                children: [
+                  Expanded(
+                    child: TRTextField(
+                      label: context.l10n.modelIdentifier,
+                      enabled: !busy,
+                      controller: model,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => save(),
+                    ),
+                  ),
+                  if (canLoad)
+                    TRIconButton(
+                      label: context.l10n.providerListSaved,
+                      icon: const Icon(LucideIcons.refreshCw),
+                      loading: loading,
+                      onPressed: busy || loading ? null : load,
+                    ),
+                ],
               ),
-              if (canLoad)
-                TRIconButton(
-                  label: context.l10n.providerListSaved,
-                  icon: const Icon(LucideIcons.refreshCw),
-                  loading: loading,
-                  onPressed: busy || loading ? null : load,
+              if (canLoad && loading && models.isEmpty)
+                LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable))
+              else if (canLoad && models.isNotEmpty)
+                TRSelect<String>.controlled(
+                  presentation: TRSelectPresentation.adaptive(context),
+                  width: double.infinity,
+                  label: context.l10n.modelAvailable,
+                  searchable: true,
+                  enabled: !busy,
+                  value: models.contains(model.text) ? model.text : null,
+                  items: [for (final id in models) TRSelectItem(value: id, label: id)],
+                  onValueChange: (v) {
+                    if (v != null) setState(() => model.text = v);
+                  },
                 ),
             ],
           ),
-          if (canLoad && loading && models.isEmpty)
-            LoadingRegion(child: LoadingField(label: context.l10n.modelAvailable))
-          else if (canLoad && models.isNotEmpty)
-            TRSelect<String>.controlled(
-              presentation: TRSelectPresentation.adaptive(context),
-              width: double.infinity,
-              label: context.l10n.modelAvailable,
-              searchable: true,
-              enabled: !busy,
-              value: models.contains(model.text) ? model.text : null,
-              items: [for (final id in models) TRSelectItem(value: id, label: id)],
-              onValueChange: (v) {
-                if (v != null) setState(() => model.text = v);
-              },
-            ),
           if (error != null) ErrorAlert(error!),
         ],
       ),

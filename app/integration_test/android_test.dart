@@ -15,8 +15,8 @@ import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
-import 'package:material_ui/material_ui.dart' show Row;
-import 'package:tinyrack_ui/tinyrack_ui.dart' show TRSwitch;
+import 'package:flutter/widgets.dart' show Scrollable;
+import 'package:tinyrack_ui/tinyrack_ui.dart' show TRNavigationPane, TRSwitch;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../test/support/decision_layout.dart';
@@ -69,7 +69,11 @@ void main() {
     await t.tap(find.text('Settings'));
     await t.pumpAndSettle();
     // Comfortable rows put the category below the fold on a phone.
-    await t.ensureVisible(find.text('This device'));
+    await t.scrollUntilVisible(
+      find.text('This device'),
+      240,
+      scrollable: find.descendant(of: find.byType(TRNavigationPane), matching: find.byType(Scrollable)).first,
+    );
     await t.pumpAndSettle();
     await t.tap(find.text('This device'));
     await t.pumpAndSettle();
@@ -79,10 +83,9 @@ void main() {
     // not wait on the system dialog.
     final location = session.device.link.features.firstWhere((f) => f.id == 'location');
     expect(session.device.link.supported(location), isTrue, reason: 'location services on in the emulator');
-    final toggle = find.descendant(
-      of: find.ancestor(of: find.text('Location'), matching: find.byType(Row)).first,
-      matching: find.byType(TRSwitch),
-    );
+    final toggle = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == 'Location');
+    await t.ensureVisible(toggle);
+    await t.pumpAndSettle();
     await t.tap(toggle);
     await _until(t, () => session.device.link.enabled(location));
     expect(session.device.link.enabled(location), isTrue);

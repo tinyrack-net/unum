@@ -33,7 +33,7 @@ class _McpSettingsState extends State<McpSettings> {
   String? _access;
   bool _changingAccess = false;
   String? _error;
-  String? _busy;
+  final _busy = <String>{};
   int _seenVersion = 0;
 
   @override
@@ -106,10 +106,19 @@ class _McpSettingsState extends State<McpSettings> {
   });
 
   Future<void> _run(String id, Future<void> Function() f) async {
-    setState(() => _busy = id);
-    await _guard(f);
-    await _load();
-    if (mounted) setState(() => _busy = null);
+    if (!mounted || _busy.contains(id)) return;
+    setState(() {
+      _busy.add(id);
+      _error = null;
+    });
+    try {
+      await _guard(() async {
+        await f();
+        if (mounted) await _load();
+      });
+    } finally {
+      if (mounted) setState(() => _busy.remove(id));
+    }
   }
 
   Future<void> _add() async {
@@ -117,7 +126,7 @@ class _McpSettingsState extends State<McpSettings> {
       context: context,
       builder: (_) => _AddDialog(api: _api),
     );
-    if (added == null) return;
+    if (added == null || !mounted) return;
     await _load();
     if (added.status == 'needs_auth' && added.auth == 'oauth' && mounted) {
       await _run(added.id, () async => signInMcp(_api, added.id));
@@ -129,7 +138,7 @@ class _McpSettingsState extends State<McpSettings> {
       context: context,
       builder: (_) => _TokenDialog(api: _api, server: s),
     );
-    if (ok == true) await _load();
+    if (ok == true && mounted) await _load();
   }
 
   Future<void> _delete(McpServerInfo s) async {
@@ -178,55 +187,72 @@ class _McpSettingsState extends State<McpSettings> {
           ErrorAlert(_error!),
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         ],
-        Section(
-          title: context.l10n.mcpLetUnumAddServices,
-          description: context.l10n.mcpYouStillChooseWhetherToSignIn,
-          trailing: _access == null
-              ? _error == null
-                    ? const LoadingRegion(child: loadingSwitch)
-                    : const SizedBox.shrink()
-              : TRSwitch(
-                  semanticLabel: context.l10n.mcpLetUnumAddServices,
+        if (_access != null || _error == null)
+          TRSettingsGroup(
+            children: [
+              if (_access == null)
+                TRNavigationRow.staticContent(
+                  label: Text(context.l10n.mcpLetUnumAddServices),
+                  description: Text(context.l10n.mcpYouStillChooseWhetherToSignIn),
+                  trailing: const LoadingRegion(child: loadingSwitch),
+                )
+              else
+                TRNavigationRow.toggle(
+                  label: Text(context.l10n.mcpLetUnumAddServices),
+                  description: Text(context.l10n.mcpYouStillChooseWhetherToSignIn),
                   checked: _access == 'manage',
-                  disabled: _changingAccess,
-                  onCheckedChange: (v) => _setAccess(v ? 'manage' : 'use'),
+                  onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'manage' : 'use'),
                 ),
-        ),
-        Section.list(
-          title: context.l10n.mcpServers,
-          children: [
-            if (servers == null) ...[
-              if (_error == null)
-                const LoadingRegion(
-                  child: LoadingIdentities(
-                    icon: Icon(LucideIcons.plug),
-                    actions: [loadingSwitch, loadingMenu],
+            ],
+          ),
+        if (servers == null && _error == null)
+          const LoadingRegion(
+            child: LoadingIdentities(icon: Icon(LucideIcons.plug), actions: [loadingSwitch, loadingMenu]),
+          )
+        else if (servers != null && servers.isEmpty)
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                label: Text(context.l10n.mcpAddServer),
+                description: Text(context.l10n.mcpNoServersYet),
+                onPressed: _add,
+              ),
+            ],
+          )
+        else if (servers != null)
+          Section(
+            title: context.l10n.mcpServers,
+            child: TRSettingsForm(
+              children: [
+                for (final s in servers)
+                  _ServerRow(
+                    key: ValueKey(s.id),
+                    session: widget.session,
+                    server: s,
+                    busy: _busy.contains(s.id),
+                    onSignIn: () => _run(s.id, () async => signInMcp(_api, s.id)),
+                    onToken: () => _token(s),
+                    onRefresh: () => _run(s.id, () async => _api.refreshMcp(s.id)),
+                    onToggle: (v) => _run(s.id, () async => _api.setMcpEnabled(s.id, v)),
+                    onDelete: () => _delete(s),
                   ),
-                ),
-            ] else if (servers.isEmpty)
-              TRText(context.l10n.mcpNoServersYet, color: TRTextColor.muted)
-            else
-              for (final s in servers)
-                _ServerRow(
-                  key: ValueKey(s.id),
-                  session: widget.session,
-                  server: s,
-                  busy: _busy == s.id,
-                  onSignIn: () => _run(s.id, () async => signInMcp(_api, s.id)),
-                  onToken: () => _token(s),
-                  onRefresh: () => _run(s.id, () async => _api.refreshMcp(s.id)),
-                  onToggle: (v) => _run(s.id, () async => _api.setMcpEnabled(s.id, v)),
-                  onDelete: () => _delete(s),
-                ),
-          ],
-        ),
+              ],
+            ),
+          ),
         for (final env in _envs)
           if (env.mcpTools.isNotEmpty)
-            Section.list(
-              title: '${context.l10n.localMcp} · ${env.name}',
-              children: [
-                for (final entry in env.mcpTools.entries) TRText('${entry.key} · ${entry.value.join(', ')}'),
-              ],
+            TRNavigationSection(
+              label: Semantics(header: true, child: Text('${context.l10n.localMcp} · ${env.name}')),
+              child: TRSettingsGroup(
+                children: [
+                  for (final entry in env.mcpTools.entries)
+                    TRNavigationRow.staticContent(
+                      leading: const Icon(LucideIcons.plug),
+                      label: Text(entry.key),
+                      description: Text(entry.value.join(', ')),
+                    ),
+                ],
+              ),
             ),
       ],
     );
@@ -307,42 +333,45 @@ class _ServerRowState extends State<_ServerRow> {
                 ],
               ),
             ),
-            if (widget.busy) const TRSpinner(),
-            TRSwitch(
-              checked: s.enabled,
-              onCheckedChange: widget.onToggle,
-              semanticLabel: context.l10n.commonUse(s.title.toString()),
-            ),
-            TRMenu.icon(
-              icon: const Icon(LucideIcons.ellipsis),
-              label: context.l10n.commonOptions(s.title.toString()),
-              menuChildren: [
-                if (s.auth == 'oauth')
-                  TRMenuItem(
-                    leadingIcon: const Icon(LucideIcons.externalLink),
-                    onPressed: widget.onSignIn,
-                    child: Text(
-                      s.status == 'connected' ? context.l10n.mcpSignInAgain : context.l10n.authSignIn,
+            if (widget.busy)
+              const TRSpinner()
+            else
+              TRSwitch(
+                checked: s.enabled,
+                onCheckedChange: widget.onToggle,
+                semanticLabel: context.l10n.commonUse(s.title.toString()),
+              ),
+            if (!widget.busy)
+              TRMenu.icon(
+                icon: const Icon(LucideIcons.ellipsis),
+                label: context.l10n.commonOptions(s.title.toString()),
+                menuChildren: [
+                  if (s.auth == 'oauth')
+                    TRMenuItem(
+                      leadingIcon: const Icon(LucideIcons.externalLink),
+                      onPressed: widget.onSignIn,
+                      child: Text(
+                        s.status == 'connected' ? context.l10n.mcpSignInAgain : context.l10n.authSignIn,
+                      ),
                     ),
-                  ),
-                if (s.auth == 'token')
+                  if (s.auth == 'token')
+                    TRMenuItem(
+                      leadingIcon: const Icon(LucideIcons.keyRound),
+                      onPressed: widget.onToken,
+                      child: Text(context.l10n.mcpReplaceToken),
+                    ),
                   TRMenuItem(
-                    leadingIcon: const Icon(LucideIcons.keyRound),
-                    onPressed: widget.onToken,
-                    child: Text(context.l10n.mcpReplaceToken),
+                    leadingIcon: const Icon(LucideIcons.refreshCw),
+                    onPressed: widget.onRefresh,
+                    child: Text(context.l10n.mcpReloadTools),
                   ),
-                TRMenuItem(
-                  leadingIcon: const Icon(LucideIcons.refreshCw),
-                  onPressed: widget.onRefresh,
-                  child: Text(context.l10n.mcpReloadTools),
-                ),
-                TRMenuItem(
-                  leadingIcon: const Icon(LucideIcons.trash2),
-                  onPressed: widget.onDelete,
-                  child: Text(context.l10n.commonRemove),
-                ),
-              ],
-            ),
+                  TRMenuItem(
+                    leadingIcon: const Icon(LucideIcons.trash2),
+                    onPressed: widget.onDelete,
+                    child: Text(context.l10n.commonRemove),
+                  ),
+                ],
+              ),
           ],
         ),
         if (s.status == 'needs_auth' && !widget.busy)
@@ -358,6 +387,7 @@ class _ServerRowState extends State<_ServerRow> {
         if (s.status == 'error' && s.lastError != null)
           TRText(s.lastError!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
         TRCollapsible(
+          embedded: true,
           open: _showPermissions,
           onOpenChange: (v) => setState(() => _showPermissions = v),
           trigger: Text(context.l10n.settingsPolicy),
@@ -367,6 +397,7 @@ class _ServerRowState extends State<_ServerRow> {
         ),
         if (s.tools.isNotEmpty)
           TRCollapsible(
+            embedded: true,
             open: _showTools,
             onOpenChange: (v) => setState(() => _showTools = v),
             trigger: TRText(
@@ -382,11 +413,12 @@ class _ServerRowState extends State<_ServerRow> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
                         spacing: TRSpacing.small,
+                        runSpacing: TRSpacing.extraSmall,
                         children: [
                           TRText(t.name, variant: TRTextVariant.code),
-                          if (t.readOnly) const TRBadge(child: Text('read-only')),
+                          if (t.readOnly) TRBadge(child: Text(context.l10n.commonReadOnly)),
                         ],
                       ),
                       if (t.description.isNotEmpty)
@@ -430,6 +462,7 @@ class _AddDialogState extends State<_AddDialog> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -443,8 +476,9 @@ class _AddDialogState extends State<_AddDialog> {
         header: _auth == 'token' ? _header.text.trim() : null,
         scheme: _auth == 'token' ? _scheme.text.trim() : null,
       );
+      if (!mounted) return;
       _token.clear();
-      if (mounted) Navigator.pop(context, s);
+      Navigator.pop(context, s);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
@@ -461,50 +495,66 @@ class _AddDialogState extends State<_AddDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.large,
         children: [
-          TRTextField(
-            label: context.l10n.commonName,
-            controller: _title,
-            textInputAction: TextInputAction.next,
-            placeholder: 'GitHub',
-            autofocus: true,
-          ),
-          TRTextField(
-            label: context.l10n.mcpServerURL,
-            controller: _url,
-            placeholder: 'https://api.example.com/mcp',
-            keyboardType: TextInputType.url,
-          ),
-          TRSelect<String>.controlled(
-            presentation: TRSelectPresentation.adaptive(context),
-            label: context.l10n.mcpSignIn,
-            width: double.infinity,
-            value: _auth,
-            items: [
-              TRSelectItem(value: 'oauth', label: context.l10n.mcpSignInWithAnAccountOAuth),
-              TRSelectItem(value: 'token', label: context.l10n.mcpAccessTokenOrAPIKey),
-              TRSelectItem(value: 'none', label: context.l10n.mcpNone),
+          TRSettingsForm(
+            children: [
+              TRTextField(
+                label: context.l10n.commonName,
+                controller: _title,
+                textInputAction: TextInputAction.next,
+                placeholder: 'GitHub',
+                autofocus: true,
+              ),
+              TRTextField(
+                label: context.l10n.mcpServerURL,
+                controller: _url,
+                placeholder: 'https://api.example.com/mcp',
+                keyboardType: TextInputType.url,
+                onChanged: (_) => _token.clear(),
+              ),
             ],
-            onValueChange: (v) => setState(() => _auth = v ?? _auth),
           ),
-          if (_auth == 'token') ...[
-            TRTextField(
-              label: context.l10n.mcpToken,
-              controller: _token,
-              textInputAction: TextInputAction.next,
-              obscureText: true,
-              maxLines: 1,
-            ),
-            TRTextField(
-              label: context.l10n.mcpHeader,
-              controller: _header,
-              textInputAction: TextInputAction.next,
-            ),
-            TRTextField(
-              label: context.l10n.mcpValue,
-              controller: _scheme,
-              helperText: context.l10n.mcpTokenReplacement('{token}'),
-            ),
-          ],
+          TRSettingsForm(
+            children: [
+              TRSelect<String>.controlled(
+                presentation: TRSelectPresentation.adaptive(context),
+                label: context.l10n.mcpSignIn,
+                width: double.infinity,
+                value: _auth,
+                items: [
+                  TRSelectItem(value: 'oauth', label: context.l10n.mcpSignInWithAnAccountOAuth),
+                  TRSelectItem(value: 'token', label: context.l10n.mcpAccessTokenOrAPIKey),
+                  TRSelectItem(value: 'none', label: context.l10n.mcpNone),
+                ],
+                onValueChange: (v) {
+                  if (v != null && v != _auth) {
+                    setState(() {
+                      _token.clear();
+                      _auth = v;
+                    });
+                  }
+                },
+              ),
+              if (_auth == 'token') ...[
+                TRTextField(
+                  label: context.l10n.mcpToken,
+                  controller: _token,
+                  textInputAction: TextInputAction.next,
+                  obscureText: true,
+                  maxLines: 1,
+                ),
+                TRTextField(
+                  label: context.l10n.mcpHeader,
+                  controller: _header,
+                  textInputAction: TextInputAction.next,
+                ),
+                TRTextField(
+                  label: context.l10n.mcpValue,
+                  controller: _scheme,
+                  helperText: context.l10n.mcpTokenReplacement('{token}'),
+                ),
+              ],
+            ],
+          ),
           if (_auth == 'oauth')
             TRText(
               context.l10n.mcpAfterAddingASignInWindowOpens,
@@ -574,10 +624,7 @@ class _TokenDialogState extends State<_TokenDialog> {
   @override
   Widget build(BuildContext context) => AppEditor(
     title: Text(context.l10n.mcpTokenFor(widget.server.title.toString())),
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.large,
+    content: TRSettingsForm(
       children: [
         TRTextField(
           label: context.l10n.mcpToken,

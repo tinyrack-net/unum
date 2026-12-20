@@ -184,20 +184,27 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
       children: [
         if (error != null) ErrorAlert(error!),
 
-        if (widget.name == null)
-          Section(
-            title: context.l10n.capsulesInstalled,
-            description: context.l10n.capsulesIntroduction,
-            child: TRNavigationGroup(
+        if (widget.name == null) ...[
+          if (names == null && busy)
+            const LoadingRegion(
+              child: LoadingRows(
+                settings: true,
+                leading: Icon(LucideIcons.blocks),
+                trailing: Icon(LucideIcons.chevronRight),
+              ),
+            )
+          else if (names?.isEmpty ?? false)
+            TRSettingsGroup(
               children: [
-                if (names == null && busy)
-                  const LoadingRegion(
-                    child: LoadingRows(
-                      leading: Icon(LucideIcons.blocks),
-                      trailing: Icon(LucideIcons.chevronRight),
-                    ),
-                  ),
-                if (names?.isEmpty ?? false) Text(context.l10n.capsulesEmpty),
+                TRNavigationRow.staticContent(
+                  label: Text(l.capsulesEmpty),
+                  description: Text(l.capsulesIntroduction),
+                ),
+              ],
+            )
+          else if (names != null)
+            TRSettingsGroup(
+              children: [
                 for (final capsule in names ?? const <String>[])
                   TRNavigationRow(
                     label: Text(capsule),
@@ -206,7 +213,8 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
                   ),
               ],
             ),
-          ),
+          if (names?.isNotEmpty == true) TRText(l.capsulesIntroduction, color: TRTextColor.muted),
+        ],
         if (opening != null) ...[
           Section.list(
             title: l.capsuleTools,
@@ -234,26 +242,16 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
           ),
           Section(
             title: l.capsulesRequestedAccess,
-            child: LoadingRegion(
-              child: DefaultTextStyle.merge(
-                style: TRTypography.resolve(context, TRTextVariant.body),
-                child: const LoadingLine(.4),
-              ),
-            ),
+            child: const LoadingRegion(child: TRSettingsForm(children: [LoadingLine(.4)])),
           ),
-          Section.list(
-            title: l.settingsFiles,
-            navigation: true,
-            children: [
-              const LoadingRegion(
-                child: LoadingRows(
-                  widths: [.4],
-                  description: true,
-                  leading: Icon(LucideIcons.folder),
-                  trailing: Icon(LucideIcons.chevronRight),
-                ),
-              ),
-            ],
+          const LoadingRegion(
+            child: LoadingRows(
+              settings: true,
+              widths: [.4],
+              description: true,
+              leading: Icon(LucideIcons.folder),
+              trailing: Icon(LucideIcons.chevronRight),
+            ),
           ),
           Section(
             title: l.sourceData,
@@ -265,7 +263,12 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
                 children: [
                   for (final action in [l.capsulesResetData, l.capsulesUninstall])
                     LoadingSlot(
-                      TRButton(appearance: TRAppearance.outline, onPressed: null, child: Text(action)),
+                      TRButton(
+                        intent: TRIntent.danger,
+                        appearance: TRAppearance.ghost,
+                        onPressed: null,
+                        child: Text(action),
+                      ),
                     ),
                 ],
               ),
@@ -303,36 +306,36 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
           if (script != null || tools is Map)
             Section(
               title: l.capsulesRequestedAccess,
-              child: TRText.selectable(grants.isEmpty ? l.mcpNone : grants.join('\n')),
+              child: TRSettingsForm(
+                children: [
+                  if (grants.isEmpty)
+                    Text(l.mcpNone)
+                  else
+                    for (final grant in grants) TRText.selectable(grant),
+                ],
+              ),
             ),
           if (sources.isNotEmpty)
-            Section.list(
-              title: l.settingsFiles,
-              navigation: true,
+            TRSettingsGroup(
               children: [
-                Semantics(
-                  container: true,
-                  child: TRNavigationRow(
-                    label: Text(l.sourceFiles),
-                    description: Text(l.skillsFileCount(sources.length)),
-                    leading: const Icon(LucideIcons.folder),
-                    onPressed: busy ? null : () => _sources(selected!, sources, script != null),
-                  ),
+                TRNavigationRow(
+                  label: Text(l.sourceFiles),
+                  description: Text(l.skillsFileCount(sources.length)),
+                  leading: const Icon(LucideIcons.folder),
+                  onPressed: busy ? null : () => _sources(selected!, sources, script != null),
                 ),
               ],
             ),
           Section(
             title: l.sourceData,
             description: l.capsulesPrivateStorage(selected!['stored_keys'].toString()),
-            child: Wrap(
-              spacing: TRSpacing.medium,
-              runSpacing: TRSpacing.small,
+            child: TRSettingsGroup(
               children: [
                 for (final (reset, action) in [(true, l.capsulesResetData), (false, l.capsulesUninstall)])
-                  TRButton(
-                    appearance: TRAppearance.outline,
+                  TRNavigationRow(
+                    label: TRText(action, color: TRTextColor.danger),
+                    disclosure: false,
                     onPressed: busy ? null : () => load(name: name, reset: reset),
-                    child: Text(action),
                   ),
               ],
             ),

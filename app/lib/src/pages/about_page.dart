@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
@@ -8,72 +9,99 @@ import '../device/updates.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
 import '../widgets.dart';
-import 'developer_page.dart';
 
-class AboutPage extends StatelessWidget {
+class AboutPage extends StatefulWidget {
   const AboutPage({required this.session, this.leading, super.key});
   final AppSession session;
   final Widget? leading;
 
   @override
-  Widget build(BuildContext context) {
+  State<AboutPage> createState() => _AboutPageState();
+}
+
+class _AboutPageState extends State<AboutPage> {
+  final info = PackageInfo.fromPlatform();
+  final clock = Stopwatch();
+  int taps = 0;
+  Future<void> tap() async {
+    const id = 'developer-taps';
     final l = context.l10n;
-    final colors = context.tinyrackTheme;
+    if (widget.session.developer) {
+      snack(context, l.developerAlready, id: id);
+      return;
+    }
+    if (taps == 5) return;
+    if (clock.elapsed > const Duration(seconds: 2)) taps = 0;
+    clock
+      ..reset()
+      ..start();
+    taps++;
+    if (taps < 5) {
+      if (taps >= 3) snack(context, l.developerTaps(5 - taps), id: id);
+      return;
+    }
+    try {
+      await widget.session.setDeveloper(true);
+      if (mounted) snack(context, l.developerEnabled, id: id);
+    } on ApiException catch (e) {
+      if (e.unauthorized) {
+        await widget.session.unauthorized();
+      } else if (mounted) {
+        snack(context, e.message, id: id, error: true);
+      }
+    } finally {
+      taps = 0;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = widget.session;
+    final l = context.l10n;
     final address = CoreConfig.normalize(session.config!.baseUrl);
     return PageBody(
-      header: TRPaneHeader(leading: leading, title: Text(l.settingsAbout), contentMaxWidth: pageMaxWidth),
+      header: TRPaneHeader(
+        leading: widget.leading,
+        title: Text(l.settingsAbout),
+        contentMaxWidth: pageMaxWidth,
+      ),
       children: [
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: TRMeasurements.overlayWidthMd),
-            child: Column(
-              spacing: TRSpacing.twoExtraLarge,
+        FutureBuilder(
+          future: info,
+          builder: (context, snapshot) {
+            Widget group(TRNavigationRow? update) => TRSettingsGroup(
               children: [
-                Column(
-                  spacing: TRSpacing.medium,
-                  children: [
-                    const SizedBox(height: TRSpacing.large),
-                    Container(
-                      width: TRSpacing.fourExtraLarge,
-                      height: TRSpacing.fourExtraLarge,
-                      decoration: BoxDecoration(
-                        color: colors.primary,
-                        borderRadius: const BorderRadius.all(TRRadii.extraLarge),
-                      ),
-                      child: Icon(
-                        LucideIcons.sparkles,
-                        size: TRControlMetrics.emblemIcon,
-                        color: colors.onPrimary,
-                      ),
-                    ),
-                    const TRText('Unum', variant: TRTextVariant.headingLg),
-                  ],
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.tag),
+                  label: Text(l.appVersionLabel),
+                  description: Text(
+                    snapshot.data?.version ?? (snapshot.hasError ? l.commonUnavailable : '…'),
+                  ),
+                  disclosure: false,
+                  onPressed: tap,
                 ),
-                TRListCard(
-                  navigation: true,
-                  children: [
-                    VersionButton(session: session),
-                    if (!session.isDemo && updatesEnabled) UpdateRow(device: session.device),
-                    TRNavigationRow(
-                      leading: const Icon(LucideIcons.server),
-                      label: Text(l.authAddress),
-                      description: Text(address),
-                      trailing: TRTooltip(message: l.commonCopy, child: const Icon(LucideIcons.copy)),
-                      disclosure: false,
-                      onPressed: () async {
-                        try {
-                          await Clipboard.setData(ClipboardData(text: address));
-                          if (context.mounted) snack(context, l.addressCopied);
-                        } on PlatformException {
-                          if (context.mounted) snack(context, l.copyFailed, error: true);
-                        }
-                      },
-                    ),
-                  ],
+                ?update,
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.server),
+                  label: Text(l.authAddress),
+                  description: Text(address),
+                  trailing: TRTooltip(message: l.commonCopy, child: const Icon(LucideIcons.copy)),
+                  disclosure: false,
+                  onPressed: () async {
+                    try {
+                      await Clipboard.setData(ClipboardData(text: address));
+                      if (context.mounted) snack(context, l.addressCopied);
+                    } on PlatformException {
+                      if (context.mounted) snack(context, l.copyFailed, error: true);
+                    }
+                  },
                 ),
               ],
-            ),
-          ),
+            );
+            return !session.isDemo && updatesEnabled
+                ? UpdateRow(device: session.device, builder: group)
+                : group(null);
+          },
         ),
       ],
     );

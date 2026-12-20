@@ -222,15 +222,26 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
   GoRoute detail(String path, Widget Function(GoRouterState) build, {List<RouteBase> routes = const []}) =>
       GoRoute(
         path: path,
-        onExit: category == SettingsCategory.skills
-            ? (_, _) => session.confirmSkillExit?.call() ?? true
-            : null,
+        onExit: switch (category) {
+          SettingsCategory.skills => (_, _) => session.confirmSkillExit?.call() ?? true,
+          SettingsCategory.notes => (_, _) => session.confirmNoteExit?.call() ?? true,
+          SettingsCategory.scheduledTasks when path != ':task' => (
+            _,
+            _,
+          ) => session.confirmScheduleExit?.call() ?? true,
+          _ => null,
+        },
         routes: routes,
         pageBuilder: (context, state) =>
             settingsPage(context, key: ValueKey(state.matchedLocation), child: build(state)),
       );
   return GoRoute(
     path: category.slug,
+    onExit: switch (category) {
+      SettingsCategory.instructions => (_, _) => session.confirmInstructionsExit?.call() ?? true,
+      SettingsCategory.thisDevice => (_, _) => session.confirmServerExit?.call() ?? true,
+      _ => null,
+    },
     pageBuilder: (context, state) => settingsPage(
       context,
       key: ValueKey(category),
@@ -473,6 +484,10 @@ GoRouter buildRouter(AppSession session) {
                 ),
                 routes: [
                   for (final c in SettingsCategory.values) _categoryRoute(session, c),
+                  GoRoute(
+                    path: 'devices',
+                    redirect: (_, _) => Routes.settingsCategory(SettingsCategory.account),
+                  ),
                   GoRoute(
                     path: 'features',
                     redirect: (_, _) => Routes.settingsCategory(SettingsCategory.notes),

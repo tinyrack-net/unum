@@ -147,6 +147,7 @@ class LoadingRows extends StatelessWidget {
     this.trailing,
     this.description = false,
     this.divided = false,
+    this.settings = false,
     this.widths = const [.58, .38, .69],
     super.key,
   });
@@ -154,11 +155,11 @@ class LoadingRows extends StatelessWidget {
   final Widget? leading, trailing;
   final bool description;
   final List<double> widths;
-  final bool divided;
+  final bool divided, settings;
 
   @override
   Widget build(BuildContext context) {
-    final rows = <Widget>[
+    final rows = <TRNavigationRow>[
       for (final width in widths)
         TRNavigationRow(
           alignToControl: alignToControl,
@@ -168,6 +169,7 @@ class LoadingRows extends StatelessWidget {
           trailing: trailing,
         ),
     ];
+    if (settings) return TRSettingsGroup(children: rows);
     return divided ? TRDividedRows(children: rows) : TRNavigationGroup(children: rows);
   }
 }

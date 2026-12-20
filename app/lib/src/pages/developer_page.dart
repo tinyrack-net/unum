@@ -1,7 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
@@ -10,61 +9,6 @@ import '../device/mobile_preview.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
 import '../widgets.dart';
-
-class VersionButton extends StatefulWidget {
-  const VersionButton({required this.session, super.key});
-  final AppSession session;
-  @override
-  State<VersionButton> createState() => _VersionButtonState();
-}
-
-class _VersionButtonState extends State<VersionButton> {
-  final info = PackageInfo.fromPlatform();
-  final clock = Stopwatch();
-  int taps = 0;
-  Future<void> tap() async {
-    const id = 'developer-taps';
-    final l = context.l10n;
-    if (widget.session.developer) {
-      snack(context, l.developerAlready, id: id);
-      return;
-    }
-    if (taps == 5) return;
-    if (clock.elapsed > const Duration(seconds: 2)) taps = 0;
-    clock
-      ..reset()
-      ..start();
-    taps++;
-    if (taps < 5) {
-      if (taps >= 3) snack(context, l.developerTaps(5 - taps), id: id);
-      return;
-    }
-    try {
-      await widget.session.setDeveloper(true);
-      if (mounted) snack(context, l.developerEnabled, id: id);
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else if (mounted) {
-        snack(context, e.message, id: id, error: true);
-      }
-    } finally {
-      taps = 0;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder(
-    future: info,
-    builder: (context, snapshot) => TRNavigationRow(
-      leading: const Icon(LucideIcons.tag),
-      label: Text(context.l10n.appVersionLabel),
-      trailing: TRText(snapshot.data?.version ?? '…', color: TRTextColor.muted),
-      disclosure: false,
-      onPressed: tap,
-    ),
-  );
-}
 
 class DeveloperPage extends StatefulWidget {
   const DeveloperPage({required this.session, this.leading, super.key});
@@ -135,38 +79,32 @@ class _DeveloperPageState extends State<DeveloperPage> {
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        Section(
-          title: l.developerOptions,
-          description: l.developerHint,
-          trailing: TRSwitch(
-            semanticLabel: l.developerOptions,
-            checked: true,
-            onCheckedChange: (_) => disable(),
+        ValueListenableBuilder(
+          valueListenable: widget.session.mobilePreview,
+          builder: (context, enabled, _) => TRSettingsGroup(
+            children: [
+              TRNavigationRow.toggle(
+                label: Text(l.developerOptions),
+                description: Text(l.developerHint),
+                checked: true,
+                onChanged: (_) => disable(),
+              ),
+              if (widget.session.toggleDemo != null)
+                TRNavigationRow.toggle(
+                  label: Text(l.demoTitle),
+                  checked: widget.session.isDemo,
+                  onChanged: (_) => widget.session.toggleDemo?.call(),
+                ),
+              if (supportsMobilePreview)
+                TRNavigationRow.toggle(
+                  label: Text(l.safeAreaTitle),
+                  description: Text(l.safeAreaHint),
+                  checked: enabled,
+                  onChanged: (value) => widget.session.mobilePreview.value = value,
+                ),
+            ],
           ),
         ),
-        if (widget.session.toggleDemo != null)
-          Section(
-            title: l.demoTitle,
-            description: l.demoHint,
-            trailing: TRSwitch(
-              semanticLabel: l.demoTitle,
-              checked: widget.session.isDemo,
-              onCheckedChange: (_) => widget.session.toggleDemo?.call(),
-            ),
-          ),
-        if (supportsMobilePreview)
-          Section(
-            title: l.safeAreaTitle,
-            description: l.safeAreaHint,
-            trailing: ValueListenableBuilder(
-              valueListenable: widget.session.mobilePreview,
-              builder: (context, enabled, _) => TRSwitch(
-                semanticLabel: l.safeAreaTitle,
-                checked: enabled,
-                onCheckedChange: (value) => widget.session.mobilePreview.value = value,
-              ),
-            ),
-          ),
         Section(
           title: l.promptInspector,
           description: l.promptInfo,
@@ -182,17 +120,16 @@ class _DeveloperPageState extends State<DeveloperPage> {
                 TRIconButton(
                   label: l.commonCopy,
                   icon: const Icon(LucideIcons.copy),
-                  onPressed: () => copy(text),
+                  onPressed: busy || error != null ? null : () => copy(text),
                 ),
             ],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.medium,
+          child: TRSettingsForm(
             children: [
               if (error != null) ErrorAlert(error!),
               if (busy) const Center(child: TRSpinner()),
-              if (prompt case final text?) SelectionArea(child: ChatMarkdown(text)),
+              if (prompt case final text?)
+                if (error == null) SelectionArea(child: ChatMarkdown(text)),
             ],
           ),
         ),

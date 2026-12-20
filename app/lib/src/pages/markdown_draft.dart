@@ -11,11 +11,12 @@ class MarkdownDraft extends StatefulWidget {
     required this.initiallyPreview,
     required this.minLines,
     required this.placeholder,
+    this.enabled = true,
     super.key,
   });
 
   final TextEditingController controller;
-  final bool initiallyPreview;
+  final bool initiallyPreview, enabled;
   final int minLines;
   final String placeholder;
 
@@ -45,7 +46,12 @@ class _MarkdownDraftState extends State<MarkdownDraft> {
         ),
       ),
       if (!preview)
-        TRTextarea(controller: widget.controller, minLines: widget.minLines, placeholder: widget.placeholder)
+        TRTextarea(
+          enabled: widget.enabled,
+          controller: widget.controller,
+          minLines: widget.minLines,
+          placeholder: widget.placeholder,
+        )
       else if (widget.controller.text.trim().isEmpty)
         TRText(widget.placeholder)
       else

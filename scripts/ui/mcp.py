@@ -117,8 +117,10 @@ async def main():
                 await shot(page, f'local-mcp-{width}-{scheme}')
         await page.set_viewport_size({'width':1280,'height':900})
 
-        # Token server.
-        await sem(page).get_by_role("button", name="Add server").click()
+        # The empty card is a separate target, not a button spanning
+        # the surrounding security guidance or local tool inventory.
+        empty = sem(page).get_by_role('button', name=re.compile(r'^Add server\s+No servers yet\.$'))
+        await empty.click()
         await page.wait_for_timeout(800)
         await fill(page, 0, "Tokens")
         await fill(page, 1, f"{HOST}/token/mcp")
@@ -138,7 +140,7 @@ async def main():
         await permissions.click(timeout=3500)
 
         # OAuth server: sign-in opens in a popup.
-        await sem(page).get_by_role("button", name="Add server").click()
+        await sem(page).get_by_role("button", name="Add server", exact=True).click()
         await page.wait_for_timeout(800)
         await fill(page, 0, "Accounts")
         await fill(page, 1, f"{HOST}/oauth/mcp")

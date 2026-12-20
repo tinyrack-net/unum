@@ -1,0 +1,314 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/queries.dart';
+import 'package:unum_app/src/pages/settings_page.dart';
+import 'package:unum_app/src/pages/subagents_page.dart';
+import 'package:unum_app/src/pages/environments_page.dart';
+import 'package:unum_app/src/router.dart';
+
+// Public deep links must survive regrouping, including the gated developer page.
+const _destinations = {
+  SettingsCategory.model: 'model',
+  SettingsCategory.instructions: 'instructions',
+  SettingsCategory.skills: 'skills',
+  SettingsCategory.subagents: 'subagents',
+  SettingsCategory.notes: 'notes',
+  SettingsCategory.scheduledTasks: 'scheduled-tasks',
+  SettingsCategory.capsules: 'capsules',
+  SettingsCategory.environments: 'environments',
+  SettingsCategory.mcp: 'mcp',
+  SettingsCategory.files: 'files',
+  SettingsCategory.policy: 'policy',
+  SettingsCategory.vault: 'vault',
+  SettingsCategory.account: 'account',
+  SettingsCategory.thisDevice: 'this-device',
+  SettingsCategory.about: 'about',
+  SettingsCategory.developer: 'developer',
+};
+
+class _Api implements CoreApi {
+  final revoked = <String>[];
+  @override
+  Future<SubagentSettings> subagentSettings() async =>
+      const SubagentSettings(enabled: true, maxConcurrent: 3, maxSteps: 20, maxRunsPerTurn: 6);
+  @override
+  Future<void> revokeSession(String id) async {
+    revoked.add(id);
+  }
+
+  @override
+  Future<List<SessionInfo>> sessions() async => [
+    for (final current in [false, true])
+      if (!revoked.contains('$current'))
+        SessionInfo.fromJson({
+          'name': current ? 'Browser' : 'Phone',
+          'id': '$current',
+          'created_at': 1,
+          'last_seen': current ? DateTime.now().millisecondsSinceEpoch ~/ 1000 : 2,
+          'current': current,
+        }),
+  ];
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
+}
+
+class _Session extends ChangeNotifier implements AppSession {
+  @override
+  final _Api api = _Api();
+  @override
+  late final queries = SessionQueries(api);
+  @override
+  void dispose() {
+    queries.dispose();
+    super.dispose();
+  }
+
+  @override
+  bool developer = false;
+  @override
+  Future<List<EnvInfo>> fetchEnvironments() async => [
+    for (final name in ['studio', 'long-environment-name-for-project-builds'])
+      EnvInfo.fromJson({
+        'name': name,
+        'state': 'connected',
+        'provider': 'node',
+        'hostname': 'workstation.local',
+        'description': 'Build · 개발 환경 · テスト',
+      }),
+  ];
+  @override
+  ServerStatus? status;
+  @override
+  Future<void> signOut() async {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
+}
+
+Widget _app(Widget child) => MaterialApp(
+  localizationsDelegates: appDelegates,
+  theme: TinyrackTheme.light(),
+  home: Scaffold(body: child),
+);
+
+void main() {
+  for (final locale in ['ko', 'ja', 'en']) {
+    testWidgets('limits align with the switch and remain distinct ($locale)', (t) async {
+      final session = _Session();
+      addTearDown(session.dispose);
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      for (final width in [320.0, 390.0, 430.0, 768.0, 1280.0]) {
+        await t.binding.setSurfaceSize(Size(width, 3000));
+        for (final scale in [1.0, 1.3, 2.0]) {
+          await t.pumpWidget(
+            MaterialApp(
+              locale: Locale(locale),
+              supportedLocales: AppLocalizations.supportedLocales,
+              localizationsDelegates: appDelegates,
+              theme: TinyrackTheme.light(),
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => MediaQuery(
+                    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+                    child: TRUiDensityScope(
+                      density: width < 600 ? TRUiDensity.comfortable : TRUiDensity.standard,
+                      child: SubagentsPage(session: session),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await t.pumpAndSettle();
+          expect(t.takeException(), isNull);
+          final l = t.element(find.byType(SubagentsPage)).l10n;
+          final rail = t.getRect(find.text(l.agentsEnable)).left;
+          final choices = find.byType(TRSelect<int>);
+          expect(choices, findsNWidgets(3));
+          final form = t.getRect(find.byType(TRSettingsForm));
+          for (final (i, label) in [l.agentsConcurrent, l.agentsSteps, l.agentsMaxTasks].indexed) {
+            final rect = t.getRect(choices.at(i));
+            expect(rect.width, closeTo(form.width, 1));
+            expect(rect.height, greaterThanOrEqualTo(63.99));
+            expect(t.getRect(find.text(label)).left, closeTo(rail, 1));
+            if (i > 0) expect(rect.top - t.getRect(choices.at(i - 1)).bottom, closeTo(1, .001));
+          }
+        }
+      }
+    });
+    testWidgets('environment names wrap without displacing actions ($locale)', (tester) async {
+      final session = _Session();
+      addTearDown(session.dispose);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      for (final width in [320.0, 390.0, 430.0, 768.0, 1280.0]) {
+        await tester.binding.setSurfaceSize(Size(width, 3000));
+        for (final scale in [1.0, 1.3, 2.0]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: Locale(locale),
+              supportedLocales: AppLocalizations.supportedLocales,
+              localizationsDelegates: appDelegates,
+              theme: TinyrackTheme.light(),
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => MediaQuery(
+                    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+                    child: TRUiDensityScope(
+                      density: width < 600 ? TRUiDensity.comfortable : TRUiDensity.standard,
+                      child: EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized')),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: '$width at $scale');
+          expect(find.byType(TRSettingsGroup), findsOneWidget);
+          final rows = find.byType(TRNavigationRow);
+          expect(rows, findsNWidgets(2));
+          final labels = tester
+              .widgetList<TRNavigationRow>(rows)
+              .map((row) => tester.getRect(find.byWidget(row.label)))
+              .toList();
+          final controls = find.byType(TRSwitch);
+          expect(controls, findsNWidgets(2));
+          expect(labels.first.left, closeTo(labels.last.left, 1));
+          expect(tester.getCenter(controls.first).dx, closeTo(tester.getCenter(controls.last).dx, 1));
+          for (final (i, label) in labels.indexed) {
+            expect(label.right, lessThanOrEqualTo(tester.getRect(controls.at(i)).left));
+            expect(tester.getSize(rows.at(i)).height, greaterThanOrEqualTo(64));
+          }
+        }
+      }
+    });
+  }
+  for (final compact in [true, false]) {
+    testWidgets('five settings groups expose each permitted destination once (compact: $compact)', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 2000);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final session = _Session();
+      addTearDown(session.dispose);
+      await tester.pumpWidget(_app(SettingsCategoryList(session: session, compact: compact)));
+      final l = tester.element(find.byType(SettingsCategoryList)).l10n;
+      for (final developer in [false, true]) {
+        session.developer = developer;
+        await tester.pumpWidget(_app(SettingsCategoryList(session: session, compact: compact)));
+        expect(find.byType(TRNavigationSection), findsNWidgets(5));
+        expect(find.byType(TRSettingsGroup), findsNWidgets(compact ? 5 : 0));
+        final rows = tester.widgetList<TRNavigationRow>(find.byType(TRNavigationRow));
+        expect(rows.map((row) => (row.label as Text).data), [
+          for (final category in _destinations.keys)
+            if (category != SettingsCategory.developer || developer) category.label(l),
+        ]);
+        final labels = rows.map((row) => tester.getRect(find.byWidget(row.label))).toList();
+        final heights = rows.map((row) => tester.getSize(find.byWidget(row)).height).toList();
+        for (final bounds in labels) {
+          expect(bounds.left, closeTo(labels.first.left, 1));
+        }
+        for (final height in heights) {
+          expect(height, closeTo(heights.first, 1));
+        }
+        for (final row in rows) {
+          expect(row.description, isNull);
+          expect(row.disclosure, compact);
+        }
+      }
+    });
+  }
+
+  testWidgets('account keeps device access and sign-out available for OIDC-only servers', (tester) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    for (final mode in ['password', 'oidc']) {
+      session.status = ServerStatus.fromJson({
+        'name': 'Unum',
+        'version': 'test',
+        'configured': true,
+        'auth': {'mode': mode},
+        'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
+      });
+      await tester.pumpWidget(_app(AccountSettings(session: session)));
+      await tester.pumpAndSettle();
+      expect(find.byType(TRListCard), findsNothing);
+      expect(find.byType(TRSettingsGroup), findsNWidgets(2));
+      expect(find.text('Change password'), mode == 'oidc' ? findsNothing : findsOneWidget);
+      expect(find.text('Signed-in devices'), findsOneWidget);
+      expect(find.text('Sign out'), findsOneWidget);
+      expect(find.text('Revoke'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.textContaining('Browser ·')).dy,
+        lessThan(tester.getTopLeft(find.text('Phone')).dy),
+      );
+    }
+  });
+
+  testWidgets('revocation requires consent for the named session and refreshes the list', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(_app(AccountSettings(session: session)));
+    await t.pumpAndSettle();
+    for (final action in ['Cancel', 'Revoke']) {
+      await t.tap(find.text('Revoke'));
+      await t.pumpAndSettle();
+      expect(find.text('Sign out Phone?'), findsOneWidget);
+      expect(session.api.revoked, isEmpty);
+      await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text(action)));
+      await t.pumpAndSettle();
+    }
+    expect(session.api.revoked, ['false']);
+    expect(find.text('Phone'), findsNothing);
+    expect(find.textContaining('Browser ·'), findsOneWidget);
+    expect(find.text('Revoke'), findsNothing);
+  });
+
+  testWidgets('phone account action pitch stays compact without shrinking touch targets', (tester) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      _app(
+        TRUiDensityScope(
+          density: TRUiDensity.comfortable,
+          child: AccountSettings(session: session),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final rows = find.byType(TRNavigationRow);
+    final first = tester.getRect(rows.first);
+    final second = tester.getRect(rows.at(1));
+    expect(first.height, 52);
+    final device = tester.getRect(rows.at(2));
+    final name = tester.getRect(find.textContaining('Browser ·'));
+    final activity = tester.getRect(find.textContaining('Active ').first);
+    // The test font can wrap a label. Only its actual line boxes may grow the row.
+    expect(device.height, closeTo((name.height + activity.height + 8).clamp(64, double.infinity), 1));
+    expect(name.top - device.top, closeTo(device.bottom - activity.bottom, 1));
+    // Older activity labels must wrap rather than collapse the tap target.
+    expect(tester.getSize(rows.at(3)).height, greaterThanOrEqualTo(64));
+    expect(second.height, closeTo(first.height, 1));
+    expect(second.center.dy - first.center.dy, 53);
+    expect(first.left, second.left);
+    expect(first.right, second.right);
+  });
+
+  test('every settings destination has a unique, stable deep link', () {
+    expect(_destinations.keys, unorderedEquals(SettingsCategory.values));
+    expect(_destinations.values.toSet(), hasLength(_destinations.length));
+    for (final entry in _destinations.entries) {
+      expect(Routes.settingsCategory(entry.key), '/settings/${entry.value}');
+      expect(SettingsCategory.parse(entry.value), entry.key);
+    }
+  });
+}

@@ -133,54 +133,68 @@ async def pointer_states(page: Page, group):
         problems.append(f"Expected distinct hover/press and restored resting surface: {fills}")
 
 
-def check_card_alignment(path: pathlib.Path, size: str, scheme: str, skills: bool):
-    """Compare painted content, not the Flutter semantics containers.
+def check_group_rules(path, frame, start, end, top, minimum):
+    """Find thin horizontal rules; check all pixels plus both outside neighbors."""
+    center = (start + end) // 2
+    rules = []
+    for y in range(top, frame.height - 2):
+        color = frame.getpixel((center, y))
+        if any(abs(frame.getpixel((center, y + dy)) - color) < 4 for dy in (-2, 2)):
+            continue
+        if any(abs(frame.getpixel((center + dx, y)) - color) > 1 for dx in range(-110, 111, 4)):
+            continue
+        lo, hi = frame.crop((start, y, end, y + 1)).getextrema()
+        if hi - lo > 1 or any(abs(frame.getpixel((x, y)) - color) <= 1 for x in (start - 1, end)):
+            problems.append(f'{path.name}: expected divider [{start}, {end}) at y={y}')
+        rules.append(y)
+    if len(rules) < minimum:
+        problems.append(f'{path.name}: expected at least {minimum} dividers, found {len(rules)}')
+    return rules
 
-    Sample the left strip of the two settings cards in the tour's fixed
-    viewports. Exclude navigation, the introductory paragraph and switches.
-    Allow for a one-pixel difference in glyph bearings and antialiasing.
-    """
-    image = Image.open(path).convert("L")
-    desktop = size == "desktop"
-    x = 265 if desktop else 10
-    top = 115 if desktop else (210 if skills else 155)
-    bottom = (350 if skills else 305) if desktop else (495 if skills else 380)
-    if skills:
-        # Find the first long rule below the header, then compare its endpoints
-        # to the vertical borders on the preceding scanline. Ignore glyphs.
-        center = (x + image.width) // 2
-        for y in range(bottom, image.height - 2):
-            color = image.getpixel((center, y))
-            background = image.getpixel((center, y - 2))
-            # CanvasKit tiles may round a partially covered pixel differently.
-            if abs(color - background) < 4 or not all(
-                abs(image.getpixel((center + dx, y)) - color) <= 1 for dx in (-120, -60, 60, 120)
-            ):
-                continue
-            borders = [i for i in range(x, image.width) if image.getpixel((i, y - 2)) != background]
-            if len(borders) != 2:
-                continue
-            left, right = borders
-            if not all(abs(image.getpixel((i, y)) - color) <= 1 for i in range(left + 1, right)):
-                problems.append(f"{path.name}: divider does not reach both borders at y={y}")
-            break
-        else:
-            problems.append(f"{path.name}: missing Skills divider")
-    strip = image.crop((x, top, x + 120, bottom))
-    ink = strip.point(lambda v: 255 if (v > 120 if scheme == "dark" else v < 160) else 0)
+
+def check_settings_alignment(path: pathlib.Path, size: str, scheme: str, skills: bool):
+    """Check the painted toggle text and edge-to-edge rules of the seeded skill list."""
+    frame = Image.open(path).convert('L')
+    desktop = size == 'desktop'
+    # The split pane adds a 256px sidebar and a 1px divider. PageBody and
+    # TRSettingsGroup each inset their contents by 16px in these viewports.
+    left = (257 if desktop else 0) + 16
+    right = frame.width - 16
+    center = (left + right) // 2
+    canvas = frame.getpixel((left - 3, 98))
+    # The MCP introduction can wrap. Find the first rounded group's fill
+    # just inside its leading edge, outside the text column.
+    def filled(y):
+        return abs(frame.getpixel((left + 6, y)) - canvas) >= 4
+
+    top = next((y for y in range(75, 240) if all(filled(y + dy) for dy in range(32))), None)
+    if top is None:
+        problems.append(f'{path.name}: missing access toggle group')
+        return
+    bottom = next((y for y in range(top, frame.height) if not filled(y)), frame.height)
+    ink = frame.point(lambda v: 255 if (v > 120 if scheme == 'dark' else v < 160) else 0)
     starts = []
     previous = -1
-    for y in range(ink.height):
-        bounds = ink.crop((0, y, ink.width, y + 1)).getbbox()
-        if not bounds:
-            continue
-        if not starts or y - previous > 3:
-            starts.append(bounds[0])
-        else:
-            starts[-1] = min(starts[-1], bounds[0])
-        previous = y
-    if len(starts) < 4 or max(starts) - min(starts) > 1:
-        problems.append(f"{path.name}: inconsistent card content starts: {starts}")
+    for y in range(top, bottom):
+        bounds = ink.crop((left, y, left + 130, y + 1)).getbbox()
+        if bounds:
+            if y - previous > 3:
+                starts.append(bounds[0])
+            else:
+                starts[-1] = min(starts[-1], bounds[0])
+            previous = y
+    if len(starts) < 2 or max(starts) - min(starts) > 1 or abs(min(starts) - 16) > 1:
+        problems.append(f'{path.name}: toggle title/description starts: {starts}')
+    if not skills:
+        return
+    # Only text is inset by the icon rail. Each rule spans the entire surface.
+    start, end = left, right
+    label = left + 16 + 20 + 16
+    rules = check_group_rules(path, frame, start, end, bottom, 2)
+    for y, stop in zip(rules, rules[1:]):
+        bounds = ink.crop((label - 8, y + 1, center, stop)).getbbox()
+        if not bounds or abs(bounds[0] - 8) > 1:
+            problems.append(f'{path.name}: label left its text column below y={y}')
 
 
 async def shot(page: Page, name: str):
@@ -203,7 +217,7 @@ async def shot(page: Page, name: str):
             path = OUT / f"{name}-{size}-{scheme}.png"
             await page.screenshot(path=path)
             if name in {"11c-settings-skills", "11c-settings-mcp"}:
-                check_card_alignment(path, size, scheme, name.endswith("skills"))
+                check_settings_alignment(path, size, scheme, name.endswith("skills"))
             if scheme == "dark":
                 check_dark_text(path)
     await page.set_viewport_size({"width": 1280, "height": 800})
@@ -234,8 +248,8 @@ async def settings_extra(page: Page):
             await shot(page, "11c-skill-editor")
             await page.mouse.move(850, 650)
             await page.mouse.wheel(0, 1600)
+            await click(page, "File actions", exact=True)
             await click(page, "Add file", exact=True)
-            await page.mouse.wheel(0, 1000)
             await page.wait_for_timeout(300)
             field = sem(page).get_by_role("textbox").last
             await field.click(timeout=3500)
@@ -244,8 +258,10 @@ async def settings_extra(page: Page):
             await page.mouse.wheel(0, 1000)
             await page.wait_for_timeout(400)
             tree = await sem(page).aria_snapshot()
-            assert all(part in tree for part in ("references/", "examples/", "guide.md")), tree
+            assert all(part in tree for part in ("references", "examples", "guide.md")), tree
             await shot(page, "11d-skill-tree")
+            await click(page, "Back to skills", exact=True)
+            await click(page, "Discard", exact=True)
     for _ in range(5):
         await click(page, "Unum version")
     await click(page, "Developer options", exact=True)
@@ -299,15 +315,20 @@ async def settings_part(page: Page):
     await shot(page, "11b-env-add")
     await page.keyboard.press("Escape")
     await page.wait_for_timeout(500)
-    await click(page, "Signed-in devices")
-    await page.wait_for_timeout(800)
     await click(page, "Capsules")
     await shot(page, "12-settings-capsules")
     if PART == 'settings':
         await capsule_project(page)
     await click(page, "Notes")
     await shot(page, "12-settings-notes")
+    await click(page, "New note", exact=True)
+    await type_into(page, 0, "Draft note")
+    await shot(page, "12-note-editor")
     await click(page, "Scheduled tasks")
+    await click(page, "Cancel", exact=True)
+    assert page.url.endswith('/settings/notes/new')
+    await click(page, "Scheduled tasks")
+    await click(page, "Discard", exact=True)
     await shot(page, "12-scheduled-tasks")
     await click(page, "New task", exact=True)
     await shot(page, "12-schedule-editor")
@@ -328,18 +349,11 @@ async def settings_part(page: Page):
             await page.wait_for_timeout(350)
             await page.screenshot(path=OUT / f"12f-settings-exceptions-{size}-{scheme}.png")
         await page.mouse.move(w * .7, h * .7)
-        # Flutter merges the labels into the section banner. Code permissions
-        # are the last two rows before Notes; scroll to the next section.
-        tree = await sem(page).aria_snapshot()
-        assert 'Run code' in tree and 'Test code' in tree, tree
-        notes = sem(page).get_by_role('banner', name=re.compile('Search saved notes'))
-        for _ in range(12):
-            if await notes.count():
-                box = await notes.first.bounding_box()
-                if box and box['y'] < h - 60:
-                    break
-            await page.mouse.wheel(0, 300)
-            await page.wait_for_timeout(250)
+        # Aim at the end of the 19-row workspace group in one scroll.
+        # Small repeated wheel events leave Flutter web semantics stale.
+        await page.mouse.wheel(0, 1400)
+        for label in ('Run code', 'Test code', 'Search saved notes'):
+            await sem(page).get_by_role('button', name=re.compile('^' + label)).first.wait_for(timeout=3500)
         for scheme in ('dark', 'light'):
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(350)
@@ -349,11 +363,9 @@ async def settings_part(page: Page):
         await click(page, "Advanced permissions")
     await page.set_viewport_size({"width":1280,"height":800})
     await page.emulate_media(color_scheme='dark')
-    await click(page, "Signed-in devices")
-    await page.wait_for_timeout(1200)
-    await shot(page, "12-settings-devices")
     await click(page, "Account")
-    await page.wait_for_timeout(800)
+    await sem(page).get_by_role("button", name="Sign out", exact=True).wait_for(timeout=3500)
+    assert "Signed-in devices" in await sem(page).aria_snapshot()
     await shot(page, "12b-settings-account")
 
     # Phone: settings list, then a category pushed over it.
@@ -364,7 +376,11 @@ async def settings_part(page: Page):
     for scheme in ("dark", "light"):
         await page.emulate_media(color_scheme=scheme)
         await page.wait_for_timeout(300)
-        await page.screenshot(path=OUT / f"12c-settings-list-mobile-{scheme}.png")
+        path = OUT / f"12c-settings-list-mobile-{scheme}.png"
+        await page.screenshot(path=path)
+        frame = Image.open(path).convert('L')
+        # Three complete groups (4, 3, 3 rows) including Features.
+        check_group_rules(path, frame, 12, frame.width - 12, 90, 7)
     await click(page, "Language model")
     await click(page, "Add provider", exact=True)
     back = sem(page).get_by_role("button", name="Back", exact=True).first

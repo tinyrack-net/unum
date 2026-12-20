@@ -35,13 +35,15 @@ enum _SettingsGroup {
   unum,
   features,
   workspace,
-  security;
+  security,
+  app;
 
   String label(AppLocalizations l) => switch (this) {
     _SettingsGroup.unum => l.settingsUnum,
     _SettingsGroup.features => l.settingsFeatures,
     _SettingsGroup.workspace => l.settingsWorkspace,
     _SettingsGroup.security => l.settingsSecurity,
+    _SettingsGroup.app => l.settingsApp,
   };
 }
 
@@ -49,20 +51,19 @@ enum SettingsCategory {
   model(_SettingsGroup.unum, LucideIcons.sparkles),
   instructions(_SettingsGroup.unum, LucideIcons.notebook),
   skills(_SettingsGroup.unum, LucideIcons.bookOpenText),
-  mcp(_SettingsGroup.unum, LucideIcons.plug),
-  capsules(_SettingsGroup.features, LucideIcons.blocks),
+  subagents(_SettingsGroup.unum, LucideIcons.network),
   notes(_SettingsGroup.features, LucideIcons.notebook),
-  subagents(_SettingsGroup.features, LucideIcons.network),
   scheduledTasks(_SettingsGroup.features, LucideIcons.calendarClock),
-  vault(_SettingsGroup.features, LucideIcons.lockKeyhole),
-  files(_SettingsGroup.workspace, LucideIcons.folder),
+  capsules(_SettingsGroup.features, LucideIcons.blocks),
   environments(_SettingsGroup.workspace, LucideIcons.server),
-  thisDevice(_SettingsGroup.workspace, LucideIcons.smartphone),
+  mcp(_SettingsGroup.workspace, LucideIcons.plug),
+  files(_SettingsGroup.workspace, LucideIcons.folder),
   policy(_SettingsGroup.security, LucideIcons.shieldCheck),
-  devices(_SettingsGroup.security, LucideIcons.monitorSmartphone),
+  vault(_SettingsGroup.security, LucideIcons.lockKeyhole),
   account(_SettingsGroup.security, LucideIcons.userRound),
-  developer(_SettingsGroup.security, LucideIcons.code),
-  about(_SettingsGroup.security, LucideIcons.info);
+  thisDevice(_SettingsGroup.app, LucideIcons.smartphone),
+  about(_SettingsGroup.app, LucideIcons.info),
+  developer(_SettingsGroup.app, LucideIcons.code);
 
   const SettingsCategory(this._group, this.icon);
   final _SettingsGroup _group;
@@ -82,28 +83,8 @@ enum SettingsCategory {
     SettingsCategory.environments => l.settingsEnvironments,
     SettingsCategory.thisDevice => l.settingsThisDevice,
     SettingsCategory.policy => l.settingsPolicy,
-    SettingsCategory.devices => l.settingsDevices,
     SettingsCategory.account => l.settingsAccount,
     SettingsCategory.about => l.settingsAbout,
-  };
-  String description(AppLocalizations l) => switch (this) {
-    SettingsCategory.instructions => l.instructionsHint,
-    SettingsCategory.developer => l.promptInspector,
-    SettingsCategory.model => l.settingsModelHint,
-    SettingsCategory.skills => l.settingsSkillsHint,
-    SettingsCategory.mcp => l.settingsMcpHint,
-    SettingsCategory.capsules => l.settingsCapsulesHint,
-    SettingsCategory.notes => l.settingsNotesHint,
-    SettingsCategory.subagents => l.settingsSubagentsHint,
-    SettingsCategory.scheduledTasks => l.settingsSchedulesHint,
-    SettingsCategory.vault => l.settingsVaultHint,
-    SettingsCategory.files => l.settingsFilesHint,
-    SettingsCategory.environments => l.settingsEnvironmentsHint,
-    SettingsCategory.thisDevice => l.settingsThisDeviceHint,
-    SettingsCategory.policy => l.settingsPolicyHint,
-    SettingsCategory.devices => l.settingsDevicesHint,
-    SettingsCategory.account => l.settingsAccountHint,
-    SettingsCategory.about => l.settingsAboutHint,
   };
 
   /// Path segment: `this-device` for [thisDevice].
@@ -134,18 +115,7 @@ class SettingsShell extends StatelessWidget {
     final selected = SettingsCategory.parse(Uri.parse(location).pathSegments.elementAtOrNull(1));
     return TRAdaptiveNavigationLayout(
       navigationPaneWidth: TRMeasurements.measureLg,
-      navigationPane: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TRPaneHeader(leading: const _SettingsBack(), title: Text(context.l10n.settingsTitle)),
-          Expanded(
-            child: SettingsCategoryList(
-              session: session,
-              selected: selected ?? SettingsCategory.values.first,
-            ),
-          ),
-        ],
-      ),
+      navigationPane: _SettingsIndex(session: session, selected: selected ?? SettingsCategory.values.first),
       contentPane: TRUiDensityScope.of(context) == TRUiDensity.comfortable
           ? child
           : TRUiDensityScope(controlSize: TRUiSize.md, child: child),
@@ -153,13 +123,96 @@ class SettingsShell extends StatelessWidget {
   }
 }
 
+class _SettingsIndex extends StatefulWidget {
+  const _SettingsIndex({required this.session, this.selected});
+  final AppSession session;
+  final SettingsCategory? selected;
+  @override
+  State<_SettingsIndex> createState() => _SettingsIndexState();
+}
+
+class _SettingsIndexState extends State<_SettingsIndex> {
+  String? query;
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TRPaneHeader(
+          leading: const _SettingsBack(),
+          title: Text(l.settingsTitle),
+          actions: [
+            TRIconButton(
+              appearance: TRAppearance.ghost,
+              label: query == null ? l.settingsSearch : l.windowClose,
+              icon: Icon(query == null ? LucideIcons.search : LucideIcons.x),
+              onPressed: () => setState(() => query = query == null ? '' : null),
+            ),
+          ],
+        ),
+        Expanded(
+          child: SettingsCategoryList(
+            key: ValueKey(query != null),
+            session: widget.session,
+            compact: widget.selected == null,
+            selected: widget.selected,
+            query: query,
+            onSearch: (v) => setState(() => query = v),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class SettingsCategoryList extends StatelessWidget {
   final AppSession session;
-  const SettingsCategoryList({required this.session, this.selected, this.compact = false, super.key});
+  const SettingsCategoryList({
+    required this.session,
+    this.selected,
+    this.compact = false,
+    this.query,
+    this.onSearch,
+    super.key,
+  });
+  final String? query;
+  final ValueChanged<String>? onSearch;
+  bool matches(SettingsCategory c, AppLocalizations l) {
+    if (c == SettingsCategory.developer && !session.developer) return false;
+    final term = query?.trim().toLowerCase() ?? '';
+    if (term.isEmpty) return true;
+    final keywords = switch (c) {
+      SettingsCategory.account => [
+        l.settingsDevices,
+        if (session.status?.oidcOnly != true) l.settingsChangePassword,
+        l.settingsSignOut,
+      ],
+      SettingsCategory.thisDevice => [l.settingsLanguage, l.chatGroupTools],
+      SettingsCategory.model => [l.providerList, l.providerDefault],
+      SettingsCategory.about => [l.authAddress, l.appVersionLabel],
+      SettingsCategory.files => [l.filesRetention],
+      SettingsCategory.policy => [l.policyAdvancedPermissions],
+      SettingsCategory.notes => [l.notesAccess],
+      SettingsCategory.subagents => [l.agentsConcurrent, l.agentsSteps, l.agentsMaxTasks],
+      SettingsCategory.scheduledTasks => [l.scheduleNew, l.schedulesHistory, l.schedulesAccess],
+      SettingsCategory.mcp => [l.mcpServers, l.mcpAddServer],
+      SettingsCategory.environments => [l.environmentsAddEnvironment, l.environmentDisconnect],
+      SettingsCategory.skills => [l.skillsNewSkill, l.skillsImport],
+      SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
+      SettingsCategory.capsules => [l.capsuleTools, l.sourceFiles],
+      SettingsCategory.developer => [l.promptInspector, l.demoTitle],
+      SettingsCategory.instructions => [l.instructionsEnable],
+    };
+    return [c.label(l), c._group.label(l), ...keywords].any((s) => s.toLowerCase().contains(term));
+  }
 
   final SettingsCategory? selected;
 
-  /// Phone list: rows carry a description and push the category.
+  Widget _categoryGroup(List<TRNavigationRow> rows) =>
+      compact ? TRSettingsGroup(children: rows) : TRNavigationGroup(children: rows);
+
+  /// Phone rows push the category instead of switching the adjacent pane.
   final bool compact;
 
   @override
@@ -167,18 +220,30 @@ class SettingsCategoryList extends StatelessWidget {
     listenable: session,
     builder: (context, _) => TRNavigationPane(
       children: [
+        if (query != null)
+          TRSettingsForm(
+            children: [
+              TRTextField(
+                autofocus: true,
+                placeholder: context.l10n.settingsSearch,
+                onChanged: onSearch,
+                textInputAction: TextInputAction.search,
+              ),
+            ],
+          ),
+        if (!SettingsCategory.values.any((c) => matches(c, context.l10n)))
+          TRText(context.l10n.settingsNoMatch, color: TRTextColor.muted),
         for (final group in _SettingsGroup.values)
-          TRNavigationSection(
-            label: Semantics(header: true, child: Text(group.label(context.l10n))),
-            child: TRNavigationGroup(
-              children: [
+          if (SettingsCategory.values.any((c) => c._group == group && matches(c, context.l10n)))
+            TRNavigationSection(
+              label: Semantics(header: true, child: Text(group.label(context.l10n))),
+              child: _categoryGroup([
                 for (final c in SettingsCategory.values.where(
-                  (c) => c._group == group && (c != SettingsCategory.developer || session.developer),
+                  (c) => c._group == group && matches(c, context.l10n),
                 ))
                   TRNavigationRow(
                     leading: Icon(c.icon),
                     label: Text(c.label(context.l10n)),
-                    description: compact ? Text(c.description(context.l10n)) : null,
                     // A chevron promises a deeper page: true on phones, where the
                     // category is pushed; beside the content it switches in place.
                     disclosure: compact,
@@ -188,9 +253,8 @@ class SettingsCategoryList extends StatelessWidget {
                     // address bar and browser history follow.
                     onPressed: () => context.go(Routes.settingsCategory(c)),
                   ),
-              ],
+              ]),
             ),
-          ),
       ],
     ),
   );
@@ -217,13 +281,7 @@ class SettingsIndexPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final compact = TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact;
     if (!compact) return SettingsCategoryPage(session: session, category: SettingsCategory.values.first);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TRPaneHeader(leading: const _SettingsBack(), title: Text(context.l10n.settingsTitle)),
-        Expanded(child: SettingsCategoryList(session: session, compact: true)),
-      ],
-    );
+    return _SettingsIndex(session: session);
   }
 }
 
@@ -286,7 +344,6 @@ class SettingsCategoryPage extends StatelessWidget {
       SettingsCategory.vault => VaultSettings(session: session, leading: leading),
       SettingsCategory.policy => PolicySettings(session: session, leading: leading),
       SettingsCategory.thisDevice => ThisDeviceSettings(session: session, leading: leading),
-      SettingsCategory.devices => DeviceSettings(session: session, leading: leading),
       SettingsCategory.about => AboutPage(session: session, leading: leading),
       SettingsCategory.account => AccountSettings(session: session, leading: leading),
     };
@@ -317,19 +374,25 @@ class _ModelSettingsState extends State<ModelSettings> {
     _load();
   }
 
-  Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
-    if (_error != null) setState(() => _error = null);
-    final connections = await widget.session.queries.fetch(Queries.providers);
-    if (!mounted) return;
-    setState(() {
-      _error = null;
-      _connections = connections;
-    });
-    widget.session.onScenario(context, 'model.create', () => _edit());
-    if (connections.providers.isNotEmpty) {
-      widget.session.onScenario(context, 'model.edit', () => _edit(connections.providers.first));
-    }
-  });
+  Future<void> _load() => _guard(
+    widget.session,
+    (e) {
+      if (mounted) setState(() => _error = e);
+    },
+    () async {
+      if (_error != null) setState(() => _error = null);
+      final connections = await widget.session.queries.fetch(Queries.providers);
+      if (!mounted) return;
+      setState(() {
+        _error = null;
+        _connections = connections;
+      });
+      widget.session.onScenario(context, 'model.create', () => _edit());
+      if (connections.providers.isNotEmpty) {
+        widget.session.onScenario(context, 'model.edit', () => _edit(connections.providers.first));
+      }
+    },
+  );
 
   Future<void> _change(Future<LlmProviders> Function() run) async {
     if (_saving) return;
@@ -387,67 +450,70 @@ class _ModelSettingsState extends State<ModelSettings> {
   /// moves to it only when its provider is removed.
   Widget _defaultModel(LlmProviders c) {
     final p = c.providers.where((p) => p.id == c.defaultId).firstOrNull;
-    return Section(
-      title: context.l10n.providerDefault,
-      description: context.l10n.providerDefaultHint,
-      child: ModelSelect(
-        // Rebuild when providers change so new models are listed.
-        key: ValueKey(c.providers.map((p) => '${p.id}:${p.name}:${p.model}').join('|')),
-        session: widget.session,
-        label: context.l10n.providerDefault,
-        enabled: !_saving,
-        value: p == null ? null : (provider: p.id, model: p.model),
-        onChanged: (choice) => _change(() => _api.setDefaultModel(choice.provider, choice.model)),
-      ),
+    return ModelSelect(
+      key: ValueKey(c.providers.map((p) => '${p.id}:${p.name}:${p.model}').join('|')),
+      session: widget.session,
+      label: context.l10n.providerDefault,
+      enabled: !_saving,
+      value: p == null ? null : (provider: p.id, model: p.model),
+      onChanged: (choice) => _change(() => _api.setDefaultModel(choice.provider, choice.model)),
     );
   }
 
-  Widget _providers(LlmProviders c) => Section(
-    title: context.l10n.providerList,
-    child: Column(
-      spacing: TRSpacing.medium,
-      children: [
-        for (final p in c.providers)
-          Row(
-            spacing: TRSpacing.small,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TRText(p.name, weight: TRTextWeight.medium, truncate: true),
-                    TRText(
-                      p.baseUrl,
-                      color: TRTextColor.muted,
-                      variant: TRTextVariant.bodySm,
-                      truncate: true,
-                    ),
-                  ],
-                ),
+  Widget _providers(LlmProviders? c) {
+    final l = context.l10n;
+    return TRNavigationSection(
+      label: Semantics(header: true, child: Text(l.providerList)),
+      child: c == null
+          ? const LoadingRegion(
+              child: TRSettingsGroup(
+                children: [
+                  TRNavigationRow.staticContent(
+                    leading: Icon(LucideIcons.server),
+                    label: LoadingLine(.5),
+                    description: LoadingLine(.7),
+                    trailing: loadingMenu,
+                  ),
+                ],
               ),
-              if (!_saving)
-                TRMenu.icon(
-                  label: context.l10n.commonOptions((p.name).toString()),
-                  icon: const Icon(LucideIcons.ellipsis),
-                  menuChildren: [
-                    TRMenuItem(
-                      leadingIcon: const Icon(LucideIcons.pencil),
-                      onPressed: () => _edit(p),
-                      child: Text(context.l10n.providerEdit),
+            )
+          : TRSettingsGroup(
+              children: [
+                for (final p in c.providers)
+                  TRNavigationRow(
+                    leading: const Icon(LucideIcons.server),
+                    label: Text(p.name),
+                    description: Text(
+                      [if (p.id == c.defaultId) l.commonDefault, p.baseUrl].join(' · '),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    if (p.id != c.defaultId)
-                      TRMenuItem(
-                        leadingIcon: const Icon(LucideIcons.trash2),
-                        onPressed: () => _remove(p),
-                        child: Text(context.l10n.commonRemove),
-                      ),
-                  ],
-                ),
-            ],
-          ),
-      ],
-    ),
-  );
+                    disclosure: false,
+                    onPressed: _saving ? null : () => _edit(p),
+                    trailing: _saving
+                        ? null
+                        : TRMenu.icon(
+                            label: context.l10n.commonOptions((p.name).toString()),
+                            icon: const Icon(LucideIcons.ellipsis),
+                            menuChildren: [
+                              TRMenuItem(
+                                leadingIcon: const Icon(LucideIcons.pencil),
+                                onPressed: () => _edit(p),
+                                child: Text(context.l10n.providerEdit),
+                              ),
+                              if (p.id != c.defaultId)
+                                TRMenuItem(
+                                  leadingIcon: const Icon(LucideIcons.trash2),
+                                  onPressed: () => _remove(p),
+                                  child: Text(context.l10n.commonRemove),
+                                ),
+                            ],
+                          ),
+                  ),
+              ],
+            ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -468,7 +534,16 @@ class _ModelSettingsState extends State<ModelSettings> {
       ),
       children: [
         if (_error != null) ErrorAlert(_error!),
-        if (connections != null && connections.providers.isEmpty) TRText(context.l10n.setupChatHint),
+        if (connections != null && connections.providers.isEmpty)
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                label: Text(context.l10n.providerAdd),
+                description: Text(context.l10n.setupChatHint),
+                onPressed: _saving ? null : () => _edit(),
+              ),
+            ],
+          ),
         if (connections != null && connections.providers.isNotEmpty) ...[
           _defaultModel(connections),
           _providers(connections),
@@ -476,28 +551,17 @@ class _ModelSettingsState extends State<ModelSettings> {
         if (connections == null && _error != null)
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         if (connections == null && _error == null) ...[
-          Section(
-            title: context.l10n.providerDefault,
-            description: context.l10n.providerDefaultHint,
-            child: LoadingRegion(child: LoadingField(label: context.l10n.providerDefault)),
-          ),
-          Section(
-            title: context.l10n.providerList,
-            child: LoadingRegion(
-              child: Column(
-                spacing: TRSpacing.medium,
-                children: [
-                  for (final width in const [.5, .32])
-                    Row(
-                      spacing: TRSpacing.small,
-                      children: [
-                        Expanded(child: Column(children: [LoadingLine(width), LoadingLine(width + .2)])),
-                      ],
-                    ),
-                ],
-              ),
+          LoadingRegion(
+            child: TRSettingsGroup(
+              children: [
+                TRNavigationRow.staticContent(
+                  label: Text(context.l10n.providerDefault),
+                  description: const LoadingLine(.5),
+                ),
+              ],
             ),
           ),
+          _providers(null),
         ],
       ],
     );
@@ -505,17 +569,17 @@ class _ModelSettingsState extends State<ModelSettings> {
 }
 
 /// Signed-in Unum clients and browsers.
-class DeviceSettings extends StatefulWidget {
-  const DeviceSettings({required this.session, this.leading, super.key});
+class AccountSettings extends StatefulWidget {
+  const AccountSettings({required this.session, this.leading, super.key});
 
   final AppSession session;
   final Widget? leading;
 
   @override
-  State<DeviceSettings> createState() => _DeviceSettingsState();
+  State<AccountSettings> createState() => _AccountSettingsState();
 }
 
-class _DeviceSettingsState extends State<DeviceSettings> {
+class _AccountSettingsState extends State<AccountSettings> {
   late final CoreApi _api = widget.session.api;
   List<SessionInfo>? _sessions;
   String? _error;
@@ -527,109 +591,121 @@ class _DeviceSettingsState extends State<DeviceSettings> {
     _load();
   }
 
-  Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
-    if (_error != null) setState(() => _error = null);
-    final sessions = await widget.session.queries.fetch(Queries.sessions);
-    if (mounted) setState(() => _sessions = sessions);
-  });
+  Future<void> _load() => _guard(
+    widget.session,
+    (e) {
+      if (mounted) setState(() => _error = e);
+    },
+    () async {
+      if (_error != null) setState(() => _error = null);
+      final sessions = await widget.session.queries.fetch(Queries.sessions);
+      if (mounted) setState(() => _sessions = sessions);
+    },
+  );
 
-  Future<void> _revoke(SessionInfo s) => _guard(widget.session, (e) => setState(() => _error = e), () async {
-    await _api.revokeSession(s.id);
-    if (s.current) {
-      await widget.session.signOut();
-      return;
-    }
-    await _load();
-    if (mounted) snack(context, context.l10n.settingsSignedOutDevice(s.name.toString()));
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final sessions = _sessions;
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.settingsDevices),
-        contentMaxWidth: pageMaxWidth,
+  final _revoking = <String>{};
+  Future<void> _revoke(SessionInfo s) async {
+    if (s.current || _revoking.contains(s.id)) return;
+    final l = context.l10n;
+    final approved = await showTRAlertDialog<bool>(
+      context: context,
+      builder: (c) => TRAlertDialog(
+        title: Text(l.settingsRevokeTitle(s.name)),
+        description: Text(l.settingsRevokeHint),
+        actions: [
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(l.commonCancel),
+          ),
+          TRButton(
+            intent: TRIntent.danger,
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(l.settingsRevoke),
+          ),
+        ],
       ),
-      children: [
-        if (_error != null) ErrorAlert(_error!),
-        Section.list(
-          title: context.l10n.settingsActiveSessions,
-          description: context.l10n.settingsSignOutAnyAppOrBrowserYou,
-          children: [
-            if (sessions == null)
-              _error != null
-                  ? TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
-                  : LoadingRegion(
-                      child: LoadingIdentities(
-                        icon: const Icon(LucideIcons.monitor, size: TRControlMetrics.inlineIcon),
-                        actions: [
-                          LoadingSlot(TRButton(onPressed: null, child: Text(context.l10n.settingsRevoke))),
-                        ],
-                      ),
-                    )
-            else
-              for (final s in sessions) _DeviceRow(session: s, onRevoke: () => _revoke(s)),
-          ],
-        ),
-      ],
     );
+    if (!mounted || approved != true) return;
+    setState(() => _revoking.add(s.id));
+    try {
+      await _guard(
+        widget.session,
+        (e) {
+          if (mounted) setState(() => _error = e);
+        },
+        () async {
+          await _api.revokeSession(s.id);
+          if (!mounted) return;
+          setState(() => _sessions = _sessions?.where((item) => item.id != s.id).toList());
+          snack(context, l.settingsSignedOutDevice(s.name));
+          await _load();
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _revoking.remove(s.id));
+    }
   }
-}
-
-/// Password and sign out.
-class AccountSettings extends StatelessWidget {
-  const AccountSettings({required this.session, this.leading, super.key});
-
-  final AppSession session;
-  final Widget? leading;
 
   Future<void> _changePassword(BuildContext context) async {
     final changed = await showTREditor<bool>(
       context: context,
-      builder: (_) => _PasswordDialog(api: session.api),
+      builder: (_) => _PasswordDialog(api: _api),
     );
     if (changed == true && context.mounted) snack(context, context.l10n.settingsPasswordChanged);
   }
 
   @override
   Widget build(BuildContext context) {
+    final l = context.l10n;
+    final sessions = _sessions;
     return PageBody(
       header: TRPaneHeader(
-        leading: leading,
-        title: Text(context.l10n.settingsAccount),
+        leading: widget.leading,
+        title: Text(l.settingsAccount),
         contentMaxWidth: pageMaxWidth,
       ),
       children: [
-        if (session.status?.oidcOnly != true)
-          Section(
-            title: context.l10n.authPassword,
-            description: context.l10n.settingsOnePasswordProtectsThisServerEveryApp,
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: TRButton(
-                appearance: TRAppearance.outline,
-                onPressed: () => _changePassword(context),
+        TRSettingsGroup(
+          children: [
+            if (widget.session.status?.oidcOnly != true)
+              TRNavigationRow(
                 leading: const Icon(LucideIcons.keyRound),
-                child: Text(context.l10n.settingsChangePassword),
+                label: Text(l.settingsChangePassword),
+                onPressed: () => _changePassword(context),
               ),
-            ),
-          ),
-        Section(
-          title: context.l10n.settingsCurrentSession,
-          description: context.l10n.settingsSigningOutHereKeepsYourOtherDevices,
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TRButton(
-              appearance: TRAppearance.outline,
-              intent: TRIntent.danger,
-              onPressed: session.signOut,
+            TRNavigationRow(
               leading: const Icon(LucideIcons.logOut),
-              child: Text(context.l10n.settingsSignOut),
+              label: TRText(l.settingsSignOut, color: TRTextColor.danger),
+              disclosure: false,
+              onPressed: widget.session.signOut,
             ),
-          ),
+          ],
         ),
+        if (_error != null) ...[ErrorAlert(_error!), TRButton(onPressed: _load, child: Text(l.routerRetry))],
+        if (sessions != null || _error == null)
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(l.settingsDevices)),
+            child: sessions == null
+                ? const LoadingRegion(
+                    child: TRSettingsGroup(
+                      children: [
+                        TRNavigationRow.staticContent(
+                          leading: Icon(LucideIcons.monitor),
+                          label: LoadingLine(.5),
+                          description: LoadingLine(.75),
+                        ),
+                      ],
+                    ),
+                  )
+                : TRSettingsGroup(
+                    children: [
+                      for (final s in sessions.where((s) => s.current)) _deviceRow(l, s),
+                      for (final s in sessions.where((s) => !s.current))
+                        _deviceRow(l, s, onRevoke: _revoking.contains(s.id) ? null : () => _revoke(s)),
+                    ],
+                  ),
+          ),
       ],
     );
   }
@@ -647,59 +723,39 @@ Future<void> _guard(AppSession session, void Function(String) onError, Future<vo
   }
 }
 
-class _DeviceRow extends StatelessWidget {
-  const _DeviceRow({required this.session, required this.onRevoke});
-
-  final SessionInfo session;
-  final VoidCallback onRevoke;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.tinyrackTheme;
-    final s = session;
-    return Row(
-      spacing: TRSpacing.medium,
-      children: [
-        Icon(_icon(s.name), size: TRControlMetrics.inlineIcon, color: colors.textMuted),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: TRSpacing.extraSmall,
-            children: [
-              if (s.current) TRText(context.l10n.settingsThisDevice, variant: TRTextVariant.caption),
-              TRText(s.name),
-              TRText(
-                "${s.authMethod == 'oidc' ? 'OIDC' : context.l10n.authPassword} · ${context.l10n.settingsSessionActivity(context.l10n.relativeTime(s.lastSeen), context.l10n.relativeTime(s.createdAt))}",
-                variant: TRTextVariant.bodySm,
-                color: TRTextColor.muted,
-              ),
-            ],
+TRNavigationRow _deviceRow(AppLocalizations l, SessionInfo s, {VoidCallback? onRevoke}) {
+  return TRNavigationRow.staticContent(
+    leading: Icon(_deviceIcon(s.name)),
+    label: Text(s.current ? '${s.name} · ${l.settingsThisDevice}' : s.name),
+    description: TRTooltip(
+      message:
+          "${s.authMethod == 'oidc' ? 'OIDC' : l.authPassword} · ${l.settingsSessionActivity(l.relativeTime(s.lastSeen), l.relativeTime(s.createdAt))}",
+      child: Text(l.settingsLastActivity(l.relativeTime(s.lastSeen))),
+    ),
+    trailing: s.current
+        ? null
+        : TRButton(
+            appearance: TRAppearance.ghost,
+            intent: TRIntent.danger,
+            onPressed: onRevoke,
+            child: Text(l.settingsRevoke),
           ),
-        ),
-        TRButton(
-          appearance: TRAppearance.ghost,
-          intent: TRIntent.danger,
-          onPressed: onRevoke,
-          child: Text(s.current ? context.l10n.settingsSignOut : context.l10n.settingsRevoke),
-        ),
-      ],
-    );
-  }
+  );
+}
 
-  static IconData _icon(String name) {
-    final n = name.toLowerCase();
-    if (n.contains('browser') || n.contains('web') || n.contains('브라우저') || n.contains('ブラウザ')) {
-      return LucideIcons.globe;
-    }
-    if (n.contains('android') ||
-        n.contains('iphone') ||
-        n.contains('phone') ||
-        n.contains('휴대전화') ||
-        n.contains('スマートフォン')) {
-      return LucideIcons.smartphone;
-    }
-    return LucideIcons.monitor;
+IconData _deviceIcon(String name) {
+  final n = name.toLowerCase();
+  if (n.contains('browser') || n.contains('web') || n.contains('브라우저') || n.contains('ブラウザ')) {
+    return LucideIcons.globe;
   }
+  if (n.contains('android') ||
+      n.contains('iphone') ||
+      n.contains('phone') ||
+      n.contains('휴대전화') ||
+      n.contains('スマートフォン')) {
+    return LucideIcons.smartphone;
+  }
+  return LucideIcons.monitor;
 }
 
 class _PasswordDialog extends StatefulWidget {
@@ -749,20 +805,25 @@ class _PasswordDialogState extends State<_PasswordDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: TRSpacing.large,
         children: [
-          TRTextField(
-            label: context.l10n.settingsCurrentPassword,
-            controller: _current,
-            textInputAction: TextInputAction.next,
-            obscureText: true,
-            autofocus: true,
-          ),
-          TRTextField(
-            label: context.l10n.settingsNewPassword,
-            helperText: context.l10n.setupLength,
-            controller: _next,
-            obscureText: true,
-            onEditingComplete: _next.clearComposing,
-            onSubmitted: (_) => _submit(),
+          TRText(context.l10n.settingsOnePasswordProtectsThisServerEveryApp),
+          TRSettingsForm(
+            children: [
+              TRTextField(
+                label: context.l10n.settingsCurrentPassword,
+                controller: _current,
+                textInputAction: TextInputAction.next,
+                obscureText: true,
+                autofocus: true,
+              ),
+              TRTextField(
+                label: context.l10n.settingsNewPassword,
+                helperText: context.l10n.setupLength,
+                controller: _next,
+                obscureText: true,
+                onEditingComplete: _next.clearComposing,
+                onSubmitted: (_) => _submit(),
+              ),
+            ],
           ),
           if (_error != null) ErrorAlert(_error!),
         ],

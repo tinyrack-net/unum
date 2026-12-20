@@ -148,9 +148,10 @@ class LanguagePicker extends StatelessWidget {
   static const names = {'en': 'English', 'ja': '日本語', 'ko': '한국어'};
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => choice(context, compact: compact) ?? const SizedBox.shrink();
+  static Widget? choice(BuildContext context, {bool compact = false}) {
     final controller = context.dependOnInheritedWidgetOfExactType<LocaleScope>()?.notifier;
-    if (controller == null) return const SizedBox.shrink();
+    if (controller == null) return null;
     const supported = AppLocalizations.supportedLocales;
     final system = basicLocaleListResolution(WidgetsBinding.instance.platformDispatcher.locales, supported);
     return TRSelect<String>.controlled(

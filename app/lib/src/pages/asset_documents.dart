@@ -10,6 +10,7 @@ import 'package:re_highlight/languages/yaml.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
+import '../editor.dart' show confirmDiscard;
 import '../l10n/localization.dart';
 import '../widgets.dart' show snack;
 import 'document_commands.dart';
@@ -131,27 +132,6 @@ class _Document {
   }
 }
 
-Future<bool> confirmDiscard(BuildContext context) async =>
-    await showTRAlertDialog<bool>(
-      context: context,
-      builder: (c) => TRAlertDialog(
-        title: Text(c.l10n.discardChanges),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(c, false),
-            child: Text(c.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(c, true),
-            child: Text(c.l10n.commonDiscard),
-          ),
-        ],
-      ),
-    ) ??
-    false;
-
 class AssetContent extends StatefulWidget {
   const AssetContent(this.draft, {this.expand, super.key});
   final AssetDocuments draft;
@@ -188,17 +168,25 @@ class _AssetContentState extends State<AssetContent> {
                   ? l.draftMove
                   : l.skillsAddFile,
             ),
-            content: TRTextField(
-              label: l.skillsPath,
-              autofocus: true,
-              initialValue: value,
-              placeholder: 'references/guide.md',
-              errorText: invalid ? l.draftPathError : null,
-              onChanged: (v) => value = v,
-              onSubmitted: (_) => submit(),
+            content: TRSettingsForm(
+              children: [
+                TRTextField(
+                  label: l.skillsPath,
+                  autofocus: true,
+                  initialValue: value,
+                  placeholder: 'references/guide.md',
+                  errorText: invalid ? l.draftPathError : null,
+                  onChanged: (v) {
+                    value = v;
+                    if (invalid) update(() => invalid = false);
+                  },
+                  onSubmitted: (_) => submit(),
+                ),
+              ],
             ),
-            actions: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            actions: Wrap(
+              alignment: WrapAlignment.end,
+              runSpacing: TRSpacing.small,
               spacing: TRSpacing.small,
               children: [
                 TRButton(
@@ -206,7 +194,17 @@ class _AssetContentState extends State<AssetContent> {
                   onPressed: () => Navigator.pop(c),
                   child: Text(l.commonCancel),
                 ),
-                TRButton(onPressed: submit, child: Text(rename ? l.homeRename : l.skillsAddFile)),
+                TRButton(
+                  intent: TRIntent.primary,
+                  onPressed: submit,
+                  child: Text(
+                    duplicate
+                        ? l.commonDuplicate
+                        : rename
+                        ? l.homeRename
+                        : l.skillsAddFile,
+                  ),
+                ),
               ],
             ),
           );
@@ -572,7 +570,10 @@ class _AssetPageState extends State<_AssetPage> {
                   flex: 4,
                   child: AbsorbPointer(
                     absorbing: busy,
-                    child: TRDocumentLayout(page: true, child: AssetContent(widget.draft)),
+                    child: ExcludeFocus(
+                      excluding: busy,
+                      child: TRDocumentLayout(page: true, child: AssetContent(widget.draft)),
+                    ),
                   ),
                 ),
               ],

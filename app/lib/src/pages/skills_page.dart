@@ -7,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
 import '../core_client.dart';
+import '../editor.dart' show confirmDiscard;
 import 'asset_documents.dart';
 import '../queries.dart';
 import '../router.dart';
@@ -53,6 +54,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
   String? _access;
   bool _changingAccess = false;
   String? _error;
+  final _toggling = <String>{};
 
   @override
   void initState() {
@@ -67,6 +69,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     if (_error != null) setState(() => _error = null);
     await Future.wait([
       _guard(context, widget.session, _fail, () async {
@@ -92,20 +95,26 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
   });
 
   Future<void> _toggle(SkillSummary s, bool enabled) => _guard(context, widget.session, _fail, () async {
-    await _api.setSkillEnabled(s.id, enabled);
-    await _load();
+    if (_toggling.contains(s.id)) return;
+    setState(() => _toggling.add(s.id));
+    try {
+      await _api.setSkillEnabled(s.id, enabled);
+      await _load();
+    } finally {
+      if (mounted) setState(() => _toggling.remove(s.id));
+    }
   });
 
   Future<void> _import() async {
-    final file = await openFile(
-      acceptedTypeGroups: [
-        XTypeGroup(label: context.l10n.skillsSkillZip, extensions: ['zip'], mimeTypes: ['application/zip']),
-      ],
-    );
-    if (file == null) return;
-    final bytes = await file.readAsBytes();
-    if (!mounted) return;
     await _guard(context, widget.session, _fail, () async {
+      final file = await openFile(
+        acceptedTypeGroups: [
+          XTypeGroup(label: context.l10n.skillsSkillZip, extensions: ['zip'], mimeTypes: ['application/zip']),
+        ],
+      );
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
       final s = await _api.importSkill(bytes);
       await _load();
       if (mounted) snack(context, context.l10n.skillsImported(s.summary.name.toString()));
@@ -135,89 +144,97 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
         ],
       ),
       children: [
-        TRText(context.l10n.skillsIntroduction, color: TRTextColor.muted),
         if (_error != null) ...[
           ErrorAlert(_error!),
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         ],
-        Section(
-          title: context.l10n.skillsLetUnumManageSkills,
-          description: context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval,
-          trailing: _access == null
-              ? _error == null
-                    ? const LoadingRegion(child: loadingSwitch)
-                    : const SizedBox.shrink()
-              : TRSwitch(
-                  semanticLabel: context.l10n.skillsLetUnumManageSkills,
+        if (_access != null || _error == null)
+          TRSettingsGroup(
+            children: [
+              if (_access == null)
+                TRNavigationRow.staticContent(
+                  label: Text(context.l10n.skillsLetUnumManageSkills),
+                  description: Text(context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval),
+                  trailing: const LoadingRegion(child: loadingSwitch),
+                )
+              else
+                TRNavigationRow.toggle(
+                  label: Text(context.l10n.skillsLetUnumManageSkills),
+                  description: Text(context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval),
                   checked: _access == 'read_write',
-                  disabled: _changingAccess,
-                  onCheckedChange: (v) => _setAccess(v ? 'read_write' : 'read'),
+                  onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'read_write' : 'read'),
                 ),
-        ),
-        Section.list(
-          navigation: skills == null || skills.isNotEmpty,
-          title: context.l10n.settingsSkills,
-          description: context.l10n.skillsTurnedOffSkillsAreKeptButThe,
-          children: [
-            if (skills == null) ...[
-              if (_error == null)
-                const LoadingRegion(
-                  child: LoadingRows(
-                    divided: true,
-                    widths: [.56, .42, .64],
-                    leading: Icon(LucideIcons.bookOpenText),
-                    description: true,
-                    trailing: loadingSwitch,
+            ],
+          ),
+        if (skills == null && _error == null)
+          const LoadingRegion(
+            child: LoadingRows(
+              settings: true,
+              widths: [.56, .42, .64],
+              leading: Icon(LucideIcons.bookOpenText),
+              description: true,
+              trailing: loadingSwitch,
+            ),
+          )
+        else if (skills != null) ...[
+          if (skills.isEmpty)
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow(
+                  label: Text(context.l10n.skillsNewSkill),
+                  description: Text(context.l10n.skillsNoSkillsYetCreateOneOrImport),
+                  onPressed: () => context.go(Routes.skill("new")),
+                ),
+              ],
+            )
+          else ...[
+            TRSettingsGroup(
+              children: [
+                for (final s in skills)
+                  _skillRow(
+                    context,
+                    s,
+                    onOpen: () => context.go(Routes.skill(s.id)),
+                    onToggle: _toggling.contains(s.id) ? null : (v) => _toggle(s, v),
                   ),
-                ),
-            ] else if (skills.isEmpty)
-              TRText(context.l10n.skillsNoSkillsYetCreateOneOrImport, color: TRTextColor.muted)
-            else
-              for (final s in skills)
-                _SkillRow(
-                  skill: s,
-                  onOpen: () => context.go(Routes.skill(s.id)),
-                  onToggle: (v) => _toggle(s, v),
-                ),
+              ],
+            ),
+            if (skills.any((s) => s.source != 'system'))
+              TRText(context.l10n.skillsTurnedOffSkillsAreKeptButThe, color: TRTextColor.muted),
           ],
-        ),
+        ],
       ],
     );
   }
 }
 
-class _SkillRow extends StatelessWidget {
-  const _SkillRow({required this.skill, required this.onOpen, required this.onToggle});
-
-  final SkillSummary skill;
-  final VoidCallback onOpen;
-  final ValueChanged<bool> onToggle;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = skill;
-    final meta = [
-      if (s.files.isNotEmpty) context.l10n.skillsFileCount(s.files.length),
-      if (s.source == 'system') context.l10n.skillsSystemReadOnly,
-      if (s.source == 'agent') context.l10n.skillsSavedByUnum,
-    ].join(' · ');
-    // The switch is the row's trailing control, so it shares the row's
-    // hover and focus surface and lines up with the chevron-free rows.
-    return TRNavigationRow(
-      leading: const Icon(LucideIcons.bookOpenText),
-      label: Text(s.name),
-      description: Text(meta.isEmpty ? s.description : '${s.description} · $meta'),
-      disclosure: false,
-      onPressed: onOpen,
-      trailing: s.source == 'system'
-          ? const Icon(LucideIcons.lockKeyhole)
-          : TRSwitch(
-              checked: s.enabled,
-              onCheckedChange: onToggle,
-              semanticLabel: context.l10n.commonUse(s.name.toString()),
-            ),
-    );
-  }
+TRNavigationRow _skillRow(
+  BuildContext context,
+  SkillSummary s, {
+  required VoidCallback onOpen,
+  required ValueChanged<bool>? onToggle,
+}) {
+  final meta = [
+    if (s.files.isNotEmpty) context.l10n.skillsFileCount(s.files.length),
+    if (s.source == 'agent') context.l10n.skillsSavedByUnum,
+  ].join(' · ');
+  // The switch is the row's trailing control, so it shares the row's
+  // hover and focus surface and lines up with the chevron-free rows.
+  return TRNavigationRow(
+    leading: const Icon(LucideIcons.bookOpenText),
+    label: Text(s.name),
+    description: Text(meta.isEmpty ? s.description : '${s.description} · $meta'),
+    disclosure: false,
+    onPressed: onOpen,
+    trailing: s.source == 'system'
+        ? TRTooltip(message: context.l10n.skillsSystemReadOnly, child: const Icon(LucideIcons.lockKeyhole))
+        : TRSwitch(
+            checked: s.enabled,
+            disabled: onToggle == null,
+            onCheckedChange: onToggle,
+            semanticLabel: context.l10n.commonUse(s.name.toString()),
+          ),
+  );
 }
 
 /// `/settings/skills/<id>` (or `new`): edit a skill's name, description,
@@ -414,124 +431,114 @@ class _SkillEditorState extends State<SkillEditor> {
       save: _save,
       child: AbsorbPointer(
         absorbing: _saving,
-        child: PageBody(
-          header: TRPaneHeader(
-            leading: widget.leading,
-            title: Text(
-              _isNew
-                  ? context.l10n.skillsNewSkill
-                  : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
-            ),
-            contentMaxWidth: pageMaxWidth,
-            paneActions: [
-              if (!_isNew && !_loading && !_loadFailed)
-                TRPaneAction(
-                  iconOnly: true,
-                  label: context.l10n.requestDeleteSkill,
-                  icon: LucideIcons.trash2,
-                  onPressed: _delete,
-                ),
-              TRPaneAction(
-                intent: TRIntent.primary,
-                loading: _saving,
-                onPressed: _loading || _loadFailed || _saving ? null : _save,
-                label: context.l10n.commonSave,
+        child: ExcludeFocus(
+          excluding: _saving,
+          child: PageBody(
+            header: TRPaneHeader(
+              leading: widget.leading,
+              title: Text(
+                _isNew
+                    ? context.l10n.skillsNewSkill
+                    : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
               ),
-            ],
-          ),
-          children: [
-            if (_error != null) ErrorAlert(_error!),
-            if (_loadFailed)
-              TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
-            else if (_loading) ...[
-              Section(
-                title: context.l10n.skillsAbout,
-                child: LoadingRegion(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: TRSpacing.large,
-                    children: [
-                      for (final (label, help) in [
-                        (context.l10n.commonName, context.l10n.skillsLowercaseLettersDigitsAndDashes),
-                        (context.l10n.skillsWhenToUseIt, context.l10n.skillsSelectionHint),
-                      ])
-                        Stack(
-                          children: [
-                            Visibility(
-                              visible: false,
-                              maintainSize: true,
-                              maintainState: true,
-                              maintainAnimation: true,
-                              child: TRTextField(label: label, helperText: help),
-                            ),
-                            Positioned.fill(child: LoadingField(label: label)),
-                          ],
+              contentMaxWidth: pageMaxWidth,
+              paneActions: [
+                if (!_isNew && !_loading && !_loadFailed)
+                  TRPaneAction(
+                    iconOnly: true,
+                    label: context.l10n.requestDeleteSkill,
+                    icon: LucideIcons.trash2,
+                    onPressed: _saving ? null : _delete,
+                  ),
+                TRPaneAction(
+                  intent: TRIntent.primary,
+                  loading: _saving,
+                  onPressed: _loading || _loadFailed || _saving ? null : _save,
+                  label: context.l10n.commonSave,
+                ),
+              ],
+            ),
+            children: [
+              if (_error != null) ErrorAlert(_error!),
+              if (_loadFailed)
+                TRButton(onPressed: _load, child: Text(context.l10n.routerRetry))
+              else if (_loading) ...[
+                Section(
+                  title: context.l10n.skillsAbout,
+                  child: LoadingRegion(
+                    child: TRSettingsForm(
+                      children: [
+                        for (final (label, help) in [
+                          (context.l10n.commonName, context.l10n.skillsLowercaseLettersDigitsAndDashes),
+                          (context.l10n.skillsWhenToUseIt, context.l10n.skillsSelectionHint),
+                        ])
+                          Stack(
+                            children: [
+                              Visibility(
+                                visible: false,
+                                maintainSize: true,
+                                maintainState: true,
+                                maintainAnimation: true,
+                                child: TRTextField(label: label, helperText: help),
+                              ),
+                              Positioned.fill(child: LoadingField(label: label)),
+                            ],
+                          ),
+                        TRNavigationRow.staticContent(
+                          label: Text(context.l10n.skillsUseThisSkill),
+                          trailing: loadingSwitch,
                         ),
-                      Row(
-                        spacing: TRSpacing.medium,
-                        children: [
-                          Expanded(child: TRText(context.l10n.skillsUseThisSkill)),
-                          loadingSwitch,
-                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                Section(
+                  title: context.l10n.draftContent,
+                  child: const SizedBox(
+                    height: TRMeasurements.inlinePanelWidth,
+                    child: LoadingRegion(
+                      child: TRDocumentLayout(
+                        toolbar: TRDocumentToolbar(title: LoadingLine(.3)),
+                        child: TRSkeleton(shape: TRSkeletonShape.rectangle),
+                      ),
+                    ),
+                  ),
+                ),
+              ] else ...[
+                Section(
+                  title: context.l10n.skillsAbout,
+                  child: TRSettingsForm(
+                    children: [
+                      TRTextField(
+                        label: context.l10n.commonName,
+                        controller: _name,
+                        placeholder: 'pdf-report',
+                        helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
+                      ),
+                      TRTextField(
+                        label: context.l10n.skillsWhenToUseIt,
+                        controller: _description,
+                        placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
+                        helperText: context.l10n.skillsSelectionHint,
+                      ),
+                      TRNavigationRow.toggle(
+                        label: Text(context.l10n.skillsUseThisSkill),
+                        checked: _enabled,
+                        onChanged: _saving ? null : (v) => setState(() => _enabled = v),
                       ),
                     ],
                   ),
                 ),
-              ),
-              Section(
-                title: context.l10n.draftContent,
-                child: const SizedBox(
-                  height: TRMeasurements.inlinePanelWidth,
-                  child: LoadingRegion(
-                    child: TRDocumentLayout(
-                      toolbar: TRDocumentToolbar(title: LoadingLine(.3)),
-                      child: TRSkeleton(shape: TRSkeletonShape.rectangle),
-                    ),
+                Section(
+                  title: context.l10n.draftContent,
+                  child: SizedBox(
+                    height: TRMeasurements.inlinePanelWidth,
+                    child: _expanded ? null : AssetContent(_draft, expand: _expand),
                   ),
                 ),
-              ),
-            ] else ...[
-              Section(
-                title: context.l10n.skillsAbout,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: TRSpacing.large,
-                  children: [
-                    TRTextField(
-                      label: context.l10n.commonName,
-                      controller: _name,
-                      placeholder: 'pdf-report',
-                      helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
-                    ),
-                    TRTextField(
-                      label: context.l10n.skillsWhenToUseIt,
-                      controller: _description,
-                      placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
-                      helperText: context.l10n.skillsSelectionHint,
-                    ),
-                    Row(
-                      spacing: TRSpacing.medium,
-                      children: [
-                        Expanded(child: TRText(context.l10n.skillsUseThisSkill)),
-                        TRSwitch(
-                          checked: _enabled,
-                          onCheckedChange: (v) => setState(() => _enabled = v),
-                          semanticLabel: context.l10n.skillsUseThisSkill,
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              Section(
-                title: context.l10n.draftContent,
-                child: SizedBox(
-                  height: TRMeasurements.inlinePanelWidth,
-                  child: _expanded ? null : AssetContent(_draft, expand: _expand),
-                ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
