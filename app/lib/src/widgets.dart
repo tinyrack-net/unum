@@ -236,24 +236,27 @@ class ErrorAlert extends StatelessWidget {
 /// Standard page body: header, then a scrollable column of sections with a
 /// readable max width.
 class PageBody extends StatelessWidget {
-  const PageBody({required this.header, required this.children, super.key});
+  const PageBody({required this.header, required this.children, this.keepTitle = false, super.key});
+  final bool keepTitle;
 
   final Widget header;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Match the navigation pane's large controls when the panes sit side by side.
-        if (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact)
-          header
-        else
-          TRUiDensityScope(controlSize: TRUiSize.lg, child: header),
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: TRSpacing.large, vertical: TRSpacing.extraLarge),
+    final compact = TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact;
+    final pane = TRFloatingPane(
+      keepTitle: keepTitle,
+      header: header,
+      body: TRUiDensityScope(
+        density: TRUiDensityScope.of(context),
+        controlSize: TRUiDensityScope.controlSizeOf(context),
+        child: Builder(
+          builder: (context) => ListView(
+            padding: const EdgeInsets.symmetric(
+              horizontal: TRSpacing.large,
+              vertical: TRSpacing.extraLarge,
+            ).add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
             children: [
               Center(
                 child: ConstrainedBox(
@@ -268,8 +271,10 @@ class PageBody extends StatelessWidget {
             ],
           ),
         ),
-      ],
+      ),
     );
+    // Match the split navigation header on the first frame, including skeletons.
+    return compact ? pane : TRUiDensityScope(controlSize: TRUiSize.lg, child: pane);
   }
 }
 

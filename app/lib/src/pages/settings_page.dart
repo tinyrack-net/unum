@@ -137,32 +137,27 @@ class _SettingsIndexState extends State<_SettingsIndex> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TRPaneHeader(
-          leading: const _SettingsBack(),
-          title: Text(l.settingsTitle),
-          actions: [
-            TRIconButton(
-              appearance: TRAppearance.ghost,
-              label: query == null ? l.settingsSearch : l.windowClose,
-              icon: Icon(query == null ? LucideIcons.search : LucideIcons.x),
-              onPressed: () => setState(() => query = query == null ? '' : null),
-            ),
-          ],
-        ),
-        Expanded(
-          child: SettingsCategoryList(
-            key: ValueKey(query != null),
-            session: widget.session,
-            compact: widget.selected == null,
-            selected: widget.selected,
-            query: query,
-            onSearch: (v) => setState(() => query = v),
+    return TRFloatingPane(
+      header: TRPaneHeader(
+        leading: const _SettingsBack(),
+        title: Text(l.settingsTitle),
+        actions: [
+          TRIconButton(
+            appearance: TRAppearance.ghost,
+            label: query == null ? l.settingsSearch : l.windowClose,
+            icon: Icon(query == null ? LucideIcons.search : LucideIcons.x),
+            onPressed: () => setState(() => query = query == null ? '' : null),
           ),
-        ),
-      ],
+        ],
+      ),
+      body: SettingsCategoryList(
+        key: ValueKey(query != null),
+        session: widget.session,
+        compact: widget.selected == null,
+        selected: widget.selected,
+        query: query,
+        onSearch: (v) => setState(() => query = v),
+      ),
     );
   }
 }
@@ -220,6 +215,7 @@ class SettingsCategoryList extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
     builder: (context, _) => TRNavigationPane(
+      topInset: TRFloatingPane.topInsetOf(context),
       children: [
         if (query != null)
           TRSettingsForm(
