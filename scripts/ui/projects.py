@@ -307,6 +307,37 @@ async def main():
         check(await wait(page, "Office PC · WSL: Ubuntu", 3) and await wait(page, "Linux Projects", 3),
               "WSL project picker resolves the guest home on demand and shows the parent PC")
         await shots(page, "08-wsl")
+        # Exercise real keyset queries with a one-row global window instead of
+        # generating 51 model turns. Project pages keep their normal size.
+        from urllib.parse import parse_qs, urlsplit, urlencode
+        async def small_page(route):
+            url = urlsplit(route.request.url)
+            query = parse_qs(url.query)
+            if 'project' not in query:
+                query['limit'] = ['1']
+            await route.continue_(url=url._replace(query=urlencode(query, doseq=True)).geturl())
+
+        await page.route('**/api/conversations/page?*', small_page)
+        for width, height, theme in [(1280, 860, 'light'), (390, 844, 'dark')]:
+            await page.set_viewport_size({'width': width, 'height': height})
+            await page.emulate_media(color_scheme=theme)
+            await page.goto(BASE + '/')
+            await page.wait_for_selector('flt-semantics-placeholder', state='attached', timeout=10000)
+            await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+            if width == 390:
+                await sem(page).get_by_role('button', name='Open navigation').click(timeout=5000)
+            more = sem(page).get_by_role('button', name='Load more', exact=True)
+            await more.wait_for(timeout=5000)
+            await page.wait_for_timeout(450)
+            await page.screenshot(path=OUT / f'paging-{width}-{theme}-before.png')
+            async with page.expect_response(lambda response: '/api/conversations/page?' in response.url and 'cursor=' in response.url) as more_response:
+                await more.click(timeout=5000)
+            assert (await more_response.value).status == 200
+            await more.wait_for(state='hidden', timeout=5000)
+            for chat in (x for x in convs if not x.get('project')):
+                check(await wait(page, re.escape(chat['title'][:18]), 3), 'loaded global row visible')
+            await page.screenshot(path=OUT / f'paging-{width}-{theme}-after.png')
+            check(True, f'{width}: global paging appends the second conversation')
         check(not errors, f"no page errors {errors[:3]}")
         await b.close()
     print(f"{len(fails)} failure(s)")

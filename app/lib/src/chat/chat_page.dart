@@ -314,6 +314,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
   }
 
   void _openChat({bool reconnect = false}) {
+    _olderRequest = null;
     _requestedSeq = widget.session.activity[_open]?.resultSeq ?? 0;
     final requestId = _meter.open(_open, reconnect: reconnect);
     if (_link != _Link.online) return;
@@ -362,6 +363,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     });
     _scroll.addListener(_onScroll);
     _open = widget.conversationId;
+    unawaited(_resolveSummary(_open));
     _loading = _open != null;
     _monitor.start();
   }
@@ -435,10 +437,13 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     _frameBuffer.flush();
     _bindDraft(id);
     _open = id;
+    unawaited(_resolveSummary(id));
     _resultSeq = 0;
     setState(() {
       _anchor = null;
       _items.clear();
+      _itemStart = _turnStart = 0;
+      _snapshotStart = null;
       _approvalNeeded.value = false;
       _activity = null;
       _running = false;
@@ -446,6 +451,17 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
       _following.value = true;
     });
     _openChat();
+  }
+
+  Future<void> _resolveSummary(String? id) async {
+    if (id == null || widget.session.conversations?.any((c) => c.id == id) == true) return;
+    try {
+      final found = await widget.session.ensureConversation(id);
+      if (found && mounted && _open == id) setState(() {});
+    } on ApiException catch (e) {
+      // The chat socket can still open the transcript without sidebar metadata.
+      if (mounted && e.unauthorized) await widget.session.unauthorized();
+    }
   }
 
   /// The project of the open conversation, or of the new chat.
@@ -462,11 +478,48 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
     final atBottom = pos.extentAfter <= 1;
+    if (pos.userScrollDirection == ScrollDirection.forward && pos.extentBefore < 200) {
+      unawaited(_loadOlder());
+    }
     final byUser = pos.userScrollDirection != ScrollDirection.idle;
     if (atBottom && !_following.value && pos.userScrollDirection == ScrollDirection.reverse) {
       _following.value = true;
     } else if (!atBottom && _following.value && byUser) {
       _following.value = false;
+    }
+  }
+
+  @override
+  Future<void> _loadOlder() async {
+    final id = _open;
+    final before = _itemStart;
+    if (id == null || before == 0 || _olderRequest != null || _meter.opening || !_monitor.online) return;
+    final request = Object();
+    setState(() => _olderRequest = request);
+    bool current() => mounted && _olderRequest == request && _open == id && _monitor.online;
+    try {
+      final page = await api.transcriptPage(id, before: before);
+      if (!current()) return;
+      // An overlapping page would duplicate turns and change branch targets.
+      if (page.items.isEmpty ||
+          page.itemStart < 0 ||
+          page.itemStart + page.items.length != before ||
+          page.turnStart < 0 ||
+          page.turnStart + page.items.whereType<UserItem>().length != _turnStart) {
+        throw const FormatException('Invalid transcript page');
+      }
+      final older = page.items.map(_fromTranscript).toList();
+      _snapshotStart ??= _items.firstOrNull;
+      _items.insertAll(0, older);
+      _itemStart = page.itemStart;
+      _turnStart = page.turnStart;
+    } on ApiException catch (e) {
+      if (current() && e.unauthorized) await widget.session.unauthorized();
+      // Leave the cursor and retry button intact, never append to a live reply.
+    } on FormatException {
+      // Ignore malformed pages without disturbing the socket snapshot.
+    } finally {
+      if (mounted && _olderRequest == request) setState(() => _olderRequest = null);
     }
   }
 
@@ -532,6 +585,10 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
         case Opened(:final items, :final running):
           _anchor = null;
           if (_sending != null && _sending!.draft != _current) _finishSend();
+          _olderRequest = null;
+          _itemStart = e.itemStart;
+          _turnStart = e.turnStart;
+          _snapshotStart = null;
           _savedModel = ModelSelection.restore(items);
           if (running) _pendingModel = null;
           _items
@@ -1092,6 +1149,10 @@ mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
   String? get _open => null;
   final _approvalNeeded = ValueNotifier(false);
   final _items = <_Item>[];
+  int _itemStart = 0, _turnStart = 0;
+  _Item? _snapshotStart;
+  Object? _olderRequest;
+  Future<void> _loadOlder() async {}
   _Link _link = _Link.connecting;
   late final _scroll = TranscriptController(
     follow: () => _following.value,
@@ -1237,7 +1298,8 @@ mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
           )
         : null;
     int? anchorIndex;
-    var turn = -1;
+    var split = 0;
+    var turn = _turnStart - 1;
     final answer = <String>[];
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
@@ -1249,6 +1311,7 @@ mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
       }
       final prev = i > 0 ? items[i - 1] : null;
       if (prev != null) children.add(SizedBox(height: _gap(prev, item)));
+      if (identical(item, _snapshotStart)) split = children.length;
       if (identical(item, _anchor)) anchorIndex = children.length;
       if (item is _RunItem) {
         children.add(_batchCard(batches[item.run.batch]!));
@@ -1309,22 +1372,52 @@ mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
     final start = anchorIndex;
     return LayoutBuilder(
       builder: (context, constraints) {
-        return ListView(
+        final content = start == null
+            ? rows
+            : [
+                ...rows.take(start),
+                // Grow into the reserved area first. Once full the transcript's
+                // normal follow policy takes over; keep the space on completion.
+                ConstrainedBox(
+                  constraints: constraints
+                      .deflate(padding)
+                      .copyWith(minWidth: 0, maxWidth: double.infinity, maxHeight: double.infinity),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: rows.sublist(start)),
+                ),
+              ];
+        if (_itemStart == 0 && _snapshotStart == null) {
+          return ListView(controller: _scroll, padding: padding, children: content);
+        }
+        // Grow upward from the original snapshot. Its rows keep their scroll
+        // coordinates even for unmeasured, variable-height pages and live deltas.
+        const center = ValueKey('snapshot');
+        final size = secondaryActionSize(context);
+        final inset = padding.resolve(Directionality.of(context));
+        final header = inset.top + TRControlMetrics.heightOf(size) + TRSpacing.large;
+        return CustomScrollView(
           controller: _scroll,
-          padding: padding,
-          children: start == null
-              ? rows
-              : [
-                  ...rows.take(start),
-                  // Grow into the reserved area first. Once full the transcript's
-                  // normal follow policy takes over; keep the space on completion.
-                  ConstrainedBox(
-                    constraints: constraints
-                        .deflate(padding)
-                        .copyWith(minWidth: 0, maxWidth: double.infinity, maxHeight: double.infinity),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: rows.sublist(start)),
+          center: center,
+          anchor: (header / constraints.maxHeight).clamp(0.0, 1.0),
+          slivers: [
+            SliverToBoxAdapter(child: SizedBox(height: inset.top)),
+            if (_itemStart > 0) ...[
+              SliverToBoxAdapter(
+                child: Center(
+                  child: TRButton(
+                    uiSize: size,
+                    appearance: TRAppearance.ghost,
+                    loading: _olderRequest != null,
+                    onPressed: _link == _Link.online ? _loadOlder : null,
+                    child: Text(context.l10n.commonLoadMore),
                   ),
-                ],
+                ),
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: TRSpacing.large)),
+            ],
+            if (split > 0) SliverList.list(children: content.sublist(0, split).reversed.toList()),
+            SliverList.list(key: center, children: content.sublist(split)),
+            SliverToBoxAdapter(child: SizedBox(height: inset.bottom)),
+          ],
         );
       },
     );

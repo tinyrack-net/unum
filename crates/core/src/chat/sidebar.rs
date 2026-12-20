@@ -1,27 +1,41 @@
 use super::*;
 use unum_proto::client::{ActivityEvent, ActivityNotification};
 
-/// Hold only committed state. Snapshot and subscribe under the same lock as
-/// publication so a reconnect neither loses changes nor replays notifications.
+/// Commits may proceed concurrently. A new subscription takes an exclusive
+/// barrier across the database snapshot and receiver registration so that no
+/// committed notification is lost or replayed. Always acquire before a DB connection.
 pub struct Sidebar {
-    current: Mutex<HashMap<Uuid, ConversationActivity>>,
+    db: Db,
+    pub(super) publication: RwLock<()>,
     events: broadcast::Sender<ActivityEvent>,
 }
 
 impl Sidebar {
-    pub(super) fn new() -> Self {
-        Self { current: Default::default(), events: broadcast::channel(512).0 }
+    pub(super) fn new(db: Db) -> Self {
+        Self { db, publication: Default::default(), events: broadcast::channel(512).0 }
     }
 
-    pub fn subscribe(&self) -> (ActivityEvent, broadcast::Receiver<ActivityEvent>) {
-        let current = self.current.lock().unwrap();
-        let activities = current.values().copied().collect();
-        (ActivityEvent::Snapshot { activities }, self.events.subscribe())
+    pub async fn subscribe(
+        &self,
+        sparse: bool,
+    ) -> Result<(ActivityEvent, broadcast::Receiver<ActivityEvent>)> {
+        let _snapshot = self.publication.write().await;
+        let sql = if sparse {
+            "SELECT id, activity FROM conversations WHERE archived_at IS NULL AND scheduled=0 AND (running<>0 OR unread<>0)"
+        } else {
+            "SELECT id, activity FROM conversations WHERE archived_at IS NULL AND scheduled=0"
+        };
+        let rows = sqlx::query(sql).fetch_all(&self.db.pool).await?;
+        let rx = self.events.subscribe();
+        drop(_snapshot);
+        let mut activities = Vec::with_capacity(rows.len());
+        for row in rows {
+            activities.push(activity_from(&row, row.try_get::<String, _>("id")?.parse()?)?);
+        }
+        Ok((ActivityEvent::Snapshot { activities }, rx))
     }
 
-    pub(super) fn publish(&self, activity: ConversationActivity) {
-        let mut current = self.current.lock().unwrap();
-        let previous = current.insert(activity.id, activity);
+    pub(super) fn publish(&self, previous: Option<ConversationActivity>, activity: ConversationActivity) {
         if previous == Some(activity) {
             return;
         }
@@ -50,10 +64,7 @@ impl Sidebar {
     }
 
     pub(super) fn remove(&self, id: Uuid) {
-        let mut current = self.current.lock().unwrap();
-        if current.remove(&id).is_some() {
-            let _ = self.events.send(ActivityEvent::Removed { id });
-        }
+        let _ = self.events.send(ActivityEvent::Removed { id });
     }
 }
 
@@ -109,13 +120,18 @@ impl Conversation {
         }
         status.read_seq = seq;
         status.revision += 1;
-        sqlx::query("UPDATE conversations SET activity=$1 WHERE id=$2")
+        let _publication = self.sidebar.publication.read().await;
+        sqlx::query("UPDATE conversations SET activity=$1, unread=$3 WHERE id=$2")
             .bind(serde_json::to_string(&status)?)
             .bind(self.id.to_string())
+            .bind(i64::from(status.result_seq > status.read_seq))
             .execute(&self.db.pool)
             .await?;
-        self.with(|st| st.status = status);
-        self.sidebar.publish(status);
+        let previous = self.with(|st| {
+            st.status = status;
+            st.committed.replace(status)
+        });
+        self.sidebar.publish(previous, status);
         Ok(true)
     }
 }
@@ -147,7 +163,7 @@ mod tests {
     async fn live_requests_results_read_and_removal() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let chats = Conversations::load(db.clone()).await?;
-        let (snapshot, mut rx) = chats.sidebar.subscribe();
+        let (snapshot, mut rx) = chats.sidebar.subscribe(false).await?;
         assert_eq!(serde_json::to_value(snapshot)?, json!({"type":"snapshot","activities":[]}));
         let hidden = chats.create_run("scheduled", None, true).await?;
         assert!(!hidden.mark_read(1).await?);
@@ -201,7 +217,7 @@ mod tests {
         let read = changed(&mut rx, Phase::Idle, None);
         assert!(read.revision > stale.revision && read.read_seq == 2);
         let restored = Conversations::load(db).await?;
-        let (snapshot, _) = restored.sidebar.subscribe();
+        let (snapshot, _) = restored.sidebar.subscribe(false).await?;
         assert_eq!(serde_json::to_value(snapshot)?, json!({"type":"snapshot","activities":[read]}));
         start(&c).await?;
         changed(&mut rx, Phase::Running, None);
@@ -229,7 +245,7 @@ mod tests {
         start(&c).await?;
         for _ in 0..2 {
             let restored = Conversations::load(db.clone()).await?;
-            let (snapshot, rx) = restored.sidebar.subscribe();
+            let (snapshot, rx) = restored.sidebar.subscribe(false).await?;
             assert_eq!(
                 serde_json::to_value(snapshot)?,
                 json!({"type":"snapshot","activities":[{
@@ -248,7 +264,7 @@ mod tests {
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("test", None).await?;
         start(&c).await?;
-        let (before, rx) = chats.sidebar.subscribe();
+        let (before, rx) = chats.sidebar.subscribe(false).await?;
         sqlx::query(
             "CREATE TRIGGER reject BEFORE UPDATE ON conversations BEGIN SELECT RAISE(FAIL, 'test'); END",
         )
@@ -256,7 +272,33 @@ mod tests {
         .await?;
         assert!(c.finish(Some(TurnOutcome::Completed)).await.is_err());
         assert!(rx.is_empty());
-        assert_eq!(serde_json::to_value(before)?, serde_json::to_value(chats.sidebar.subscribe().0)?);
+        assert_eq!(
+            serde_json::to_value(before)?,
+            serde_json::to_value(chats.sidebar.subscribe(false).await?.0)?
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn reconnect_snapshots_only_active_or_unread_without_replaying_alerts() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let c = chats.create("test", None).await?;
+        let (empty, _) = chats.sidebar.subscribe(true).await?;
+        assert!(matches!(empty, ActivityEvent::Snapshot{activities} if activities.is_empty()));
+        start(&c).await?;
+        let (active, _) = chats.sidebar.subscribe(true).await?;
+        assert!(
+            matches!(active, ActivityEvent::Snapshot{activities} if activities.len()==1 && activities[0].state==Phase::Running)
+        );
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        let (done, mut rx) = chats.sidebar.subscribe(true).await?;
+        assert!(
+            matches!(done, ActivityEvent::Snapshot{activities} if activities.len()==1 && activities[0].result_seq==1)
+        );
+        assert!(rx.is_empty());
+        c.mark_read(1).await?;
+        assert!(matches!(rx.try_recv()?, ActivityEvent::Changed { notify: None, .. }));
+        let (read, _) = chats.sidebar.subscribe(true).await?;
+        assert!(matches!(read, ActivityEvent::Snapshot{activities} if activities.is_empty()));
         Ok(())
     }
 }

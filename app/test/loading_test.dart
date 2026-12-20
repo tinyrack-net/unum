@@ -23,6 +23,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 class _Session extends ChangeNotifier implements AppSession {
   @override
+  String? openSidebarChat;
+  @override
   final activity = ActivityStore();
   @override
   bool get isDemo => false;

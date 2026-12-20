@@ -41,6 +41,12 @@ class _Session extends AppSession {
       }
       final Object data = switch (r.url.path) {
         '/api/schedules/unread' => 0,
+        '/api/conversations/example/summary' => {
+          'id': 'example',
+          'title': 'Example',
+          'created_at': 1,
+          'updated_at': 1,
+        },
         '/api/conversations/archived' => {'days': 0, 'conversations': []},
         '/api/files' => {'days': 0, 'count': 0, 'bytes': 0, 'transfers': []},
         '/api/diagnostics/prompt' => {'text': 'New chat preview'},

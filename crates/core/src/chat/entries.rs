@@ -1,0 +1,556 @@
+//! Both streams are append-only except for explicitly marked transcript edits.
+//! The save mutex serializes writers, not live updates. Acknowledge only the
+//! versions actually written, and only after commit (including cancellation).
+use super::*;
+use futures::TryStreamExt;
+use sqlx::{AnyConnection, any::AnyRow};
+
+#[derive(Default)]
+pub(super) struct Progress {
+    pub(super) history_base: usize,
+    pub(super) item_base: usize,
+    pub(super) turn_base: usize,
+    pub(super) handoff: Option<(usize, String)>,
+    turns: usize,
+    history: usize,
+    items: usize,
+    generation: u64,
+    dirty: HashMap<usize, u64>,
+}
+
+pub(super) struct Delta {
+    pub history: usize,
+    pub items: usize,
+    generation: u64,
+    turns: usize,
+    rows: Vec<Entry>,
+}
+
+struct Entry {
+    stream: &'static str,
+    position: usize,
+    payload: String,
+    turn: Option<i64>,
+    checkpoint: Option<i64>,
+    run: Option<String>,
+}
+impl Entry {
+    fn item(position: usize, item: &TranscriptItem, turns: &mut usize) -> Result<Self> {
+        let mut row = Self {
+            stream: "items",
+            position,
+            payload: serde_json::to_string(item)?,
+            turn: None,
+            checkpoint: None,
+            run: None,
+        };
+        match item {
+            TranscriptItem::User { .. } => {
+                row.turn = Some(*turns as i64);
+                *turns += 1;
+            }
+            TranscriptItem::Compacted { checkpoint } => {
+                row.checkpoint = Some(checkpoint.covered_until as i64)
+            }
+            TranscriptItem::Subagent { run } => row.run = Some(run.id.to_string()),
+            _ => {}
+        }
+        Ok(row)
+    }
+}
+
+impl Progress {
+    pub fn mark(&mut self, index: usize) {
+        self.generation += 1;
+        self.dirty.insert(index, self.generation);
+    }
+
+    pub fn snapshot(&self, stored: &Stored, extra: Option<&TranscriptItem>) -> Result<Delta> {
+        let mut rows = Vec::new();
+        let mut turns = self.turns;
+        for (i, message) in stored.history[self.history - self.history_base..].iter().enumerate() {
+            rows.push(Entry {
+                stream: "history",
+                position: self.history + i,
+                payload: serde_json::to_string(message)?,
+                turn: None,
+                checkpoint: None,
+                run: None,
+            });
+        }
+        for &i in self.dirty.keys().filter(|&&i| i + self.item_base < self.items) {
+            // User entries are immutable; only tool, summary, request and subagent entries change.
+            anyhow::ensure!(!matches!(stored.items[i], TranscriptItem::User { .. }), "user record changed");
+            rows.push(Entry::item(self.item_base + i, &stored.items[i], &mut turns)?);
+        }
+        for (i, item) in stored.items[self.items - self.item_base..].iter().chain(extra).enumerate() {
+            rows.push(Entry::item(self.items + i, item, &mut turns)?);
+        }
+        Ok(Delta {
+            turns,
+            history: self.history_base + stored.history.len(),
+            items: self.item_base + stored.items.len() + usize::from(extra.is_some()),
+            generation: self.generation,
+            rows,
+        })
+    }
+
+    pub fn committed(&mut self, delta: &Delta) {
+        self.turns = delta.turns;
+        self.history = delta.history;
+        self.items = delta.items;
+        self.dirty.retain(|_, version| *version > delta.generation);
+    }
+}
+
+impl Delta {
+    pub async fn write(&self, conn: &mut AnyConnection, id: Uuid) -> Result<()> {
+        // Bound parameters per statement even when branching or importing a long legacy chat.
+        let id = id.to_string();
+        for batch in self.rows.chunks(128) {
+            let mut sql = String::from(
+                "INSERT INTO conversation_entries(conversation_id,stream,position,payload,turn_number,checkpoint_offset,run_id) VALUES ",
+            );
+            for i in 0..batch.len() {
+                if i != 0 {
+                    sql.push(',');
+                }
+                let n = 6 * i + 2;
+                sql.push_str(&format!("($1,${n},${},${},${},${},${})", n + 1, n + 2, n + 3, n + 4, n + 5));
+            }
+            sql.push_str(
+                " ON CONFLICT(conversation_id,stream,position) DO UPDATE SET payload=excluded.payload, checkpoint_offset=excluded.checkpoint_offset,run_id=excluded.run_id,turn_number=excluded.turn_number",
+            );
+            // Only generated numeric placeholders enter the SQL; all data is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&id);
+            for row in batch {
+                query = query
+                    .bind(row.stream)
+                    .bind(row.position as i64)
+                    .bind(&row.payload)
+                    .bind(row.turn)
+                    .bind(row.checkpoint)
+                    .bind(&row.run);
+            }
+            query.execute(&mut *conn).await?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn range<T: serde::de::DeserializeOwned>(
+    conn: &mut AnyConnection,
+    id: Uuid,
+    stream: &str,
+    start: usize,
+    end: usize,
+) -> Result<Vec<T>> {
+    let mut rows = sqlx::query_scalar::<_,String>("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND stream=$2 AND position >= $3 AND position < $4 ORDER BY position")
+        .bind(id.to_string()).bind(stream).bind(start as i64).bind(end as i64).fetch(conn);
+    let mut result = Vec::new();
+    while let Some(data) = rows.try_next().await? {
+        result.push(serde_json::from_str(&data)?);
+    }
+    anyhow::ensure!(result.len() == end - start, "incomplete conversation {stream}");
+    Ok(result)
+}
+
+pub(super) async fn decode(conn: &mut AnyConnection, row: &AnyRow) -> Result<(Stored, Progress)> {
+    let mut stored = stored_from(row)?;
+    let mut progress = Progress::default();
+    match (row.try_get::<Option<i64>, _>("history_count")?, row.try_get::<Option<i64>, _>("item_count")?) {
+        (None, None) => (),
+        (Some(history), Some(items)) => {
+            anyhow::ensure!(
+                stored.history.is_empty() && stored.items.is_empty(),
+                "mixed conversation formats"
+            );
+            let id = stored.summary.id;
+            progress.history = history.try_into()?;
+            progress.items = items.try_into()?;
+            let (start, turn) = boundary(conn, id, progress.items.saturating_sub(PAGE)).await?;
+            progress.item_base = start;
+            progress.turn_base = turn;
+            if let Some(row)=sqlx::query("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND checkpoint_offset IS NOT NULL AND checkpoint_offset <= $2 ORDER BY position DESC LIMIT 1")
+                .bind(id.to_string()).bind(history).fetch_optional(&mut *conn).await? {
+                let TranscriptItem::Compacted{checkpoint}=serde_json::from_str(&row.try_get::<String,_>("payload")?)? else {bail!("invalid checkpoint")};
+                anyhow::ensure!(checkpoint.covered_until<=progress.history,"invalid checkpoint offset");
+                progress.history_base=checkpoint.covered_until;
+                progress.handoff=Some((checkpoint.covered_until,checkpoint.summary));
+            }
+            stored.history = range(conn, id, "history", progress.history_base, progress.history).await?;
+            stored.items = range(conn, id, "items", start, progress.items).await?;
+            progress.turns = turn + users(&stored.items);
+        }
+        _ => bail!("incomplete conversation counts"),
+    }
+    Ok((stored, progress))
+}
+
+fn bounds(len: usize, before: usize, limit: usize) -> std::ops::Range<usize> {
+    let end = before.min(len);
+    end.saturating_sub(limit)..end
+}
+
+impl Conversations {
+    /// Absolute, exclusive cursor. Prefer live edits (including pending requests)
+    /// without instantiating a runtime for a cold page.
+    #[cfg(test)]
+    pub async fn item_page(
+        &self,
+        id: Uuid,
+        before: usize,
+        limit: usize,
+    ) -> Result<Option<(usize, Vec<TranscriptItem>)>> {
+        let _slot = self.runtimes.lock(id).await;
+        if let Some(c) = self.current(id)
+            && c.with(|st| st.persisted.item_base == 0)
+        {
+            return Ok(Some(c.with(|st| {
+                let window = bounds(st.stored.items.len(), before, limit);
+                (window.start, st.stored.items[window].to_vec())
+            })));
+        }
+        self.repository.items(id, false, before, limit).await
+    }
+}
+
+impl ConversationRepository {
+    pub(super) async fn items(
+        &self,
+        id: Uuid,
+        archived: bool,
+        before: usize,
+        limit: usize,
+    ) -> Result<Option<(usize, Vec<TranscriptItem>)>> {
+        let mut tx = self.0.pool.begin().await?;
+        let Some(row) = sqlx::query("SELECT items,item_count FROM conversations WHERE id=$1 AND (($2=0 AND archived_at IS NULL) OR ($2<>0 AND archived_at IS NOT NULL))")
+            .bind(id.to_string()).bind(i64::from(archived)).fetch_optional(&mut *tx).await? else { return Ok(None) };
+        let page = if let Some(count) = row.try_get::<Option<i64>, _>("item_count")? {
+            let window = bounds(count.try_into()?, before, limit);
+            (window.start, range(&mut tx, id, "items", window.start, window.end).await?)
+        } else {
+            let mut items: Vec<TranscriptItem> = serde_json::from_str(&row.try_get::<String, _>("items")?)?;
+            let window = bounds(items.len(), before, limit);
+            items.truncate(window.end);
+            (window.start, items.split_off(window.start))
+        };
+        tx.commit().await?;
+        Ok(Some(page))
+    }
+}
+
+pub(super) const PAGE: usize = 50;
+pub(super) fn users(items: &[TranscriptItem]) -> usize {
+    items.iter().filter(|i| matches!(i, TranscriptItem::User { .. })).count()
+}
+// Include the whole first turn: tool pairs and branch indices must not be split.
+pub(super) fn start(items: &[TranscriptItem], limit: usize) -> usize {
+    let target = items.len().saturating_sub(limit);
+    items[..(target + 1).min(items.len())]
+        .iter()
+        .rposition(|i| matches!(i, TranscriptItem::User { .. }))
+        .unwrap_or(0)
+}
+async fn boundary(conn: &mut AnyConnection, id: Uuid, target: usize) -> Result<(usize, usize)> {
+    let row=sqlx::query("SELECT position,turn_number FROM conversation_entries WHERE conversation_id=$1 AND turn_number IS NOT NULL AND position<=$2 ORDER BY position DESC LIMIT 1")
+        .bind(id.to_string()).bind(target as i64).fetch_optional(conn).await?;
+    match row {
+        Some(row) => Ok((
+            row.try_get::<i64, _>("position")?.try_into()?,
+            row.try_get::<i64, _>("turn_number")?.try_into()?,
+        )),
+        None => Ok((0, 0)),
+    }
+}
+
+impl Conversations {
+    pub async fn transcript(
+        &self,
+        id: Uuid,
+        before: usize,
+        limit: usize,
+    ) -> Result<Option<unum_proto::client::TranscriptPage>> {
+        use unum_proto::client::TranscriptPage;
+        let _slot = self.runtimes.lock(id).await;
+        let mut tx = self.db.pool.begin().await?;
+        let Some(row) =
+            sqlx::query("SELECT item_count,items FROM conversations WHERE id=$1 AND archived_at IS NULL")
+                .bind(id.to_string())
+                .fetch_optional(&mut *tx)
+                .await?
+        else {
+            return Ok(None);
+        };
+        let page = if let Some(len) = row.try_get::<Option<i64>, _>("item_count")? {
+            if before > usize::try_from(len)? {
+                return Ok(None);
+            }
+            let (item_start, turn_start) = boundary(&mut tx, id, before.saturating_sub(limit)).await?;
+            TranscriptPage {
+                item_start,
+                turn_start,
+                items: range(&mut tx, id, "items", item_start, before).await?,
+            }
+        } else {
+            let mut items: Vec<TranscriptItem> = serde_json::from_str(&row.try_get::<String, _>("items")?)?;
+            if before > items.len() {
+                return Ok(None);
+            }
+            items.truncate(before);
+            let item_start = start(&items, limit);
+            TranscriptPage {
+                item_start,
+                turn_start: users(&items[..item_start]),
+                items: items.split_off(item_start),
+            }
+        };
+        tx.commit().await?;
+        Ok(Some(page))
+    }
+}
+
+impl State {
+    // Only trim fully committed, idle prefixes. In-flight indexes never move.
+    pub(super) fn release_prefix(&mut self) {
+        if self.deleted
+            || self.activity.is_some()
+            || !self.persisted.dirty.is_empty()
+            || self.persisted.items != self.persisted.item_base + self.stored.items.len()
+            || self.persisted.history != self.persisted.history_base + self.stored.history.len()
+        {
+            return;
+        }
+        let (offset, summary) = self.handoff();
+        if offset > self.persisted.history_base {
+            self.stored.history.drain(..offset - self.persisted.history_base);
+            self.persisted.history_base = offset;
+            self.costs = Default::default();
+        }
+        if offset > 0 {
+            self.persisted.handoff = Some((offset, summary));
+        }
+        if self.stored.items.len() > 2 * PAGE {
+            let cut = start(&self.stored.items, PAGE);
+            self.persisted.turn_base += users(&self.stored.items[..cut]);
+            self.persisted.item_base += cut;
+            self.stored.items.drain(..cut);
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unum_proto::subagents::{Status, Task};
+
+    fn request(id: Uuid) -> TranscriptItem {
+        TranscriptItem::Request {
+            id,
+            request: RequestKind::Choice { question: "pick".into(), options: vec!["one".into()] },
+            state: RequestState::Pending,
+        }
+    }
+
+    fn run(id: Uuid) -> Run {
+        Run {
+            id,
+            batch: Uuid::new_v4(),
+            task: Task { agent: "general".into(), title: "test".into(), task: "test".into() },
+            model: "mock".into(),
+            status: Status::Running,
+            steps: 0,
+            usage: Default::default(),
+            started_at: 1,
+            finished_at: None,
+            response: String::new(),
+            result: None,
+            activity: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn paged_reload_checkpoint_offsets_and_legacy_socket() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let c = chats.create("paged", None).await?;
+        let id = c.id;
+        c.with(|st| {
+            for i in 0..120 {
+                let text = format!("question {i}");
+                st.stored.history.push(Message::user(text.clone()));
+                st.stored.items.push(TranscriptItem::User { text, attachments: vec![], route: None });
+                st.stored.items.push(TranscriptItem::Assistant { text: "answer".into() });
+                if i == 60 {
+                    st.stored.items.push(TranscriptItem::Compacted {
+                        checkpoint: unum_proto::client::Checkpoint {
+                            covered_until: 60,
+                            summary: "checkpoint".into(),
+                            model: "test".into(),
+                            before: 1,
+                            after: 1,
+                            created_at: 1,
+                            trigger: "manual".into(),
+                        },
+                    });
+                }
+            }
+        });
+        c.finish(None).await?;
+        assert_eq!(c.with(|s| s.stored.items.len()), 50);
+        let original = c.open_socket(false).await?.items;
+        drop(c);
+        let c = chats.get(id).await?.unwrap();
+        assert_eq!(c.with(|s| s.stored.history.len()), 60);
+        assert_eq!(c.active_history().1, "checkpoint");
+        let mut tail = c.open_socket(true).await?;
+        assert_eq!((tail.item_start, tail.turn_start, tail.items.len()), (191, 95, 50));
+        while tail.item_start > 0 {
+            let mut page = chats.transcript(id, tail.item_start, 50).await?.unwrap();
+            assert_eq!(page.turn_start + users(&page.items), tail.turn_start);
+            assert_eq!(page.item_start + page.items.len(), tail.item_start);
+            tail.item_start = page.item_start;
+            tail.turn_start = page.turn_start;
+            page.items.append(&mut tail.items);
+            tail.items = page.items;
+        }
+        assert_eq!(serde_json::to_value(tail.items)?, serde_json::to_value(original)?);
+        c.commit_reply(&Message::assistant("continued")).await?;
+        drop(c);
+        let c = chats.get(id).await?.unwrap();
+        assert_eq!(c.active_history().2.len(), 61);
+        assert_eq!(c.open_socket(false).await?.items.len(), 242);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_first_write_is_atomic_and_pages_are_indexed() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let id = Uuid::new_v4();
+        let items: Vec<_> = (0..402).map(|seconds| TranscriptItem::Thought { seconds }).collect();
+        let legacy = serde_json::to_string(&items)?;
+        sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at,history,items) VALUES ($1,'legacy',1,1,$2,$3)")
+            .bind(id.to_string()).bind(serde_json::to_string(&[Message::user("old")])?).bind(&legacy).execute(&db.pool).await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let (start, page) = chats.item_page(id, 201, 2).await?.unwrap();
+        assert_eq!(start, 199);
+        assert!(matches!(
+            page.as_slice(),
+            [TranscriptItem::Thought { seconds: 199 }, TranscriptItem::Thought { seconds: 200 }]
+        ));
+        assert!(chats.current(id).is_none());
+        let c = chats.get(id).await?.unwrap();
+        sqlx::query("CREATE TRIGGER fail_entry BEFORE INSERT ON conversation_entries WHEN NEW.position=350 BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
+        assert!(chats.archive(id).await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT items FROM conversations WHERE archived_at IS NULL AND item_count IS NULL"
+            )
+            .fetch_one(&db.pool)
+            .await?,
+            legacy
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM conversation_entries")
+                .fetch_one(&db.pool)
+                .await?,
+            0
+        );
+        sqlx::query("DROP TRIGGER fail_entry").execute(&db.pool).await?;
+        c.persist().await?;
+        drop(c);
+        let c = chats.get(id).await?.unwrap();
+        assert_eq!(c.active_history().2[0].content.as_deref(), Some("old"));
+        assert_eq!(serde_json::to_string(&c.open().items)?, legacy);
+        assert!(chats.archive(id).await?);
+        assert!(chats.item_page(id, 1, 1).await?.is_none());
+        assert_eq!(serde_json::to_string(&chats.archived_items(id).await?.unwrap())?, legacy);
+        assert!(chats.restore(id).await?);
+        // Corrupt an unrelated position: a cold page must not decode the prefix.
+        sqlx::query("UPDATE conversation_entries SET payload='bad' WHERE stream='items' AND position=0")
+            .execute(&db.pool)
+            .await?;
+        let (start, page) = chats.item_page(id, usize::MAX, 2).await?.unwrap();
+        assert_eq!(start, 400);
+        assert!(matches!(
+            page.as_slice(),
+            [TranscriptItem::Thought { seconds: 400 }, TranscriptItem::Thought { seconds: 401 }]
+        ));
+        assert!(chats.item_page(id, 0, 5).await?.unwrap().1.is_empty());
+        assert!(chats.item_page(id, 3, 0).await?.unwrap().1.is_empty());
+        assert!(chats.delete(id).await?);
+        assert!(chats.item_page(id, 1, 1).await?.is_none());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM conversation_entries")
+                .fetch_one(&db.pool)
+                .await?,
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retry_writes_only_dirty_versions_and_appends() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let c = chats.create("test", None).await?;
+        let (tool, req, worker, summary) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        c.with(|st| {
+            st.stored.history.push(Message::user("unchanged"));
+            st.stored.items.push(TranscriptItem::Thought { seconds: 1 });
+        });
+        c.tool_started(tool, "test", &serde_json::json!({}));
+        c.with(|st| st.stored.items.push(request(req)));
+        c.register_runs(vec![run(worker)]);
+        c.summary_delta(summary, "a");
+        c.persist().await?;
+        sqlx::query("CREATE TRIGGER immutable_prefix BEFORE INSERT ON conversation_entries WHEN NEW.position=0 BEGIN SELECT RAISE(FAIL,'prefix rewritten'); END").execute(&db.pool).await?;
+        c.update_run(worker, true, |r| r.response.push('a'));
+        let snapshot = c.with(|st| st.persisted.snapshot(&st.stored, None))?;
+        assert_eq!(snapshot.rows.len(), 1);
+        c.update_run(worker, false, |r| {
+            r.response.push('b');
+            r.status = Status::Completed;
+        });
+        c.with(|st| st.persisted.committed(&snapshot));
+        c.finish_activity(tool, None, true, "done".into());
+        c.summary_delta(summary, "b");
+        c.with(|st| {
+            assert!(Conversation::set_request_state(st, req, RequestState::Denied));
+            st.stored.items.push(TranscriptItem::Thought { seconds: 2 });
+            st.stored.history.push(Message::assistant("new"));
+        });
+        sqlx::query("CREATE TRIGGER fail_tail BEFORE INSERT ON conversation_entries WHEN NEW.position=5 BEGIN SELECT RAISE(FAIL,'tail'); END").execute(&db.pool).await?;
+        assert!(c.persist().await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT item_count FROM conversations").fetch_one(&db.pool).await?,
+            5
+        );
+        sqlx::query("DROP TRIGGER fail_tail").execute(&db.pool).await?;
+        c.persist().await?;
+        assert!(c.with(|st| st.persisted.snapshot(&st.stored, None))?.rows.is_empty());
+        let fresh = Conversations::load(db).await?.get(c.id).await?.unwrap();
+        assert_eq!(serde_json::to_string(&fresh.open().items)?, serde_json::to_string(&c.open().items)?);
+        assert_eq!(fresh.active_history().2.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_old_entries_are_repaired_once() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let c = chats.create("test", None).await?;
+        c.register_runs(vec![run(Uuid::new_v4())]);
+        c.with(|st| st.stored.items.push(request(Uuid::new_v4())));
+        c.tool_started(Uuid::new_v4(), "subagent_run", &serde_json::json!({}));
+        c.persist().await?;
+        for _ in 0..2 {
+            let fresh = Conversations::load(db.clone()).await?.get(c.id).await?.unwrap();
+            let items = fresh.open().items;
+            assert_eq!(items.len(), 4);
+            assert!(matches!(&items[0],TranscriptItem::Subagent{run} if run.status==Status::Interrupted));
+            assert!(matches!(items[1], TranscriptItem::Request { state: RequestState::Cancelled, .. }));
+            assert!(matches!(items[2], TranscriptItem::Tool { ok: Some(false), .. }));
+        }
+        Ok(())
+    }
+}

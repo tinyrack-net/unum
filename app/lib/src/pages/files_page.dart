@@ -13,6 +13,7 @@ import '../l10n/localization.dart';
 import '../loading.dart';
 import '../queries.dart';
 import '../session.dart';
+import '../widgets.dart' show snack;
 
 import '../router.dart';
 
@@ -370,19 +371,22 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction {
             TRMenuItem(
               leadingIcon: const Icon(LucideIcons.messageSquare),
               onPressed: () async {
-                if (!(widget.session.conversations?.any((c) => c.id == t.conversation) ?? false)) {
-                  await widget.session.refreshConversations();
-                  if (!mounted) return;
-                  if (widget.session.conversationError == null &&
-                      !(widget.session.conversations?.any((c) => c.id == t.conversation) ?? false)) {
-                    await Navigator.of(context, rootNavigator: true).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) =>
-                            ArchiveViewer(session: widget.session, id: t.conversation, title: t.title!),
-                      ),
-                    );
-                    return;
-                  }
+                final bool active;
+                try {
+                  active = await widget.session.ensureConversation(t.conversation);
+                } on ApiException catch (e) {
+                  if (mounted) snack(context, e.message, error: true);
+                  return;
+                }
+                if (!mounted) return;
+                if (!active) {
+                  await Navigator.of(context, rootNavigator: true).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          ArchiveViewer(session: widget.session, id: t.conversation, title: t.title!),
+                    ),
+                  );
+                  return;
                 }
                 context.go(Routes.conversation(t.conversation));
               },

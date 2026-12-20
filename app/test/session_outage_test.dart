@@ -37,6 +37,7 @@ class _Backend implements LocalBackend {
                   'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
                 }),
           '/api/projects' => projects ?? _json([]),
+          '/api/conversations/page' => _html(404),
           '/api/conversations' => _json([]),
           _ => fail('Unexpected request: ${request.url}'),
         },

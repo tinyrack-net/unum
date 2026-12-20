@@ -22,7 +22,6 @@ class ActivityStore extends ChangeNotifier {
   ConversationActivity? operator [](String? id) => _items[id];
   Iterable<ConversationActivity> get all => _items.values;
   String? Function(String)? titleFor;
-  Iterable<String> Function()? knownIds;
   VoidCallback? syncList;
   ValueChanged<String>? open;
   CoreApi? _api;
@@ -75,7 +74,7 @@ class ActivityStore extends ChangeNotifier {
     _close();
     WebSocketChannel? channel;
     try {
-      final socket = WebSocketChannel.connect(api.config.ws('/api/events'));
+      final socket = WebSocketChannel.connect(api.config.activityStream());
       _socket = channel = socket;
       await socket.ready.timeout(const Duration(seconds: 10));
       if (socket != _socket) return;
@@ -106,14 +105,12 @@ class ActivityStore extends ChangeNotifier {
     switch (frame['type']) {
       case 'snapshot':
         final items = [for (final raw in frame['activities'] as List) ConversationActivity.fromJson(raw)];
-        final known = knownIds?.call().toSet();
-        final mismatch =
-            known != null && (known.length != items.length || items.any((a) => !known.contains(a.id)));
         seed(items);
         for (final id in _shown.toList()) {
           _dismiss(id);
         }
-        if (syncList != null && mismatch) _refresh();
+        // The activity snapshot is sparse, not an authoritative list of chats.
+        if (syncList != null) _refresh();
       case 'progress':
         final a = _items[frame['id']];
         if (!_snapshot || a == null || a.state != 'running' || a.turnId != frame['turn_id']) return;
@@ -132,13 +129,24 @@ class ActivityStore extends ChangeNotifier {
         final a = ConversationActivity.fromJson(frame['activity']);
         final previous = _items[a.id];
         if (previous != null && a.revision <= previous.revision) return;
-        _items[a.id] = a;
-        if (syncList != null && titleFor?.call(a.id) == null) _refresh();
+        _store(a);
+        if (syncList != null &&
+            (titleFor?.call(a.id) == null || (a.state == 'running' && previous?.turnId != a.turnId))) {
+          _refresh();
+        }
         if (a.state != 'waiting' && (!a.unread || previous?.state == 'waiting') || a.state == 'running') {
           _dismiss(a.id);
         }
         notifyListeners();
         if (previous != null) _alert(a, frame['notify'] as String?, frame['elapsed_ms'] as int?);
+    }
+  }
+
+  void _store(ConversationActivity a) {
+    if (a.state == 'idle' && !a.unread) {
+      _items.remove(a.id);
+    } else {
+      _items[a.id] = a;
     }
   }
 
@@ -208,6 +216,7 @@ class ActivityStore extends ChangeNotifier {
   @override
   void dispose() {
     connect(null);
+    _sync?.cancel();
     preferences.dispose();
     alerts.dispose();
     super.dispose();

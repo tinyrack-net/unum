@@ -48,7 +48,6 @@ class SettingsExits {
 class AppSession extends ChangeNotifier implements ChatObserver {
   late final recovery = Recovery(_retry);
   late final activity = ActivityStore()
-    ..knownIds = (() => (conversations ?? const <ConversationSummary>[]).map((c) => c.id))
     ..syncList = refreshConversations
     ..titleFor = (id) => conversations?.where((c) => c.id == id).firstOrNull?.title;
   final settingsExits = SettingsExits();
@@ -116,9 +115,14 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     activity.connect(null);
     _archiving.clear();
     _removed.clear();
+    _windows.clear();
+    _links.clear();
+    _refreshing = null;
+    openSidebarChat = null;
+    _loadingMore.clear();
+    _legacy = false;
     _checkingConversations = false;
     _running = null;
-    _conversationRevision++;
     _config = value == null || value.token == null
         ? value
         : CoreConfig(
@@ -318,11 +322,11 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         final q = queries;
         final folders = await q.fetch(Queries.projects);
         if (opening != _attempt) return;
-        final rows = await q.fetch(Queries.conversations);
+        final rows = await _readConversations(q, folders);
         if (opening != _attempt) return;
         projects = folders;
         if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
-        conversations = rows;
+        _applyConversations(rows);
       } on ApiException catch (e) {
         if (opening != _attempt) return;
         if (e.expired) return await _endSession(c, expired: true);
@@ -600,7 +604,6 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   bool conversationRemoved(String id) => _removed.contains(id);
   bool _checkingConversations = false;
   String? _running;
-  int _conversationRevision = 0;
 
   bool archiveBusy(String id) =>
       _running == id || _archiving.contains(id) || const {'running', 'waiting'}.contains(activity[id]?.state);
@@ -627,28 +630,242 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     unawaited(refreshConversations());
   }
 
-  Future<void> refreshConversations() async {
+  // A null scope is the global list, not the union of projects.
+  final _windows = <String?, _Window>{};
+  final _loadingMore = <String?, Object>{};
+  bool _legacy = false;
+  bool hasMoreConversations(String? project) => _windows[project]?.cursor != null;
+  bool loadingMoreConversations(String? project) => _loadingMore.containsKey(project);
+  String? openSidebarChat;
+  // Direct links sit after the ordered pages until their page is loaded.
+  final _links = <String>{};
+
+  Future<int> freshProjectCount(String id) async {
+    if (_legacy || isDemo) return (await api.conversations()).where((c) => c.project == id).length;
+    return api.projectConversationCount(id);
+  }
+
+  Future<void> expandProject(String id) async {
+    if (_windows.containsKey(null) && !_windows.containsKey(id)) await _loadPage(id);
+  }
+
+  void collapseProject(String id) {
+    _loadingMore.remove(id);
+    if (_windows.remove(id) == null) return;
+    conversations = conversations!.where((c) {
+      if (c.project != id) return true;
+      final keep = c.id == openSidebarChat || activity[c.id] != null;
+      if (keep) {
+        _links.add(c.id);
+      } else {
+        _links.remove(c.id);
+      }
+      return keep;
+    }).toList();
+    notifyListeners();
+  }
+
+  Future<_SidebarData> _readConversations(SessionQueries q, List<Project> folders) async {
+    Future<_SidebarData> legacy() async =>
+        (rows: await q.fetch(Queries.conversations), windows: const <String?, _Window>{}, link: null);
+    if (_legacy) return legacy();
+    final current = config;
+    final ConversationPage global;
+    try {
+      global = await q.api.conversationPage();
+    } on ApiException catch (e) {
+      if (e.status != 404) rethrow;
+      return legacy();
+    }
+    final windows = <String?, _Window>{};
+    final rows = <String, ConversationSummary>{};
+    // Only loaded scopes have windows. Replay their depth from fresh cursors,
+    // with at most four requests in flight regardless of the number of folders.
+    final scopes = <String?>[
+      null,
+      for (final p in folders)
+        if (_windows.containsKey(p.id)) p.id,
+    ].iterator;
+    Future<void> worker() async {
+      while (identical(current, config) && scopes.moveNext()) {
+        final scope = scopes.current;
+        final depth = _windows[scope]?.depth ?? 1;
+        var page = scope == null ? global : await q.api.conversationPage(project: scope);
+        for (var n = 1; ; n++) {
+          for (final c in page.items) {
+            rows[c.id] = c;
+          }
+          windows[scope] = (cursor: page.nextCursor, depth: n);
+          if (n >= depth || page.nextCursor == null || !identical(current, config)) break;
+          page = await q.api.conversationPage(project: scope, cursor: page.nextCursor);
+        }
+      }
+    }
+
+    await Future.wait(List.generate(4, (_) => worker()));
+    // Unmapped activity has a header indicator. Only revalidate the open chat,
+    // not every unread chat or row displaced by a change in ordering.
+    final open = openSidebarChat;
+    if (open != null &&
+        !rows.containsKey(open) &&
+        identical(current, config) &&
+        conversations?.any((c) => c.id == open) == true) {
+      final item = await q.api.conversationSummary(open);
+      if (item != null) rows[open] = item;
+      return (rows: rows.values.toList(), windows: windows, link: open);
+    }
+    return (rows: rows.values.toList(), windows: windows, link: null);
+  }
+
+  void _applyConversations(_SidebarData data) {
+    _legacy = data.windows.isEmpty;
+    _windows
+      ..clear()
+      ..addAll(data.windows);
+    _links.clear();
+    // Absence proves removal only for complete lists or a checked direct link.
+    for (final c in conversations ?? const <ConversationSummary>[]) {
+      if (_legacy ||
+          c.id == data.link ||
+          (_windows.containsKey(c.project) && !hasMoreConversations(c.project))) {
+        _removed.add(c.id);
+      }
+    }
+    _removed.removeAll(data.rows.map((c) => c.id));
+    if (data.link case final id? when !_removed.contains(id)) _links.add(id);
+    conversations = data.rows;
+  }
+
+  Future<void> loadMoreConversations(String? project) async {
+    if (hasMoreConversations(project)) await _loadPage(project);
+  }
+
+  Future<void> _loadPage(String? project) async {
+    if (_loadingMore.containsKey(project)) return;
+    final request = _loadingMore[project] = Object();
+    final window = _windows[project];
+    // A server page can prove an earlier removal was restored, but must not
+    // undo a local deletion that completed while the request was in flight.
+    final removedBefore = _removed.toSet();
+    if (window != null) notifyListeners();
+    try {
+      final page = await api.conversationPage(project: project, cursor: window?.cursor);
+      if (_loadingMore[project] != request || _windows[project] != window) return;
+      final rows = {
+        for (final c in conversations!)
+          if (!_links.contains(c.id)) c.id: c,
+      };
+      for (final c in page.items) {
+        if (removedBefore.contains(c.id)) _removed.remove(c.id);
+        if (_removed.contains(c.id)) continue;
+        _links.remove(c.id);
+        rows[c.id] = c;
+      }
+      conversations = [
+        ...rows.values,
+        for (final c in conversations!)
+          if (_links.contains(c.id)) c,
+      ];
+      _windows[project] = (cursor: page.nextCursor, depth: (window?.depth ?? 0) + 1);
+    } on ApiException catch (e) {
+      if (_loadingMore[project] != request) return;
+      if (!e.unauthorized) rethrow;
+      await unauthorized();
+    } finally {
+      if (_loadingMore[project] == request) {
+        _loadingMore.remove(project);
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Missing from a page is not evidence of archive. Scheduled runs can
+  /// also return 404 here, so this lookup alone never marks an ID removed.
+  Future<bool> ensureConversation(String id) async {
+    if (conversations?.any((c) => c.id == id) == true) return true;
+    final current = config;
+    if (_legacy) {
+      // Deep links can start during widget build. Defer the refresh notification.
+      await Future<void>.value();
+      if (!identical(config, current)) return false;
+      await refreshConversations();
+      if (conversationError case final message?) throw ApiException(0, message);
+      return conversations?.any((c) => c.id == id) == true;
+    }
+    final wasRemoved = _removed.contains(id);
+    final item = await api.conversationSummary(id);
+    if (!identical(current, config) || item == null || (!wasRemoved && _removed.contains(id))) return false;
+    if (conversations?.any((c) => c.id == id) != true) {
+      _removed.remove(id);
+      final stale = _links.where((key) => key != openSidebarChat && activity[key] == null).toSet();
+      _links
+        ..removeAll(stale)
+        ..add(id);
+      conversations = [...?conversations?.where((c) => !stale.contains(c.id)), item];
+      notifyListeners();
+    }
+    return true;
+  }
+
+  void _removeConversation(String id) {
+    _removed.add(id);
+    _links.remove(id);
+    final row = conversations?.where((c) => c.id == id).firstOrNull;
+    if (row == null) return;
+    if (_windows.containsKey(row.project)) _loadingMore.remove(row.project);
+    conversations = conversations!.where((c) => c.id != id).toList();
+  }
+
+  Future<void>? _refreshing;
+  bool _refreshAgain = false;
+
+  // Activity bursts share one worker pool and at most one trailing refresh.
+  Future<void> refreshConversations() {
+    if (_refreshing != null) {
+      _refreshAgain = true;
+      return _refreshing!;
+    }
+    final current = config;
+    return _refreshing = Future.microtask(() async {
+      try {
+        while (identical(current, config)) {
+          _refreshAgain = false;
+          await _refreshOnce();
+          if (!_refreshAgain) break;
+        }
+      } finally {
+        if (identical(current, config)) _refreshing = null;
+      }
+    });
+  }
+
+  Future<void> _refreshOnce() async {
     final current = config;
     if (current?.token == null) return;
-    final revision = ++_conversationRevision;
     conversationError = null;
     notifyListeners();
     try {
       final q = queries;
+      final beforeProjects = projects;
       final folders = await q.fetch(Queries.projects);
-      if (!identical(current, config) || revision != _conversationRevision) return;
-      final rows = await q.fetch(Queries.conversations);
-      if (!identical(current, config) || revision != _conversationRevision) return;
+      if (!identical(current, config)) return;
+      final before = conversations;
+      final open = openSidebarChat;
+      final rows = await _readConversations(q, folders);
+      if (!identical(current, config)) return;
+      // A socket creation, deep link or load-more completed during this read.
+      // Never classify those newer rows as removed from an older response.
+      if (before != conversations || beforeProjects != projects || open != openSidebarChat) {
+        _refreshAgain = true;
+        return;
+      }
       projects = folders;
       if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
-      final active = rows.map((c) => c.id).toSet();
-      _removed.addAll((conversations ?? const <ConversationSummary>[]).map((c) => c.id));
-      _removed.removeAll(active);
       _checkingConversations = false;
-      conversations = rows;
+      _applyConversations(rows);
       notifyListeners();
     } on ApiException catch (e) {
-      if (!identical(current, config) || revision != _conversationRevision) return;
+      if (!identical(current, config)) return;
       _checkingConversations = false;
       if (e.unauthorized) {
         await unauthorized();
@@ -661,6 +878,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   /// Adds a conversation created by the chat socket without a round trip.
   void addConversation(ConversationSummary c) {
+    _links.remove(c.id);
     _removed.remove(c.id);
     queries.invalidate([Queries.conversations]);
     conversations = [c, ...?conversations?.where((x) => x.id != c.id)];
@@ -682,6 +900,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     if (list == null) return;
     final i = list.indexWhere((c) => c.id == id);
     if (i <= 0) return;
+    _links.remove(id);
     conversations = [list[i], ...list.where((c) => c.id != id)];
     notifyListeners();
   }
@@ -712,10 +931,13 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     store.delete(null, id);
     for (final c in conversations ?? <ConversationSummary>[]) {
       if (c.project == id) {
+        _links.remove(c.id);
         _removed.add(c.id);
         store.delete(c.id, null);
       }
     }
+    _windows.remove(id);
+    _loadingMore.remove(id);
     projects = projects?.where((p) => p.id != id).toList();
     conversations = conversations?.where((c) => c.project != id).toList();
     notifyListeners();
@@ -728,8 +950,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     try {
       await api.archiveConversation(id);
       if (!identical(current, config)) return;
-      _removed.add(id);
-      conversations = conversations?.where((c) => c.id != id).toList();
+      _removeConversation(id);
     } finally {
       if (identical(current, config)) {
         _archiving.remove(id);
@@ -741,16 +962,17 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   Future<void> restoreConversation(String id) async {
     final current = config;
     await api.restoreConversation(id);
-    if (identical(current, config)) await refreshConversations();
+    if (!identical(current, config)) return;
+    _removed.remove(id);
+    await refreshConversations();
   }
 
   Future<void> deleteConversation(String id) async {
     final store = drafts;
     await api.deleteConversation(id);
     if (!identical(store, _drafts)) return;
-    _removed.add(id);
+    _removeConversation(id);
     store.delete(id, null);
-    conversations = conversations?.where((c) => c.id != id).toList();
     notifyListeners();
   }
 
@@ -772,3 +994,6 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     notifyListeners();
   }
 }
+
+typedef _Window = ({String? cursor, int depth});
+typedef _SidebarData = ({List<ConversationSummary> rows, Map<String?, _Window> windows, String? link});

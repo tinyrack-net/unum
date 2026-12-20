@@ -281,6 +281,7 @@ class DemoBackend implements LocalBackend {
       if (flags.contains(DemoFlag.error)) return reply({'error': 'Demo · HTTP 503'}, 503);
     }
     _Json body() => jsonDecode(request.body) as _Json;
+    if (path == '/api/conversations/page') return reply({}, 404);
     if (path == '/api/conversations/archived') return reply({'days': archiveDays, 'conversations': archives});
     if (method == 'PUT' && path == '/api/conversations/retention') {
       archiveDays = body()['days'] as int;
@@ -295,6 +296,10 @@ class DemoBackend implements LocalBackend {
     }
     if (path.startsWith('/api/conversations/') && request.url.pathSegments.length == 4) {
       final id = request.url.pathSegments[2];
+      if (path.endsWith('/summary')) {
+        final item = summaries.where((s) => s['id'] == id).firstOrNull;
+        return item == null ? reply({}, 404) : reply(item);
+      }
       final archived = archives.where((a) => a['conversation']['id'] == id).firstOrNull;
       if (path.endsWith('/archive') && method == 'GET' && archived != null) {
         return reply([
