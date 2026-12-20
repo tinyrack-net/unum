@@ -1,14 +1,52 @@
 # UI debugging
 
+## Capture first
+
+Use the app's real widgets and in-process demo backend without a live account,
+Docker, deploy/.env or localhost:7000. Install Playwright Chromium if needed
+(uv run --with playwright playwright install chromium).
+
+```bash
+scripts/capture chat.new settings.mcp
+scripts/capture chat.streaming --device mobile --theme dark
+scripts/capture env.loading env.error settings.mcp.empty
+scripts/capture chat.new --before out/captures/<previous-id>
+scripts/capture chat.new --watch --device mobile --theme light
+scripts/capture chat.new --widget
+```
+
+Use IDs from Scenario.all in app/lib/src/demo/demo_panel.dart (including
+settings.<category-slug>). For example chat.approval, chat.markdown,
+chat.attachments, env.default, auth.setup, settings.scheduled-tasks.
+Use a separate argument per scenario; device and theme accept comma lists.
+Default: desktop 1280×800 and mobile 390×844 in light and dark. Inspect the
+PNGs, then share out/captures/<id>/overview.png. The manifest records dimensions,
+mode, elapsed seconds and optional pixel-change bounds. Compare images show
+before, after and absolute difference in that order. Compare like-for-like;
+animations and dynamic data can differ without a regression.
+
+* Default: a dedicated profile build cached per checkout, served briefly on
+  loopback to isolated Playwright Chromium contexts. --rebuild bypasses the
+  cache (use after editing external package sources). Cold builds can be slow.
+* --watch: hold the debug web compiler in the foreground while editing Dart.
+  Enter requests a hot restart and captures again; q or EOF closes it. Restart
+  the command after dependency/asset changes. One capture command per checkout
+  at a time. Timings exclude initial compiler startup in watch mode.
+* --widget: render with Flutter test and bundled fonts for geometry checks.
+  Native build hooks can make a cold run slower than cached web rendering.
+  Widget screenshots do not verify browser behavior.
+
+## Optional manual server (not a completion step)
+
 The Flutter web build is driven with Playwright through Flutter's semantics
 tree, the same tree screen readers use. No screen scraping or desktop
 automation: selectors are visible labels, and failures print the tree.
 
 ```bash
 scripts/ui/dev.sh build    # flutter build web --profile (source maps)
-scripts/ui/dev.sh start    # local unum-server on :7002, fresh data, prints setup code
-uv run scripts/ui/tour.py http://127.0.0.1:7002 <setup-code> out/ [--chat]
-uv run scripts/ui/probe.py http://127.0.0.1:7002 shot.png dark 1280x800
+scripts/ui/dev.sh start    # prints dynamic URL and setup code; fresh data
+uv run scripts/ui/tour.py <printed-url> <setup-code> out/ [--chat]
+uv run scripts/ui/probe.py <printed-url> shot.png dark 1280x800
 scripts/ui/dev.sh stop
 ```
 

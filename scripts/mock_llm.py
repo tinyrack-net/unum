@@ -297,4 +297,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8900)
     a = ap.parse_args()
-    Server(("0.0.0.0", a.port), Handler).serve_forever()
+    srv = Server(("0.0.0.0", a.port), Handler)
+    print(srv.server_port, flush=True)
+    srv.serve_forever()

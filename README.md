@@ -396,17 +396,40 @@ Run `scripts/test.sh ui-context` for the mock switch and command flow, or
 
 ## Tests
 
+Run from a Linux/WSL2 worktree with Python 3.11+, uv, Flutter and Cargo.
+Only integration suites need Docker. Check the selection before running:
+
 ```bash
-scripts/test.sh            # everything, in parallel, against a scripted mock LLM
-UNUM_TOKEN=<session> scripts/smoke.sh   # read-only connection check
-scripts/external-check.sh  # disposable Postgres restore and Moto S3 round trip
+scripts/test --plan                  # merge base with main + local files
+scripts/check                        # scoped static checks
+scripts/test                         # scoped tests and visual evidence
+scripts/test --base origin/main      # choose a different comparison ref
+scripts/test flutter:chat            # named group or flutter:<test basename without _test>
+scripts/test rust:unum-core          # one package
+scripts/capture chat.new settings.mcp # mock-only; see scripts/ui/README.md
+scripts/test ui-mcp 'ui-requests*2'  # suites without unrelated checks
+scripts/test external                # disposable Postgres restore and Moto S3
+scripts/test --full                  # legacy scripts/test.sh, including native suites
+scripts/stats                        # local timings and web capture cache hit rate
+UNUM_TOKEN=<session> scripts/smoke.sh # optional read-only connection check
 ```
 
-`scripts/test.sh` runs the Rust and Flutter checks and builds the images,
-then starts one isolated stack per suite (API end-to-end, vault, browser,
-MCP, and Playwright UI suites) and runs them side by side. No real LLM is
-called: `scripts/mock_llm.py` answers with scripts written into each chat
-message. See AGENTS.md.
+Selection is a heuristic, not a coverage guarantee. It includes staged,
+unstaged and non-ignored untracked files; use explicit targets to override it.
+If main is unavailable the default base is HEAD. Review the plan for shared
+contracts, platform behavior and screens that need a specific scenario.
+Unknown top-level changes can trigger the full regression. A docs-only change
+requires no build. Run external separately for persistence changes.
+
+Named suites use isolated Compose projects, tags, volumes, leased subnets and
+OS-assigned ports. They use scripted fixtures, not deploy/.env or a real LLM.
+JOBS=2 limits suite concurrency. KEEP=1 retains integration stacks for inspection
+(not the host fixtures). Logs and timings are under out/runs/<id>/; the wrapper
+and the suite runner each print their directory. scripts/clean --run <id>
+removes an inactive integration run's Docker resources, not its logs. Use
+scripts/clean --stale for runs older than a day in this checkout. On WSL the
+Windows suites copy local sources to temporary snapshots, not a shared checkout.
+Android serializes access to the dedicated unum_test emulator. No push needed.
 
 For a separate, **billable** discovery behavior evaluation, set the Bifrost
 LLM settings in the ignored `deploy/.env` (model `opencode-go/deepseek-v4.1-flash`),
