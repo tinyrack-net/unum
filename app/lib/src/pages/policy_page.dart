@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 
@@ -153,16 +154,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T> {
 
   Widget loading(Widget child) => error == null
       ? LoadingRegion(child: child)
-      : Column(
-          children: [
-            ErrorAlert(error!, title: context.l10n.policyCouldNotLoadPermissions),
-            TRButton(
-              appearance: TRAppearance.outline,
-              onPressed: loadPolicy,
-              child: Text(context.l10n.commonTryAgain),
-            ),
-          ],
-        );
+      : SettingsErrorState(error!, title: context.l10n.policyCouldNotLoadPermissions, retry: loadPolicy);
 
   Widget _selector(String key, {bool readOnly = false, String? label}) {
     final p = policy!;
@@ -245,24 +237,11 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
 
   Future<void> _reset() async {
     final p = policy!;
-    final ok = await showTRAlertDialog<bool>(
-      context: context,
-      builder: (context) => TRAlertDialog(
-        title: Text(context.l10n.policyResetPermissions),
-        description: Text(context.l10n.policyResetToAuto),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.commonCancel),
-          ),
-          TRButton(
-            intent: TRIntent.danger,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.policyResetAction),
-          ),
-        ],
-      ),
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.policyResetPermissions,
+      action: context.l10n.policyResetAction,
+      description: context.l10n.policyResetToAuto,
     );
     if (ok == true && mounted) await save(p.change(mode: 'auto', rules: {}));
   }
@@ -276,12 +255,10 @@ class _PolicySettingsState extends State<PolicySettings> with _PolicyEditor {
             .where((k) => !known.contains(k) && !k.startsWith('service:') && !k.startsWith('read:service:'))
             .toList() ??
         [];
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(context.l10n.settingsPolicy),
-        contentMaxWidth: pageMaxWidth,
-      ),
+    return SettingsPage(
+      pattern: const Preferences(),
+      leading: widget.leading,
+      title: Text(context.l10n.settingsPolicy),
       children: [
         if (p == null && error != null)
           loading(const SizedBox.shrink())

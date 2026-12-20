@@ -1,4 +1,7 @@
 import 'package:flutter/services.dart';
+
+import '../settings_framework.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -59,12 +62,10 @@ class _AboutPageState extends State<AboutPage> {
     final session = widget.session;
     final l = context.l10n;
     final address = CoreConfig.normalize(session.config!.baseUrl);
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(l.settingsAbout),
-        contentMaxWidth: pageMaxWidth,
-      ),
+    return SettingsPage(
+      pattern: const Information(),
+      leading: widget.leading,
+      title: Text(l.settingsAbout),
       children: [
         FutureBuilder(
           future: info,

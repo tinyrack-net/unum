@@ -18,7 +18,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 class _Session implements AppSession {
   @override
-  Future<bool> Function()? confirmInstructionsExit;
+  final settingsExits = SettingsExits();
   @override
   final _Api api = _Api();
   @override
@@ -31,7 +31,17 @@ class _Session implements AppSession {
 class _Api implements CoreApi {
   CustomInstructions saved = const CustomInstructions(content: 'original');
   @override
-  Future<CustomInstructions> instructions([CustomInstructions? value]) async => saved = value ?? saved;
+  Future<CustomInstructions> instructions([CustomInstructions? value]) async {
+    if (value != null) {
+      writesToInstructions++;
+      await saving?.future;
+      saved = value;
+    }
+    return saved;
+  }
+
+  Completer<void>? saving;
+  int writesToInstructions = 0;
   @override
   Future<LlmProviders> providers() async => LlmProviders.fromJson({
     'default_id': 'initial',
@@ -234,6 +244,54 @@ void main() {
     expect(tester.getCenter(find.text('Language model')).dy, tester.getCenter(find.text('Settings')).dy);
   });
 
+  testWidgets('two saves share one write and back cannot dismiss a pending save', (t) async {
+    final session = _Session();
+    addTearDown(session.queries.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: InstructionsPage(session: session)),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), 'draft');
+    await t.pumpAndSettle();
+    final save = t.widget<TRButton>(find.widgetWithText(TRButton, 'Save')).onPressed!;
+    final pending = session.api.saving = Completer<void>();
+    save();
+    save();
+    await t.pump();
+    expect(session.api.writesToInstructions, 1);
+    expect(await session.settingsExits.check(SettingsDraft.instructions), isFalse);
+    pending.completeError(const ApiException(500, 'Write failed'));
+    await t.pumpAndSettle();
+    expect(find.text('Write failed'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+    final first = session.settingsExits.check(SettingsDraft.instructions);
+    final second = session.settingsExits.check(SettingsDraft.instructions);
+    await t.pumpAndSettle();
+    expect(find.byType(TRAlertDialog), findsOneWidget);
+    await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Cancel')));
+    await t.pumpAndSettle();
+    expect(await first, isFalse);
+    expect(await second, isFalse);
+    session.api.saving = null;
+    await t.tap(find.text('Save'));
+    await t.pumpAndSettle();
+    expect(session.api.saved.content, 'draft');
+    expect(await session.settingsExits.check(SettingsDraft.instructions), isTrue);
+  });
+  test('disposing an outgoing editor cannot unguard its replacement', () async {
+    final exits = SettingsExits();
+    final leave = exits.register(SettingsDraft.note, () async => true);
+    final release = exits.register(SettingsDraft.note, () async => false);
+    leave();
+    expect(await exits.check(SettingsDraft.note), isFalse);
+    expect(await exits.check(SettingsDraft.skill), isTrue);
+    release();
+    expect(await exits.check(SettingsDraft.note), isTrue);
+  });
   testWidgets('instructions count Unicode, cancel edits, preserve disabled text and confirm reset', (
     tester,
   ) async {

@@ -108,7 +108,7 @@ class LoadingIdentities extends StatelessWidget {
   final int count;
 
   @override
-  Widget build(BuildContext context) => TRDividedRows(
+  Widget build(BuildContext context) => TRSettingsForm(
     children: [
       for (var i = 0; i < count; i++)
         Row(

@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 
@@ -28,15 +29,16 @@ class CapsulesSettings extends StatefulWidget {
   State<CapsulesSettings> createState() => _CapsulesState();
 }
 
-class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
+class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn, SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.session;
   @override
   void reload() => load(name: widget.name);
   CoreApi get api => widget.session.api;
   List<String>? names;
   String? opening;
   Map<String, dynamic>? selected;
-  String? error;
-  bool busy = false;
+
   @override
   void initState() {
     super.initState();
@@ -45,67 +47,28 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
     reload();
   }
 
-  Future<void> load({String? name, bool? reset}) async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      if (name != selected?['name']) opening = name;
-      error = null;
-    });
-    try {
-      if (reset != null && name != null) {
-        final action = reset ? context.l10n.capsulesResetData : context.l10n.capsulesUninstall;
-        final ok = await showTRAlertDialog<bool>(
-          context: context,
-          builder: (c) => TRAlertDialog(
-            title: Text(context.l10n.capsulesConfirmAction(action.toString(), name.toString())),
-            description: Text(
-              reset ? context.l10n.capsulesResetWarning : context.l10n.capsulesTheCodeTestsAndPrivateDataWill,
-            ),
-            actions: [
-              TRButton(
-                appearance: TRAppearance.ghost,
-                onPressed: () => Navigator.pop(c, false),
-                child: Text(context.l10n.commonCancel),
-              ),
-              TRButton(intent: TRIntent.danger, onPressed: () => Navigator.pop(c, true), child: Text(action)),
-            ],
-          ),
-        );
-        if (ok != true) return;
-        if (reset) {
-          await api.resetCapsule(name);
-        } else {
-          await api.uninstallCapsule(name);
-          if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
-          return;
-        }
-      }
-      final capsules = name == null ? await widget.session.queries.fetch(Queries.capsules) : null;
-      final details = name == null ? null : await api.capsuleInfo(name);
-      if (mounted) {
-        setState(() {
-          names = capsules;
-          selected = details;
-        });
-      }
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else if (mounted) {
-        setState(() => error = e.message);
-      }
-    } catch (e) {
-      if (mounted) setState(() => error = e.toString());
-    } finally {
-      if (mounted) {
-        setState(() {
-          busy = false;
-          opening = null;
-        });
+  @override
+  void settled() => opening = null;
+  Future<void> load({String? name, bool? reset}) => run(() async {
+    if (name != selected?['name']) opening = name;
+    if (reset != null && name != null) {
+      if (reset) {
+        await api.resetCapsule(name);
+      } else {
+        await api.uninstallCapsule(name);
+        if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
+        return;
       }
     }
-  }
+    final capsules = name == null ? await widget.session.queries.fetch(Queries.capsules) : null;
+    final details = name == null ? null : await api.capsuleInfo(name);
+    if (mounted) {
+      setState(() {
+        names = capsules;
+        selected = details;
+      });
+    }
+  });
 
   Future<void> _sources(Map<String, dynamic> data, Map<String, String> files, bool legacy) async {
     final name = data['name'] as String;
@@ -167,53 +130,43 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
         }
       }
     }
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(widget.name ?? context.l10n.settingsCapsules),
-        contentMaxWidth: pageMaxWidth,
-        paneActions: [
-          TRPaneAction(
-            iconOnly: true,
-            label: context.l10n.capsulesRefresh,
-            icon: LucideIcons.refreshCw,
-            onPressed: busy ? null : reload,
-          ),
-        ],
-      ),
+    final refresh = TRPaneAction(
+      iconOnly: true,
+      label: context.l10n.capsulesRefresh,
+      icon: LucideIcons.refreshCw,
+      onPressed: busy ? null : reload,
+    );
+    return SettingsPage(
+      pattern: widget.name == null ? Collection(secondary: [refresh]) : Detail(refresh: refresh),
+      leading: widget.leading,
+      title: Text(widget.name ?? context.l10n.settingsCapsules),
+      error: error,
+      retry: reload,
       children: [
-        if (error != null) ErrorAlert(error!),
-
         if (widget.name == null) ...[
-          if (names == null && busy)
-            const LoadingRegion(
-              child: LoadingRows(
-                settings: true,
-                leading: Icon(LucideIcons.blocks),
-                trailing: Icon(LucideIcons.chevronRight),
-              ),
-            )
-          else if (names?.isEmpty ?? false)
-            TRSettingsGroup(
-              children: [
-                TRNavigationRow.staticContent(
-                  label: Text(l.capsulesEmpty),
-                  description: Text(l.capsulesIntroduction),
-                ),
-              ],
-            )
-          else if (names != null)
-            TRSettingsGroup(
-              children: [
-                for (final capsule in names ?? const <String>[])
-                  TRNavigationRow(
-                    label: Text(capsule),
-                    leading: const Icon(LucideIcons.blocks),
-                    onPressed: () => context.go(Routes.detail(SettingsCategory.capsules, capsule)),
-                  ),
-              ],
+          ...settingsCollection(
+            items: names,
+            error: error,
+            skeleton: const LoadingRows(
+              settings: true,
+              leading: Icon(LucideIcons.blocks),
+              trailing: Icon(LucideIcons.chevronRight),
             ),
-          if (names?.isNotEmpty == true) TRText(l.capsulesIntroduction, color: TRTextColor.muted),
+            empty: SettingsEmptyState(l.capsulesEmpty, description: l.capsulesIntroduction),
+            content: (capsules) => [
+              TRSettingsGroup(
+                children: [
+                  for (final capsule in capsules)
+                    TRNavigationRow(
+                      label: Text(capsule),
+                      leading: const Icon(LucideIcons.blocks),
+                      onPressed: () => context.go(Routes.detail(SettingsCategory.capsules, capsule)),
+                    ),
+                ],
+              ),
+              TRText(l.capsulesIntroduction, color: TRTextColor.muted),
+            ],
+          ),
         ],
         if (opening != null) ...[
           Section.list(
@@ -256,23 +209,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
           Section(
             title: l.sourceData,
             description: l.capsulesPrivateStorage('…'),
-            child: LoadingRegion(
-              child: Wrap(
-                spacing: TRSpacing.medium,
-                runSpacing: TRSpacing.small,
-                children: [
-                  for (final action in [l.capsulesResetData, l.capsulesUninstall])
-                    LoadingSlot(
-                      TRButton(
-                        intent: TRIntent.danger,
-                        appearance: TRAppearance.ghost,
-                        onPressed: null,
-                        child: Text(action),
-                      ),
-                    ),
-                ],
-              ),
-            ),
+            child: const LoadingRegion(child: LoadingRows(settings: true, widths: [.4, .5])),
           ),
         ] else if (name != null) ...[
           if (script == null)
@@ -329,13 +266,15 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
           Section(
             title: l.sourceData,
             description: l.capsulesPrivateStorage(selected!['stored_keys'].toString()),
-            child: TRSettingsGroup(
-              children: [
+            child: SettingsDangerZone(
+              busy: busy,
+              actions: [
                 for (final (reset, action) in [(true, l.capsulesResetData), (false, l.capsulesUninstall)])
-                  TRNavigationRow(
-                    label: TRText(action, color: TRTextColor.danger),
-                    disclosure: false,
-                    onPressed: busy ? null : () => load(name: name, reset: reset),
+                  (
+                    label: action,
+                    title: l.capsulesConfirmAction(action, name),
+                    description: reset ? l.capsulesResetWarning : l.capsulesTheCodeTestsAndPrivateDataWill,
+                    confirmed: () => load(name: name, reset: reset),
                   ),
               ],
             ),

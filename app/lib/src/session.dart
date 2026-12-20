@@ -21,13 +21,29 @@ import 'settings.dart';
 /// Where the boot flow stands. The router redirects on it.
 enum AppStage { loading, connect, unreachable, setup, login, ready }
 
+/// One guard per nested settings editor, not one shared flag across routes.
+enum SettingsDraft { skill, note, schedule, instructions, server }
+
+class SettingsExits {
+  final _guards = <SettingsDraft, Future<bool> Function()>{};
+  void Function() register(SettingsDraft draft, Future<bool> Function() confirm) {
+    _guards[draft] = confirm;
+    // During route transitions the incoming page can register before the old
+    // page disposes. An old completion must never clear the new page's guard.
+    return () {
+      if (_guards[draft] == confirm) _guards.remove(draft);
+    };
+  }
+
+  FutureOr<bool> check(SettingsDraft draft) => _guards[draft]?.call() ?? true;
+}
+
 /// App-wide state: server, sign-in and the conversation list.
 ///
 /// The router listens to it, so signing in or out moves to the right route
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
-  Future<bool> Function()? confirmSkillExit, confirmNoteExit, confirmScheduleExit;
-  Future<bool> Function()? confirmInstructionsExit, confirmServerExit;
+  final settingsExits = SettingsExits();
   AppSession({SettingsStore? store, LocalServer? localServer})
     : _callback = oidc.takeCallback(),
       _store = store ?? SettingsStore() {

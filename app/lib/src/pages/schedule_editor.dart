@@ -17,14 +17,15 @@ class _Editor extends StatefulWidget {
   State<_Editor> createState() => _EditorState();
 }
 
-class _EditorState extends State<_Editor> {
+class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEditorController {
+  @override
+  AppSession get actionSession => widget.session;
   late final api = widget.session.api;
   final fields = <String, TextEditingController>{};
   String getText(String key) => fields[key]!.text.trim();
   String frequency = 'once', type = 'agent', project = '', notify = 'always', capsule = '';
   Set<int> weekdays = {1, 2, 3, 4, 5};
-  bool last = false, busy = false, zoneEdited = false;
-  String? error;
+  bool last = false, zoneEdited = false;
   List<int> upcoming = [];
   List<String> capsules = [], tools = [];
   String tool = '';
@@ -45,14 +46,11 @@ class _EditorState extends State<_Editor> {
   late final (String, String, String, String, String, String, bool, String) _initialOptions;
   (String, String, String, String, String, String, bool, String) get _options =>
       (frequency, type, project, notify, capsule, tool, last, (weekdays.toList()..sort()).join(','));
-  Future<bool> _leave() async {
-    if (busy) return false;
-    if (_initialOptions == _options &&
-        fields.entries.every((entry) => entry.value.text == _initialFields[entry.key])) {
-      return true;
-    }
-    return confirmDiscard(context);
-  }
+  @override
+  bool get saving => busy;
+  @override
+  bool get dirty =>
+      _initialOptions != _options || fields.entries.any((e) => e.value.text != _initialFields[e.key]);
 
   bool get updating => widget.task != null && !widget.duplicate;
   @override
@@ -95,7 +93,7 @@ class _EditorState extends State<_Editor> {
     }
     _initialFields = fields.map((k, v) => MapEntry(k, v.text));
     _initialOptions = _options;
-    widget.session.confirmScheduleExit = _leave;
+    protect(widget.session, SettingsDraft.schedule);
     load();
   }
 
@@ -123,7 +121,6 @@ class _EditorState extends State<_Editor> {
 
   @override
   void dispose() {
-    if (widget.session.confirmScheduleExit == _leave) widget.session.confirmScheduleExit = null;
     for (final c in fields.values) {
       c.dispose();
     }
@@ -172,37 +169,26 @@ class _EditorState extends State<_Editor> {
       },
     },
   };
-  Future<void> submit(bool preview) async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      if (preview) {
-        final key = jsonEncode(trigger());
-        final times = await api.previewSchedule(trigger());
-        if (mounted && key == jsonEncode(trigger())) upcoming = times;
-        return;
-      }
-      final d = definition();
-      String id;
-      if (updating) {
-        id = widget.task!.id;
-        await api.changeSchedule(widget.task!, 'edit', d);
-      } else {
-        id = await api.createSchedule(d);
-      }
-      if (mounted) {
-        if (widget.session.confirmScheduleExit == _leave) widget.session.confirmScheduleExit = null;
-        widget.onClose(id);
-      }
-    } catch (e) {
-      error = e.toString();
-    } finally {
-      if (mounted) setState(() => busy = false);
+  Future<void> submit(bool preview) => run(() async {
+    if (preview) {
+      final key = jsonEncode(trigger());
+      final times = await api.previewSchedule(trigger());
+      if (mounted && key == jsonEncode(trigger())) upcoming = times;
+      return;
     }
-  }
+    final d = definition();
+    String id;
+    if (updating) {
+      id = widget.task!.id;
+      await api.changeSchedule(widget.task!, 'edit', d);
+    } else {
+      id = await api.createSchedule(d);
+    }
+    if (mounted) {
+      releaseDraft();
+      widget.onClose(id);
+    }
+  });
 
   void update(VoidCallback f) => setState(() {
     f();
@@ -225,16 +211,10 @@ class _EditorState extends State<_Editor> {
     'Timeout' => context.l10n.scheduleTimeout,
     _ => key,
   };
-  Widget _group(String title, String hint, List<Widget> children) => AbsorbPointer(
-    absorbing: busy,
-    child: ExcludeFocus(
-      excluding: busy,
-      child: Section(
-        title: title,
-        description: hint,
-        child: TRSettingsForm(children: children),
-      ),
-    ),
+  Widget _group(String title, String hint, List<Widget> children) => Section(
+    title: title,
+    description: hint,
+    child: TRSettingsForm(children: children),
   );
   Widget field(String key, [String? hint]) => TRTextField(
     label: _fieldLabel(key),
@@ -248,21 +228,16 @@ class _EditorState extends State<_Editor> {
   @override
   Widget build(BuildContext context) {
     final projectMap = {'': context.l10n.notesGlobal, for (final p in projects) p.id: p.name};
-    return PageBody(
-      header: TRPaneHeader(
-        leading: widget.leading,
-        title: Text(updating ? context.l10n.scheduleEdit : context.l10n.scheduleNew),
-        contentMaxWidth: pageMaxWidth,
-        paneActions: [
-          TRPaneAction(
-            intent: TRIntent.primary,
-            label: updating ? context.l10n.scheduleSave : context.l10n.scheduleCreate,
-            onPressed: busy ? null : () => submit(false),
-          ),
-        ],
+    return SettingsPage(
+      pattern: Editing(
+        label: updating ? context.l10n.scheduleSave : context.l10n.scheduleCreate,
+        busy: busy,
+        save: () => submit(false),
       ),
+      leading: widget.leading,
+      title: Text(updating ? context.l10n.scheduleEdit : context.l10n.scheduleNew),
+      error: error,
       children: [
-        if (error != null) ErrorAlert(error!),
         if (updating) TRText(context.l10n.scheduleRestart, color: TRTextColor.muted),
         _group(context.l10n.scheduleTask, context.l10n.scheduleSafety, [
           field('Name'),
