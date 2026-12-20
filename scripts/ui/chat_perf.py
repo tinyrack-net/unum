@@ -1,0 +1,230 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["playwright>=1.48", "httpx"]
+# ///
+"""uv run scripts/ui/chat_perf.py [--web app/build/web] [--headed]
+
+Use an existing Flutter JS profile build. JSON lines measure browser callbacks,
+Flutter submissions (not presented frames), and logical pixels at submission.
+"""
+
+import argparse
+import asyncio
+import json
+import math
+import re
+import sys
+import threading
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import httpx
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import mock_llm
+
+MODES = ('idle', 'scroll', 'follow', 'stream-scroll')
+API = {
+    '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
+                        llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+    '/api/conversations': [dict(id='example', title='Example chat', created_at=0, updated_at=0)],
+    '/api/schedules/unread': 0, '/api/settings/features': {},
+    '/api/settings/providers': dict(providers=[], presets=[]),
+}
+
+
+def instrument(web):
+    js = (web / 'main.dart.js').read_text(encoding='utf8')
+    # Retain the object, not the layout-time value: wheel and ballistic updates
+    # can change pixels without another applyContentDimensions call.
+    for name, pattern, probe in [
+        ('_TranscriptPosition.applyContentDimensions',
+         r'\._TranscriptPosition\.prototype = \{(?:(?!\n  \};).)*?\n    applyContentDimensions\$2\([^)]*\) \{',
+         'window.chatPosition = this;'),
+        ('renderScene', r'\n    renderScene\$2\([^)]*\) \{', '''
+         if (window.chatPosition) {
+           window.chatLast = window.chatPosition._pixels;
+           window.chatSample?.scenes.push([performance.now(), window.chatLast]);
+         }'''),
+    ]:
+        js, count = re.subn(pattern, lambda m: m[0] + probe, js, flags=re.S)
+        if count != 1:
+            sys.exit(f'Profile JS anchor {name}: expected 1 match, found {count}')
+    return js
+
+
+def body(text, stream=False):
+    return dict(model='mock-model', messages=[dict(role='user', content=text)], stream=stream)
+
+
+def stats(values):
+    if not values:
+        return None
+    values = sorted(values)
+    return {k: round(values[math.ceil(q * len(values)) - 1], 2)
+            for k, q in [('p50', .5), ('p95', .95), ('max', 1)]}
+
+
+def report(sample, mode, chunks):
+    seconds = sample['ms'] / 1000
+
+    def timing(times):
+        return dict(count=len(times), hz=round(len(times) / seconds, 1),
+                    gap_ms=stats([b - a for a, b in zip(times, times[1:])]))
+
+    prev = sample['initial']
+    steps = []
+    for t, px in sample['scenes']:
+        if px is None:
+            raise RuntimeError('renderScene: invalid _TranscriptPosition._pixels anchor')
+        if px != prev:
+            steps.append((t, px - prev))
+        prev = px
+    if mode != 'idle' and not steps:
+        raise RuntimeError(f'{mode}: no submitted scroll movement; check fixture and anchors')
+    return dict(mode=mode, ms=round(sample['ms']), chunks=chunks, wheels=sample['wheels'],
+                raf=timing(sample['raf']), scenes=timing([t for t, _ in sample['scenes']]),
+                movement=timing([t for t, _ in steps]), net_px=round(prev - sample['initial'], 2),
+                abs_step_px=stats([abs(d) for _, d in steps]))
+
+
+async def run(browser, web, js, client, doc, mode, args):
+    live = mode in ('follow', 'stream-scroll')
+    manual = mode in ('scroll', 'stream-scroll')
+    page = await browser.new_page(viewport=dict(width=args.width, height=args.height), service_workers='block')
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+
+    async def route(r):
+        url = urlsplit(r.request.url)
+        if url.netloc != '127.0.0.1':
+            return await r.abort()
+        if url.path.startswith('/api/'):
+            return await r.fulfill(json=API.get(url.path, []))
+        if url.path == '/main.dart.js':
+            return await r.fulfill(body=js, content_type='application/javascript')
+        path = (web / ('index.html' if url.path == '/c/example' else unquote(url.path[1:]))).resolve()
+        if path.is_relative_to(web) and path.is_file():
+            mime = {'.js': 'application/javascript', '.wasm': 'application/wasm'}
+            return await r.fulfill(path=path, content_type=mime.get(path.suffix))
+        await r.fulfill(status=404)
+
+    opened = asyncio.get_running_loop().create_future()
+
+    def socket(ws):
+        def send(kind, **fields):
+            ws.send(json.dumps(dict(type=kind, **fields)))
+
+        def receive(msg):
+            if json.loads(msg)['type'] == 'open':
+                send('opened', id='example', running=live, items=[dict(type='user', text='Report'),
+                     dict(type='assistant', text=doc), dict(type='user', text='Live')])
+                if not opened.done():
+                    opened.set_result(send)
+        ws.on_message(receive)
+
+    chunks = 0
+
+    async def stream(send):
+        nonlocal chunks
+        send('assistant_start')
+        async with client.stream('POST', '/v1/chat/completions', json=body('@slow 0.012 reading*800', True)) as res:
+            res.raise_for_status()
+            async for line in res.aiter_lines():
+                if line.startswith('data: {'):
+                    text = json.loads(line[6:])['choices'][0]['delta'].get('content')
+                    if text:
+                        send('assistant_delta', text=text)
+                        chunks += 1
+
+    await page.route('**/*', route)
+    await page.route_web_socket(re.compile('.*'), socket)
+    await page.add_init_script('''
+        localStorage.setItem('flutter.core.url', JSON.stringify(location.origin));
+        localStorage.setItem('flutter.core.token', JSON.stringify('fixture'));
+        addEventListener('wheel', () => { if (window.chatSample) chatSample.wheels++; }, true);
+    ''')
+    task = None
+    try:
+        await page.goto('http://127.0.0.1/c/example')
+        send = await asyncio.wait_for(opened, 15)
+        try:
+            await page.wait_for_function('Number.isFinite(window.chatLast) && chatLast > 0', timeout=10000)
+        except PlaywrightTimeoutError as e:
+            raise RuntimeError(f'Check renderScene/_TranscriptPosition._pixels anchors and fixture: {errors}') from e
+        await page.mouse.move(args.width * .57, args.height * .45)
+        if live:
+            task = asyncio.create_task(stream(send))
+        await asyncio.sleep(1)
+        if manual:
+            await page.mouse.wheel(0, -1700)
+            await asyncio.sleep(.5)
+        initial = chunks
+        await page.evaluate('''() => {
+            const s = window.chatSample = {initial: chatLast, start: performance.now(),
+                                           scenes: [], raf: [], wheels: 0};
+            requestAnimationFrame(function tick(t) {
+                if (window.chatSample) { s.raf.push(t); requestAnimationFrame(tick); }
+            });
+        }''')
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        n = 0
+        if not manual:
+            await asyncio.sleep(4)
+        while manual and loop.time() - start < 4:
+            await page.mouse.wheel(0, -30 if n % 120 < 60 else 30)
+            n += 1
+            await asyncio.sleep(max(0, start + n / 100 - loop.time()))
+        sample = await page.evaluate('''() => {
+            const s = window.chatSample; window.chatSample = null;
+            s.ms = performance.now() - s.start; return s;
+        }''')
+        if task and task.done():
+            await task
+            raise RuntimeError('mock stream ended early')
+        if errors or not sample['raf'] or (live and chunks == initial) or (manual and not sample['wheels']):
+            raise RuntimeError(f'{mode}: invalid fixture activity: {errors}')
+        print(json.dumps(report(sample, mode, chunks - initial)), flush=True)
+    finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await page.close()
+
+
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--web', type=Path, default=SCRIPTS.parent / 'app/build/web')
+    parser.add_argument('--width', type=int, default=1280)
+    parser.add_argument('--height', type=int, default=800)
+    parser.add_argument('--headed', action='store_true')
+    parser.add_argument('--mode', choices=MODES, action='append')
+    args = parser.parse_args()
+    web = args.web.resolve()
+    js = instrument(web)
+    class StreamServer(mock_llm.Server):
+        def handle_error(self, request, client_address):
+            # A sample ends before the fixture finishes sending all 800 words.
+            if not isinstance(sys.exception(), (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
+                super().handle_error(request, client_address)
+
+    with StreamServer(('127.0.0.1', 0), mock_llm.Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f'http://127.0.0.1:{server.server_port}'
+        async with httpx.AsyncClient(base_url=url, trust_env=False) as client, async_playwright() as pw:
+            res = await client.post('/v1/chat/completions', json=body('@document 24'))
+            doc = res.raise_for_status().json()['choices'][0]['message']['content']
+            browser = await pw.chromium.launch(channel='chrome' if sys.platform == 'win32' else None,
+                                               headless=not args.headed)
+            print(f'{sys.platform} Chromium {browser.version} headed={args.headed}', file=sys.stderr)
+            for mode in args.mode or MODES:
+                await run(browser, web, js, client, doc, mode, args)
+            await browser.close()
+        server.shutdown()
+
+
+if __name__ == '__main__':
+    asyncio.run(main())
