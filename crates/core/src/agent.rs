@@ -410,6 +410,7 @@ impl Runner<'_> {
             step = step.saturating_add(1);
             let summary_id = Uuid::new_v4();
             let mut overflow = false;
+            let mut emitted = false;
             let mut manager = crate::context::Manager::for_chat(Some(conv), turn.llm, system, specs)?;
             let reply = loop {
                 let vision = turn.server.models.get(&key).vision != Some(false);
@@ -451,7 +452,13 @@ impl Runner<'_> {
                             &messages,
                             specs,
                             None,
-                            |t| conv.on_text(t),
+                            |t| {
+                                conv.on_text(t);
+                                if let Some(w) = worker {
+                                    w.text(t, !emitted);
+                                    emitted |= !t.is_empty();
+                                }
+                            },
                             |name| {
                                 if let Some(name) = name {
                                     conv.progress(
@@ -495,6 +502,12 @@ impl Runner<'_> {
                     }
                 }
             };
+            if let Some(w) = worker
+                && !emitted
+                && let Some(text) = &reply.content
+            {
+                w.text(text, true);
+            }
             conv.commit_reply(&reply).await?;
             if reply.tool_calls.is_empty() {
                 return Ok(Outcome::Completed(reply.content.unwrap_or_default()));

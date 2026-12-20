@@ -26,6 +26,7 @@ use unum_proto::{
         ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse, RequestState, TranscriptItem,
         TurnModel, TurnOutcome,
     },
+    subagents::Run,
     vault::PutSecret,
 };
 use uuid::Uuid;
@@ -212,6 +213,7 @@ struct State {
     revision: u64,
     status: ConversationActivity,
     stored: Stored,
+    inspectors: HashMap<Uuid, watch::Sender<()>>,
     activity: Option<Activity>,
     /// Requests the running turn is waiting on.
     waiting: HashMap<Uuid, oneshot::Sender<Answer>>,
@@ -677,7 +679,10 @@ impl Conversations {
             .bind(id.to_string())
             .execute(&self.db.pool)
             .await?;
-        c.with(|st| st.deleted = true);
+        c.with(|st| {
+            st.deleted = true;
+            st.inspectors.clear();
+        });
         c.stop();
         map.remove(&id);
         self.sidebar.remove(id);
@@ -740,6 +745,7 @@ impl Conversation {
                 revision: 0,
                 status: ConversationActivity { id: stored.summary.id, ..Default::default() },
                 stored,
+                inspectors: Default::default(),
                 activity: None,
                 waiting: HashMap::new(),
                 grants: Default::default(),
@@ -777,21 +783,59 @@ impl Conversation {
         child
     }
 
-    pub(crate) fn publish_run(&self, run: &unum_proto::subagents::Run) {
+    // Install the entire batch before any worker can start or a reconnect can observe it.
+    pub(crate) fn register_runs(&self, runs: Vec<Run>) {
         self.with(|st| {
-            if let Some(TranscriptItem::Subagent { run: old }) = st
-                .stored
-                .items
-                .iter_mut()
-                .rev()
-                .find(|i| matches!(i,TranscriptItem::Subagent{run:r} if r.id==run.id))
-            {
-                old.clone_from(run);
-            } else {
+            for run in &runs {
                 st.stored.items.push(TranscriptItem::Subagent { run: run.clone() });
             }
-            self.emit_locked(st, CoreToClient::Subagent { run: run.clone() });
+            self.emit_locked(st, CoreToClient::SubagentBatch { runs });
         });
+    }
+
+    pub(crate) fn update_run(&self, id: Uuid, text_only: bool, update: impl FnOnce(&mut Run)) {
+        self.with(|st| {
+            let Some(run) = st.stored.items.iter_mut().rev().find_map(|item| match item {
+                TranscriptItem::Subagent { run } if run.id == id => Some(run),
+                _ => None,
+            }) else {
+                return;
+            };
+            if !run.status.active() {
+                return;
+            }
+            update(run);
+            if let Some(tx) = st.inspectors.get(&id) {
+                tx.send_replace(());
+            }
+            if !run.status.active() {
+                st.inspectors.remove(&id);
+            }
+            if !text_only {
+                let event = CoreToClient::Subagent { run: run.clone() };
+                self.emit_locked(st, event);
+            }
+        });
+    }
+
+    /// Coalesce slow readers instead of buffering unbounded deltas. Subscribe and
+    /// snapshot under the same lock, including when reconnecting after completion.
+    pub(crate) fn inspect_run(&self, id: Uuid) -> Option<(Run, watch::Receiver<()>)> {
+        self.with(|st| {
+            if st.deleted {
+                return None;
+            }
+            let run = st.stored.items.iter().rev().find_map(|item| match item {
+                TranscriptItem::Subagent { run } if run.id == id => Some(run.clone()),
+                _ => None,
+            })?;
+            let rx = if run.status.active() {
+                st.inspectors.entry(id).or_insert_with(|| watch::channel(()).0).subscribe()
+            } else {
+                watch::channel(()).1
+            };
+            Some((run, rx))
+        })
     }
 
     pub(crate) fn granted(&self, revision: u64, key: &str) -> bool {
