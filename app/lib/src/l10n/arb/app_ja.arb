@@ -390,6 +390,7 @@
   "viewerDenied": "アクセスが拒否されました。",
   "viewerStatic": "静的コンテンツのみ · スクリプトと外部リソースは無効",
   "chatDownload": "ダウンロード",
+  "chatDraftConflict": "移動先に下書きがあります。先にその下書きを送信するか、消去してください。",
   "chatLimit": "最大10件、画像は20MiB、ファイルは32MiBまでです。",
   "chatContext": "コンテキスト",
   "chatMeasured": "プロバイダー使用量",
