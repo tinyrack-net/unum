@@ -44,6 +44,13 @@ Read `README.md` for the architecture. Keep these invariants:
 * browser-hub alone drives one operator-run Chromium over private CDP. Each
   session owns a disposable context. Sign-in state is sealed in the vault.
 
+## Agent prompts
+
+* Expose capabilities, not strategies. Describe execution context, interface
+  contracts, safety and consent boundaries. Leave planning, tool selection,
+  delegation and workflows to the model and user-authored instructions.
+  List skills as metadata without prescribing a loading procedure.
+
 ## Fast verification (WSL2/Linux)
 
 * Start with scripts/test --plan. Use scripts/check during iteration,

@@ -7,19 +7,16 @@ import 'package:unum_app/src/device/features.dart';
 import 'package:unum_app/src/device/update_release.dart';
 import 'package:unum_app/src/device/updates.dart';
 import 'package:unum_app/src/l10n/localization.dart';
-import 'package:unum_app/src/widgets.dart';
 
 void main() {
   testWidgets('manual check joins automatic request and reports its result', (tester) async {
     final device = DeviceFeatures.create(quit: () async {});
-    final controller = TRToastController();
-    addTearDown(controller.dispose);
     await tester.pumpWidget(
       MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
-        home: AppToasts(
-          controller: controller,
+        home: TRFeedbackRegion(
+          semanticLabel: 'Notifications',
           child: Scaffold(body: UpdateRow(device: device)),
         ),
       ),
@@ -43,16 +40,20 @@ void main() {
     await check(true);
     result.complete(null);
     await pending;
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(requests, 1);
-    expect((controller.toasts.single.title as Text).data, 'Unum is up to date.');
+    expect(find.text('Unum is up to date.'), findsOneWidget);
     expect(find.text('Check for updates'), findsOneWidget);
-    controller.dismissAll();
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.text('Unum is up to date.'), findsNothing);
     await check(false);
-    expect(controller.toasts, isEmpty);
+    await tester.pumpAndSettle();
+    expect(find.text('Unum is up to date.'), findsNothing);
     await runUpdateCheck(context, device, manual: true, detect: () async => throw Exception());
-    expect(controller.toasts.single.variant, TRStatusVariant.danger);
-    expect(controller.toasts.single.action, isNotNull);
-    controller.dismissAll();
+    await tester.pumpAndSettle();
+    expect(find.text(context.l10n.updateFailed), findsOneWidget);
+    expect(find.text(context.l10n.routerRetry), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

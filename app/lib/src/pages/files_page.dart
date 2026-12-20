@@ -13,7 +13,6 @@ import '../l10n/localization.dart';
 import '../loading.dart';
 import '../queries.dart';
 import '../session.dart';
-import '../widgets.dart' show snack;
 
 import '../router.dart';
 
@@ -375,7 +374,9 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction {
                 try {
                   active = await widget.session.ensureConversation(t.conversation);
                 } on ApiException catch (e) {
-                  if (mounted) snack(context, e.message, error: true);
+                  if (mounted) {
+                    TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
+                  }
                   return;
                 }
                 if (!mounted) return;

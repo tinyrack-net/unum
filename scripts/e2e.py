@@ -290,6 +290,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("ROOT-RULE-11" in sys_prompt, "the project's AGENTS.md is in the system prompt")
     check("greet: Greets in the project way" in sys_prompt and "other: Claude style skill" in sys_prompt,
           "skills from .agents/skills and .claude/skills are listed")
+    check("Project skills:" in sys_prompt and "greet/SKILL.md" in sys_prompt.replace("\\", "/")
+          and "before following one" not in sys_prompt, "project skills expose paths without a workflow")
     check("SUB-RULE-22" not in sys_prompt, "nested AGENTS.md is not loaded up front")
     conv = next(x for x in (await c.get(f"{BASE}/api/conversations", headers=h)).json() if x["id"] == cid)
     check(conv["project"] == proj["id"], "the conversation belongs to the project")
@@ -301,8 +303,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("deep" in out.split("||")[1] and "SUB-RULE-22" in out.split("||")[1],
           "reading below a folder with AGENTS.md shows that file")
     _, ev = await chat(token, script(
-        call("file_send", {"path": "sub/deep/file.txt", "name": "result.txt"}),
-        call("file_send", {"path": "sub/deep/file.txt", "env": "other-env"}),
+        call("file_send", {"files": [{"path": "sub/deep/file.txt", "name": "result.txt"}]}),
+        call("file_send", {"files": [{"path": "sub/deep/file.txt", "env": "other-env"}]}),
         "@say done"), cid)
     files = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
     assert len(files) == 1, outputs(ev)
@@ -325,6 +327,20 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     url = f"{BASE}/api/attachments/{sent['id']}"
     check((await c.get(url, headers=h)).content == b"deep\n" and (await c.get(url)).status_code == 401,
           "delivered file downloads only when signed in")
+    batch = [{"name": "한글.txt", "text": "hello"}, {"path": "sub/deep/file.txt"}, {"id": sent["id"]}]
+    _, ev = await chat(token, script(call("file_send", {"files": batch}), "@say done"), cid)
+    delivered = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
+    check([f["name"] for f in delivered] == ["한글.txt", "file.txt", "result.txt"]
+          and delivered[-1] == sent and json.loads(outputs(ev)) == delivered,
+          "one batch mixes text, project paths and resends in order")
+    _, ev = await chat(token, script(call("file_send", {"files": [batch[2]]}), "@say done"), cid)
+    check(json.loads(outputs(ev)) == [sent], "one attachment also returns an array")
+    invalid = [*batch, {"files": []}, {"files": [batch[0]] * 11}, {"files": batch, "id": sent["id"]},
+               {"files": [batch[0], {"path": "sub/deep/file.txt", "env": "other-env"}]}]
+    _, ev = await chat(token, script(*(call("file_send", args) for args in invalid), "@say done"), cid)
+    check([e["ok"] for e in ev if e["type"] == "tool_result"] == [False] * len(invalid)
+          and not any(e["type"] == "assistant_attachment" for e in ev),
+          "invalid or failed batches deliver nothing")
     details = {"display_name": "개발 PC", "description": "Run test builds"}
     saved = await c.put(f"{BASE}/api/envs/{ENV}", headers=h, json=details)
     check(saved.is_success and saved.json()["name"] == ENV, "editing details preserves the pairing ID")
@@ -531,7 +547,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check((await c.post(f"{BASE}/api/skills", headers=h, json={"name": "runtime", "description": "x",
            "body": "x", "enabled": True, "files": []})).status_code == 400, "system name reserved")
     check((await c.get(f"{BASE}/api/files")).status_code == 401, "file timeline requires auth")
-    cid, initial = await chat(token, script(call('file_send', {'name':'sample.txt','text':'original'}), '@say done'), on_request=lambda e: {'type':'approve'})
+    cid, initial = await chat(token, script(call('file_send', {"files": [{'name':'sample.txt','text':'original'}]}), '@say done'), on_request=lambda e: {'type':'approve'})
     fid = next(e['file']['id'] for e in initial if e['type']=='assistant_attachment')
     file = f"{BASE}/api/attachments/{fid}"
     async def invoke(tool, args):
@@ -867,6 +883,25 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
            "parameters": {"type": "object", "properties": {"accuracy": {"type": "string"}}}}
     _, ev = await chat(token, discover(namespace='devices'))
     check("device_location" not in answer(ev), "no device tool while no device is online")
+    async with websockets.connect(url) as desktop:
+        await desktop.send(json.dumps(dict(type='hello', platform='linux', app_version='1.2.3',
+                                           tools=[], update_state='idle')))
+        await desktop.send(json.dumps(dict(type='ping')))
+        assert json.loads(await asyncio.wait_for(desktop.recv(), 3))['type'] == 'pong'
+        device, = (await c.get(f"{BASE}/api/devices", headers=h)).json()
+        endpoint = f"{BASE}/api/devices/{device['id']}/update"
+        check(device['app_version'] == '1.2.3' and device['update_state'] == 'idle' and
+              (await c.post(endpoint)).status_code == 401, 'remote update requires login')
+        check((await c.post(endpoint, headers=h)).json() == {'ok': True} and
+              json.loads(await asyncio.wait_for(desktop.recv(), 3)) == {'type': 'request_update'},
+              'another session can queue a desktop update without shell access or tools')
+        await desktop.send(json.dumps(dict(type='update_host', environment='test-pc')))
+        await desktop.send(json.dumps(dict(type='update_state', update_state='waiting')))
+        await desktop.send(json.dumps(dict(type='ping')))
+        assert json.loads(await asyncio.wait_for(desktop.recv(), 3))['type'] == 'pong'
+        state, = (await c.get(f"{BASE}/api/devices", headers=h)).json()
+        check(state['update_state'] == 'waiting' and state['update_host'] == 'test-pc',
+              'desktop update progress is visible across sessions')
     async with websockets.connect(url) as dev:
         await dev.send(json.dumps({"type": "hello", "platform": "android", "app_version": "e2e", "tools": [loc]}))
         await dev.send(json.dumps({'type': 'ping'}))
@@ -874,6 +909,10 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
         online = (await c.get(f"{BASE}/api/devices", headers=h)).json()
         check([(d["name"], d["tools"]) for d in online] == [("Test Phone", ["location"])],
               f"device listed ({[(d['name'], d['tools']) for d in online]})")
+
+        check((await c.post(endpoint, headers=h)).status_code == 409 and
+              (await c.post(f"{BASE}/api/devices/{online[0]['id']}/update", headers=h)).status_code == 409,
+              'offline and unsupported update targets are rejected')
 
         async def serve():
             msg = json.loads(await dev.recv())
@@ -981,7 +1020,7 @@ for line in sys.stdin:
             approve=lambda _: {'type':'approve'}
             cid, cross=await chat(token,script(call('env_list'),call('env_exec',{'env':'e2e-pc','cmd':'printf cross-host-941'}),
                 call('env_read_file',{'env':'e2e-pc','path':root+'/note.txt'}),
-                call('file_send',{'env':'e2e-pc','path':root+'/note.txt','name':'cross.txt'}),'@say done'),project=project['id'],on_request=approve)
+                call('file_send',{"files": [{'env':'e2e-pc','path':root+'/note.txt','name':'cross.txt'}]}),'@say done'),project=project['id'],on_request=approve)
             results=[e['output'] for e in cross if e['type']=='tool_result']
             check({ENV,'e2e-pc'} <= {x['name'] for x in json.loads(results[0])} and 'cross-host-941' in results[1] and 'node-marker-77' in results[2], 'project lists and uses other hosts for shell and reads')
             check(any(e['type']=='request' and e['request'].get('tool')=='env_exec' and e['request']['arguments']['env']=='e2e-pc' for e in cross), 'approval identifies the actual host')
@@ -1204,16 +1243,23 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
 async def subagent_checks(c, token, h):
     url = BASE + '/api/settings/features'
     saved = (await c.get(url, headers=h)).raise_for_status().json()
-    async def configure(**settings):
-        return (await c.patch(url, headers=h, json={'subagents': settings})).raise_for_status().json()
+    async def configure(enabled):
+        return (await c.patch(url, headers=h, json={'subagents': {'enabled': enabled}})).raise_for_status().json()
     def delegate(*tasks):
         return call('subagent_run', {'tasks': [
             {'title': f'job-{i}', 'task': task} for i, task in enumerate(tasks)]})
     def approve(_):
         return {'type': 'approve'}
     try:
-        check(saved['subagents']['enabled'] and 'agents' not in saved['subagents'], 'inherited subagents enabled by default')
-        await configure(enabled=True, max_concurrent=2, max_runs_per_turn=2)
+        check(saved['subagents'] == {'enabled': True}, 'inherited subagents enabled by default')
+        _, ev = await chat(token, "@say {{system}}")
+        prompt = answer(ev)
+        check("Available catalog namespaces" in prompt and "Enabled skills" in prompt
+              and "Never request secrets" in prompt, "capabilities and safety boundaries remain visible")
+        check(not any(rule in prompt for rule in (
+            "subagent_run", "prefer code mode", "skip discovery", "Prefer a dedicated tool",
+            "Read matching SKILL.md", "Save durable", "Sign in step by step", "call ask_user",
+        )), "base prompt does not prescribe tool selection or workflows")
         instructions = BASE + '/api/settings/instructions'
         await c.put(instructions, headers=h, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
         task = delegate('@say CHECK_INSTRUCTIONS')
@@ -1222,10 +1268,17 @@ async def subagent_checks(c, token, h):
         check('present' in outputs(ev), 'subagent inherits custom instructions')
         updated = (await c.patch(url, headers=h, json={'notes': saved['notes']})).raise_for_status().json()
         check(updated['subagents']['enabled'], 'note update preserves delegation')
-        _, ev = await chat(token, script(delegate('@say first', '@say second'), delegate('@say over'), '@say done'), on_request=approve)
+        # Neither batch alone exceeds the old per-turn maximum of 16.
+        reports = [f'report-{i}' for i in range(17)]
+        groups = [reports[:9], reports[9:]]
+        batches = [delegate(*(f'@say {text}' for text in group)) for group in groups]
+        _, ev = await chat(token, script(*batches, '@say done'), on_request=approve)
         tools = [e for e in ev if e['type'] == 'tool_result']
-        check(len(tools) == 2 and tools[0]['ok'] and not tools[1]['ok'] and 'over' not in outputs(ev), 'shared per-turn delegation budget')
-        check('first' in outputs(ev) and 'second' in outputs(ev) and answer(ev) == 'done', 'reports only, no child deltas in parent')
+        results = [json.loads(e['output'])['results'] for e in tools if e['ok']]
+        check(len(tools) == 2 and all(r['status'] == 'completed' for batch in results for r in batch)
+              and [[r['summary'] for r in batch] for batch in results] == groups,
+              'one turn returns all 17 reports across two delegations')
+        check(answer(ev) == 'done', 'reports only, no child deltas in parent')
         _, ev = await chat(token, script(delegate('@fail 400 failed', '@say other report'), '@say done'), on_request=approve)
         results = json.loads(outputs(ev))['results']
         check([r['status'] for r in results] == ['failed', 'completed'] and results[1]['summary'] == 'other report', 'one child failure does not discard sibling reports')
@@ -1241,9 +1294,6 @@ async def subagent_checks(c, token, h):
         finally:
             await c.delete(BASE+'/api/mcp/'+server['id'],headers=h)
             await c.delete(BASE+'/api/skills/'+skill['id'],headers=h)
-        # Old clients still send max_steps. Neither the stored value nor the old
-        # fixed parent limit may truncate a running task.
-        await configure(max_steps=1)
         steps = [call('skill_list')] * 40
         child = script(*steps, '@say child-finished')
         _, ev = await chat(token, script(delegate(child), *steps, '@say parent-finished'), on_request=approve)
@@ -1257,49 +1307,65 @@ async def subagent_checks(c, token, h):
         async with Chat(token) as ch:
             opened = await ch.open(cid)
             check(len([i for i in opened['items'] if i['type'] == 'subagent']) == 2, 'reopen restores one record per child')
+        # Keep streams open until cancelled without blocking mock threads on a long sleep.
+        pending = '@count 1 120 0.25'
         async with Chat(token) as ch:
             await ch.open()
-            text = script(delegate('@slow 1 waiting for parent stop'), '@say should not run')
-            await ch.ws.send(json.dumps({'type':'user_message','text':text}))
-            stopping = stopped = False
+            # Exceed both former maxima (8 concurrent, 16 in one batch). Wait
+            # for actual first steps, not just the initial registration events.
+            tasks = [pending] * 17
+            text = script(delegate(*tasks), '@say should not run')
+            await ch.ws.send(json.dumps({'type': 'user_message', 'text': text}))
+            started, cancelled = set(), set()
+            stopping = False
             while True:
-                ev = await ch.recv(4)
+                ev = await ch.recv(10)
                 if ev['type'] == 'request':
-                    await ch.ws.send(json.dumps({'type':'respond','request':ev['id'],'response':approve(ev)}))
-                if ev['type'] == 'subagent':
-                    if ev['run']['status'] == 'running' and not stopping:
-                        stopping = True
-                        await ch.ws.send(json.dumps({'type':'stop'}))
-                    if ev['run']['status'] == 'cancelled':
-                        stopped = True
-                if ev['type'] == 'turn_done':
-                    check(stopped and ev['stopped'], 'parent stop cancels its children')
-                    break
-        async with Chat(token) as ch:
-            await ch.open()
-            text = script(delegate('@slow 1 waiting for cancellation', '@slow 1 also waiting for cancellation'), '@say done')
-            await ch.ws.send(json.dumps({'type':'user_message', 'text':text}))
-            active, cancelled, requested = set(), set(), False
-            while True:
-                ev = await ch.recv(4)
-                if ev['type'] == 'request':
-                    await ch.ws.send(json.dumps({'type':'respond','request':ev['id'],'response':approve(ev)}))
+                    await ch.ws.send(json.dumps({'type': 'respond', 'request': ev['id'], 'response': approve(ev)}))
                 elif ev['type'] == 'subagent':
                     run = ev['run']
-                    if run['status'] == 'running':
+                    if run['status'] == 'running' and run['steps']:
+                        started.add(run['id'])
+                        if len(started) == len(tasks) and not stopping:
+                            stopping = True
+                            await ch.ws.send(json.dumps({'type': 'stop'}))
+                    elif run['status'] == 'cancelled' and stopping:
+                        cancelled.add(run['id'])
+                    elif run['status'] != 'running':
+                        check(False, f"unexpected parallel child status: {run['status']}")
+                elif ev['type'] == 'turn_done':
+                    check(stopping and ev['stopped'] and cancelled == started,
+                          '17 children start together and parent stop cancels every one')
+                    break
+        async with Chat(token) as ch:
+            await ch.open()
+            text = script(delegate(pending, pending), '@say done')
+            await ch.ws.send(json.dumps({'type': 'user_message', 'text': text}))
+            active, cancelled = set(), set()
+            target = None
+            while True:
+                ev = await ch.recv(10)
+                if ev['type'] == 'request':
+                    await ch.ws.send(json.dumps({'type': 'respond', 'request': ev['id'], 'response': approve(ev)}))
+                elif ev['type'] == 'subagent':
+                    run = ev['run']
+                    if run['status'] == 'running' and run['steps']:
                         active.add(run['id'])
-                        if len(active) == 2 and not requested:
-                            requested = True
-                            check((await c.post(BASE+'/api/subagents/'+run['id']+'/stop',headers=h)).json(), 'stop one parallel child')
+                        if len(active) == 2 and target is None:
+                            target = run['id']
+                            stopped = await c.post(BASE+'/api/subagents/'+target+'/stop', headers=h)
+                            check(stopped.raise_for_status().json(), 'stop one parallel child')
                     elif run['status'] == 'cancelled':
                         cancelled.add(run['id'])
-                        if len(cancelled)==1:
-                            await configure(enabled=False)
+                        if len(cancelled) == 1:
+                            check(cancelled == {target}, 'only the requested child stops first')
+                            disabled = await configure(enabled=False)
+                            check(disabled['subagents'] == {'enabled': False}, 'disable delegation')
                 elif ev['type'] == 'turn_done':
                     break
-            check(len(cancelled)==2, 'disabling feature cancels remaining work')
+            check(len(active) == 2 and cancelled == active, 'disabling feature cancels remaining work')
     finally:
-        await configure(**saved['subagents'])
+        await configure(enabled=saved['subagents']['enabled'])
 
 
 async def schedule_checks(c, token, h):
@@ -1419,7 +1485,7 @@ async def note_checks(c, token, h):
     note = rows[0]['id']
     await access('read')
     text = await prompt()
-    check('notes_search' in text and 'notes_read' in text and 'notes_write' not in text and 'Save durable' not in text and 'marker-345' not in text and '배포하기' not in text, 'read-only prompt without note contents')
+    check('notes_search' in text and 'notes_read' in text and 'notes_write' not in text and 'Never store secrets' not in text and 'marker-345' not in text and '배포하기' not in text, 'read-only prompt without note contents')
     _, events = await chat(token, script(call('notes_read', {'id':note}), '@say {{last}}'))
     check('marker-345' in outputs(events), 'explicit read returns content')
     await access('off')

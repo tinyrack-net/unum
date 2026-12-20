@@ -35,17 +35,6 @@ class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction 
     settings = await widget.session.queries.fetch(Queries.subagentSettings);
   });
 
-  Widget number(String label, int value, int max, ValueChanged<int> change) => TRSelect<int>.controlled(
-    label: label,
-    presentation: TRSelectPresentation.adaptive(context),
-    enabled: !busy,
-    value: value,
-    items: [for (int n = 1; n <= max; n++) TRSelectItem(value: n, label: '$n')],
-    onValueChange: (n) {
-      if (n != null && n != value) change(n);
-    },
-  );
-  Widget group(List<Widget> children) => TRSettingsForm(children: children);
   @override
   Widget build(BuildContext context) {
     final s = settings;
@@ -56,7 +45,7 @@ class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction 
       error: error,
       retry: s == null ? load : null,
       children: [
-        if (s != null || busy) ...[
+        if (s != null || busy)
           TRSettingsGroup(
             children: [
               if (s == null)
@@ -76,29 +65,6 @@ class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction 
                 ),
             ],
           ),
-          if (s == null)
-            LoadingRegion(
-              child: group([
-                for (final label in [context.l10n.agentsConcurrent, context.l10n.agentsMaxTasks])
-                  TRNavigationRow.staticContent(label: Text(label), description: const LoadingLine(.2)),
-              ]),
-            )
-          else if (s.enabled)
-            group([
-              number(
-                context.l10n.agentsConcurrent,
-                s.maxConcurrent,
-                8,
-                (n) => run(() async => settings = await api.updateSubagents(maxConcurrent: n)),
-              ),
-              number(
-                context.l10n.agentsMaxTasks,
-                s.maxRunsPerTurn,
-                16,
-                (n) => run(() async => settings = await api.updateSubagents(maxRunsPerTurn: n)),
-              ),
-            ]),
-        ],
       ],
     );
   }

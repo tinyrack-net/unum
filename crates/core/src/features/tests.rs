@@ -5,32 +5,36 @@ use unum_proto::features::{Access, SearchNotes, WriteNote};
 use uuid::Uuid;
 
 #[test]
-fn feature_patch_preserves_other_settings_and_limits() {
+fn feature_patch_preserves_other_settings() {
     use unum_proto::features::FeaturePatch;
     let initial = FeatureSettings { notes: Access::Off, ..Default::default() };
     let patch = |text: &str| serde_json::from_str::<FeaturePatch>(text).unwrap();
-    let settings = initial.patched(patch(r#"{"subagents":{"enabled":true,"max_steps":12}}"#)).unwrap();
+    let settings = initial.patched(patch(r#"{"subagents":{"enabled":false}}"#));
     assert_eq!(settings.notes, Access::Off);
-    let settings = settings.patched(patch(r#"{"notes":"read"}"#)).unwrap();
+    let settings = settings.patched(patch(r#"{"notes":"read"}"#));
     assert_eq!(settings.notes, Access::Read);
-    assert!(settings.subagents.enabled);
-    assert_eq!(settings.subagents.max_steps, 12);
-    assert_eq!(settings.subagents.max_concurrent, 3);
-    assert_eq!(settings.subagents.max_runs_per_turn, 6);
-    for invalid in [r#"{"max_concurrent":0}"#, r#"{"max_steps":41}"#, r#"{"max_runs_per_turn":17}"#] {
-        let input = format!(r#"{{"subagents":{invalid}}}"#);
-        assert!(FeatureSettings::default().patched(patch(&input)).is_err());
-    }
+    assert!(!settings.subagents.enabled);
+}
+
+#[test]
+fn stored_delegation_settings_discard_obsolete_fields() {
+    let old = r#"{"notes":"read","subagents":{"enabled":false,"obsolete":3}}"#;
+    let settings: FeatureSettings = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_value(settings.subagents).unwrap(), serde_json::json!({"enabled":false}));
+    assert!(serde_json::from_str::<unum_proto::features::FeaturePatch>(old).is_err());
 }
 
 #[test]
 fn prompt_follows_policy() {
     let settings = FeatureSettings { notes: Access::ReadWrite, ..Default::default() };
     let mut p = Policy::default();
+    let writable = Prepared::prepare(&settings, &p).instructions();
+    assert!(writable.contains("Never store secrets"));
+    assert!(!writable.contains("Save durable"));
     p.rules.insert("notes_write".into(), Decision::Deny);
     let turn = Prepared::prepare(&settings, &p);
     assert_eq!(turn.specs().count(), 2);
-    assert!(!turn.instructions().contains("Save durable"));
+    assert!(!turn.instructions().contains("Never store secrets"));
     p.rules.insert("notes_*".into(), Decision::Deny);
     let turn = Prepared::prepare(&settings, &p);
     assert_eq!(turn.specs().count(), 0);

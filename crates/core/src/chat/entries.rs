@@ -65,7 +65,7 @@ impl Progress {
         self.dirty.insert(index, self.generation);
     }
 
-    pub fn snapshot(&self, stored: &Stored, extra: Option<&TranscriptItem>) -> Result<Delta> {
+    pub fn snapshot(&self, stored: &Stored, extra: &[TranscriptItem]) -> Result<Delta> {
         let mut rows = Vec::new();
         let mut turns = self.turns;
         for (i, message) in stored.history[self.history - self.history_base..].iter().enumerate() {
@@ -89,7 +89,7 @@ impl Progress {
         Ok(Delta {
             turns,
             history: self.history_base + stored.history.len(),
-            items: self.item_base + stored.items.len() + usize::from(extra.is_some()),
+            items: self.item_base + stored.items.len() + extra.len(),
             generation: self.generation,
             rows,
         })
@@ -505,7 +505,7 @@ mod tests {
         c.persist().await?;
         sqlx::query("CREATE TRIGGER immutable_prefix BEFORE INSERT ON conversation_entries WHEN NEW.position=0 BEGIN SELECT RAISE(FAIL,'prefix rewritten'); END").execute(&db.pool).await?;
         c.update_run(worker, true, |r| r.response.push('a'));
-        let snapshot = c.with(|st| st.persisted.snapshot(&st.stored, None))?;
+        let snapshot = c.with(|st| st.persisted.snapshot(&st.stored, &[]))?;
         assert_eq!(snapshot.rows.len(), 1);
         c.update_run(worker, false, |r| {
             r.response.push('b');
@@ -527,7 +527,7 @@ mod tests {
         );
         sqlx::query("DROP TRIGGER fail_tail").execute(&db.pool).await?;
         c.persist().await?;
-        assert!(c.with(|st| st.persisted.snapshot(&st.stored, None))?.rows.is_empty());
+        assert!(c.with(|st| st.persisted.snapshot(&st.stored, &[]))?.rows.is_empty());
         let fresh = Conversations::load(db).await?.get(c.id).await?.unwrap();
         assert_eq!(serde_json::to_string(&fresh.open().items)?, serde_json::to_string(&c.open().items)?);
         assert_eq!(fresh.active_history().2.len(), 2);

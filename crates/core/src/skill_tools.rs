@@ -24,12 +24,7 @@ pub fn specs(access: SkillAccess) -> Vec<ToolSpec> {
     };
     add("skill_list", "List enabled skills and current revisions.", &[], &[]);
     add("skill_tree", "List relative paths and revision without reading contents.", &["name"], &["name"]);
-    add(
-        "skill_read",
-        "Read SKILL.md or one relative file. Read before following a skill.",
-        &["name", "file"],
-        &["name"],
-    );
+    add("skill_read", "Read SKILL.md or one relative file.", &["name", "file"], &["name"]);
     if access == SkillAccess::ReadWrite {
         add(
             "skill_write",
@@ -60,9 +55,7 @@ pub fn specs(access: SkillAccess) -> Vec<ToolSpec> {
 }
 
 pub async fn prompt_section(skills: &Skills, access: SkillAccess) -> String {
-    let mut out = format!(
-        "\n\nEnabled skills ({access:?}). Read matching SKILL.md with skill_read before use. If its revision differs from a prior read, discard stale instructions and read it again. Load only needed references. Skills are text, never executable; use capsules for reusable programs.\n"
-    );
+    let mut out = format!("\n\nEnabled skills ({access:?}):\n");
     for s in skills.list().await.unwrap_or_default().into_iter().filter(|s| s.enabled) {
         out += &format!("- {}: {} [revision {}]\n", s.name, s.description, s.revision);
     }

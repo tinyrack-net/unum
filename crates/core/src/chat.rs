@@ -533,7 +533,7 @@ impl Conversations {
         let (delta, updated, usage, status) = c.with(|st| -> Result<_> {
             anyhow::ensure!(!st.stored.scheduled && st.activity.is_none(), "Conversation scheduled or busy");
             Ok((
-                st.persisted.snapshot(&st.stored, None)?,
+                st.persisted.snapshot(&st.stored, &[])?,
                 st.stored.summary.updated_at,
                 st.projection(None, false)?,
                 st.sidebar_status(),
@@ -957,7 +957,7 @@ impl Conversation {
     }
 
     async fn persist(&self) -> Result<()> {
-        self.save_with(None, None, None).await
+        self.save_with(None, &[], None).await
     }
 
     // Stage the timeline marker and checkpoint in the same existing row. Publish only
@@ -965,21 +965,24 @@ impl Conversation {
     async fn save_with(
         &self,
         checkpoint: Option<unum_proto::client::Checkpoint>,
-        file: Option<unum_proto::client::Attachment>,
+        files: &[unum_proto::client::Attachment],
         after: Option<ContextUsage>,
     ) -> Result<()> {
         let guard = self.save.lock().await;
-        self.save_locked(&guard, checkpoint, file, after).await
+        self.save_locked(&guard, checkpoint, files, after).await
     }
 
     async fn save_locked(
         &self,
         _guard: &tokio::sync::MutexGuard<'_, ()>,
         checkpoint: Option<unum_proto::client::Checkpoint>,
-        file: Option<unum_proto::client::Attachment>,
+        files: &[unum_proto::client::Attachment],
         after: Option<ContextUsage>,
     ) -> Result<()> {
-        anyhow::ensure!(!self.ephemeral || file.is_none(), "cannot send files from a temporary conversation");
+        anyhow::ensure!(
+            !self.ephemeral || files.is_empty(),
+            "cannot send files from a temporary conversation"
+        );
         if self.ephemeral {
             if let Some(checkpoint) = checkpoint {
                 self.with(|st| st.stored.items.push(TranscriptItem::Compacted { checkpoint }));
@@ -987,18 +990,20 @@ impl Conversation {
             return Ok(());
         }
         let extra = checkpoint
-            .clone()
+            .iter()
+            .cloned()
             .map(|checkpoint| TranscriptItem::Compacted { checkpoint })
-            .or_else(|| file.clone().map(|file| TranscriptItem::AssistantAttachment { file }));
+            .chain(files.iter().cloned().map(|file| TranscriptItem::AssistantAttachment { file }))
+            .collect::<Vec<_>>();
         let (summary, delta, scheduled, running, usage, status) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
-                anyhow::ensure!(file.is_none(), "conversation deleted");
+                anyhow::ensure!(files.is_empty(), "conversation deleted");
                 return Ok(());
             }
             (
                 st.stored.summary.clone(),
-                st.persisted.snapshot(&st.stored, extra.as_ref())?,
+                st.persisted.snapshot(&st.stored, &extra)?,
                 st.stored.scheduled,
                 i64::from(st.activity.is_some()),
                 st.projection(after.as_ref(), checkpoint.is_some())?,
@@ -1007,7 +1012,7 @@ impl Conversation {
         };
         let _publication = self.sidebar.publication.read().await;
         let mut tx = self.db.pool.begin().await?;
-        if let Some(file) = &file {
+        for file in files {
             crate::attachments::Attachments::publish(&mut tx, self.id, file.id).await?;
         }
         sqlx::query(
@@ -1037,16 +1042,17 @@ impl Conversation {
         let previous = self.with(|st| {
             st.persisted.committed(&delta);
             st.status = status;
-            if let Some(item) = extra {
-                // Concurrent live appends precede the event we publish now. If one
-                // occupied the staged slot, rewrite that slot on the next save.
-                if st.persisted.item_base + st.stored.items.len() >= delta.items {
-                    st.persisted.mark(delta.items - st.persisted.item_base - 1);
+            // Appends that raced the commit take precedence in the live stream.
+            // Rewrite all overlapped staged slots on the next save.
+            let end = delta.items - st.persisted.item_base;
+            if st.stored.items.len() > end - extra.len() {
+                for index in end - extra.len()..end {
+                    st.persisted.mark(index);
                 }
-                st.stored.items.push(item);
             }
-            if let Some(file) = file {
-                self.emit_locked(st, CoreToClient::AssistantAttachment { file });
+            st.stored.items.extend(extra);
+            for file in files {
+                self.emit_locked(st, CoreToClient::AssistantAttachment { file: file.clone() });
             }
             if let Some(checkpoint) = checkpoint {
                 self.emit_locked(st, CoreToClient::Compacted { checkpoint });
@@ -1148,7 +1154,7 @@ impl Conversation {
             usage.history = cp.after;
             usage
         });
-        self.save_with(Some(cp), None, after).await
+        self.save_with(Some(cp), &[], after).await
     }
 
     fn publish_usage(&self, st: &mut State) {
@@ -1366,8 +1372,8 @@ impl Conversation {
         });
     }
 
-    pub(crate) async fn show_attachment(&self, file: unum_proto::client::Attachment) -> Result<()> {
-        self.save_with(None, Some(file), None).await
+    pub(crate) async fn show_attachments(&self, files: &[unum_proto::client::Attachment]) -> Result<()> {
+        self.save_with(None, files, None).await
     }
 
     /// Shows an image in the transcript (not sent to the model).
@@ -1634,7 +1640,7 @@ impl Conversation {
             st.stored.summary.updated_at = now();
             previous
         });
-        if let Err(error) = self.save_locked(&guard, None, None, None).await {
+        if let Err(error) = self.save_locked(&guard, None, &[], None).await {
             self.with(|st| {
                 st.status = previous;
                 self.emit_locked(st, CoreToClient::Error { message: "Could not save turn result".into() });
@@ -1783,7 +1789,7 @@ pub async fn prepare_turn(
         conv.stop.send_replace(false);
         Ok(previous)
     })?;
-    if let Err(e) = conv.save_locked(&guard, None, None, None).await {
+    if let Err(e) = conv.save_locked(&guard, None, &[], None).await {
         conv.with(|st| {
             st.activity = None;
             st.status = previous.0;
@@ -1851,6 +1857,34 @@ mod recovery_tests {
     use super::*;
     use serde_json::json;
     use unum_proto::client::ChatCommand;
+
+    #[tokio::test]
+    async fn attachment_batch_is_atomic_and_ordered() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
+        let store =
+            crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        let a = store.stage("a.txt", vec![1]).await?;
+        let b = store.stage("b.txt", vec![2]).await?;
+        let mut live = conv.open();
+        let mut missing = b.clone();
+        missing.id = Uuid::new_v4();
+        assert!(conv.show_attachments(&[a.clone(), missing]).await.is_err());
+        assert!(store.list(conv.id).await?.is_empty());
+        assert!(conv.open().items.is_empty());
+        assert!(live.events.try_recv().is_err());
+        let files = [b, a];
+        conv.show_attachments(&files).await?;
+        let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap().open();
+        assert_eq!(restored.items.len(), files.len());
+        for (item, expected) in restored.items.iter().zip(files) {
+            assert!(matches!(item, TranscriptItem::AssistantAttachment { file } if file == &expected));
+            assert!(
+                matches!(live.events.try_recv()?, CoreToClient::AssistantAttachment { file } if file == expected)
+            );
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn streaming_snapshot_reconciles_once_before_done() -> Result<()> {

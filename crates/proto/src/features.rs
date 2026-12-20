@@ -30,15 +30,11 @@ impl Default for FeatureSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentSettings {
     pub enabled: bool,
-    pub max_concurrent: u32,
-    /// Legacy clients require this field. It never limits agent execution.
-    pub max_steps: u32,
-    pub max_runs_per_turn: u32,
 }
 
 impl Default for SubagentSettings {
     fn default() -> Self {
-        Self { enabled: true, max_concurrent: 3, max_steps: 20, max_runs_per_turn: 6 }
+        Self { enabled: true }
     }
 }
 
@@ -53,31 +49,17 @@ pub struct FeaturePatch {
 #[serde(deny_unknown_fields)]
 pub struct SubagentPatch {
     pub enabled: Option<bool>,
-    pub max_concurrent: Option<u32>,
-    pub max_steps: Option<u32>,
-    pub max_runs_per_turn: Option<u32>,
 }
 
 impl FeatureSettings {
-    pub fn patched(self, patch: FeaturePatch) -> Result<Self, &'static str> {
-        let old = self.subagents;
-        let p = patch.subagents.unwrap_or_default();
-        let subagents = SubagentSettings {
-            enabled: p.enabled.unwrap_or(old.enabled),
-            max_concurrent: p.max_concurrent.unwrap_or(old.max_concurrent),
-            max_steps: p.max_steps.unwrap_or(old.max_steps),
-            max_runs_per_turn: p.max_runs_per_turn.unwrap_or(old.max_runs_per_turn),
-        };
-        if !(1..=8).contains(&subagents.max_concurrent) {
-            return Err("max_concurrent must be between 1 and 8");
+    pub fn patched(mut self, patch: FeaturePatch) -> Self {
+        if let Some(notes) = patch.notes {
+            self.notes = notes;
         }
-        if !(1..=40).contains(&subagents.max_steps) {
-            return Err("max_steps must be between 1 and 40");
+        if let Some(enabled) = patch.subagents.and_then(|s| s.enabled) {
+            self.subagents.enabled = enabled;
         }
-        if !(1..=16).contains(&subagents.max_runs_per_turn) {
-            return Err("max_runs_per_turn must be between 1 and 16");
-        }
-        Ok(Self { notes: patch.notes.unwrap_or(self.notes), subagents })
+        self
     }
 }
 

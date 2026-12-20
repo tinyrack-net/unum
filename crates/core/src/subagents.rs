@@ -15,63 +15,36 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio::sync::{Notify, watch};
-use unum_proto::{
-    features::SubagentSettings,
-    subagents::{Batch, Run, Status, Step, Task},
-};
+use tokio::sync::watch;
+use unum_proto::subagents::{Batch, Run, Status, Step, Task};
 use uuid::Uuid;
 
-pub fn spec(s: &SubagentSettings) -> ToolSpec {
+pub fn spec() -> ToolSpec {
     ToolSpec {
         kind: "function",
         function: FunctionSpec {
             name: "subagent_run".into(),
             description: "Delegate independent tasks and wait for their reports.".into(),
-            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"maxItems":s.max_runs_per_turn,"items":{"type":"object","required":["title","task"],"properties":{"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
+            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
         },
     }
 }
 
-struct Entry {
-    cancel: watch::Sender<bool>,
-    running: bool,
-}
 #[derive(Default)]
 pub struct Coordinator {
-    jobs: Mutex<HashMap<Uuid, Entry>>,
-    changed: Notify,
+    jobs: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
 }
 impl Coordinator {
-    pub fn refresh(&self, s: &SubagentSettings) {
-        for job in self.jobs.lock().unwrap().values() {
-            if !s.enabled {
-                job.cancel.send_replace(true);
-            }
+    pub fn cancel_all(&self) {
+        for cancel in self.jobs.lock().unwrap().values() {
+            cancel.send_replace(true);
         }
-        self.changed.notify_waiters();
     }
     pub fn cancel(&self, id: Uuid) -> bool {
         let jobs = self.jobs.lock().unwrap();
-        let Some(job) = jobs.get(&id) else { return false };
-        job.cancel.send_replace(true);
+        let Some(cancel) = jobs.get(&id) else { return false };
+        cancel.send_replace(true);
         true
-    }
-    async fn acquire(&self, turn: &Turn<'_>, id: Uuid) -> Result<()> {
-        loop {
-            let notified = self.changed.notified();
-            let s = turn.store.features().await?.subagents;
-            ensure!(s.enabled, "Subagents disabled");
-            {
-                let mut jobs = self.jobs.lock().unwrap();
-                if jobs.values().filter(|j| j.running).count() < s.max_concurrent as usize {
-                    let j = jobs.get_mut(&id).context("Task cancelled")?;
-                    j.running = true;
-                    return Ok(());
-                }
-            }
-            notified.await;
-        }
     }
 }
 
@@ -85,7 +58,6 @@ pub struct Worker<'a> {
 impl Drop for Worker<'_> {
     fn drop(&mut self) {
         self.coordinator.jobs.lock().unwrap().remove(&self.id);
-        self.coordinator.changed.notify_waiters();
         self.update(|run| {
             run.status = Status::Cancelled;
             run.finished_at = Some(now());
@@ -188,18 +160,10 @@ impl Worker<'_> {
         self.update(|r| r.status = Status::WaitingForApproval);
         format!("{} — {summary}", self.task.title)
     }
-    async fn execute(&self, parent: &agent::Runner<'_>) -> Result<Outcome> {
-        self.coordinator.acquire(parent.turn, self.id).await?;
-        self.update(|r| r.status = Status::Running);
-        agent::run_child(parent, self).await
-    }
 }
 
-fn validate(tasks: &[Task], s: &SubagentSettings, remaining: u32) -> Result<()> {
-    ensure!(
-        s.enabled && !tasks.is_empty() && tasks.len() <= remaining as usize,
-        "Delegation disabled or task limit exceeded"
-    );
+fn validate(tasks: &[Task]) -> Result<()> {
+    ensure!(!tasks.is_empty(), "Expected at least one task");
     for t in tasks {
         ensure!(
             !t.title.trim().is_empty()
@@ -213,19 +177,13 @@ fn validate(tasks: &[Task], s: &SubagentSettings, remaining: u32) -> Result<()> 
     Ok(())
 }
 
-pub(crate) async fn batch(
-    parent: &agent::Runner<'_>,
-    prepared: &SubagentSettings,
-    batch: Uuid,
-    args: &Value,
-    remaining: &mut u32,
-) -> Result<String> {
+pub(crate) async fn batch(parent: &agent::Runner<'_>, batch: Uuid, args: &Value) -> Result<String> {
     let turn = parent.turn;
     let Batch { tasks } = serde_json::from_value(args.clone())?;
-    validate(&tasks, prepared, *remaining)?;
-    let current = turn.store.features().await?.subagents;
-    ensure!(&current == prepared, "Subagent settings changed; start a new turn");
-    *remaining -= tasks.len() as u32;
+    validate(&tasks)?;
+    // Serialize registration with disabling delegation so cancellation cannot miss a batch.
+    let guard = turn.store.features_lock.lock().await;
+    ensure!(turn.store.features().await?.subagents.enabled, "Subagents disabled");
     let coordinator = &turn.store.subagents;
     let dirty = AtomicBool::new(false);
     let mut runs = Vec::with_capacity(tasks.len());
@@ -234,13 +192,13 @@ pub(crate) async fn batch(
         .map(|task| {
             let id = Uuid::new_v4();
             let (cancel, rx) = watch::channel(false);
-            coordinator.jobs.lock().unwrap().insert(id, Entry { cancel, running: false });
+            coordinator.jobs.lock().unwrap().insert(id, cancel);
             let run = Run {
                 id,
                 batch,
                 task: task.clone(),
                 model: turn.llm.model.clone(),
-                status: Status::Queued,
+                status: Status::Running,
                 steps: 0,
                 usage: Default::default(),
                 started_at: now(),
@@ -253,13 +211,14 @@ pub(crate) async fn batch(
             (Worker { parent: turn.conv, coordinator, id, task, dirty: &dirty }, rx)
         })
         .collect();
+    drop(guard);
     turn.conv.register_runs(runs);
     turn.conv.persist_logged().await;
     let jobs = futures::future::join_all(workers.into_iter().map(|(worker, mut cancel)| async move {
         let (status, result) = tokio::select! {
             biased;
             _ = agent::stopped(&mut cancel) => (Status::Cancelled, String::new()),
-            res = worker.execute(parent) => match res {
+            res = agent::run_child(parent, &worker) => match res {
                 Ok(Outcome::Cancelled) => (Status::Cancelled, String::new()),
                 Ok(Outcome::Completed(s)) if s.trim_start().starts_with("BLOCKED:") => (Status::Blocked, s),
                 Ok(Outcome::Completed(s)) => (Status::Completed, s),
@@ -399,14 +358,13 @@ mod tests {
     }
 
     #[test]
-    fn validate_whole_batch_before_spending_budget() {
-        let mut s = SubagentSettings::default();
+    fn validate_all_tasks_without_a_batch_cap() {
         let task: Task = serde_json::from_value(json!({"title":"test","task":"inspect"})).unwrap();
-        let tasks = [task.clone(), task];
-        assert!(s.enabled);
-        assert!(validate(&tasks, &s, 1).is_err());
-        assert!(validate(&tasks, &s, 2).is_ok());
-        s.enabled = false;
-        assert!(validate(&tasks, &s, 2).is_err());
+        let mut tasks = vec![task; 100];
+        assert!(spec().function.parameters["properties"]["tasks"].get("maxItems").is_none());
+        assert!(validate(&[]).is_err());
+        assert!(validate(&tasks).is_ok());
+        tasks.last_mut().unwrap().task.clear();
+        assert!(validate(&tasks).is_err());
     }
 }

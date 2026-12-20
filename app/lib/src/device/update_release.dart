@@ -1,5 +1,7 @@
 import 'package:crypto/crypto.dart';
 
+import 'update_manifest.dart';
+
 enum UpdateTarget { android, appImage, mac, windowsSetup, windowsPortable }
 
 String updateSuffix(UpdateTarget target, String arch) => switch (target) {
@@ -56,3 +58,12 @@ class UpdateRelease {
     if (size != length || digest.toString() != hash) throw const FormatException('Invalid release file');
   }
 }
+
+/// Authenticate metadata before unattended download; [UpdateRelease.verify]
+/// must still check the downloaded bytes before installation.
+Future<void> verifyUnattended(UpdateRelease release) => verifyUpdateManifest(
+  publicKey: const String.fromEnvironment('UNUM_UPDATE_PUBLIC_KEY'),
+  asset: release.url,
+  version: release.version,
+  digest: release.hash,
+);

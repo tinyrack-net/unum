@@ -38,7 +38,7 @@ jobs:
         env:
           APPROVE_SHA: ${{ inputs.approve_sha }}
         run: python3 scripts/release/select_run.py
-      - name: Validate the exact CI artifacts and create a draft only
+      - name: Validate the exact CI artifacts
         run: |
           gh run download "$RUN_ID" --name server-release --dir assets
           commit=$(jq -er '.head_sha' run.json)
@@ -57,6 +57,20 @@ jobs:
           for file in "${files[@]}"; do
             [[ $(sha256sum "$file" | cut -d' ' -f1) == "$(jq -er --arg file "$file" '.sha256[$file]' release.json)" ]]
           done
+          [[ $(jq '.sha256 | length' release.json) == "${#files[@]}" ]]
+          printf '%s\n' "${files[@]}" > ../validated-files
+      - name: Sign the update manifest when provisioned
+        env:
+          UNUM_UPDATE_PUBLIC_KEY: ${{ vars.UNUM_UPDATE_PUBLIC_KEY }}
+          UNUM_UPDATE_SIGNING_SEED: ${{ secrets.UNUM_UPDATE_SIGNING_SEED }}
+        run: /usr/bin/python3 -I scripts/release/sign_updates.py
+      - name: Create a draft only
+        run: |
+          commit=$(jq -er '.head_sha' run.json)
+          mapfile -t files < validated-files
+          cd assets
+          version=$(jq -er '.version' release.json)
+          sha256sum --strict --check SHA256SUMS
           # A draft creates no public release. Never replace an existing release or tag.
           if gh release view "v$version" >/dev/null 2>&1; then
             echo "Release v$version already exists" >&2

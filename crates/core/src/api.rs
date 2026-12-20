@@ -133,6 +133,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/skills/{id}/enabled", axum::routing::put(set_skill_enabled))
         .route("/skills/{id}/export", get(export_skill))
         .route("/devices", get(list_devices))
+        .route("/devices/{id}/update", post(request_device_update))
         .route("/envs", get(list_envs).post(create_env))
         .route("/envs/{name}", delete(delete_env).put(set_env_details))
         .route("/envs/{name}/enabled", axum::routing::put(set_env_enabled))
@@ -1276,6 +1277,15 @@ async fn list_devices(State(app): State<AppState>, _: Authed) -> Json<Vec<unum_p
     Json(app.devices.online())
 }
 
+async fn request_device_update(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<unum_proto::device::DeviceUpdateResponse> {
+    app.devices.request_update(id).map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?;
+    Ok(Json(unum_proto::device::DeviceUpdateResponse { ok: true }))
+}
+
 async fn device_ws(State(app): State<AppState>, Authed(session): Authed, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |socket| device_session(app, session, socket))
 }
@@ -1287,15 +1297,17 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let hello = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await;
     let Ok(Some(Ok(Message::Text(text)))) = hello else { return };
-    let Ok(DeviceToCore::Hello { platform, tools, .. }) = serde_json::from_str::<DeviceToCore>(&text) else {
+    let Ok(DeviceToCore::Hello { platform, app_version, update_state, tools }) =
+        serde_json::from_str::<DeviceToCore>(&text)
+    else {
         return;
     };
     let (tx, mut rx) = mpsc::channel::<CoreToDevice>(32);
     // Only the device registry owns a strong sender. A heartbeat must not
     // keep the writer (and the revoked socket) alive after sign-out.
     let heartbeat = tx.downgrade();
-    let id = app.devices.connect(session.id, &session.name, &platform, tools, tx);
     info!(device = %session.name, %platform, "device online");
+    let id = app.devices.connect((session.id, &session.name), platform, app_version, update_state, tools, tx);
     // The writer ends when the registry drops this connection (session
     // revoked, signed out); that ends the socket too.
     let mut writer = tokio::spawn(async move {
@@ -1319,6 +1331,8 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
                 let Some(tx) = heartbeat.upgrade() else { break };
                 let _ = tx.send(CoreToDevice::Pong).await;
             }
+            Ok(DeviceToCore::UpdateHost { environment }) => app.devices.set_update_host(id, environment),
+            Ok(DeviceToCore::UpdateState { update_state }) => app.devices.set_update_state(id, update_state),
             Ok(DeviceToCore::Tools { tools }) => app.devices.set_tools(id, tools),
             Ok(DeviceToCore::Result { id: call, ok, output }) => app.devices.result(id, call, ok, output),
             Ok(DeviceToCore::Hello { .. }) => {}
