@@ -196,4 +196,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8810)
     a = ap.parse_args()
-    http.server.ThreadingHTTPServer(("0.0.0.0", a.port), H).serve_forever()
+    srv = http.server.ThreadingHTTPServer(("0.0.0.0", a.port), H)
+    print(srv.server_port, flush=True)
+    srv.serve_forever()

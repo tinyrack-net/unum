@@ -411,11 +411,13 @@ def main():
     ap.add_argument("--token-ttl", type=int, default=3600)
     ap.add_argument("--ask-timeout", type=int, default=120)
     a = ap.parse_args()
-    Handler.public = (a.public_url or f"http://host.docker.internal:{a.port}").rstrip("/")
     srv = ThreadingHTTPServer(("0.0.0.0", a.port), Handler)
+    a.port = srv.server_port
+    Handler.public = (a.public_url or f"http://host.docker.internal:{a.port}").rstrip("/")
     srv.token_ttl = a.token_ttl
     srv.ask_timeout = a.ask_timeout
     print(f"mcp test server on :{a.port} as {Handler.public}", file=sys.stderr)
+    print(a.port, flush=True)
     srv.serve_forever()
 
 

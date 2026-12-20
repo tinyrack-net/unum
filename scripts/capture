@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")/.."
+case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) export PATH="$HOME/.cargo/bin:$PATH";; esac
+export UNUM_CAPTURE_PATH="$PATH"
+exec uv run -q scripts/ui/capture.py "$@"

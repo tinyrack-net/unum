@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Disposable PostgreSQL + Moto S3. Run after building the Compose images.
+# Disposable PostgreSQL + Moto S3. Only the runner supplies a reserved stack.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Reserve the last test subnet for this standalone stack.
-export STACK="unum-external-check-$$" NET=10.241.255 UNUM_BIND=127.0.0.1 UNUM_PORT=0
+if [[ ${1:-} != --reserved ]]; then
+  exec scripts/test.sh external
+fi
+[[ ${STACK:-} =~ ^unum-([0-9a-f]{12}-[0-9a-f]{16})-[0-9]+$ && ${UNUM_IMAGE_TAG:-} == "verify-${BASH_REMATCH[1]}" ]] || exit 2
 export POSTGRES_PASSWORD=unum DATABASE_URL=postgres://unum:unum@postgres/unum
 export HUB_DATABASE_URL=postgres://unum:unum@postgres/hub VAULT_DATABASE_URL=postgres://unum:unum@postgres/vault
 export CORE_FILES_S3_BUCKET=test AWS_REGION=us-east-1 AWS_ALLOW_HTTP=true

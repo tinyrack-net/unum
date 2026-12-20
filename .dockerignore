@@ -3,8 +3,12 @@ data
 .tmp
 .git
 deploy/.env
+app/test
+app/integration_test
 app/build
 app/.dart_tool
+app/.flutter-plugins-dependencies
+app/lib/src/l10n/generated/*.dart
 app/android
 app/ios
 app/linux

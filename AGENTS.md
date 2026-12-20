@@ -44,60 +44,37 @@ Read `README.md` for the architecture. Keep these invariants:
 * browser-hub alone drives one operator-run Chromium over private CDP. Each
   session owns a disposable context. Sign-in state is sealed in the vault.
 
-## Checks
+## Fast verification (WSL2/Linux)
 
-Work in WSL2/Linux. One command runs everything:
+* Start with scripts/test --plan. Use scripts/check during iteration,
+  scripts/test or explicit targets before reporting. Inspect the plan and
+  add missing coverage for shared code, security, contracts and persistence.
+  Docs alone need no builds. Do not run unrelated builds after each edit.
+* scripts/test ui-mcp e2e runs just those integrations; 'ui-requests*4'
+  repeats a suite concurrently. Reserve scripts/test --full (legacy:
+  scripts/test.sh) for CI, explicit requests or broad risk. Use scripts/test
+  external for Postgres restore + S3 after schema changes, alongside SQLite.
+  Never call real LLMs in tests. Use scripts/mock_llm.py scripts (@call,
+  @say, @count, @slow, @fail). Keep suites independent and under a minute;
+  prefer readiness signals over sleeps. Logs live in out/runs/<id>/.
+* Assume concurrent worktrees. Use the isolated runners; never stop another
+  run, reset shared services, reuse mutable image tags or remove unrelated
+  artifacts. Native Windows tests use local snapshots; no push required.
+  Use only the dedicated unum_test Android emulator. Debug builds include
+  Marionette; release builds do not.
 
-```bash
-scripts/test.sh                 # all checks and suites (about 90 s)
-scripts/test.sh e2e ui-mcp      # some suites
-scripts/test.sh 'ui-requests*4' # a suite 4 times side by side (flakiness)
-```
+## Visual feedback, not deployment
 
-* Tests never call a real LLM. `scripts/mock_llm.py` is an OpenAI-compatible
-  server that plays scripts written into the chat message (`@call tool
-  {args}`, `@say text`, `@count`, `@slow`, `@fail`; see its docstring). Write
-  new chat tests as scripts: they check Unum, not a model's choices, and
-  give the same result every run.
-* Checks and builds run in parallel, then every suite gets its own stack
-  (`STACK=unum-t<n>`, own networks, volumes, ports and Docker names) with its own
-  mock LLM, MCP test server and test site, all side by side. Keep suites
-  independent and keep a suite under about a minute; split long ones into
-  parts instead (see `ui-flows`, `ui-tour`).
-* No fixed sleeps longer than needed and no long timeouts: with the mock a
-  step answers in milliseconds, so a wait over a few seconds is a bug.
-* Logs and screenshots: `out/test/<suite>.log`, `out/test/<suite>.out/`.
-* On WSL2 the loop also runs natively on the Windows host: `desktop-windows`
-  (Windows build of the desktop integration test) and `android` (the phone
-  test on the dedicated `unum_test` emulator, Google APIs image without Play
-  Store so adb needs no confirmation). Both check out the pushed commit in
-  `%USERPROFILE%\Workspaces\tinyrack\unum`, so push before running them.
-  Never use another project's emulator.
-* Debug builds include the Marionette binding (driving the app over the VM
-  service, `debugPrint` in its logs); release builds do not.
-* `scripts/smoke.sh` (paired environment status) is not part of the loop yet.
-
-## Live preview
-
-The user watches progress on http://localhost:7000. After every meaningful
-change (and at the end of every task), redeploy it:
-
-```bash
-scripts/dev-deploy.sh          # server (web + API); --all also rebuilds browser and sandbox
-```
-
-Data is reset on every deploy. `DB=postgres scripts/dev-deploy.sh` runs the
-same stack on Postgres; check both after a schema change. The live preview
-uses the real LLM from `deploy/.env`; tests never do. Migrations live per backend in `crates/core/migrations/{sqlite,postgres}`. The server comes up unconfigured with the fixed
-setup code `CORE_SETUP_CODE` from `deploy/.env` (default `DEV-SETUP`), and
-`http://localhost:7000/?setup_code=DEV-SETUP&password=00000000` pre-fills it
-and the admin password (`00000000`, also on the sign-in page). Always give the
-user that URL. Never put the fixed code in production configuration.
-
-UI changes: check them in a real browser with `scripts/ui` (Playwright over
-Flutter's semantics tree, see `scripts/ui/README.md`). Look at the desktop and
-mobile screenshots in both dark and light mode before calling a UI change
-done. Do not drive the UI with desktop automation (CUA).
+* Never run scripts/dev-deploy.sh, reset data, or update localhost:7000
+  unless explicitly asked to deploy. This command resets server data.
+* Capture affected screens with scripts/capture (scripts/ui/README.md).
+  Use --widget for quick geometry checks. Verify web layout and interactions
+  in real Chromium with Playwright (scripts/ui), not desktop automation.
+  Inspect desktop and mobile, light and dark for visual changes. Only run
+  full-stack flows when behavior depends on a backend.
+* Send representative screenshots directly or link the actual artifacts.
+  Report what changed, what passed, and relevant unverified checks. Do not
+  substitute a localhost URL for a screenshot or claim skipped tests passed.
 
 ## Product terminology
 

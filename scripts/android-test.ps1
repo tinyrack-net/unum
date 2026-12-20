@@ -1,24 +1,31 @@
 # Phone integration test on the dedicated emulator (unum_test). Run from
 # scripts/android-test.sh (WSL) or directly on Windows:
 #
-#   powershell -File scripts\android-test.ps1 -Commit <sha> -Port 17010
+#   powershell -File scripts\android-test.ps1 -Port 17010
 #
 # The emulator reaches the test stack at 10.0.2.2:<Port>.
-param([Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][int]$Port)
+param([Parameter(Mandatory)][int]$Port)
 $ErrorActionPreference = 'Continue'
 function Need($what) { if ($LASTEXITCODE -ne 0) { "FAIL $what"; exit 1 } }
 
 $sdk = "$env:LOCALAPPDATA\Android\Sdk"
 $adb = "$sdk\platform-tools\adb.exe"
 
+# Never fall back to adb's default device, even when one device is attached.
+$env:ANDROID_SERIAL = 'emulator-5580'
 function Booted { (& $adb shell getprop sys.boot_completed 2>$null) -match '1' }
 
 # The dedicated emulator; started once and left running between runs.
-if (-not (& $adb devices | Select-String 'emulator-')) {
-  Start-Process "$sdk\emulator\emulator.exe" -ArgumentList '-avd', 'unum_test', '-no-snapshot-save', '-no-boot-anim' -WindowStyle Minimized
+$serial = & $adb devices | Where-Object { $_ -match '^emulator-\d+\s+device' } | ForEach-Object {
+  $id = ($_ -split '\s+')[0]
+  if ((& $adb -s $id emu avd name | Select-Object -First 1) -eq 'unum_test') { $id }
+}
+if ($serial) { $env:ANDROID_SERIAL = @($serial)[0] } else {
+  Start-Process "$sdk\emulator\emulator.exe" -ArgumentList '-avd', 'unum_test', '-port', '5580', '-no-snapshot-save', '-no-boot-anim' -WindowStyle Minimized
   for ($i = 0; $i -lt 180 -and -not (Booted); $i++) { Start-Sleep 1 }
 }
 if (-not (Booted)) { 'FAIL the emulator did not boot or is not authorized:'; & $adb devices; exit 1 }
+if ((& $adb emu avd name | Select-Object -First 1) -ne 'unum_test') { 'FAIL wrong AVD'; exit 1 }
 & $adb shell cmd location set-location-enabled true | Out-Null
 
 # Taps a system prompt button if one is on screen (one-time OS dialogs such
@@ -33,10 +40,7 @@ function Accept-SystemPrompt {
   }
 }
 
-Set-Location "$env:USERPROFILE\Workspaces\tinyrack\unum"
-git fetch -q origin 2>&1 | Out-Null
-git checkout -q --detach $Commit 2>&1 | Out-Null
-if ((git rev-parse HEAD) -ne $Commit) { "FAIL windows checkout is not at $Commit (push first)"; exit 1 }
+Set-Location (Split-Path $PSScriptRoot -Parent)
 Set-Location app
 flutter pub get 2>&1 | Out-Null
 cmd /c "flutter build apk --flavor play --debug --target-platform android-x64 -t integration_test/android_test.dart --dart-define=UNUM_TEST_BASE=http://10.0.2.2:$Port 2>&1" | Select -Last 1 | Out-Null
