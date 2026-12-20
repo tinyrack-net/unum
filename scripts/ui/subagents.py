@@ -84,10 +84,19 @@ async def main():
                                              on_request=lambda _: {'type': 'approve'})
                 assert e2e.answer(events) == 'Reports ready'
                 await open_page('/c/' + cid)
-                await host.get_by_role('button',name='Subagents · 2 completed').first.click()
-                await host.get_by_role('button',name='general · Check files').first.click()
-                await host.get_by_role('group', name='mock-model · 1 step').first.wait_for()
+                await host.get_by_role('banner', name='Subagents · 2/2').first.wait_for()
                 await capture('chat')
+                for width, height in [(1280, 800), (390, 844)]:
+                    await page.set_viewport_size({'width': width, 'height': height})
+                    await host.get_by_role('button', name=re.compile('^Check files Completed')).first.click()
+                    await expect(host).to_contain_text('Found files')
+                    if width == 390:
+                        await expect(host.get_by_role('textbox')).to_have_count(0)
+                    else:
+                        await host.get_by_role('button', name='Full screen').click()
+                        await host.get_by_role('button', name='Split view').click()
+                    await host.get_by_role('button', name='Back', exact=True).first.click()
+                    await expect(host).not_to_contain_text('Found files')
                 assert not errors, errors
             except Exception:
                 print((await host.aria_snapshot())[:3500], errors)

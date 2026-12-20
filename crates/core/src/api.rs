@@ -21,9 +21,9 @@ use tower_http::{
 use tracing::{info, warn};
 use unum_proto::{
     client::{
-        AuthResponse, ChangePasswordRequest, ClientToCore, ConversationSummary, CoreToClient, LlmDefaults,
-        LlmModelsRequest, LoginRequest, ModelSelection, Project, PutLlmProvider, PutProject, ServerStatus,
-        SessionView, SetupCheck, SetupRequest, TurnModel,
+        AuthResponse, ChangePasswordRequest, ChatOptions, ClientToCore, ConversationSummary, CoreToClient,
+        LlmDefaults, LlmModelsRequest, LoginRequest, ModelSelection, Project, PutLlmProvider, PutProject,
+        ServerStatus, SessionView, SetupCheck, SetupRequest, TurnModel,
     },
     hub::CreateEnvRequest,
     mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
@@ -132,6 +132,7 @@ pub fn router(app: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/oauth/callback", get(oauth_callback))
         .route("/ws", get(ws_handler))
+        .route("/ws/subagents/{conversation}/{id}", get(subagent_ws))
         .route(unum_proto::device::DEVICE_PATH, get(device_ws))
         .merge(app.hub.routes())
         .nest("/api", api)
@@ -685,6 +686,44 @@ async fn mark_read(
     Err(ApiError::new(StatusCode::NOT_FOUND, "conversation not found"))
 }
 
+/// Read-only inspector. A dropped socket never cancels work or answers a request.
+async fn subagent_ws(
+    State(app): State<AppState>,
+    _: Authed,
+    Path((conversation, id)): Path<(Uuid, Uuid)>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let missing = || ApiError::new(StatusCode::NOT_FOUND, "no such run");
+    let conv = app.conversations.get(conversation).await.ok_or_else(missing)?;
+    let mut snapshot = conv.inspect_run(id).ok_or_else(missing)?;
+    Ok(ws.on_upgrade(move |mut socket| async move {
+        loop {
+            let (run, mut changes) = snapshot;
+            let Ok(text) = serde_json::to_string(&run) else { break };
+            if socket.send(Message::Text(text.into())).await.is_err() || !run.status.active() {
+                break;
+            }
+            loop {
+                tokio::select! {
+                    message = socket.recv() => match message {
+                        Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                        _ => return,
+                    },
+                    changed = changes.changed() => {
+                        if changed.is_err() { return; }
+                        break;
+                    }
+                }
+            }
+            // Bound serialization frequency even for providers streaming one character at a time.
+            tokio::time::sleep(Duration::from_millis(75)).await;
+            let Some(next) = conv.inspect_run(id) else { break };
+            snapshot = next;
+        }
+        let _ = socket.close().await;
+    }))
+}
+
 /// Browsers cannot set headers on WebSocket requests, so the token may also
 /// come from the `token` query parameter (see [`bearer`]).
 async fn activity_events(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade) -> Response {
@@ -715,17 +754,83 @@ async fn activity_events(State(app): State<AppState>, _: Authed, ws: WebSocketUp
     })
 }
 
-async fn ws_handler(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| chat_session(app, socket))
+async fn ws_handler(
+    State(app): State<AppState>,
+    _: Authed,
+    axum::extract::Query(options): axum::extract::Query<ChatOptions>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| chat_session(app, socket, options.compact_runs))
+}
+
+/// Strip duplicated delegation payloads only on the display transport. Never
+/// modify an approval request, a failed tool's diagnostic or provider history.
+#[derive(Default)]
+struct CompactChat {
+    pending: std::collections::HashSet<Uuid>,
+}
+
+impl CompactChat {
+    fn project(&mut self, event: &mut CoreToClient) {
+        use unum_proto::client::TranscriptItem;
+        match event {
+            CoreToClient::Opened { items, .. } => {
+                self.pending.clear();
+                for item in items {
+                    match item {
+                        TranscriptItem::Subagent { run } => *run = run.compact(),
+                        TranscriptItem::Tool { id, name, arguments, ok, output }
+                            if name == "subagent_run" =>
+                        {
+                            *arguments = serde_json::json!({});
+                            match ok {
+                                None => {
+                                    self.pending.insert(*id);
+                                }
+                                Some(true) => *output = Some(String::new()),
+                                Some(false) => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            CoreToClient::ToolCall { id, name, arguments } if name == "subagent_run" => {
+                self.pending.insert(*id);
+                *arguments = serde_json::json!({});
+            }
+            CoreToClient::ToolResult { id, ok, output } if self.pending.remove(id) && *ok => output.clear(),
+            CoreToClient::SubagentBatch { runs } => {
+                for run in runs {
+                    *run = run.compact();
+                }
+            }
+            CoreToClient::Subagent { run } => *run = run.compact(),
+            _ => {}
+        }
+    }
 }
 
 /// One WebSocket follows one conversation at a time. Turns run in their own
 /// task (see [`chat`]), so closing the socket does not cancel a reply.
-async fn chat_session(app: AppState, socket: WebSocket) {
+async fn chat_session(app: AppState, socket: WebSocket, compact: bool) {
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<CoreToClient>(256);
     let writer = tokio::spawn(async move {
-        while let Some(msg) = out_rx.recv().await {
+        let mut projection = CompactChat::default();
+        while let Some(mut msg) = out_rx.recv().await {
+            if compact {
+                projection.project(&mut msg);
+            } else if let CoreToClient::SubagentBatch { runs } = msg {
+                // Existing clients expect individual run events.
+                for run in runs {
+                    let Ok(text) = serde_json::to_string(&CoreToClient::Subagent { run }) else { continue };
+                    if sink.send(Message::Text(text.into())).await.is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
             let Ok(text) = serde_json::to_string(&msg) else { continue };
             if sink.send(Message::Text(text.into())).await.is_err() {
                 break;
@@ -1559,6 +1664,42 @@ async fn delete_conversation(
 #[cfg(test)]
 mod session_tests {
     use super::*;
+
+    #[test]
+    fn compact_chat_omits_only_successful_delegation_reports() {
+        use unum_proto::client::TranscriptItem;
+        let mut projection = CompactChat::default();
+        let id = Uuid::new_v4();
+        let mut opened = CoreToClient::Opened {
+            id: None,
+            running: true,
+            activity: None,
+            items: vec![TranscriptItem::Tool {
+                id,
+                name: "subagent_run".into(),
+                arguments: serde_json::json!(["task"]),
+                ok: None,
+                output: None,
+            }],
+        };
+        projection.project(&mut opened);
+        assert!(!serde_json::to_string(&opened).unwrap().contains("task"));
+        for (tool, ok, expected) in [(Uuid::new_v4(), true, "report"), (id, true, "")] {
+            let mut result = CoreToClient::ToolResult { id: tool, ok, output: "report".into() };
+            projection.project(&mut result);
+            assert!(matches!(result, CoreToClient::ToolResult {output,..} if output==expected));
+        }
+        let mut call = CoreToClient::ToolCall {
+            id,
+            name: "subagent_run".into(),
+            arguments: serde_json::json!(["task"]),
+        };
+        projection.project(&mut call);
+        let mut error = CoreToClient::ToolResult { id, ok: false, output: "denied".into() };
+        projection.project(&mut error);
+        assert!(matches!(error, CoreToClient::ToolResult {output,..} if output=="denied"));
+        assert!(projection.pending.is_empty());
+    }
 
     async fn assert_error<T>(result: Result<T, ApiError>, status: StatusCode, message: &str) {
         let response = result.err().expect("authentication should fail").into_response();

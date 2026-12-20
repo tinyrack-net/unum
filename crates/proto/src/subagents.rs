@@ -40,6 +40,9 @@ impl Status {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Step {
+    /// Offset into public response text at invocation, in Dart UTF-16 code units.
+    #[serde(default)]
+    pub response_offset: usize,
     pub tool: String,
     pub arguments: serde_json::Value,
     pub ok: Option<bool>,
@@ -64,6 +67,32 @@ pub struct Run {
     pub usage: TokenUsage,
     pub started_at: u64,
     pub finished_at: Option<u64>,
+    /// Public assistant text across steps. Never reasoning, prompts or tool output.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub response: String,
     pub result: Option<String>,
     pub activity: Vec<Step>,
+}
+
+impl Run {
+    pub fn compact(&self) -> Self {
+        Self {
+            id: self.id,
+            batch: self.batch,
+            task: Task {
+                agent: self.task.agent.clone(),
+                title: self.task.title.clone(),
+                task: String::new(),
+            },
+            model: self.model.clone(),
+            status: self.status,
+            steps: self.steps,
+            usage: self.usage.clone(),
+            started_at: self.started_at,
+            finished_at: self.finished_at,
+            response: String::new(),
+            result: None,
+            activity: vec![],
+        }
+    }
 }

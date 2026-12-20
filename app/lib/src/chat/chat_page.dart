@@ -25,6 +25,7 @@ import '../demo/demo_session.dart';
 import '../widgets.dart' show secondaryActionSize;
 import '../loading.dart';
 import 'activity.dart';
+import 'subagent_list.dart';
 import 'commands.dart';
 import 'attachments.dart';
 import 'drafts.dart';
@@ -42,6 +43,8 @@ import 'streaming_reply.dart';
 import 'request_card.dart';
 import 'result_visibility.dart';
 import 'model_picker.dart';
+
+part 'subagent_inspector.dart';
 
 sealed class _Item {}
 
@@ -76,7 +79,6 @@ class _SummaryItem extends _Item {
 class _RunItem extends _Item {
   _RunItem(this.run);
   SubagentRun run;
-  bool open = false;
 }
 
 class _ToolItem extends _Item {
@@ -213,6 +215,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   ChatConnection? _conn;
   StreamSubscription<CoreEvent>? _sub;
   final _items = <_Item>[];
+  final _approvalNeeded = ValueNotifier(false);
   late final _store = widget.session.drafts;
   late ChatDraft _current;
   DraftAttachments get _draft => _current.files;
@@ -406,6 +409,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _paintTimer?.cancel();
     _scroll.dispose();
     _following.dispose();
+    _approvalNeeded.dispose();
     super.dispose();
   }
 
@@ -442,7 +446,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     setState(() {
       _anchor = null;
       _items.clear();
-      _expandedBatches.clear();
+      _approvalNeeded.value = false;
       _activity = null;
       _running = false;
       _loading = id != null;
@@ -650,6 +654,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           if (_activity == null) _running = false;
           _items.add(_ErrorItem(message));
           _loading = false;
+      }
+      if (e is Opened || e is RequestEvent || e is RequestUpdated) {
+        _approvalNeeded.value = _items.whereType<_RequestItem>().any((item) => item.state is RequestPending);
       }
     });
   }
@@ -997,121 +1004,44 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
   }
 
-  final _expandedBatches = <String, bool>{};
-  Widget _batchCard(List<_RunItem> children) {
-    final id = children.first.run.batch;
-    final runs = children.map((child) => child.run);
-    final pending = runs.where((r) => r.active).length;
-    final failed = runs.where((r) => !r.active && r.status != 'completed').length;
-    final count = children.length;
-    final tokens = runs.fold<int>(0, (n, r) => n + r.inputTokens + r.outputTokens);
-    final approx = runs.any((r) => r.estimated) ? '≈' : '';
-    final status = pending > 0
-        ? TRChatToolStatus.running
-        : failed > 0
-        ? TRChatToolStatus.failed
-        : TRChatToolStatus.succeeded;
-    final label = pending > 0
-        ? context.l10n.agentsProgress((count - pending).toString(), (count).toString())
-        : failed > 0
-        ? context.l10n.agentsIncomplete((failed).toString())
-        : context.l10n.agentsCompleted((count).toString());
-    return TRChatToolDisclosure(
-      key: ValueKey(id),
-      icon: LucideIcons.network,
-      label: context.l10n.agentsSummary((label).toString()),
-      status: status,
-      statusLabel: tokens == 0 ? '' : context.l10n.agentsTokens((approx).toString(), (tokens).toString()),
-      compactSuccess: false,
-      open: _expandedBatches[id] ?? (pending > 0 || failed > 0),
-      onOpenChange: (open) {
-        if (open) _inspectActivity();
-        setState(() => _expandedBatches[id] = open);
-      },
-      details: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.small,
-        children: [
-          if (pending > 0)
-            TRButton(
-              onPressed: () async {
-                try {
-                  await Future.wait([
-                    for (final r in runs)
-                      if (r.active) api.stopSubagent(r.id),
-                  ]);
-                } on ApiException catch (e) {
-                  if (mounted) setState(() => _items.add(_ErrorItem(e.message)));
-                }
-              },
-              child: Text(context.l10n.agentsStopAll),
+  Widget _batchCard(List<_RunItem> children) => Builder(
+    builder: (host) {
+      final runs = children.map((child) => child.run).toList();
+      final conversation = _open;
+      return SubagentList(
+        key: ValueKey(runs.first.batch),
+        runs: runs,
+        onSelect: (run) {
+          if (conversation == null) return;
+          FocusScope.of(host).unfocus();
+          showWorkspacePanel(
+            host,
+            (close, toggle, expanded) => _Inspector(
+              key: ValueKey(run.id),
+              api: api,
+              conversation: conversation,
+              runs: runs,
+              initial: run,
+              approval: _approvalNeeded,
+              close: close,
+              toggle: toggle,
+              expanded: expanded,
             ),
-          for (final child in children) _runCard(child),
-        ],
-      ),
-    );
-  }
-
-  Widget _runCard(_RunItem child) {
-    final run = child.run;
-    final status = run.active
-        ? TRChatToolStatus.running
-        : switch (run.status) {
-            'completed' => TRChatToolStatus.succeeded,
-            'cancelled' => TRChatToolStatus.denied,
-            _ => TRChatToolStatus.failed,
-          };
-    final current = run.activity.lastOrNull;
-    final label = run.status == 'running' && current?['ok'] == null && current != null
-        ? describeAction(current['tool'] as String, current['arguments'], messages: context.l10n).label
-        : context.l10n.statusLabel(run.status);
-    return TRChatToolDisclosure(
-      key: ValueKey(run.id),
-      icon: LucideIcons.network,
-      label: '${run.agent} · ${run.title}',
-      status: status,
-      statusLabel: label,
-      compactSuccess: true,
-      open: child.open,
-      onOpenChange: (open) {
-        if (open) _inspectActivity();
-        setState(() => child.open = open);
-      },
-      details: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: TRSpacing.medium,
-        children: [
-          TRText(
-            '${run.model} · ${context.l10n.agentsStepCount(run.steps)}${run.finishedAt == null ? "" : context.l10n.agentsDuration((run.finishedAt! - run.startedAt).toString())}',
-          ),
-          if (run.inputTokens + run.outputTokens > 0)
-            TRText(
-              context.l10n.agentsTokenUsage(
-                (run.estimated ? context.l10n.agentsEstimatedTokens : context.l10n.agentsTokenLabel)
-                    .toString(),
-                (run.inputTokens).toString(),
-                (run.outputTokens).toString(),
-              ),
-            ),
-          TRText(run.task),
-          if (run.active)
-            TRButton(
-              onPressed: () async {
-                try {
-                  await api.stopSubagent(run.id);
-                } on ApiException catch (e) {
-                  if (mounted) setState(() => _items.add(_ErrorItem(e.message)));
-                }
-              },
-              child: Text(context.l10n.agentsStop),
-            ),
-          for (final step in run.activity)
-            TRText('${step["tool"]} · ${jsonEncode(step["arguments"])}\n${step["output"] ?? ""}'),
-          if (run.result?.isNotEmpty == true) TRText(run.result!),
-        ],
-      ),
-    );
-  }
+          );
+        },
+        onStopAll: () async {
+          try {
+            await Future.wait([
+              for (final r in runs)
+                if (r.active) api.stopSubagent(r.id),
+            ]);
+          } on ApiException catch (e) {
+            if (mounted && _open == conversation) setState(() => _items.add(_ErrorItem(e.message)));
+          }
+        },
+      );
+    },
+  );
 
   bool _branching = false;
 
@@ -1247,7 +1177,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       final prev = i > 0 ? items[i - 1] : null;
       if (prev != null) children.add(SizedBox(height: _gap(prev, item)));
       if (identical(item, _anchor)) anchorIndex = children.length;
-      if (item is _RunItem && batches[item.run.batch]!.length > 1) {
+      if (item is _RunItem) {
         children.add(_batchCard(batches[item.run.batch]!));
       } else if (grouped && item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
         final steps = [item];
@@ -1388,7 +1318,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           title: Text(context.l10n.commonSomethingWentWrong),
           description: Text(context.l10n.serverError(message)),
         ),
-        final _RunItem child => _runCard(child),
+        final _RunItem child => _batchCard([child]),
         final _ToolItem tool => _Activity(steps: [tool], onInspect: _inspectActivity, activity: _activity),
         final _RequestItem r => RequestCard(
           key: ValueKey(r.id),
