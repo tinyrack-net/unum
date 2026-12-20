@@ -2,9 +2,9 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
-import '../widgets.dart';
 import 'external_stub.dart' if (dart.library.io) 'external_io.dart';
 import 'source.dart';
 
@@ -42,7 +42,11 @@ Future<void> exportFile(
     }
   } catch (_) {
     if (context.mounted) {
-      snack(context, external ? context.l10n.viewerOpenFailed : context.l10n.coreDownloadFailed, error: true);
+      TRToast.show(
+        context,
+        message: external ? context.l10n.viewerOpenFailed : context.l10n.coreDownloadFailed,
+        variant: TRStatusVariant.danger,
+      );
     }
   }
 }

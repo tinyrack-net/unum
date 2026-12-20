@@ -100,7 +100,9 @@ class _FileWorkspaceState extends State<FileWorkspace> {
                 : Stack(
                     fit: StackFit.expand,
                     children: [
-                      Offstage(child: ExcludeFocus(child: content)),
+                      Offstage(
+                        child: TickerMode(enabled: false, child: ExcludeFocus(child: content)),
+                      ),
                       viewer,
                     ],
                   ),

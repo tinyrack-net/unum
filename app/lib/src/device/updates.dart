@@ -10,7 +10,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
-import '../widgets.dart';
 import 'features.dart';
 import 'this_computer.dart';
 import 'update_dialog.dart';
@@ -224,14 +223,18 @@ Future<void> runUpdateCheck(
     if (!context.mounted) return;
     if (target == null || (unattended && target == UpdateTarget.android)) {
       report('failed');
-      if (requested()) snack(context, context.l10n.updateManaged);
+      if (requested()) {
+        TRToast.show(context, message: context.l10n.updateManaged, variant: TRStatusVariant.neutral);
+      }
       return;
     }
     final release = await lookup(target);
     if (!context.mounted) return;
     if (release == null) {
       report('current');
-      if (requested()) snack(context, context.l10n.updateCurrent);
+      if (requested()) {
+        TRToast.show(context, message: context.l10n.updateCurrent, variant: TRStatusVariant.success);
+      }
       return;
     }
     report('available');
@@ -263,16 +266,13 @@ Future<void> runUpdateCheck(
     }
     if (!requested() && target != UpdateTarget.android && device.link.onRequestUpdate != null) {
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        snack(
+        TRSnackbar.show(
           context,
-          context.l10n.updateAvailable,
-          action: TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () {
-              if (context.mounted) checkUpdates(context, device, manual: true);
-            },
-            child: Text(context.l10n.updateCheck),
-          ),
+          message: context.l10n.updateAvailable,
+          actionLabel: context.l10n.updateCheck,
+          onAction: () {
+            if (context.mounted) checkUpdates(context, device, manual: true);
+          },
         );
       }
       return;
@@ -295,7 +295,9 @@ Future<void> runUpdateCheck(
     }
     installing = true;
     if (!await authorize(target)) {
-      if (context.mounted) snack(context, context.l10n.updateAllow);
+      if (context.mounted) {
+        TRToast.show(context, message: context.l10n.updateAllow, variant: TRStatusVariant.neutral);
+      }
       return;
     }
     if (!context.mounted) return;
@@ -327,17 +329,13 @@ Future<void> runUpdateCheck(
   } catch (_) {
     report('failed');
     if ((requested() || installing) && context.mounted) {
-      snack(
+      TRSnackbar.show(
         context,
-        context.l10n.updateFailed,
-        error: true,
-        action: TRButton(
-          appearance: TRAppearance.ghost,
-          onPressed: () {
-            if (context.mounted) checkUpdates(context, device, manual: true);
-          },
-          child: Text(context.l10n.routerRetry),
-        ),
+        message: context.l10n.updateFailed,
+        actionLabel: context.l10n.routerRetry,
+        onAction: () {
+          if (context.mounted) checkUpdates(context, device, manual: true);
+        },
       );
     }
   } finally {

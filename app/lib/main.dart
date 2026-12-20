@@ -16,7 +16,7 @@ import 'src/device/window_frame.dart';
 import 'src/device/mobile_preview.dart';
 import 'src/router.dart';
 import 'src/session.dart';
-import 'src/widgets.dart' show AppDensity, AppToasts;
+import 'src/widgets.dart' show AppDensity;
 import 'src/device/updates.dart';
 
 Future<void> main(List<String> args) async {
@@ -156,7 +156,6 @@ class UnumApp extends StatefulWidget {
 class _UnumAppState extends State<UnumApp> {
   late final GoRouter _router = buildRouter(widget.session);
   final _updates = UpdateMonitor();
-  final _toasts = TRToastController();
 
   @override
   void initState() {
@@ -174,7 +173,6 @@ class _UnumAppState extends State<UnumApp> {
   void dispose() {
     widget.session.activity.open = null;
     _updates.dispose();
-    _toasts.dispose();
     _router.dispose();
     super.dispose();
   }
@@ -213,43 +211,21 @@ class _UnumAppState extends State<UnumApp> {
               child: DesktopFrame(
                 child: MobilePreview(
                   enabled: widget.session.mobilePreview,
-                  child: Builder(
-                    builder: (context) {
-                      final media = MediaQuery.of(context);
-                      // Toasts sit above Scaffold and must avoid the keyboard themselves.
-                      final keyboard = media.viewInsets.bottom;
-                      return AppToasts(
-                        controller: _toasts,
-                        child: MediaQuery(
-                          data: media.copyWith(
-                            padding: media.padding.copyWith(
-                              bottom: keyboard > media.padding.bottom ? keyboard : media.padding.bottom,
+                  child: TRFeedbackRegion(
+                    semanticLabel: context.l10n.toastNotifications,
+                    child: widget.scenario == null
+                        ? RecoveryLayer(session: widget.session, child: child!)
+                        : Overlay.wrap(
+                            child: DemoPanel(
+                              scenario: widget.scenario!,
+                              session: widget.session as DemoSession,
+                              backend: (widget.session as DemoSession).backend,
+                              select: widget.select!,
+                              exit: () => widget.select!(null),
+                              theme: widget.onTheme!,
+                              child: child!,
                             ),
                           ),
-                          child: TRToastRegion(
-                            controller: _toasts,
-                            placement: TRToastPlacement.bottomCenter,
-                            semanticLabel: context.l10n.toastNotifications,
-                            child: MediaQuery(
-                              data: media,
-                              child: widget.scenario == null
-                                  ? RecoveryLayer(session: widget.session, child: child!)
-                                  : Overlay.wrap(
-                                      child: DemoPanel(
-                                        scenario: widget.scenario!,
-                                        session: widget.session as DemoSession,
-                                        backend: (widget.session as DemoSession).backend,
-                                        select: widget.select!,
-                                        exit: () => widget.select!(null),
-                                        theme: widget.onTheme!,
-                                        child: child!,
-                                      ),
-                                    ),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
                   ),
                 ),
               ),

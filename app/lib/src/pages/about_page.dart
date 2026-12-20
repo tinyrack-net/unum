@@ -11,7 +11,6 @@ import '../core_client.dart';
 import '../device/updates.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
-import '../widgets.dart';
 
 class AboutPage extends StatefulWidget {
   const AboutPage({required this.session, this.leading, super.key});
@@ -34,10 +33,9 @@ class _AboutPageState extends State<AboutPage> {
   final clock = Stopwatch();
   int taps = 0;
   Future<void> tap() async {
-    const id = 'developer-taps';
     final l = context.l10n;
     if (widget.session.developer) {
-      snack(context, l.developerAlready, id: id);
+      TRToast.show(context, message: l.developerAlready, variant: TRStatusVariant.neutral);
       return;
     }
     if (taps == 5) return;
@@ -47,17 +45,21 @@ class _AboutPageState extends State<AboutPage> {
       ..start();
     taps++;
     if (taps < 5) {
-      if (taps >= 3) snack(context, l.developerTaps(5 - taps), id: id);
+      if (taps >= 3) {
+        TRToast.show(context, message: l.developerTaps(5 - taps), variant: TRStatusVariant.neutral);
+      }
       return;
     }
     try {
       await widget.session.setDeveloper(true);
-      if (mounted) snack(context, l.developerEnabled, id: id);
+      if (mounted) {
+        TRToast.show(context, message: l.developerEnabled, variant: TRStatusVariant.success);
+      }
     } on ApiException catch (e) {
       if (e.unauthorized) {
         await widget.session.unauthorized();
       } else if (mounted) {
-        snack(context, e.message, id: id, error: true);
+        TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
       }
     } finally {
       taps = 0;
@@ -106,7 +108,9 @@ class _AboutPageState extends State<AboutPage> {
                           try {
                             await setAutomaticUpdates(v);
                           } catch (_) {
-                            if (context.mounted) snack(context, l.updateFailed, error: true);
+                            if (context.mounted) {
+                              TRToast.show(context, message: l.updateFailed, variant: TRStatusVariant.danger);
+                            }
                           }
                         },
                       ),
@@ -120,9 +124,13 @@ class _AboutPageState extends State<AboutPage> {
                     onPressed: () async {
                       try {
                         await Clipboard.setData(ClipboardData(text: address));
-                        if (context.mounted) snack(context, l.addressCopied);
+                        if (context.mounted) {
+                          TRToast.show(context, message: l.addressCopied, variant: TRStatusVariant.success);
+                        }
                       } on PlatformException {
-                        if (context.mounted) snack(context, l.copyFailed, error: true);
+                        if (context.mounted) {
+                          TRToast.show(context, message: l.copyFailed, variant: TRStatusVariant.danger);
+                        }
                       }
                     },
                   ),

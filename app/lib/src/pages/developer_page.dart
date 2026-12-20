@@ -38,9 +38,13 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction 
   Future<void> copy(String text) async {
     try {
       await Clipboard.setData(ClipboardData(text: text));
-      if (mounted) snack(context, context.l10n.chatCopied);
+      if (mounted) {
+        TRToast.show(context, message: context.l10n.chatCopied, variant: TRStatusVariant.success);
+      }
     } on PlatformException {
-      if (mounted) snack(context, context.l10n.copyFailed, error: true);
+      if (mounted) {
+        TRToast.show(context, message: context.l10n.copyFailed, variant: TRStatusVariant.danger);
+      }
     }
   }
 
