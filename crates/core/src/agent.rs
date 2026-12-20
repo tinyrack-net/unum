@@ -405,6 +405,7 @@ impl Runner<'_> {
             step = step.saturating_add(1);
             let summary_id = Uuid::new_v4();
             let mut overflow = false;
+            let mut emitted = false;
             let (reply, usage) = loop {
                 let (mut messages, usage, checkpoint) = tokio::select! {
                     biased;
@@ -455,7 +456,13 @@ impl Runner<'_> {
                             &messages,
                             specs,
                             None,
-                            |t| conv.on_text(t),
+                            |t| {
+                                conv.on_text(t);
+                                if let Some(w) = worker {
+                                    w.text(t, !emitted);
+                                    emitted |= !t.is_empty();
+                                }
+                            },
                             |name| {
                                 if let Some(name) = name {
                                     conv.progress(
@@ -504,6 +511,12 @@ impl Runner<'_> {
                     }
                 }
             };
+            if let Some(w) = worker
+                && !emitted
+                && let Some(text) = &reply.content
+            {
+                w.text(text, true);
+            }
             conv.commit_reply(&reply).await?;
             if worker.is_none() {
                 // The reply is part of the next request.

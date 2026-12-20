@@ -8,7 +8,13 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use tokio::sync::{Notify, watch};
 use unum_proto::{
     features::SubagentSettings,
@@ -72,18 +78,18 @@ impl Coordinator {
 pub struct Worker<'a> {
     pub parent: &'a Conversation,
     coordinator: &'a Coordinator,
-    run: Mutex<Run>,
+    id: Uuid,
+    task: Task,
+    dirty: &'a AtomicBool,
 }
 impl Drop for Worker<'_> {
     fn drop(&mut self) {
-        let run = self.run.get_mut().unwrap();
-        self.coordinator.jobs.lock().unwrap().remove(&run.id);
+        self.coordinator.jobs.lock().unwrap().remove(&self.id);
         self.coordinator.changed.notify_waiters();
-        if run.status.active() {
+        self.update(|run| {
             run.status = Status::Cancelled;
             run.finished_at = Some(now());
-            self.parent.publish_run(run);
-        }
+        });
     }
 }
 fn clipped(s: &str, n: usize) -> String {
@@ -91,7 +97,7 @@ fn clipped(s: &str, n: usize) -> String {
 }
 impl Worker<'_> {
     pub fn task(&self) -> String {
-        self.run.lock().unwrap().task.task.clone()
+        self.task.task.clone()
     }
     pub async fn recheck(&self, turn: &Turn<'_>, name: &str, mcp: &McpTurn) -> Result<()> {
         let s = turn.store.features().await?.subagents;
@@ -123,9 +129,30 @@ impl Worker<'_> {
         self.update(|r| r.usage = usage);
     }
     fn update(&self, f: impl FnOnce(&mut Run)) {
-        let mut r = self.run.lock().unwrap();
-        f(&mut r);
-        self.parent.publish_run(&r);
+        self.parent.update_run(self.id, false, f);
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+    pub fn text(&self, text: &str, first: bool) {
+        if text.is_empty() {
+            return;
+        }
+        self.parent.update_run(self.id, true, |r| {
+            const LIMIT: usize = 128 * 1024;
+            if r.response.len() >= LIMIT {
+                return;
+            }
+            if first && !r.response.is_empty() {
+                r.response.push_str("\n\n");
+            }
+            let remaining = LIMIT.saturating_sub(r.response.len());
+            if text.len() > remaining {
+                r.response.push_str(&text[..text.floor_char_boundary(remaining)]);
+                r.response.push('…');
+            } else {
+                r.response.push_str(text);
+            }
+        });
+        self.dirty.store(true, Ordering::Relaxed);
     }
     pub fn step(&self, n: u32) {
         self.update(|r| r.steps = n);
@@ -136,6 +163,7 @@ impl Worker<'_> {
                 r.activity.remove(0);
             }
             r.activity.push(Step {
+                response_offset: r.response.encode_utf16().count(),
                 tool: clipped(name, 128),
                 arguments: if args.to_string().len() > 2048 {
                     json!("[large arguments omitted]")
@@ -158,11 +186,10 @@ impl Worker<'_> {
     }
     pub fn waiting(&self, summary: &str) -> String {
         self.update(|r| r.status = Status::WaitingForApproval);
-        format!("{} — {summary}", self.run.lock().unwrap().task.title)
+        format!("{} — {summary}", self.task.title)
     }
     async fn execute(&self, parent: &agent::Runner<'_>) -> Result<Outcome> {
-        let id = self.run.lock().unwrap().id;
-        self.coordinator.acquire(parent.turn, id).await?;
+        self.coordinator.acquire(parent.turn, self.id).await?;
         self.update(|r| r.status = Status::Running);
         agent::run_child(parent, self).await
     }
@@ -200,6 +227,8 @@ pub(crate) async fn batch(
     ensure!(&current == prepared, "Subagent settings changed; start a new turn");
     *remaining -= tasks.len() as u32;
     let coordinator = &turn.store.subagents;
+    let dirty = AtomicBool::new(false);
+    let mut runs = Vec::with_capacity(tasks.len());
     let workers: Vec<_> = tasks
         .into_iter()
         .map(|task| {
@@ -209,39 +238,61 @@ pub(crate) async fn batch(
             let run = Run {
                 id,
                 batch,
-                task,
+                task: task.clone(),
                 model: turn.llm.model.clone(),
                 status: Status::Queued,
                 steps: 0,
                 usage: Default::default(),
                 started_at: now(),
                 finished_at: None,
+                response: String::new(),
                 result: None,
                 activity: vec![],
             };
-            turn.conv.publish_run(&run);
-            (Worker { parent: turn.conv, coordinator, run: Mutex::new(run) }, rx)
+            runs.push(run);
+            (Worker { parent: turn.conv, coordinator, id, task, dirty: &dirty }, rx)
         })
         .collect();
+    turn.conv.register_runs(runs);
     turn.conv.persist_logged().await;
-    let results=futures::future::join_all(workers.into_iter().map(|(worker,mut cancel)|async move {
-        let (status,result)=tokio::select!{
+    let jobs = futures::future::join_all(workers.into_iter().map(|(worker, mut cancel)| async move {
+        let (status, result) = tokio::select! {
             biased;
-            _=agent::stopped(&mut cancel)=>(Status::Cancelled,String::new()),
-            res=worker.execute(parent)=>match res {
-                Ok(Outcome::Cancelled)=>(Status::Cancelled,String::new()),
-                Ok(Outcome::Completed(s)) if s.trim_start().starts_with("BLOCKED:")=>(Status::Blocked,s),
-                Ok(Outcome::Completed(s))=>(Status::Completed,s),
-                Err(e)=>(Status::Failed,e.to_string()),
+            _ = agent::stopped(&mut cancel) => (Status::Cancelled, String::new()),
+            res = worker.execute(parent) => match res {
+                Ok(Outcome::Cancelled) => (Status::Cancelled, String::new()),
+                Ok(Outcome::Completed(s)) if s.trim_start().starts_with("BLOCKED:") => (Status::Blocked, s),
+                Ok(Outcome::Completed(s)) => (Status::Completed, s),
+                Err(e) => (Status::Failed, e.to_string()),
             }
         };
-        let summary=clipped(&result,12000);
-        worker.update(|r|{r.status=status;r.finished_at=Some(now());r.result=Some(summary.clone());});
-        let value={let r=worker.run.lock().unwrap();json!({"agent":r.task.agent,"title":r.task.title,"status":status,"steps":r.steps,"summary":summary})};
+        let summary = clipped(&result, 12000);
+        let mut steps = 0;
+        worker.update(|r| {
+            steps = r.steps;
+            r.status = status;
+            r.finished_at = Some(now());
+            r.result = Some(summary.clone());
+        });
+        let value = json!({"agent":worker.task.agent,"title":worker.task.title,"status":status,"steps":steps,"summary":summary});
         drop(worker);
         turn.conv.persist_logged().await;
         value
-    })).await;
+    }));
+    // Checkpoint partial output on long generations without blocking worker polling
+    // or leaving a detached writer behind when the parent is cancelled.
+    let checkpoint = async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if dirty.swap(false, Ordering::Relaxed) {
+                turn.conv.persist_logged().await;
+            }
+        }
+    };
+    let results = tokio::select! {
+        results = jobs => results,
+        _ = checkpoint => unreachable!(),
+    };
     Ok(json!({"results":results}).to_string())
 }
 
@@ -275,15 +326,62 @@ mod tests {
             usage: Default::default(),
             started_at: now(),
             finished_at: None,
+            response: String::new(),
             result: None,
             activity: vec![],
         };
-        parent.publish_run(&run);
+        let sibling = Run { id: Uuid::new_v4(), ..run.clone() };
+        let mut events = parent.open().events;
+        parent.register_runs(vec![run.clone(), sibling.clone()]);
+        use unum_proto::client::CoreToClient;
+        let CoreToClient::SubagentBatch { runs } = events.try_recv()? else { panic!("expected batch") };
+        assert_eq!(runs.iter().map(|r| r.id).collect::<Vec<_>>(), [run.id, sibling.id]);
+        let coordinator = Coordinator::default();
+        let dirty = AtomicBool::new(false);
+        let worker = Worker {
+            parent: &parent,
+            coordinator: &coordinator,
+            id: run.id,
+            task: run.task.clone(),
+            dirty: &dirty,
+        };
+        let (before, mut inspector) = parent.inspect_run(run.id).unwrap();
+        assert!(before.response.is_empty());
+        worker.text("안", true);
+        worker.text("녕", false);
+        assert!(inspector.has_changed()?);
+        assert!(events.try_recv().is_err(), "no child deltas on the main channel");
+        assert_eq!(parent.inspect_run(run.id).unwrap().0.response, "안녕");
+        assert!(parent.inspect_run(sibling.id).unwrap().0.response.is_empty());
+        worker.tool("read", &json!({"file":"test"}));
+        worker.waiting("read");
+        assert_eq!(parent.inspect_run(run.id).unwrap().0.status, Status::WaitingForApproval);
+        worker.output(true, "tool output");
+        worker.text("report", true);
+        inspector.changed().await?;
+        let (detail, _) = parent.inspect_run(run.id).unwrap();
+        assert_eq!(detail.response, "안녕\n\nreport");
+        assert_eq!(detail.activity[0].response_offset, 2);
+        assert_eq!(detail.activity[0].output.as_deref(), Some("tool output"));
+        let compact = detail.compact();
+        assert!(compact.response.is_empty() && compact.task.task.is_empty() && compact.activity.is_empty());
+        assert_eq!(serde_json::from_value::<Run>(serde_json::to_value(compact)?)?.response, "");
+        parent.update_run(sibling.id, false, |r| {
+            r.status = Status::Completed;
+            r.result = Some("finished".into());
+        });
         parent.persist_logged().await;
         for _ in 0..2 {
             let restored = Conversations::load(db.clone()).await?;
             assert_eq!(restored.list().await.len(), 1);
             let conv = restored.get(parent.id).await.unwrap();
+            let (interrupted, _) = conv.inspect_run(run.id).unwrap();
+            assert_eq!(interrupted.response, detail.response);
+            assert_eq!(interrupted.activity.len(), 1);
+            let (completed, _) = conv.inspect_run(sibling.id).unwrap();
+            assert_eq!(completed.result.as_deref(), Some("finished"));
+            assert_eq!(completed.status, Status::Completed);
+            assert!(completed.compact().result.is_none());
             let history = conv.active_history().2;
             assert_eq!(history.len(), 2);
             assert_eq!(history[1].tool_call_id.as_deref(), Some("delegate"));
@@ -291,6 +389,12 @@ mod tests {
                 conv.open().items.iter().any(|item| matches!(item, TranscriptItem::Subagent{run: restored} if restored.id == run.id && restored.status == Status::Interrupted))
             );
         }
+        let (_, mut end) = parent.inspect_run(run.id).unwrap();
+        drop(worker);
+        end.changed().await?;
+        let (cancelled, _) = parent.inspect_run(run.id).unwrap();
+        assert_eq!(cancelled.status, Status::Cancelled);
+        assert_eq!(cancelled.response, detail.response);
         Ok(())
     }
 

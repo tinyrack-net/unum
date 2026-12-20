@@ -21,10 +21,17 @@ List<TranscriptItem> agentBatch() => [
         'model': 'demo',
         'status': state,
         'steps': i + 1,
-        'started_at': 1750000000,
+        'started_at': i < 2 ? 1750000000 : DateTime.now().millisecondsSinceEpoch ~/ 1000 - 24,
         if (i < 2) 'finished_at': 1750000010,
         'usage': {'input': 1500, 'output': 320},
-        'activity': [],
+        'activity': [
+          {
+            'tool': 'read',
+            'arguments': {'path': 'README.md'},
+            'ok': true,
+            'output': '# Release checklist',
+          },
+        ],
         'task': {
           'agent': 'reviewer',
           'title': ['Docs', 'Web', 'Mobile'][i],

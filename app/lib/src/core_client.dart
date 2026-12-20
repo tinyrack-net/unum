@@ -543,6 +543,61 @@ class CoreApi {
   Future<void> deleteConversation(String id) =>
       _json(_http.delete(config.http('/api/conversations/$id'), headers: _headers));
 
+  /// Detailed, cumulative snapshots for one inspector. Reconnection replaces
+  /// the snapshot; cancelling the subscription never stops the worker.
+  Stream<SubagentRun> watchSubagent(String conversationId, String runId) {
+    if (config.backend != null) return const Stream.empty();
+    final uri = config.ws('/ws/subagents/$conversationId/$runId');
+    late final StreamController<SubagentRun> controller;
+    WebSocketChannel? socket;
+    Timer? retry;
+    var failures = 0;
+    var cancelled = false;
+
+    Future<void> connect() async {
+      try {
+        final channel = WebSocketChannel.connect(uri);
+        socket = channel;
+        await channel.ready.timeout(const Duration(seconds: 10));
+        if (cancelled) return;
+        await for (final data in channel.stream) {
+          if (cancelled) return;
+          final run = SubagentRun.fromJson(jsonDecode(data as String) as Map<String, dynamic>);
+          if (run.id != runId) throw const FormatException();
+          failures = 0;
+          controller.add(run);
+          if (!run.active) {
+            unawaited(controller.close());
+            return;
+          }
+        }
+      } catch (_) {
+        // Transport errors can contain the authenticated URL. Never surface it.
+      } finally {
+        unawaited(socket?.sink.close());
+        socket = null;
+      }
+      if (cancelled) return;
+      if (++failures > 3) {
+        controller.addError(const ApiException(0, ChatConnection.disconnected));
+        unawaited(controller.close());
+      } else {
+        retry = Timer(Duration(milliseconds: 500 * failures), connect);
+      }
+    }
+
+    controller = StreamController<SubagentRun>(
+      onListen: connect,
+      onCancel: () {
+        cancelled = true;
+        retry?.cancel();
+        unawaited(socket?.sink.close());
+        socket = null;
+      },
+    );
+    return controller.stream;
+  }
+
   Future<void> stopSubagent(String id) =>
       _json(_http.post(config.http('/api/subagents/$id/stop'), headers: _headers));
 
@@ -1083,7 +1138,8 @@ class ConversationSummary {
   final String? project;
 }
 
-/// A saved note or a search hit (excerpt only, no revision).
+/// Chat projections omit task text, activity, response and result. Use
+/// [CoreApi.watchSubagent] to inspect active or historical runs.
 class SubagentRun {
   SubagentRun.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
@@ -1096,6 +1152,7 @@ class SubagentRun {
       estimated = j['usage']?['estimated'] as bool? ?? false,
       startedAt = j['started_at'] as int,
       finishedAt = j['finished_at'] as int?,
+      response = j['response'] as String? ?? '',
       result = j['result'] as String?,
       activity = (j['activity'] as List).cast<Map<String, dynamic>>(),
       agent = j['task']['agent'] as String,
@@ -1105,8 +1162,12 @@ class SubagentRun {
   final int steps, startedAt, inputTokens, outputTokens;
   final bool estimated;
   final int? finishedAt;
+  final String response;
   final String? result;
   final List<Map<String, dynamic>> activity;
+  // Older histories contain only tool calls and a terminal result.
+  int responseOffset(int index) =>
+      ((activity[index]['response_offset'] as int?) ?? 0).clamp(0, response.length);
   bool get active => const {'queued', 'running', 'waiting_for_approval'}.contains(status);
 }
 
@@ -1857,7 +1918,10 @@ class ChatConnection {
   Stream<CoreEvent> get events => _events.stream;
 
   Future<void> connect() async {
-    final channel = WebSocketChannel.connect(config.ws('/ws'));
+    final uri = config.ws('/ws');
+    final channel = WebSocketChannel.connect(
+      uri.replace(queryParameters: {...uri.queryParameters, 'compact_runs': 'true'}),
+    );
     _channel = channel;
     await channel.ready;
     if (_events.isClosed) return;
@@ -1866,7 +1930,14 @@ class ChatConnection {
         if (_events.isClosed) return;
         onReceive?.call();
         final json = jsonDecode(data as String) as Map<String, dynamic>;
-        if (json['type'] != 'pong') _events.add(CoreEvent.fromJson(json));
+        if (json['type'] == 'subagent_batch') {
+          // Register every queued sibling in order in the same socket callback.
+          for (final run in json['runs'] as List) {
+            _events.add(SubagentEvent(SubagentRun.fromJson(run as Map<String, dynamic>)));
+          }
+        } else if (json['type'] != 'pong') {
+          _events.add(CoreEvent.fromJson(json));
+        }
       },
       onError: (Object e) {
         if (!_events.isClosed) _events.add(const CoreError(disconnected));

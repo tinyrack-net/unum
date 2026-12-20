@@ -299,10 +299,19 @@ pub struct Activity {
     pub updated_at: u64,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ChatOptions {
+    #[serde(default)]
+    pub compact_runs: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToClient {
     Pong,
+    SubagentBatch {
+        runs: Vec<crate::subagents::Run>,
+    },
     Subagent {
         run: crate::subagents::Run,
     },

@@ -14,27 +14,35 @@ export 'source.dart';
 export 'actions.dart';
 
 void viewFile(BuildContext context, FileSource file) {
+  showWorkspacePanel(
+    context,
+    (close, toggle, expanded) =>
+        _Viewer(key: ObjectKey(file), file: file, close: close, toggle: toggle, expanded: expanded),
+  );
+}
+
+typedef WorkspacePanel = Widget Function(VoidCallback close, VoidCallback? toggle, bool expanded);
+
+void showWorkspacePanel(BuildContext context, WorkspacePanel buildPanel) {
   // A compact viewer consumes the root Back action (including browser Back)
   // before the chat or shared-files page underneath it.
   if (TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact) {
     showTRViewer<void>(
       context: context,
-      builder: (page) => _Viewer(file: file, close: () => Navigator.maybePop(page)),
+      builder: (page) => buildPanel(() => Navigator.maybePop(page), null, true),
     );
     return;
   }
   final host = context.findAncestorStateOfType<_FileWorkspaceState>();
   if (host != null) {
-    host.open(file);
+    host.open(buildPanel);
     return;
   }
   Navigator.of(context).push(
     PageRouteBuilder<void>(
       pageBuilder: (context, _, _) => ColoredBox(
         color: context.tinyrackTheme.surface,
-        child: SafeArea(
-          child: _Viewer(file: file, close: () => Navigator.pop(context)),
-        ),
+        child: SafeArea(child: buildPanel(() => Navigator.pop(context), null, true)),
       ),
     ),
   );
@@ -51,10 +59,10 @@ class FileWorkspace extends StatefulWidget {
 class _FileWorkspaceState extends State<FileWorkspace> {
   final chat = GlobalKey();
   final panel = GlobalKey();
-  FileSource? current;
+  WorkspacePanel? current;
   double ratio = .52;
   bool expanded = false;
-  void open(FileSource? file) => setState(() {
+  void open(WorkspacePanel? file) => setState(() {
     current = file;
     expanded = false;
   });
@@ -68,13 +76,7 @@ class _FileWorkspaceState extends State<FileWorkspace> {
       void close() => open(null);
       final viewer = KeyedSubtree(
         key: panel,
-        child: _Viewer(
-          key: ObjectKey(file),
-          file: file,
-          close: close,
-          expanded: expanded,
-          toggle: wide ? () => setState(() => expanded = !expanded) : null,
-        ),
+        child: file(close, wide ? () => setState(() => expanded = !expanded) : null, expanded),
       );
       return PopScope(
         canPop: false,
