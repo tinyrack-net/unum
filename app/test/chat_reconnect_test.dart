@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/request_card.dart';
+import 'package:unum_app/src/chat/transcript_scroll.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/demo/demo_session.dart';
 import 'package:unum_app/src/l10n/localization.dart';
@@ -100,6 +101,31 @@ void _resume(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('sending glides from the previous position to the new turn', (tester) async {
+    final backend = await _mount(tester);
+    backend.sockets.single.snapshot([
+      for (var i = 0; i < 8; i++) ...[UserItem('question $i'), AssistantItem('answer $i')],
+    ]);
+    await tester.pumpAndSettle();
+    final scroll = tester
+        .widgetList<Scrollable>(find.byType(Scrollable))
+        .map((widget) => widget.controller)
+        .whereType<TranscriptController>()
+        .single;
+    final before = scroll.offset;
+    _composer(tester).onSend('next');
+    await tester.pump();
+    final end = scroll.position.maxScrollExtent;
+    expect(end, greaterThan(before));
+    expect(scroll.offset, before);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(scroll.offset, inExclusiveRange(before, end));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(scroll.position.extentAfter, closeTo(0, 0.5));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final committed in [true, false]) {
     testWidgets('lost ack: reconcile repeated prompt with the new turn (committed: $committed)', (
       tester,
