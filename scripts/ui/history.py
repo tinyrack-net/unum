@@ -154,6 +154,54 @@ async def inspect(browser, token, cid, device, width, height):
         await page.close()
 
 
+async def retry_failed_turn(browser, token, device, width, height):
+    page = await browser.new_page(viewport={'width': width, 'height': height}, color_scheme='dark')
+    page.set_default_timeout(12000)
+    await page.add_init_script(f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+                               f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));")
+    sent = []
+    page.on('websocket', lambda ws: ws.on('framesent', lambda frame: sent.append(json.loads(frame))))
+    host = page.locator('flt-semantics-host')
+    retry = host.get_by_role('button', name='Retry', exact=True)
+    try:
+        await page.goto(BASE)
+        await page.locator('flt-semantics-placeholder').evaluate('el => el.click()')
+        composer = host.get_by_role('textbox', name='Message Unum')
+        await composer.click()
+        await page.wait_for_timeout(200)
+        await page.keyboard.type('Check status @fail 503 unavailable')
+        await page.keyboard.press('Enter')
+        await retry.wait_for()
+        cid = page.url.split('/c/')[1]
+        assert cid
+        for theme in ['dark', 'light']:
+            await page.emulate_media(color_scheme=theme)
+            await page.wait_for_timeout(300)
+            await page.screenshot(path=OUT / f'{device}-retry-{theme}.png')
+        # Exercise both the live error and the restored transcript.
+        for restored in [False, True]:
+            if restored:
+                await page.reload()
+                await page.locator('flt-semantics-placeholder').evaluate('el => el.click()')
+            await retry.click()
+            await retry.wait_for(state='hidden')
+            await retry.wait_for()
+            assert page.url.endswith('/c/' + cid)
+        async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token) as ws:
+            await ws.send(json.dumps({'type': 'open', 'id': cid}))
+            items = json.loads(await asyncio.wait_for(ws.recv(), 5))['items']
+            assert [i['type'] for i in items].count('user') == 1
+            assert sum(i['type'] == 'error' and '503' in i['message'] for i in items) == 3
+        assert sum(e['type'] == 'user_message' for e in sent) == 1
+        assert [e['command']['name'] for e in sent if e['type'] == 'execute_command'] == ['resume'] * 2
+        print('ok:', device, 'repeated 503 retries keep the same chat and prompt', flush=True)
+    except Exception:
+        print((await host.aria_snapshot())[-1200:] if await host.count() else 'No semantics', flush=True)
+        raise
+    finally:
+        await page.close()
+
+
 async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
     assert url.startswith('http://host.docker.internal:')
@@ -166,6 +214,10 @@ async def main():
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         try:
+            await asyncio.gather(retry_failed_turn(browser, token, 'desktop', 1280, 800),
+                                 retry_failed_turn(browser, token, 'mobile', 390, 844))
+            chats = httpx.get(BASE + '/api/conversations', headers={'Authorization': 'Bearer ' + token})
+            assert len(chats.raise_for_status().json()) == 4, 'retry created an extra conversation'
             await inspect(browser, token, cid, 'desktop', 1280, 800)
             await inspect(browser, token, mobile, 'mobile', 390, 844)
         finally:

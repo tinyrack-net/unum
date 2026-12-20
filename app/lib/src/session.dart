@@ -606,6 +606,14 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   final _removed = <String>{};
   bool conversationRemoved(String id) => _removed.contains(id);
   bool _checkingConversations = false;
+  bool get busyForUpdate =>
+      stage == AppStage.loading ||
+      _running != null ||
+      _archiving.isNotEmpty ||
+      ((stage == AppStage.ready || device.server?.running == true || device.computer?.enabled == true) &&
+          !activity.hasSnapshot) ||
+      activity.all.any((a) => a.state == 'running' || a.state == 'waiting');
+
   String? _running;
   int _conversationRevision = 0;
 

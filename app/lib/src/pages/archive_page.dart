@@ -249,35 +249,44 @@ class _ArchiveViewerState extends State<ArchiveViewer> with SettingsAsyncAction 
   Widget build(BuildContext context) => TRSurface.page(
     child: SafeArea(
       child: FileWorkspace(
-        child: Column(
-          children: [
-            TRPaneHeader(
-              leading: const SettingsUp(),
-              title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-              paneActions: [
-                TRPaneAction(
-                  label: context.l10n.archiveRestore,
-                  onPressed: busy || items == null
-                      ? null
-                      : () => run(() async {
-                          await widget.session.restoreConversation(widget.id);
-                          if (context.mounted) Navigator.of(context).pop();
-                        }),
-                ),
-              ],
-            ),
-            if (error != null && items != null) SettingsErrorState(error!),
-            Expanded(
-              child: switch (items) {
-                null when error != null => Center(
-                  child: SingleChildScrollView(child: SettingsErrorState(error!, retry: load)),
-                ),
-                null => const TranscriptLoading(),
-                [] => Center(child: Text(context.l10n.archiveEmptyTranscript)),
-                final snapshot => ReadOnlyTranscript(session: widget.session, items: snapshot),
-              },
-            ),
-          ],
+        child: TRFloatingPane(
+          header: TRPaneHeader(
+            leading: const SettingsUp(),
+            title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            paneActions: [
+              TRPaneAction(
+                label: context.l10n.archiveRestore,
+                onPressed: busy || items == null
+                    ? null
+                    : () => run(() async {
+                        await widget.session.restoreConversation(widget.id);
+                        if (context.mounted) Navigator.of(context).pop();
+                      }),
+              ),
+            ],
+          ),
+          body: Builder(
+            builder: (context) {
+              final snapshot = items;
+              if (snapshot != null && (snapshot.isNotEmpty || error != null)) {
+                return ReadOnlyTranscript(
+                  session: widget.session,
+                  items: snapshot,
+                  leading: error == null ? null : SettingsErrorState(error!),
+                );
+              }
+              return Padding(
+                padding: EdgeInsets.only(top: TRFloatingPane.topInsetOf(context)),
+                child: switch (items) {
+                  null when error != null => Center(
+                    child: SingleChildScrollView(child: SettingsErrorState(error!, retry: load)),
+                  ),
+                  null => const TranscriptLoading(),
+                  _ => Center(child: Text(context.l10n.archiveEmptyTranscript)),
+                },
+              );
+            },
+          ),
         ),
       ),
     ),

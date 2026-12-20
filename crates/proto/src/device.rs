@@ -41,7 +41,18 @@ pub enum DeviceToCore {
         platform: String,
         #[serde(default)]
         app_version: String,
+        /// Present when this connection accepts update requests from the user.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update_state: Option<String>,
         tools: Vec<DeviceTool>,
+    },
+    /// A new status from the device's own updater.
+    UpdateState {
+        update_state: String,
+    },
+    /// Display association only; never authorizes access to an environment.
+    UpdateHost {
+        environment: Option<String>,
     },
     /// The user turned a capability on or off.
     Tools {
@@ -59,6 +70,8 @@ pub enum DeviceToCore {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToDevice {
     Pong,
+    /// User request only. The device decides whether and how to update.
+    RequestUpdate,
     Call {
         id: Uuid,
         tool: String,
@@ -80,6 +93,12 @@ pub struct OnlineDevice {
     /// The name the agent uses (the session's device name, made unique).
     pub name: String,
     pub platform: String,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_host: Option<String>,
     pub tools: Vec<String>,
 }
 
@@ -89,4 +108,30 @@ pub fn valid_tool_name(name: &str) -> bool {
     matches!(chars.next(), Some('a'..='z'))
         && name.len() <= 40
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// `POST /api/devices/{id}/update`: queued, not necessarily delivered or installed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceUpdateResponse {
+    pub ok: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn device_update_wire_contract() {
+        let legacy = json!({"type":"hello", "platform":"web", "tools":[]});
+        assert!(matches!(from_value::<DeviceToCore>(legacy).unwrap(),
+            DeviceToCore::Hello { app_version, update_state: None, .. } if app_version.is_empty()));
+        let hello = json!({"type":"hello", "platform":"linux", "app_version":"1.0", "tools":[], "update_state":"idle"});
+        let status = json!({"type":"update_state", "update_state":"checking"});
+        for message in [hello, status] {
+            assert_eq!(to_value(from_value::<DeviceToCore>(message.clone()).unwrap()).unwrap(), message);
+        }
+        assert_eq!(to_value(CoreToDevice::RequestUpdate).unwrap(), json!({"type":"request_update"}));
+        assert_eq!(to_value(DeviceUpdateResponse { ok: true }).unwrap(), json!({"ok":true}));
+    }
 }

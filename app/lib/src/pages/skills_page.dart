@@ -137,7 +137,13 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, Li
       if (!mounted) return;
       final s = await _api.importSkill(bytes);
       await _load();
-      if (mounted) snack(context, context.l10n.skillsImported(s.summary.name.toString()));
+      if (mounted) {
+        TRToast.show(
+          context,
+          message: context.l10n.skillsImported(s.summary.name.toString()),
+          variant: TRStatusVariant.success,
+        );
+      }
     });
   }
 
@@ -396,7 +402,11 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       _draft.markSaved(files);
       _initial = info;
       _revision = saved.summary.revision;
-      snack(context, context.l10n.skillsSaved(saved.summary.name.toString()));
+      TRToast.show(
+        context,
+        message: context.l10n.skillsSaved(saved.summary.name.toString()),
+        variant: TRStatusVariant.success,
+      );
       if (_isNew) _created = saved.summary.id;
     });
     if (!mounted) return;

@@ -29,7 +29,9 @@ class _DocumentHeader extends StatelessWidget {
     final editablePath = draft.allowFiles && !draft.fixed.contains(path) && !locked;
     Future<void> copy(String value) async {
       await Clipboard.setData(ClipboardData(text: value));
-      if (context.mounted) snack(context, l.chatCopied);
+      if (context.mounted) {
+        TRToast.show(context, message: l.chatCopied, variant: TRStatusVariant.success);
+      }
     }
 
     TRMenuItem item(IconData icon, String label, VoidCallback press) =>

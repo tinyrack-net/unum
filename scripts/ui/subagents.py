@@ -63,20 +63,18 @@ async def main():
                 await capture('skills')
                 await open_page('/settings/subagents')
                 toggle = host.get_by_role('switch', name=re.compile(r'^Enable subagents\b'))
-                # Clicking the center must toggle, not open the neighboring limits selector.
-                await expect(toggle).not_to_have_accessible_name(re.compile('Maximum'))
+                limits = host.get_by_role('button', name=re.compile(r'^Maximum (concurrent agents|tasks per turn)'))
+                await expect(toggle).to_be_checked()
+                await expect(limits).to_have_count(0)
                 for enabled in (False, True):
                     async with page.expect_response(lambda r: r.request.method == 'PATCH' and r.url.endswith('/settings/features')) as response:
                         await expect(toggle).to_be_enabled()
                         await toggle.click()
-                    settings = (await (await response.value).json())['subagents']
-                    assert settings['enabled'] == enabled and 'agents' not in settings
+                    patch = await response.value
+                    assert patch.request.post_data_json['subagents'] == {'enabled': enabled}
+                    assert (await patch.json())['subagents'] == {'enabled': enabled}
                     await expect(toggle).to_be_checked(checked=enabled)
-                    limits = host.get_by_role('button', name=re.compile('^Maximum concurrent agents'))
-                    await expect(limits).to_have_count(1 if enabled else 0)
-                    if enabled:
-                        switch_box, limit_box = await toggle.bounding_box(), await limits.bounding_box()
-                        assert switch_box['y'] + switch_box['height'] <= limit_box['y'] + 1
+                    await expect(limits).to_have_count(0)
                 await capture('settings')
                 tasks = [{'title': 'Check files', 'task': '@say Found files'},
                          {'title': 'Review changes', 'task': '@say Reviewed'}]

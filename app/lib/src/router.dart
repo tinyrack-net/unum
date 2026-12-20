@@ -523,7 +523,10 @@ class RecoveryLayer extends StatelessWidget {
         children: [
           ExcludeFocus(
             excluding: blocked,
-            child: Offstage(offstage: blocked, child: child),
+            child: Offstage(
+              offstage: blocked,
+              child: TickerMode(enabled: !blocked, child: child!),
+            ),
           ),
           if (blocked)
             Overlay.wrap(child: _Unreachable(session: session))

@@ -10,7 +10,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../chat/chat_markdown.dart';
 import '../core_client.dart';
 import '../editor.dart';
-import '../widgets.dart';
 import '../session.dart';
 import '../demo/demo_session.dart';
 import '../live_resources.dart';
@@ -34,12 +33,34 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
   String? _busy;
   bool _loading = false;
   bool get _idle => !_loading && _busy == null;
+  List<OnlineDevice> _online = [];
+
+  VoidCallback? _updateAction(EnvInfo env) {
+    if (env.provider != 'node' || env.state != 'connected' || !env.enabled || _busy != null) return null;
+    final host = env.wsl?.parentEnv ?? env.name;
+    final d = _online.where((d) => d.updateHost == host && d.updateState != null).singleOrNull;
+    if (d == null) return null;
+    return () async {
+      final l = context.l10n;
+      final approved = await confirmSettingsDanger(
+        context,
+        title: l.updateDeviceTitle(d.name),
+        description: l.updateDeviceHint,
+        action: l.updateInstall,
+      );
+      if (!approved || !mounted || _busy != null) return;
+      await _run(env.name, () async {
+        await _api.requestDeviceUpdate(d.id);
+        return l.updateQueued;
+      });
+    };
+  }
 
   @override
   void initState() {
     super.initState();
     _envs = widget.session.queries.peek(Queries.envs);
-    watchResources(widget.session, {'envs'}, () async {
+    watchResources(widget.session, {'envs', 'sessions'}, () async {
       if (!_idle) throw const RetryResource();
       await _refresh();
       if (_error != null) throw const RetryResource();
@@ -51,7 +72,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
     if (!mounted) return;
     setState(() => _error = error ? message : null);
     if (!error) {
-      snack(context, message);
+      TRToast.show(context, message: message, variant: TRStatusVariant.success);
     }
   }
 
@@ -64,7 +85,9 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
     try {
       final envs = await widget.session.fetchEnvironments();
       if (!mounted) return;
-      _envs = envs;
+      setState(() => _envs = envs);
+      await _loadHosts();
+      if (!mounted) return;
       widget.session.onScenario(context, 'env.create', _create);
       if (envs.isNotEmpty) {
         widget.session.onScenario(context, 'env.edit', () => _edit(envs.first));
@@ -75,6 +98,15 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
       _toast(e.message, error: true);
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadHosts() async {
+    try {
+      final devices = await _api.devices();
+      if (mounted) setState(() => _online = devices);
+    } on ApiException {
+      if (mounted) setState(() => _online = []);
     }
   }
 
@@ -210,6 +242,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
                     busy: _busy == env.name,
                     onToggle: _idle ? (v) => _toggle(env, v) : null,
                     onEdit: _idle ? () => _edit(env) : null,
+                    onUpdate: _updateAction(env),
                     onDelete: _idle ? () => _delete(env) : null,
                   ),
               ],
@@ -228,6 +261,7 @@ TRNavigationRow _environmentRow(
   required bool busy,
   required ValueChanged<bool>? onToggle,
   required VoidCallback? onEdit,
+  required VoidCallback? onUpdate,
   required VoidCallback? onDelete,
 }) {
   final colors = context.tinyrackTheme;
@@ -277,6 +311,12 @@ TRNavigationRow _environmentRow(
                 onPressed: onEdit,
                 child: Text(context.l10n.commonEdit),
               ),
+              if (onUpdate != null)
+                TRMenuItem(
+                  leadingIcon: const Icon(LucideIcons.download),
+                  onPressed: onUpdate,
+                  child: Text(context.l10n.updateInstall),
+                ),
               TRMenuItem(
                 leadingIcon: const Icon(LucideIcons.unlink),
                 onPressed: onDelete,

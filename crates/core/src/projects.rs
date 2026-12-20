@@ -76,29 +76,32 @@ pub fn join(base: &str, rel: &str) -> String {
 /// Resolve once before recording, authorizing and dispatching. Never rewrite an
 /// integration's own env/path arguments or apply this folder on another host.
 pub fn apply_defaults(project: &Project, name: &str, args: &mut serde_json::Value) {
-    use serde_json::{Value, json};
-    if !matches!(
-        name,
-        "env_exec"
-            | "env_read_file"
-            | "env_write_file"
-            | "env_list_dir"
-            | "env_status"
-            | "file_copy"
-            | "file_send"
-    ) || (name == "file_send" && args.get("path").is_none())
-    {
-        return;
+    match name {
+        "file_send" => {
+            if let Some(files) = args.get_mut("files").and_then(serde_json::Value::as_array_mut) {
+                for file in files.iter_mut().filter(|file| file.get("path").is_some()) {
+                    apply_target_defaults(project, file, "path");
+                }
+            }
+        }
+        "env_exec" => apply_target_defaults(project, args, "cwd"),
+        "env_read_file" | "env_write_file" | "env_list_dir" | "env_status" | "file_copy" => {
+            apply_target_defaults(project, args, "path");
+        }
+        _ => {}
     }
+}
+
+fn apply_target_defaults(project: &Project, args: &mut serde_json::Value, key: &str) {
+    use serde_json::{Value, json};
     if args.get("env").is_none() {
         args["env"] = json!(project.env);
     }
     if args["env"] != project.env {
         return;
     }
-    let key = if name == "env_exec" { "cwd" } else { "path" };
     match args.get(key).and_then(Value::as_str) {
-        None | Some("") if name == "env_exec" => args[key] = json!(project.path),
+        None | Some("") if key == "cwd" => args[key] = json!(project.path),
         Some(p) if !p.is_empty() && !p.starts_with(['/', '\\']) && p.as_bytes().get(1) != Some(&b':') => {
             args[key] = json!(join(&project.path, p))
         }
@@ -372,7 +375,7 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         };
-        for name in ["env_read_file", "env_list_dir", "env_write_file", "file_copy", "file_send"] {
+        for name in ["env_read_file", "env_list_dir", "env_write_file", "file_copy"] {
             let mut local = json!({"path":"file"});
             apply_defaults(&project, name, &mut local);
             assert_eq!(local, json!({"env":"a","path":"/root/demo/file"}));
@@ -384,7 +387,6 @@ mod tests {
         for (name, mut args) in [
             ("env_exec", json!({"env":"b","cmd":"pwd"})),
             ("env_list", json!({})),
-            ("file_send", json!({"name":"test","text":"hello"})),
             ("mcp__a__read", json!({"path":"test"})),
             ("runtime_run", json!({"code":"return 1"})),
         ] {
@@ -392,6 +394,13 @@ mod tests {
             apply_defaults(&project, name, &mut args);
             assert_eq!(args, original);
         }
+        let mut batch =
+            json!({"files":[{"path":"x"},{"env":"b","path":"y"},{"name":"z","text":""},{"id":"old"}]});
+        apply_defaults(&project, "file_send", &mut batch);
+        assert_eq!(
+            batch,
+            json!({"files":[{"env":"a","path":"/root/demo/x"},{"env":"b","path":"y"},{"name":"z","text":""},{"id":"old"}]})
+        );
         let mut shell = json!({"cmd":"pwd","cwd":"src"});
         apply_defaults(&project, "env_exec", &mut shell);
         assert_eq!(shell, json!({"env":"a","cmd":"pwd","cwd":"/root/demo/src"}));

@@ -126,27 +126,25 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
     try {
       await session.archiveConversation(c.id);
       if (!mounted || !identical(session.config, config)) return;
-      final id = 'archive:${c.id}';
-      snack(
+      TRSnackbar.show(
         context,
-        context.l10n.conversationArchived,
-        id: id,
-        action: TRButton(
-          appearance: TRAppearance.ghost,
-          onPressed: () async {
-            if (!mounted || !identical(session.config, config)) return;
-            context.getInheritedWidgetOfExactType<AppToasts>()?.controller.dismiss(id);
-            try {
-              await session.restoreConversation(c.id);
-            } on ApiException catch (e) {
-              if (mounted) snack(context, e.message, error: true);
+        message: context.l10n.conversationArchived,
+        actionLabel: context.l10n.undoArchive,
+        onAction: () async {
+          if (!mounted || !identical(session.config, config)) return;
+          try {
+            await session.restoreConversation(c.id);
+          } on ApiException catch (e) {
+            if (mounted) {
+              TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
             }
-          },
-          child: Text(context.l10n.undoArchive),
-        ),
+          }
+        },
       );
     } on ApiException catch (e) {
-      if (mounted) snack(context, e.message, error: true);
+      if (mounted) {
+        TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
+      }
     }
   }
 
@@ -331,7 +329,7 @@ class _Sidebar extends StatelessWidget {
         await session.renameProject(p.id, name.text.trim());
       } on ApiException catch (e) {
         if (context.mounted) {
-          snack(context, e.message, error: true);
+          TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
         }
       }
     }
@@ -343,7 +341,9 @@ class _Sidebar extends StatelessWidget {
     try {
       archive = await session.api.archiveList();
     } on ApiException catch (e) {
-      if (context.mounted) snack(context, e.message, error: true);
+      if (context.mounted) {
+        TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
+      }
       return;
     }
     if (!context.mounted) return;
@@ -380,7 +380,7 @@ class _Sidebar extends StatelessWidget {
       if (open && context.mounted) onGo(Routes.chat);
     } on ApiException catch (e) {
       if (context.mounted) {
-        snack(context, e.message, error: true);
+        TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
       }
     }
   }
@@ -410,7 +410,7 @@ class _Sidebar extends StatelessWidget {
       await session.deleteConversation(c.id);
     } on ApiException catch (e) {
       if (context.mounted) {
-        snack(context, e.message, error: true);
+        TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
       }
     }
   }

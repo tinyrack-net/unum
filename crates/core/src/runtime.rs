@@ -252,7 +252,7 @@ pub(crate) async fn call(
                 let response = turn.vault.download(&req).await?;
                 let bytes = axum::body::to_bytes(response, unum_proto::client::MAX_FILE_BYTES).await?;
                 let file = turn.server.attachments.stage(dest, bytes.to_vec()).await?;
-                turn.conv.show_attachment(file.clone()).await?;
+                turn.conv.show_attachments(std::slice::from_ref(&file)).await?;
                 json!(file)
             } else {
                 json!(turn.vault.fetch(&req).await?)
@@ -543,7 +543,7 @@ async fn run(
         .chain(out.files.iter().map(|(k, v)| (k.as_str(), v.as_bytes().to_vec())))
     {
         let file = turn.server.attachments.stage(name, bytes).await?;
-        turn.conv.show_attachment(file).await?;
+        turn.conv.show_attachments(&[file]).await?;
     }
     let response = json!({"result":out.result,"log":out.log,"files":out.files.keys().chain(out.binary_files.keys()).collect::<Vec<_>>()});
     Ok(response.to_string())

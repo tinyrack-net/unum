@@ -165,7 +165,11 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
       if (e.unauthorized) {
         await session.unauthorized();
       } else if (mounted) {
-        snack(context, context.l10n.policySaveFailed(e.message.toString()), error: true);
+        TRToast.show(
+          context,
+          message: context.l10n.policySaveFailed(e.message.toString()),
+          variant: TRStatusVariant.danger,
+        );
       }
     } finally {
       if (mounted) setState(() => saving = false);

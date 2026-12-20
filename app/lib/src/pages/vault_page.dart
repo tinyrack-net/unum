@@ -66,7 +66,13 @@ class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction,
       if (!mounted) return;
       _secrets = _secrets?.where((item) => item.id != s.id).toList();
       await _read();
-      if (mounted) snack(context, context.l10n.vaultDeleted(s.name.toString()));
+      if (mounted) {
+        TRToast.show(
+          context,
+          message: context.l10n.vaultDeleted(s.name.toString()),
+          variant: TRStatusVariant.success,
+        );
+      }
     });
   }
 
@@ -77,7 +83,13 @@ class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction,
     );
     if (changed == true) {
       await _load();
-      if (mounted) snack(context, context.l10n.vaultUpdated(s.name.toString()));
+      if (mounted) {
+        TRToast.show(
+          context,
+          message: context.l10n.vaultUpdated(s.name.toString()),
+          variant: TRStatusVariant.success,
+        );
+      }
     }
   }
 

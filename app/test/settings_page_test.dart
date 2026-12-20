@@ -3,7 +3,7 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'dart:async';
 
 import 'package:unum_app/src/chat/model_picker.dart';
-import 'package:unum_app/src/widgets.dart' show AppDensity, AppToasts;
+import 'package:unum_app/src/widgets.dart' show AppDensity;
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/pages/policy_page.dart';
 import 'package:unum_app/src/pages/instructions_page.dart';
@@ -479,19 +479,14 @@ void main() {
   for (final fail in [true, false]) {
     testWidgets('permissions use confirmed server rules on ${fail ? 'failure' : 'success'}', (tester) async {
       final session = _Session();
-      final toasts = TRToastController();
-      addTearDown(toasts.dispose);
       await tester.pumpWidget(
         MaterialApp(
           supportedLocales: AppLocalizations.supportedLocales,
           localizationsDelegates: appDelegates,
           theme: TinyrackTheme.light(),
-          home: AppToasts(
-            controller: toasts,
-            child: TRToastRegion(
-              controller: toasts,
-              child: Scaffold(body: PolicySettings(session: session)),
-            ),
+          home: TRFeedbackRegion(
+            semanticLabel: 'Notifications',
+            child: Scaffold(body: PolicySettings(session: session)),
           ),
         ),
       );

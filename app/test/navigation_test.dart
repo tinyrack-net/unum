@@ -65,7 +65,7 @@ class _Session extends AppSession {
         '/api/settings/policy' => {'rules': {}, 'revision': 0, 'mode': 'auto'},
         '/api/settings/features' => {
           'notes': 'read',
-          'subagents': {'enabled': false, 'max_concurrent': 2, 'max_runs_per_turn': 2},
+          'subagents': {'enabled': false},
         },
         '/api/skills' => [skill],
         '/api/skills/s' => skill,
@@ -347,7 +347,7 @@ void main() {
             SettingsCategory.instructions => Editing,
             SettingsCategory.files || SettingsCategory.archive => Workspace,
             SettingsCategory.about => Information,
-            SettingsCategory.account ||
+            SettingsCategory.account => Detail,
             SettingsCategory.thisDevice ||
             SettingsCategory.developer ||
             SettingsCategory.policy ||

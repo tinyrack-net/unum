@@ -249,8 +249,8 @@ async def attachments(token):
         (await client.delete('/api/conversations/' + cid)).raise_for_status()
         assert (await client.get('/api/attachments/' + note)).status_code == 200
         assert (await send(type='open'))['type'] == 'opened'
-        cid, _ = await turn('mock-model', [], '@call file_send ' + json.dumps({
-            'env': 'sandbox-1', 'path': '/etc/os-release', 'name': 'system.txt'}) + ' @say File attached.')
+        cid, _ = await turn('mock-model', [], '@call file_send ' + json.dumps({'files': [{
+            'env': 'sandbox-1', 'path': '/etc/os-release', 'name': 'system.txt'}]}) + ' @say File attached.')
         items = (await send(type='open', id=cid))['items']
         files = [i['file'] for i in items if i['type'] == 'assistant_attachment']
         assert len(files) == 1, items
@@ -262,7 +262,7 @@ async def attachments(token):
         assert entries[note]['title'] is None and not entries[note]['received']
         assert entries[sent['id']]['received'] and entries[sent['id']]['conversation'] == cid
         assert timeline['bytes'] == sum(t['file']['size'] for t in entries.values())
-        await turn('mock-model', [], '@call file_send ' + json.dumps({'id': sent['id']}) + ' @say Again.')
+        await turn('mock-model', [], '@call file_send ' + json.dumps({'files': [{'id': sent['id']}]}) + ' @say Again.')
         again = (await client.get('/api/files')).raise_for_status().json()
         assert again['bytes'] == timeline['bytes'] and len(again['transfers']) == len(timeline['transfers']) + 1
         (await client.put('/api/files/retention', json={'days':30})).raise_for_status()

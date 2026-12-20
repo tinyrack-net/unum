@@ -68,6 +68,17 @@ void main() {
       await t.pumpAndSettle();
       expect(input().text, isEmpty);
       input().text = 'existing';
+      final anchor = find.byType(TRFeedbackAnchor, skipOffstage: false);
+      expect(find.ancestor(of: finder, matching: anchor), findsOneWidget);
+      final composer = t.element(finder);
+      router.go(Routes.settings);
+      await t.pumpAndSettle();
+      expect(anchor, findsNothing);
+      router.go(Routes.conversation('demo'));
+      await t.pumpAndSettle();
+      expect(t.element(finder), same(composer));
+      expect(anchor, findsOneWidget);
+      expect(input().text, 'existing');
       router.go(Routes.chat);
       await t.pumpAndSettle();
       expect(input().value, value.copyWith(composing: TextRange.empty));

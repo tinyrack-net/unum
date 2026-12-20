@@ -43,6 +43,9 @@ class _Api implements CoreApi {
   }
 
   @override
+  Future<List<OnlineDevice>> devices() async => [];
+
+  @override
   Future<List<EnvInfo>> envs() async {
     await read();
     return [];

@@ -37,6 +37,7 @@ class ActivityStore extends ChangeNotifier {
   Timer? _retry, _sync;
   int _attempt = 0;
   bool _snapshot = false;
+  bool get hasSnapshot => _snapshot;
 
   void connect(CoreApi? api) {
     if (identical(_api, api)) return;

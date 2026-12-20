@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
-import '../widgets.dart' show snack;
 import 'file_drop_native.dart' if (dart.library.js_interop) 'file_drop_web.dart';
 
 class ChatFileDrop extends StatefulWidget {
@@ -49,7 +48,8 @@ class _ChatFileDropState extends State<ChatFileDrop> {
   Widget build(BuildContext context) => FileTarget(
     enabled: widget.enabled && _current,
     hover: _hover,
-    onFolder: () => snack(context, context.l10n.chatDropFolder, error: true),
+    onFolder: () =>
+        TRToast.show(context, message: context.l10n.chatDropFolder, variant: TRStatusVariant.danger),
     onFiles: widget.onFiles,
     child: TRDropOverlay(
       visible: _active && widget.enabled,
