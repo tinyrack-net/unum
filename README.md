@@ -36,12 +36,27 @@ before building; keep the Android build number greater than the published one.
 Use `brew upgrade --cask unum` or `brew upgrade --formula unum` for these installations.
 The tap workflow consumes the latest stable release, not a separate build. Debian installations
 are also externally managed. Only GitHub release builds opt in with `--dart-define=UNUM_DISTRIBUTION=github`.
-Direct AppImage, macOS app, Windows setup/portable and GitHub Android builds query GitHub's
-latest stable release at startup and every 12 hours while active. Settings → About allows a
-manual check. Only after approval does the app download and verify the exact asset size and
-GitHub SHA-256 digest. These checks trust GitHub and its release publishers, not an independent
-signature. Desktop updates stop the local server and envd. Back up portable directories before
-updating; keep personal files outside the application bundle.
+Direct AppImage, macOS app and Windows setup/portable builds check GitHub's latest
+stable release at startup and every six hours, including while running in the tray.
+Settings → About offers a manual check and, on [key-provisioned desktop builds](scripts/release/update-signing.md),
+automatic installation and restart. Automatic installation defaults **off**. Windows
+Setup can opt in on first install; a saved app preference takes precedence.
+
+On those desktops, signed-in sessions on the same server can always request the
+latest stable update from Settings → Account → Signed-in devices. This is independent
+of automatic installation and does not require shell access. There is no remote
+permission toggle. Only online apps are addressable. Connected environments can also offer a shortcut
+when a single desktop reports hosting them. WSL targets the Windows host, not a
+second installation. Standalone envd is not updated.
+The server queues a fixed request, not a URL or command. Refresh the device list
+to check progress and the running version after reconnection.
+
+Unattended updates require the signed release index in addition to GitHub size and
+SHA-256 checks. Manual updates still trust GitHub and the release publisher.
+Unattended installs wait for quiet input and known conversation and device activity;
+this does not guarantee that all external work has stopped. Desktop updates stop the
+local server and envd; hosted clients temporarily disconnect. Keep personal files
+outside portable bundles. GitHub Android builds check every 12 hours when active.
 
 Android uses `--flavor github` for the direct APK. The system requires installation consent;
 if prompted to allow this source, return to About and check again. Use `--flavor play` without

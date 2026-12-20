@@ -154,6 +154,30 @@ class PutLlmProvider {
   };
 }
 
+/// Update messages on /devices/ws (proto::device).
+abstract final class DeviceUpdateWire {
+  static Map<String, String?> updateHost(String? name) => {'type': 'update_host', 'environment': name};
+  static const requestUpdate = 'request_update';
+  static Map<String, String> updateState(String state) => {'type': 'update_state', 'update_state': state};
+}
+
+class OnlineDevice {
+  OnlineDevice.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String,
+      session = j['session'] as String,
+      name = j['name'] as String,
+      appVersion = j['app_version'] as String? ?? '',
+      updateHost = j['update_host'] as String?,
+      updateState = j['update_state'] as String?;
+  final String? updateHost;
+
+  final String id;
+  final String session;
+  final String name;
+  final String appVersion;
+  final String? updateState;
+}
+
 class SessionInfo {
   SessionInfo.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
@@ -497,6 +521,18 @@ class CoreApi {
   Future<List<SessionInfo>> sessions() async {
     final body = await _json(_http.get(config.http('/api/sessions'), headers: _headers));
     return (body as List).map((e) => SessionInfo.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<List<OnlineDevice>> devices() async {
+    final body = await _json(_http.get(config.http('/api/devices'), headers: _headers));
+    return (body as List).map((e) => OnlineDevice.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  /// Success means queued only. Read devices again for the target's status.
+  Future<void> requestDeviceUpdate(String connectionId) async {
+    final body = await _json(_http.post(config.http('/api/devices/$connectionId/update'), headers: _headers));
+    if (body case {'ok': true}) return;
+    throw ApiException(0, currentMessages.errorResponse);
   }
 
   Future<void> revokeSession(String id) =>

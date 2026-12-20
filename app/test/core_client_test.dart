@@ -1,7 +1,40 @@
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('device wire format and authenticated queue acknowledgement', () async {
+    expect(DeviceUpdateWire.requestUpdate, 'request_update');
+    expect(DeviceUpdateWire.updateState('checking'), {'type': 'update_state', 'update_state': 'checking'});
+    var ok = true;
+    final api = CoreApi(
+      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+      client: MockClient((request) async {
+        expect(request.headers['authorization'], 'Bearer test');
+        if (request.method == 'GET') {
+          expect(request.url.path, '/api/devices');
+          return http.Response(
+            '[{"id":"link","session":"session","name":"Studio","app_version":"1.2.3","update_state":"idle"},{"id":"old","session":"other","name":"Web"}]',
+            200,
+          );
+        }
+        expect(request.method, 'POST');
+        expect(request.url.path, '/api/devices/link/update');
+        expect(request.body, isEmpty);
+        return http.Response('{"ok":$ok}', 200);
+      }),
+    );
+    final devices = await api.devices();
+    expect(devices.first.session, 'session');
+    expect(devices.first.appVersion, '1.2.3');
+    expect(devices.first.updateState, 'idle');
+    expect(devices.last.updateState, isNull);
+    await api.requestDeviceUpdate(devices.first.id);
+    ok = false;
+    await expectLater(api.requestDeviceUpdate(devices.first.id), throwsA(isA<ApiException>()));
+  });
+
   test('a conversation keeps the model of its last message', () {
     final items = <TranscriptItem>[
       TranscriptItem.fromJson({'type': 'user', 'text': 'legacy'}),
