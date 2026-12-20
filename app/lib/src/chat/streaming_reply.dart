@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'chat_markdown.dart';
+import 'reply_fade.dart';
 
 /// Pace only the live tail. History and the canonical text used for copying
 /// never depend on animation frames or network chunk boundaries.
@@ -12,11 +15,13 @@ class StreamingReply extends StatefulWidget {
     required this.streaming,
     required this.complete,
     this.actions,
+    this.fresh = false,
     super.key,
   });
 
   final String text;
   final bool streaming;
+  final bool fresh;
   final bool complete;
   final Widget? actions;
 
@@ -24,86 +29,57 @@ class StreamingReply extends StatefulWidget {
   State<StreamingReply> createState() => _StreamingReplyState();
 }
 
-class _StreamingReplyState extends State<StreamingReply> with SingleTickerProviderStateMixin {
-  late final _reveal = AnimationController(vsync: this, duration: TRMotion.fast)..addListener(_advance);
-  late String _shown = widget.text;
-  bool _reduceMotion = false;
-  bool _finishing = false;
-  int _start = 0;
-  List<String> _tail = const [];
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _reduceMotion = MediaQuery.disableAnimationsOf(context);
-    if (_reduceMotion) _flush();
-  }
+class _StreamingReplyState extends State<StreamingReply> {
+  late int _added = widget.fresh ? widget.text.length : 0;
+  late bool _finishing = widget.complete && widget.fresh;
+  bool _draining = false;
+  Timer? _settle;
 
   @override
   void didUpdateWidget(StreamingReply oldWidget) {
     super.didUpdateWidget(oldWidget);
     _finishing = widget.complete && (oldWidget.streaming || _finishing);
-    if (_reduceMotion ||
-        widget.text.length > 512 ||
-        (!widget.streaming && !_finishing) ||
-        !widget.text.startsWith(oldWidget.text)) {
-      _flush();
-      return;
+    // Keep the cached document mounted while its final letters settle.
+    // The footer and full copy source are available immediately.
+    if (oldWidget.streaming &&
+        widget.complete &&
+        oldWidget.text.length > 512 &&
+        widget.text.startsWith(oldWidget.text) &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      _draining = true;
+      _settle?.cancel();
+      _settle = Timer(TRMotion.normal + TRMotion.fast, () => setState(() => _draining = false));
     }
-    if (oldWidget.text == widget.text) return;
-    // Don't reparse an entire long document every frame, or expose partial
-    // Markdown blocks in a pasted multi-line chunk.
-    final pending = widget.text.substring(_shown.length);
-    if (pending.length > 128 || pending.contains('\n')) {
-      _flush();
-      return;
-    }
-    _tail = pending.characters.toList();
-    if (_tail.length < 2) {
-      _flush();
-      return;
-    }
-    _start = _shown.length;
-    // More deltas can join this window, but never postpone its deadline.
-    if (!_reveal.isAnimating) _reveal.forward(from: 0);
-  }
-
-  void _advance() {
-    final count = (_tail.length * _reveal.value).ceil();
-    final next = widget.text.substring(0, _start) + _tail.take(count).join();
-    if (next != _shown) setState(() => _shown = next);
-  }
-
-  void _flush() {
-    _reveal.stop();
-    _shown = widget.text;
-    _tail = const [];
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final done = widget.complete && _shown == widget.text;
-    return TRChatResponse(
-      body: widget.streaming && _shown.length > 512
-          ? _LiveDocument(_shown)
-          : ChatMarkdown(_shown, transcript: true),
-      footer: done
-          ? TweenAnimationBuilder<double>(
-              tween: Tween(begin: _finishing && !_reduceMotion ? 0 : 1, end: 1),
-              duration: _reduceMotion ? Duration.zero : TRMotion.fast,
-              builder: (_, value, child) => Opacity(opacity: value, child: child),
-              child: widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage),
-            )
-          : widget.complete || widget.streaming
-          ? const SizedBox.shrink()
-          : null,
-    );
+    _added = widget.text.startsWith(oldWidget.text) ? widget.text.length - oldWidget.text.length : 0;
   }
 
   @override
   void dispose() {
-    _reveal.dispose();
+    _settle?.cancel();
     super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final live = widget.streaming || (_draining && !reduceMotion);
+    final document = live && widget.text.length > 512;
+    final body = document ? _LiveDocument(widget.text) : ChatMarkdown(widget.text, transcript: true);
+    return TRChatResponse(
+      body: !reduceMotion && (live || (_finishing && widget.text.length <= 512))
+          ? ReplyFade(added: _added, child: body)
+          : body,
+      footer: widget.complete
+          ? TweenAnimationBuilder<double>(
+              tween: Tween(begin: _finishing && !reduceMotion ? 0 : 1, end: 1),
+              duration: reduceMotion ? Duration.zero : TRMotion.fast,
+              builder: (_, value, child) => Opacity(opacity: value, child: child),
+              child: widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage),
+            )
+          : widget.streaming
+          ? const SizedBox.shrink()
+          : null,
+    );
   }
 }
 
@@ -206,7 +182,10 @@ class _LiveDocumentState extends State<_LiveDocument> {
     final text = widget.source;
     if (_fullDocument) return ChatMarkdown(text, transcript: true);
     if (_plain && text.length >= 16000) {
-      return Text(text.trimRight(), style: TRChatTypography.body.copyWith(color: context.tinyrackTheme.text));
+      return ReplyFade.paragraph(
+        context,
+        Text(text.trimRight(), style: TRChatTypography.body.copyWith(color: context.tinyrackTheme.text)),
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

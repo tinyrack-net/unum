@@ -591,13 +591,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           }
         case AssistantStart():
           _finishSend();
-          _items.add(_AssistantItem(''));
+          _items.add(_AssistantItem('', fresh: true));
         case AssistantDelta(:final text):
           final last = _items.lastOrNull;
           if (last is _AssistantItem) {
             last.text += text;
           } else {
-            _items.add(_AssistantItem(text));
+            _items.add(_AssistantItem(text, fresh: true));
           }
         case SubagentEvent(:final run):
           final existing = _items.whereType<_RunItem>().where((i) => i.run.id == run.id).firstOrNull;

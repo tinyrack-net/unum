@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 void main() {
-  Widget reply(String text, {bool done = false, bool reduce = false}) => MaterialApp(
+  Widget reply(String text, {bool done = false, bool reduce = false, bool fresh = false}) => MaterialApp(
     localizationsDelegates: appDelegates,
     theme: TinyrackTheme.light(),
     home: Scaffold(
@@ -16,10 +16,10 @@ void main() {
         child: text.length >= 16000
             ? SelectionArea(
                 child: SingleChildScrollView(
-                  child: StreamingReply(text: text, streaming: !done, complete: done),
+                  child: StreamingReply(fresh: fresh, text: text, streaming: !done, complete: done),
                 ),
               )
-            : StreamingReply(text: text, streaming: !done, complete: done),
+            : StreamingReply(fresh: fresh, text: text, streaming: !done, complete: done),
       ),
     ),
   );
@@ -66,19 +66,88 @@ void main() {
     expect(find.byType(TRCodeBlock), findsOneWidget);
   });
 
-  testWidgets('new deltas share one deadline and do not split emoji', (tester) async {
+  List<TextSpan> leaves(WidgetTester tester) {
+    final spans = <TextSpan>[];
+    final rich = tester.widget<RichText>(
+      find.descendant(of: find.byType(StreamingReply), matching: find.byType(RichText)).first,
+    );
+    rich.text.visitChildren((s) {
+      if (s is TextSpan && s.text != null) spans.add(s);
+      return true;
+    });
+    return spans;
+  }
+
+  double alpha(TextSpan span) => span.style?.color?.a ?? 1;
+  testWidgets('staggered opacity preserves graphemes, source and ongoing fades', (tester) async {
     await tester.pumpWidget(reply('안녕'));
-    await tester.pumpWidget(reply('안녕👩‍💻하세요!'));
-    await tester.pump(TRMotion.fast ~/ 2);
-    expect(visible(tester), '안녕👩‍💻하세');
-    const full = '안녕👩‍💻하세요! 반가워요';
+    const chunk = '안녕👩‍💻하세요!';
+    await tester.pumpWidget(reply(chunk));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(visible(tester), chunk);
+    final spans = leaves(tester);
+    expect(spans.map((s) => s.text), ['안녕', '👩‍💻', '하', '세', '요', '!']);
+    expect(alpha(spans.first), 1);
+    expect(alpha(spans[1]), inExclusiveRange(0, 1));
+    expect(alpha(spans[2]), lessThan(alpha(spans[1])));
+    expect(alpha(spans.last), 0);
+    const full = '$chunk 반가워요';
     await tester.pumpWidget(reply(full));
     await tester.pumpWidget(reply(full, done: true));
+    expect(alpha(leaves(tester)[1]), greaterThanOrEqualTo(alpha(spans[1])));
     final height = tester.getSize(find.byType(TRChatResponse)).height;
-    await tester.pump(TRMotion.fast ~/ 2);
-    expect(visible(tester), full);
     expect(tester.widget<CopyIconButton>(find.byType(CopyIconButton)).text, full);
+    await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(TRChatResponse)).height, height);
+  });
+
+  testWidgets('large bursts accelerate and settle within the reveal budget', (tester) async {
+    await tester.pumpWidget(reply('시작'));
+    final full = '시작${'가' * 80}';
+    await tester.pumpWidget(reply(full));
+    await tester.pump(const Duration(milliseconds: 60));
+    final shown = leaves(tester).where((s) => alpha(s) > 0).length;
+    expect(shown, inInclusiveRange(25, 40));
+    await tester.pump(const Duration(milliseconds: 221));
+    expect(tester.hasRunningAnimations, isFalse);
+    expect(visible(tester), full);
+  });
+
+  testWidgets('first live delta fades but restored text and reduced motion do not', (tester) async {
+    await tester.pumpWidget(reply('처음', fresh: true));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(alpha(leaves(tester).last), inExclusiveRange(0, 1));
+    await tester.pumpWidget(reply('처음입니다', reduce: true));
+    expect(leaves(tester).every((s) => alpha(s) == 1), isTrue);
+    await tester.pumpWidget(reply('처음입니다'));
+    expect(leaves(tester).every((s) => alpha(s) == 1), isTrue);
+  });
+
+  testWidgets('a multiline burst does not replay the first paragraph', (tester) async {
+    await tester.pumpWidget(reply('기존'));
+    await tester.pumpWidget(reply('기존\n\n**새로** 도착한 문장입니다.'));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(leaves(tester).every((s) => alpha(s) == 1), isTrue);
+    final last = tester
+        .widgetList<RichText>(find.descendant(of: find.byType(ChatMarkdown), matching: find.byType(RichText)))
+        .last;
+    expect(last.text.toPlainText(), '새로 도착한 문장입니다.');
+    final colors = <double>[];
+    last.text.visitChildren((s) {
+      if (s is TextSpan && s.text != null) colors.add(alpha(s));
+      return true;
+    });
+    expect(colors.first, inExclusiveRange(0, 1));
+    expect(colors.last, 0);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('split emoji stay intact when another delta arrives mid-fade', (tester) async {
+    await tester.pumpWidget(reply('같이'));
+    await tester.pumpWidget(reply('같이👩'));
+    await tester.pump(const Duration(milliseconds: 30));
+    await tester.pumpWidget(reply('같이👩‍💻해요'));
+    expect(leaves(tester).map((s) => s.text), ['같이', '👩‍💻', '해', '요']);
     await tester.pumpAndSettle();
   });
 
@@ -108,6 +177,7 @@ void main() {
     expect(identical(first.first, next.first), isTrue);
     expect(next.map((e) => e.data).join(), '$source\n\n다음');
     await tester.pumpWidget(reply(source, done: true));
+    await tester.pump(TRMotion.normal + TRMotion.fast);
     expect(visible(tester), source);
     await tester.pumpAndSettle();
   });
@@ -123,9 +193,10 @@ void main() {
     expect(tester.widget<RichText>(rich).selectionRegistrar, isNotNull);
     final full = '$source끝  ';
     await tester.pumpWidget(reply(full));
-    expect(find.text(full.trimRight()), findsOneWidget);
+    expect(find.text(full.trimRight(), findRichText: true), findsOneWidget);
     expect(find.byType(ChatMarkdown), findsNothing);
     await tester.pumpWidget(reply(full, done: true));
+    await tester.pump(TRMotion.normal + TRMotion.fast);
     expect(visible(tester), full);
     expect(tester.widget<CopyIconButton>(find.byType(CopyIconButton)).text, full);
     await tester.pumpAndSettle();
