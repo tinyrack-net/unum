@@ -101,6 +101,11 @@ impl App {
 }
 
 impl Environments {
+    /// Install the server's single metadata invalidation hook before serving requests.
+    pub fn on_change(&self, notify: impl Fn() + Send + Sync + 'static) {
+        assert!(self.0.conns.on_change.set(Box::new(notify)).is_ok());
+    }
+
     pub async fn open(
         data_dir: PathBuf,
         database_url: Option<&str>,
@@ -162,14 +167,23 @@ impl Environments {
             token: token.clone(),
         };
         app.registry.insert(rec.clone()).await.map_err(ApiError::bad_request)?;
+        app.conns.changed();
         Ok(CreateEnvResponse { env: app.info_with_parent(&rec).await?, pairing_token: Some(token) })
     }
     pub async fn set_details(&self, name: &str, details: unum_proto::hub::EnvDetails) -> Result<EnvInfo> {
         let app = &self.0;
         let _guard = app.pairing.lock().await;
         let mut rec = app.record(name).await?;
+        if rec
+            .details
+            .as_ref()
+            .is_some_and(|d| d.display_name == details.display_name && d.description == details.description)
+        {
+            return app.info_with_parent(&rec).await;
+        }
         rec.details = Some(details);
         app.registry.update(&rec).await?;
+        app.conns.changed();
         app.info_with_parent(&rec).await
     }
     pub async fn set_enabled(&self, name: &str, body: &unum_proto::hub::EnvEnabled) -> Result<EnvInfo> {
@@ -177,6 +191,9 @@ impl Environments {
 
         let _guard = app.pairing.lock().await;
         let mut rec = app.record(name).await?;
+        if rec.enabled == body.enabled {
+            return app.info_with_parent(&rec).await;
+        }
         if !body.enabled
             && let Some(c) = app.conns.get(name)
         {
@@ -184,6 +201,7 @@ impl Environments {
         }
         rec.enabled = body.enabled;
         app.registry.update(&rec).await?;
+        app.conns.changed();
         app.info_with_parent(&rec).await
     }
     pub async fn delete(&self, name: &str) -> Result<()> {
@@ -193,6 +211,7 @@ impl Environments {
         app.record(name).await?;
         app.registry.remove(name).await?;
         app.conns.forget(name);
+        app.conns.changed();
         Ok(())
     }
     pub fn mcp_catalog(&self, name: &str) -> Option<(uuid::Uuid, Vec<unum_proto::envd::LocalTool>)> {

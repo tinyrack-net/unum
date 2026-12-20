@@ -284,7 +284,7 @@ impl Mcp {
 
     async fn set_state(&self, id: Uuid, tools: Option<&[McpTool]>, era: Option<&str>, error: Option<String>) {
         let tools_json = tools.map(|t| serde_json::to_string(t).unwrap_or_default());
-        let _ = sqlx::query(
+        let updated = sqlx::query(
             "UPDATE mcp_servers SET tools = COALESCE($2, tools), tools_at = CASE WHEN $2 IS NULL THEN tools_at ELSE $3 END, \
              era = COALESCE($4, era), last_error = $5, updated_at = $3 WHERE id = $1",
         )
@@ -295,6 +295,9 @@ impl Mcp {
         .bind(error)
         .execute(&self.db.pool)
         .await;
+        if updated.is_ok_and(|r| r.rows_affected() > 0) {
+            self.db.changed("mcp");
+        }
     }
 
     /// Adds a server. A token goes to the vault first; only its id is kept.
@@ -352,6 +355,7 @@ impl Mcp {
         .bind(now())
         .execute(&self.db.pool)
         .await?;
+        self.db.changed("mcp");
         self.refresh_tools(id).await;
         self.get(id).await?.context("server vanished")
     }
@@ -364,6 +368,9 @@ impl Mcp {
             .execute(&self.db.pool)
             .await?
             .rows_affected();
+        if n > 0 {
+            self.db.changed("mcp");
+        }
         if enabled {
             self.refresh_tools(id).await;
         }
@@ -398,6 +405,7 @@ impl Mcp {
         .bind(now())
         .execute(&self.db.pool)
         .await?;
+        self.db.changed("mcp");
         Ok(())
     }
 
@@ -411,6 +419,7 @@ impl Mcp {
             .bind(id.to_string())
             .execute(&self.db.pool)
             .await?;
+        self.db.changed("mcp");
         self.sessions.lock().await.remove(&id);
         self.discovery.lock().await.remove(&id);
         SCHEMAS.lock().await.remove(&id);

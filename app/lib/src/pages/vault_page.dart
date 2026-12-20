@@ -1,3 +1,4 @@
+import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 
@@ -25,7 +26,7 @@ class VaultSettings extends StatefulWidget {
   State<VaultSettings> createState() => _VaultSettingsState();
 }
 
-class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction {
+class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   late final CoreApi _api = widget.session.api;
@@ -36,6 +37,11 @@ class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction 
     super.initState();
     _secrets = widget.session.queries.peek(Queries.secrets);
 
+    watchResources(widget.session, {'vault'}, () async {
+      if (busy || ModalRoute.isCurrentOf(context) == false) throw const RetryResource();
+      await _load();
+      if (error != null) throw const RetryResource();
+    });
     _load();
   }
 

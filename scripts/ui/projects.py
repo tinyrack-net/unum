@@ -152,6 +152,22 @@ async def main():
         await page.wait_for_timeout(1200)
         check(await wait(page, r"Add project", 3) and await wait(page, r"General chats", 3), "empty projects have a distinct action above general chats")
         await shots(page, "01-empty")
+        # Another client writes while this tab stays on the same route.
+        remote = c.post(f"{BASE}/api/projects", headers=h, json={
+            "name": "Remote project", "env": env, "path": "/workspace/Documents",
+        }).raise_for_status().json()
+        url = f"{BASE}/api/projects/{remote['id']}"
+        check(await wait(page, "Remote project", 5), "idle sidebar receives remote project")
+        await page.screenshot(path=OUT / "01-remote-desktop-dark.png")
+        await page.context.set_offline(True)
+        c.put(url, headers=h, json={"name": "Recovered project"}).raise_for_status()
+        await page.context.set_offline(False)
+        check(await wait(page, "Recovered project", 8), "reconnect catches rename without a chat ID change")
+        await page.screenshot(path=OUT / "01-recovered-desktop-dark.png")
+        c.delete(url, headers=h).raise_for_status()
+        await sem(page).get_by_role("button", name="Options for project Recovered project").wait_for(
+            state="hidden", timeout=5000)
+        check(not any("Recovered project" in label for label in await labels(page)), "remote delete reflected")
         toggle = sem(page).get_by_role("button", name="Toggle sidebar")
         # Flutter drops the placeholder from semantics once the field has text.
         field = sem(page).get_by_role("textbox").last
@@ -247,6 +263,15 @@ async def main():
         check(await wait(page, r'I work in site', 3), 'mobile sheet selects a project')
         await sem(page).get_by_role("button", name="Open navigation").click()
         check(await wait(page, r"site", 3) and await wait(page, r"Dev box", 3), "the drawer shows the project and environment")
+        # No drawer reopen, navigation or reload after the other client writes.
+        async with websockets.connect(BASE.replace("http", "ws", 1) + f"/ws?token={token}") as ws:
+            await ws.send(json.dumps({"type": "open", "id": None}))
+            await ws.recv()
+            await ws.send(json.dumps({"type": "user_message", "text": "Mobile sync @say hello"}))
+            async with asyncio.timeout(15):
+                while json.loads(await ws.recv())["type"] != "turn_done":
+                    pass
+        check(await wait(page, "Mobile sync", 5), "open phone drawer receives new remote chat")
         await shots(page, "06-drawer", sizes=("mobile",))
         project_chat = next(x for x in convs if x.get('project'))
         global_chat = next(x for x in convs if x['title'].startswith('Global chat'))
@@ -303,7 +328,7 @@ async def main():
         await page.goto(BASE + "/")
         await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=10000)
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
-        await sem(page).get_by_role("button", name="Add project").click(timeout=5000)
+        await sem(page).get_by_role("button", name="Add project").click(timeout=10000)
         check(await wait(page, "Office PC · WSL: Ubuntu", 3) and await wait(page, "Linux Projects", 3),
               "WSL project picker resolves the guest home on demand and shows the parent PC")
         await shots(page, "08-wsl")
@@ -317,6 +342,9 @@ async def main():
                 query['limit'] = ['1']
             await route.continue_(url=url._replace(query=urlencode(query, doseq=True)).geturl())
 
+        convs = c.get(f'{BASE}/api/conversations', headers=h).raise_for_status().json()
+        global_rows = [x for x in convs if not x.get('project')]
+        assert len(global_rows) == 3
         await page.route('**/api/conversations/page?*', small_page)
         for width, height, theme in [(1280, 860, 'light'), (390, 844, 'dark')]:
             await page.set_viewport_size({'width': width, 'height': height})
@@ -330,14 +358,15 @@ async def main():
             await more.wait_for(timeout=5000)
             await page.wait_for_timeout(450)
             await page.screenshot(path=OUT / f'paging-{width}-{theme}-before.png')
-            async with page.expect_response(lambda response: '/api/conversations/page?' in response.url and 'cursor=' in response.url) as more_response:
-                await more.click(timeout=5000)
-            assert (await more_response.value).status == 200
+            for _ in global_rows[1:]:
+                async with page.expect_response(lambda response: '/api/conversations/page?' in response.url and 'cursor=' in response.url) as more_response:
+                    await more.click(timeout=5000)
+                assert (await more_response.value).status == 200
             await more.wait_for(state='hidden', timeout=5000)
-            for chat in (x for x in convs if not x.get('project')):
+            for chat in global_rows:
                 check(await wait(page, re.escape(chat['title'][:18]), 3), 'loaded global row visible')
             await page.screenshot(path=OUT / f'paging-{width}-{theme}-after.png')
-            check(True, f'{width}: global paging appends the second conversation')
+            check(True, f'{width}: global paging appends all remaining conversations')
         check(not errors, f"no page errors {errors[:3]}")
         await b.close()
     print(f"{len(fails)} failure(s)")

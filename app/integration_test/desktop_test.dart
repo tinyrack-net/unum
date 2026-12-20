@@ -21,6 +21,8 @@ import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'resource_sync.dart';
+
 // From --dart-define (flutter test) or the environment (the prebuilt bundle
 // run by scripts/test.sh, so stacks share one build).
 final base = const String.fromEnvironment('UNUM_TEST_BASE').isNotEmpty
@@ -104,6 +106,7 @@ void main() {
     final online = await _get('/api/devices', token) as List;
     expect(online.map((d) => (d as Map)['name']), contains('Test PC'));
 
+    await checkResourceSync(t, session, base, token);
     // Settings → This device.
     await t.tap(find.text('Settings'));
     await t.pumpAndSettle();

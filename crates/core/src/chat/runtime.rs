@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(chats.project_ids(project).await?, vec![id]);
         let (event, _) = chats.sidebar.subscribe(false).await?;
         assert!(
-            matches!(event,unum_proto::client::ActivityEvent::Snapshot{activities} if activities.len()==1 && activities[0].id==id)
+            matches!(event,unum_proto::client::ActivityEvent::Snapshot{activities,..} if activities.len()==1 && activities[0].id==id)
         );
         assert!(chats.runtimes.live.lock().unwrap().is_empty());
         assert!(chats.get(id).await.is_err());

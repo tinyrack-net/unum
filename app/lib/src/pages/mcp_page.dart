@@ -1,3 +1,4 @@
+import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 
@@ -27,7 +28,7 @@ class McpSettings extends StatefulWidget {
   State<McpSettings> createState() => _McpSettingsState();
 }
 
-class _McpSettingsState extends State<McpSettings> {
+class _McpSettingsState extends State<McpSettings> with LiveResources {
   late final CoreApi _api = widget.session.api;
   List<McpServerInfo>? _servers;
   List<EnvInfo> _envs = const [];
@@ -35,7 +36,6 @@ class _McpSettingsState extends State<McpSettings> {
   bool _changingAccess = false;
   String? _error;
   final _busy = <String>{};
-  int _seenVersion = 0;
 
   @override
   void initState() {
@@ -44,22 +44,12 @@ class _McpSettingsState extends State<McpSettings> {
     _servers = widget.session.queries.peek(Queries.mcpServers);
     _access = widget.session.queries.peek(Queries.mcpAccess);
 
-    _seenVersion = widget.session.mcpVersion;
-    widget.session.addListener(_onSession);
+    watchResources(widget.session, {'mcp', 'envs'}, () async {
+      if (_busy.isNotEmpty || _changingAccess || _loading) throw const RetryResource();
+      await _load();
+      if (_error != null) throw const RetryResource();
+    });
     _load();
-  }
-
-  @override
-  void dispose() {
-    widget.session.removeListener(_onSession);
-    super.dispose();
-  }
-
-  void _onSession() {
-    if (widget.session.mcpVersion != _seenVersion) {
-      _seenVersion = widget.session.mcpVersion;
-      _load();
-    }
   }
 
   Future<void> _guard(Future<void> Function() f) async {
@@ -74,25 +64,36 @@ class _McpSettingsState extends State<McpSettings> {
     }
   }
 
+  int _readVersion = 0;
+  bool _loading = false;
   Future<void> _load() async {
     if (_error != null) setState(() => _error = null);
-    await Future.wait([
-      _guard(() async {
-        final envs = await widget.session.queries.fetch(Queries.envs);
-        if (mounted) setState(() => _envs = envs);
-      }),
-      _guard(() async {
-        final rows = await widget.session.queries.fetch(Queries.mcpServers);
-        if (mounted) {
-          setState(() => _servers = rows);
-          widget.session.onScenario(context, 'mcp.create', _add);
-        }
-      }),
-      _guard(() async {
-        final access = await widget.session.queries.fetch(Queries.mcpAccess);
-        if (mounted) setState(() => _access = access);
-      }),
-    ]);
+    final version = ++_readVersion;
+    final accessBefore = _access;
+    _loading = true;
+    try {
+      await Future.wait([
+        _guard(() async {
+          final envs = await widget.session.queries.fetch(Queries.envs);
+          if (mounted && version == _readVersion) setState(() => _envs = envs);
+        }),
+        _guard(() async {
+          final rows = await widget.session.queries.fetch(Queries.mcpServers);
+          if (mounted && version == _readVersion) {
+            setState(() => _servers = rows);
+            widget.session.onScenario(context, 'mcp.create', _add);
+          }
+        }),
+        _guard(() async {
+          final access = await widget.session.queries.fetch(Queries.mcpAccess);
+          if (mounted && version == _readVersion && !_changingAccess && _access == accessBefore) {
+            setState(() => _access = access);
+          }
+        }),
+      ]);
+    } finally {
+      if (version == _readVersion) _loading = false;
+    }
   }
 
   Future<void> _setAccess(String access) => _guard(() async {

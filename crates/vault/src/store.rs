@@ -23,6 +23,7 @@ static SQLITE: Migrator = sqlx::migrate!("./migrations/sqlite");
 static POSTGRES: Migrator = sqlx::migrate!("./migrations/postgres");
 
 pub struct Store {
+    pub(super) on_change: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     pool: AnyPool,
     sealer: Sealer,
 }
@@ -77,6 +78,12 @@ fn info_from(row: &AnyRow) -> Result<SecretInfo> {
 }
 
 impl Store {
+    pub(super) fn changed(&self) {
+        if let Some(notify) = self.on_change.get() {
+            notify();
+        }
+    }
+
     pub async fn connect(url: &str, sealer: Sealer) -> Result<Self> {
         install_default_drivers();
         let sqlite = url.starts_with("sqlite:");
@@ -97,7 +104,7 @@ impl Store {
             .await
             .context("connect vault database")?;
         (if sqlite { &SQLITE } else { &POSTGRES }).run(&pool).await?;
-        Ok(Self { pool, sealer })
+        Ok(Self { pool, sealer, on_change: Default::default() })
     }
 
     pub async fn list(&self) -> Result<Vec<SecretInfo>> {
@@ -164,6 +171,7 @@ impl Store {
         .bind(now)
         .execute(&self.pool)
         .await?;
+        self.changed();
         Ok(self.info(id).await?.expect("just inserted"))
     }
 
@@ -190,7 +198,12 @@ impl Store {
         .execute(&self.pool)
         .await?
         .rows_affected();
-        if n == 0 { Ok(None) } else { self.info(id).await }
+        if n == 0 {
+            Ok(None)
+        } else {
+            self.changed();
+            self.info(id).await
+        }
     }
 
     /// Re-seals new values (e.g. refreshed tokens) without touching metadata.
@@ -217,6 +230,9 @@ impl Store {
             .execute(&self.pool)
             .await?
             .rows_affected();
+        if n > 0 {
+            self.changed();
+        }
         sqlx::query("DELETE FROM secret_uses WHERE secret_id = $1")
             .bind(id.to_string())
             .execute(&self.pool)
@@ -254,4 +270,25 @@ impl Store {
             .await?;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn notify_only_committed_secret_changes() -> Result<()> {
+    let store = Store::connect("sqlite::memory:", Sealer::new([1; 32])).await?;
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    assert!(store.on_change.set(Box::new(move || tx.send(()).unwrap())).is_ok());
+    let fields = BTreeMap::new();
+    let info = store.create(SecretKind::ApiToken, "test", "https://example.org", &fields).await?;
+    events.try_recv()?;
+    store.info(info.id).await?;
+    store.list().await?;
+    store.record_use(info.id, "test", "https://example.org").await?;
+    assert!(events.is_empty());
+    store.replace(info.id, info.kind, "new", &info.origin, &fields).await?;
+    events.try_recv()?;
+    assert!(store.delete(info.id).await?);
+    events.try_recv()?;
+    assert!(!store.delete(info.id).await?);
+    assert!(events.is_empty());
+    Ok(())
 }

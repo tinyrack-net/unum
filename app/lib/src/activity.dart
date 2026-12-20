@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -9,6 +10,7 @@ export 'core_client.dart' show ConversationActivity;
 import 'l10n/localization.dart';
 import 'notifications/platform.dart';
 import 'notifications/preferences.dart';
+import 'resource_sync.dart';
 
 /// One metadata-only connection per signed-in client. Unlike the chat socket
 /// this must continue listening while a desktop window or browser tab is hidden.
@@ -22,6 +24,11 @@ class ActivityStore extends ChangeNotifier {
   ConversationActivity? operator [](String? id) => _items[id];
   Iterable<ConversationActivity> get all => _items.values;
   String? Function(String)? titleFor;
+  final resources = ResourceSync();
+  final networkChange = ValueNotifier<int>(0);
+  StreamSubscription<List<ConnectivityResult>>? _network;
+  Timer? _handoff;
+  bool _versioned = false;
   VoidCallback? syncList;
   ValueChanged<String>? open;
   CoreApi? _api;
@@ -37,6 +44,10 @@ class ActivityStore extends ChangeNotifier {
     _api = api;
     _retry?.cancel();
     _sync?.cancel();
+    _handoff?.cancel();
+    unawaited(_network?.cancel());
+    _network = null;
+    resources.disconnect(reset: true);
     _lifecycle?.dispose();
     _lifecycle = null;
     _close();
@@ -47,12 +58,21 @@ class ActivityStore extends ChangeNotifier {
       _dismiss(id);
     }
     if (api == null) return;
-    _lifecycle = AppLifecycleListener(
-      onRestart: _listen,
-      onResume: () {
-        if (_socket == null) _listen();
-      },
-    );
+    _lifecycle = AppLifecycleListener(onResume: _listen);
+    // Transport hints only: a route is not proof of server reachability.
+    // Fall back to heartbeat and lifecycle recovery without plugin support.
+    final started = Stopwatch()..start();
+    _network = Connectivity().onConnectivityChanged.listen((routes) {
+      if (_api != api) return;
+
+      _handoff?.cancel();
+      if (routes.contains(ConnectivityResult.none)) return;
+      if (started.elapsedMilliseconds < 300 && _retry == null) return;
+      _handoff = Timer(const Duration(milliseconds: 150), () {
+        networkChange.value++;
+        _listen();
+      });
+    }, onError: (Object _) {});
     _start(api);
   }
 
@@ -65,6 +85,9 @@ class ActivityStore extends ChangeNotifier {
     final socket = _socket;
     _socket = null;
     _snapshot = false;
+    _versioned = false;
+    _sync?.cancel();
+    resources.disconnect();
     if (socket != null) unawaited(socket.sink.close().catchError((Object _) {}));
   }
 
@@ -72,6 +95,7 @@ class ActivityStore extends ChangeNotifier {
     final api = _api;
     if (api == null) return;
     _retry?.cancel();
+    _retry = null;
     _close();
     WebSocketChannel? channel;
     try {
@@ -79,18 +103,19 @@ class ActivityStore extends ChangeNotifier {
       _socket = channel = socket;
       await socket.ready.timeout(const Duration(seconds: 10));
       if (socket != _socket) return;
+      final uptime = Stopwatch()..start();
       await for (final data in socket.stream.timeout(const Duration(seconds: 55))) {
         if (socket != _socket) return;
         final event = jsonDecode(data as String) as Map<String, dynamic>;
         accept(event);
-        _attempt = 0;
+        if (uptime.elapsed.inSeconds >= 20 && _snapshot && (!_versioned || resources.caughtUp)) _attempt = 0;
       }
     } catch (_) {
       // Lost connections, old servers and invalid frames recover via a snapshot.
     } finally {
       if (_api == api && channel == _socket) {
         _close();
-        _retry = Timer(Duration(seconds: 1 << _attempt.clamp(0, 5)), _listen);
+        _retry = Timer(retryDelay(_attempt), _listen);
         _attempt++;
       }
     }
@@ -103,6 +128,11 @@ class ActivityStore extends ChangeNotifier {
 
   @visibleForTesting
   void accept(Map<String, dynamic> frame) {
+    final wire = frame['resources'];
+    if (wire is Map<String, dynamic> && (_snapshot || frame['type'] == 'snapshot')) {
+      _versioned = true;
+      resources.observe(ResourceVersionWire.decode(wire));
+    }
     switch (frame['type']) {
       case 'snapshot':
         final items = [for (final raw in frame['activities'] as List) ConversationActivity.fromJson(raw)];
@@ -110,8 +140,7 @@ class ActivityStore extends ChangeNotifier {
         for (final id in _shown.toList()) {
           _dismiss(id);
         }
-        // The activity snapshot is sparse, not an authoritative list of chats.
-        if (syncList != null) _refresh();
+        if (!_versioned && syncList != null) _refresh();
       case 'progress':
         final a = _items[frame['id']];
         if (!_snapshot || a == null || a.state != 'running' || a.turnId != frame['turn_id']) return;
@@ -123,7 +152,7 @@ class ActivityStore extends ChangeNotifier {
         final id = frame['id'] as String;
         _items.remove(id);
         _dismiss(id);
-        if (syncList != null) _refresh();
+        if (!_versioned && syncList != null) _refresh();
         notifyListeners();
       case 'changed':
         if (!_snapshot) return;
@@ -131,7 +160,8 @@ class ActivityStore extends ChangeNotifier {
         final previous = _items[a.id];
         if (previous != null && a.revision <= previous.revision) return;
         _store(a);
-        if (syncList != null &&
+        if (!_versioned &&
+            syncList != null &&
             (titleFor?.call(a.id) == null || (a.state == 'running' && previous?.turnId != a.turnId))) {
           _refresh();
         }
@@ -218,6 +248,10 @@ class ActivityStore extends ChangeNotifier {
   void dispose() {
     connect(null);
     _sync?.cancel();
+    resources.disconnect(reset: true);
+    resources.changes.dispose();
+    resources.reconnected.dispose();
+    networkChange.dispose();
     preferences.dispose();
     alerts.dispose();
     super.dispose();

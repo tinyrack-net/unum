@@ -4,6 +4,7 @@
 //! * WebSocket `/ws?token=...` for chat (JSON text frames).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -611,7 +612,7 @@ pub struct ConversationPage {
 }
 
 /// `GET /api/conversations` (newest first) and `GET /api/conversations/{id}/summary`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationSummary {
     pub id: Uuid,
     pub title: String,
@@ -855,6 +856,16 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+/// Compare counters only within the same server lifetime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceVersions {
+    pub instance_id: Uuid,
+    pub projects: u64,
+    pub conversations: u64,
+    #[serde(default)]
+    pub collections: BTreeMap<String, u64>,
+}
+
 /// Existing clients expect all conversation IDs in the initial snapshot.
 #[derive(Debug, Default, Deserialize)]
 pub struct ActivityOptions {
@@ -866,7 +877,12 @@ pub struct ActivityOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ActivityEvent {
-    Heartbeat,
+    Heartbeat {
+        resources: ResourceVersions,
+    },
+    ResourcesChanged {
+        resources: ResourceVersions,
+    },
     /// Transient metadata only; no tool arguments, tokens or transcript.
     Progress {
         id: Uuid,
@@ -875,6 +891,7 @@ pub enum ActivityEvent {
     },
     Snapshot {
         activities: Vec<ConversationActivity>,
+        resources: ResourceVersions,
     },
     Changed {
         activity: ConversationActivity,

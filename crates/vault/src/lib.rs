@@ -143,6 +143,11 @@ async fn proxied(
 }
 
 impl Vault {
+    /// Install the server's single metadata invalidation hook before serving requests.
+    pub fn on_change(&self, notify: impl Fn() + Send + Sync + 'static) {
+        assert!(self.0.store.on_change.set(Box::new(notify)).is_ok());
+    }
+
     pub async fn open(
         data_dir: PathBuf,
         database_url: Option<String>,

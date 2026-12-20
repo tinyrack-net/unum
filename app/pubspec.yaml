@@ -7,6 +7,7 @@ environment:
   sdk: ^3.14.0
 
 dependencies:
+  connectivity_plus: ^7.3.1
   crypto: ^3.0.8
   dbus: ^0.7.15
   file_selector: ^1.1.0

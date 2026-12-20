@@ -69,13 +69,13 @@ class _ResultVisibilityState extends State<ResultVisibility> with WidgetsBinding
 
   @override
   void didChangeViewFocus(ViewFocusEvent event) {
-    if (event.viewId != View.of(context).viewId) return;
+    if (!mounted || event.viewId != View.of(context).viewId) return;
     _focused = event.state == ViewFocusState.focused;
     if (_focused) _schedule();
   }
 
   void _schedule([int retries = 2]) {
-    if (_queued || widget.session.activity[widget.id]?.unread != true) return;
+    if (!mounted || _queued || widget.session.activity[widget.id]?.unread != true) return;
     _queued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _queued = false;

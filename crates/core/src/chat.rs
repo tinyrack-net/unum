@@ -13,7 +13,7 @@ mod sidebar;
 pub(crate) use repository::PageRequest;
 use repository::{ConversationRepository, activity_from};
 use runtime::RuntimeManager;
-use sidebar::Sidebar;
+pub(crate) use sidebar::Sidebar;
 
 use std::{
     collections::HashMap,
@@ -227,6 +227,8 @@ struct State {
     /// Requests the running turn is waiting on.
     waiting: HashMap<Uuid, oneshot::Sender<Answer>>,
     committed: Option<ConversationActivity>,
+    // Only live runtimes retain their last visible summary, never the entire sidebar.
+    committed_summary: Option<ConversationSummary>,
     /// Assistant text streamed in the current step, not yet committed.
     partial: Option<String>,
     // Prefix already placed in the transcript before interleaved public summaries.
@@ -322,6 +324,7 @@ impl Conversations {
         for id in chats.repository.interrupted().await? {
             chats.get(id.parse()?).await?;
         }
+        chats.db.observe(&chats.sidebar);
         Ok(chats)
     }
 
@@ -357,6 +360,7 @@ impl Conversations {
             st.persisted = progress;
             st.status = status;
             st.committed = Some(status);
+            st.committed_summary = (!st.stored.scheduled).then(|| st.stored.summary.clone());
             if interrupted {
                 st.end(Some(TurnOutcome::Interrupted));
             }
@@ -583,6 +587,7 @@ impl Conversations {
         entries::decode(&mut tx, &row).await?;
         let status = activity_from(&row, id)?;
         tx.commit().await?;
+        self.sidebar.conversations_changed();
         self.sidebar.publish(None, status);
         Ok(true)
     }
@@ -610,10 +615,11 @@ impl Conversations {
     }
 
     pub async fn delete_project_archives(&self, project: Uuid) -> Result<()> {
-        sqlx::query("DELETE FROM conversations WHERE project_id=$1 AND archived_at IS NOT NULL")
+        let result = sqlx::query("DELETE FROM conversations WHERE project_id=$1 AND archived_at IS NOT NULL")
             .bind(project.to_string())
             .execute(&self.db.pool)
             .await?;
+        self.sidebar.archives_deleted(result.rows_affected());
         Ok(())
     }
 
@@ -627,13 +633,17 @@ impl Conversations {
         anyhow::ensure!(matches!(days, 0 | 7 | 30 | 90 | 180 | 365), "invalid retention period");
         anyhow::ensure!(max_deletions >= 0, "invalid deletion limit");
         let mut tx = self.db.pool.begin().await?;
-        sqlx::query("UPDATE archive_retention SET days=$1 WHERE singleton=1")
+        let change = sqlx::query("UPDATE archive_retention SET days=$1 WHERE singleton=1 AND days<>$1")
             .bind(days)
             .execute(&mut *tx)
             .await?;
         let deleted = Self::delete_due(&mut tx, days).await?;
         anyhow::ensure!(deleted <= max_deletions as u64, "Archive changed. Refresh and try again.");
         tx.commit().await?;
+        if change.rows_affected() > 0 {
+            self.db.changed("settings");
+        }
+        self.sidebar.archives_deleted(deleted);
         Ok(())
     }
 
@@ -661,6 +671,7 @@ impl Conversations {
             0
         };
         tx.commit().await?;
+        self.sidebar.archives_deleted(removed);
         Ok(removed)
     }
 
@@ -707,8 +718,9 @@ impl Conversations {
             c.stop();
         }
         self.runtimes.retire(id);
-        if row.try_get::<i64, _>("scheduled")? == 0 && row.try_get::<Option<i64>, _>("archived_at")?.is_none()
-        {
+        if row.try_get::<Option<i64>, _>("archived_at")?.is_some() {
+            self.sidebar.archives_deleted(1);
+        } else if row.try_get::<i64, _>("scheduled")? == 0 {
             self.sidebar.remove(id);
         }
         Ok(true)
@@ -778,6 +790,7 @@ impl Conversation {
                 activity: None,
                 waiting: HashMap::new(),
                 committed: None,
+                committed_summary: None,
                 partial: None,
                 displayed: 0,
                 reasoning_since: None,
@@ -1039,7 +1052,10 @@ impl Conversation {
         .context("save conversation")?;
         delta.write(&mut tx, self.id).await?;
         tx.commit().await?;
-        let previous = self.with(|st| {
+        if !files.is_empty() {
+            self.db.changed("files");
+        }
+        let (previous, changed) = self.with(|st| {
             st.persisted.committed(&delta);
             st.status = status;
             // Appends that raced the commit take precedence in the live stream.
@@ -1060,9 +1076,18 @@ impl Conversation {
                 st.stored.usage = after;
                 self.publish_usage(st);
             }
-            st.committed.replace(status)
+            let visible = (!scheduled).then_some(summary);
+            let changed = st.committed_summary != visible;
+            let previous = st.committed.replace(status).filter(|_| st.committed_summary.is_some());
+            st.committed_summary = visible;
+            (previous, changed)
         });
-        if !scheduled {
+        if scheduled && changed {
+            self.sidebar.remove(self.id);
+        } else if !scheduled {
+            if changed {
+                self.sidebar.conversations_changed();
+            }
             self.sidebar.publish(previous, status);
         }
         Ok(())

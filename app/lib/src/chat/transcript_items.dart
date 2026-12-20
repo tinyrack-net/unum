@@ -101,6 +101,8 @@ class _RequestItem extends _Item {
   final String id;
   final AgentRequest request;
   RequestState state;
+  bool responding = false;
+  int formVersion = 0;
 }
 
 class _AttachmentItem extends _Item {

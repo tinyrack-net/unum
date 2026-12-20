@@ -800,8 +800,12 @@ async fn activity_events(
     ws: WebSocketUpgrade,
 ) -> Response {
     ws.on_upgrade(move |mut socket| async move {
+        let sidebar = &app.conversations.sidebar;
+        let period = Duration::from_secs(20);
+        let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         'resync: loop {
-            let Ok((mut event, mut events)) = app.conversations.sidebar.subscribe(options.sparse).await else {
+            let Ok((mut event, mut events)) = sidebar.subscribe(options.sparse).await else {
                 warn!("activity snapshot unavailable");
                 return;
             };
@@ -812,7 +816,7 @@ async fn activity_events(
                 }
                 event = loop {
                     tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(20)) => break unum_proto::client::ActivityEvent::Heartbeat,
+                        _ = heartbeat.tick() => break sidebar.heartbeat(),
                         frame = socket.recv() => match frame {
                             None | Some(Err(_) | Ok(Message::Close(_))) => return,
                             _ => continue,
@@ -1308,6 +1312,7 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
     let heartbeat = tx.downgrade();
     info!(device = %session.name, %platform, "device online");
     let id = app.devices.connect((session.id, &session.name), platform, app_version, update_state, tools, tx);
+    app.store.db.changed("sessions");
     // The writer ends when the registry drops this connection (session
     // revoked, signed out); that ends the socket too.
     let mut writer = tokio::spawn(async move {
@@ -1331,8 +1336,14 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
                 let Some(tx) = heartbeat.upgrade() else { break };
                 let _ = tx.send(CoreToDevice::Pong).await;
             }
-            Ok(DeviceToCore::UpdateHost { environment }) => app.devices.set_update_host(id, environment),
-            Ok(DeviceToCore::UpdateState { update_state }) => app.devices.set_update_state(id, update_state),
+            Ok(DeviceToCore::UpdateHost { environment }) => {
+                app.devices.set_update_host(id, environment);
+                app.store.db.changed("sessions");
+            }
+            Ok(DeviceToCore::UpdateState { update_state }) => {
+                app.devices.set_update_state(id, update_state);
+                app.store.db.changed("sessions");
+            }
             Ok(DeviceToCore::Tools { tools }) => app.devices.set_tools(id, tools),
             Ok(DeviceToCore::Result { id: call, ok, output }) => app.devices.result(id, call, ok, output),
             Ok(DeviceToCore::Hello { .. }) => {}
@@ -1340,6 +1351,7 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
         }
     }
     app.devices.disconnect(id);
+    app.store.db.changed("sessions");
     writer.abort();
     info!(device = %session.name, "device offline");
 }

@@ -104,6 +104,20 @@ void main() {
   late _Session s;
   setUp(() => s = _Session());
   tearDown(() => s.dispose());
+  test('resource sync replays only loaded windows and retains their depth', () async {
+    final reload = s.activity.resources.reload!;
+    expect(await reload(true, true, () => true), isTrue);
+    expect(s.ids(null), ['g1', 'g2']);
+    expect(s.scopedPages, isEmpty);
+    await s.expandProject(project);
+    await s.loadMoreConversations(project);
+    s.requests.clear();
+    s.folder.insert(0, 'p0');
+    expect(await reload(false, true, () => true), isTrue);
+    expect(s.ids(project), ['p0', 'p1', 'p2', 'p3']);
+    expect(s.scopedPages, hasLength(2));
+    expect(s.requests.any((uri) => uri.path == '/api/conversations' || uri.path == '/api/projects'), isFalse);
+  });
   test('only expanded projects refresh, with bounded concurrent reads', () async {
     s.extraProjects = 40;
     await s.refreshConversations();

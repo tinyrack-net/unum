@@ -56,6 +56,7 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
         .bind(id)
         .execute(&app.store.db.pool)
         .await?;
+    app.store.db.changed("schedules");
     let fut = chat::execute_turn(conv.clone(), deps, None, script);
     tokio::pin!(fut);
     let result = if let Some(limit) = deadline {
@@ -125,5 +126,6 @@ pub(super) async fn run(app: Arc<App>, id: String, task: String, d: Definition) 
         .await?;
     }
     tx.commit().await?;
+    app.store.db.changed("schedules");
     Ok(())
 }

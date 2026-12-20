@@ -203,6 +203,7 @@ impl Attachments {
             let _ = self.store.delete(&key(file.id)).await;
             return Err(error.into());
         }
+        self.db.changed("files");
         Ok(file)
     }
 
@@ -226,18 +227,24 @@ impl Attachments {
             out.push(row_to(&row)?);
         }
         tx.commit().await?;
+        self.db.changed("files");
         Ok(out)
     }
 
     pub async fn release(&self, conversation: Uuid, ids: &[Uuid]) -> Result<()> {
         for id in ids {
-            sqlx::query(
+            if sqlx::query(
                 "UPDATE attachments SET conversation_id = NULL WHERE id = $1 AND conversation_id = $2",
             )
             .bind(id.to_string())
             .bind(conversation.to_string())
             .execute(&self.db.pool)
-            .await?;
+            .await?
+            .rows_affected()
+                > 0
+            {
+                self.db.changed("files");
+            }
         }
         Ok(())
     }
@@ -297,10 +304,15 @@ impl Attachments {
             .bind(conversation.to_string())
             .fetch_all(&self.db.pool)
             .await?;
-        sqlx::query("DELETE FROM attachments WHERE conversation_id = $1")
+        if sqlx::query("DELETE FROM attachments WHERE conversation_id = $1")
             .bind(conversation.to_string())
             .execute(&self.db.pool)
-            .await?;
+            .await?
+            .rows_affected()
+            > 0
+        {
+            self.db.changed("files");
+        }
         for r in rows {
             if let Ok(id) = r.get::<String, _>("id").parse() {
                 let _ = self.store.delete(&key(id)).await;
@@ -346,16 +358,22 @@ impl Attachments {
 
     pub async fn set_days(&self, days: i64) -> Result<()> {
         ensure!(matches!(days, 0 | 7 | 30 | 90 | 180 | 365), "invalid retention period");
-        sqlx::query("UPDATE file_retention SET days=$1 WHERE singleton=1")
+        if sqlx::query("UPDATE file_retention SET days=$1 WHERE singleton=1 AND days<>$1")
             .bind(days)
             .execute(&self.db.pool)
-            .await?;
+            .await?
+            .rows_affected()
+            > 0
+        {
+            self.db.changed("files");
+        }
         Ok(())
     }
 
     pub async fn keep(&self, id: Uuid, kept: bool) -> Result<()> {
         sqlx::query("UPDATE attachments SET kept=$1 WHERE id=$2 AND removal='' AND conversation_id IS NOT NULL RETURNING id")
             .bind(i64::from(kept)).bind(id.to_string()).fetch_one(&self.db.pool).await?;
+        self.db.changed("files");
         Ok(())
     }
 
@@ -425,6 +443,7 @@ impl Attachments {
     pub async fn remove(&self, id: Uuid) -> Result<()> {
         sqlx::query("UPDATE attachments SET removal='deleted' WHERE id=$1 AND conversation_id IS NOT NULL AND removal='' RETURNING id")
             .bind(id.to_string()).fetch_one(&self.db.pool).await?;
+        self.db.changed("files");
         self.purge(id).await
     }
 
@@ -443,7 +462,7 @@ impl Attachments {
     async fn expire_sent(&self) -> Result<()> {
         let days = self.days().await?;
         if days > 0 {
-            sqlx::query(
+            if sqlx::query(
                 "UPDATE attachments SET removal='expired' WHERE conversation_id IS NOT NULL
                 AND kept=0 AND removal='' AND created_at <= $1
                 AND NOT EXISTS (SELECT 1 FROM file_resends WHERE file_id=attachments.id AND sent_at > $1)
@@ -452,7 +471,12 @@ impl Attachments {
             .bind(crate::chat::now() as i64 - days * 86400)
             .bind(days)
             .execute(&self.db.pool)
-            .await?;
+            .await?
+            .rows_affected()
+                > 0
+            {
+                self.db.changed("files");
+            }
         }
         let pending: Vec<String> =
             sqlx::query_scalar("SELECT id FROM attachments WHERE removal<>'' AND purged=0")
@@ -545,6 +569,8 @@ mod tests {
     async fn timeline_counts_objects_and_expires_by_last_send() -> Result<()> {
         let (a, dir) = store().await?;
         let chat = Uuid::new_v4();
+        let chats = crate::chat::Conversations::load(a.db.clone()).await?;
+        let (_, mut events) = chats.sidebar.subscribe(false).await?;
         let staged = a.stage("partial.txt", b"not sent".to_vec()).await?;
         assert!(a.claim(chat, &[staged.id]).await.is_err());
         let mut tx = a.db.pool.begin().await?;
@@ -560,6 +586,8 @@ mod tests {
         a.expire().await?;
         assert_eq!(a.days().await?, 0);
         assert!(a.set_days(8).await.is_err());
+        assert!(events.is_empty());
+        a.set_days(7).await?;
         a.set_days(7).await?;
         a.keep(g.id, true).await?;
         let mut db = a.db.pool.acquire().await?;
@@ -576,6 +604,14 @@ mod tests {
         assert_eq!(a.timeline().await?.bytes, 3);
         a.remove(f.id).await?;
         assert!(a.get(chat, f.id).await.is_err());
+        a.expire().await?;
+        // Retention, two keep changes, expiry and removal. No events for empty expiry passes.
+        for version in 1..=5 {
+            assert!(
+                matches!(events.try_recv()?, unum_proto::client::ActivityEvent::ResourcesChanged {resources} if resources.collections["files"] == version)
+            );
+        }
+        assert!(events.is_empty());
         assert!(a.timeline().await?.transfers.is_empty());
         let _ = std::fs::remove_dir_all(dir);
         Ok(())

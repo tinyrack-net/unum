@@ -1,6 +1,6 @@
+import '../live_resources.dart';
 import '../queries.dart';
 
-import 'dart:async';
 import 'dart:math' show pi;
 
 import 'package:flutter/services.dart' show HapticFeedback;
@@ -69,13 +69,12 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with LiveResources {
   final _shell = TRAppShellController();
   // The drawer route is disposed between visits. Keep list and fold state here.
   final _sidebarStorage = PageStorageBucket();
   Widget? _leavingSettings;
-  Timer? _poll;
-  int _unread = 0;
+  int _unread = 0, _unreadRevision = 0;
   String _returnLocation = Routes.chat;
   bool _leavingRemovedChat = false;
 
@@ -85,7 +84,8 @@ class _HomeShellState extends State<HomeShell> {
     if (oldWidget.location != widget.location) _leavingRemovedChat = false;
     if (oldWidget.session != widget.session) {
       oldWidget.session.removeListener(_checkOpenChat);
-      widget.session.addListener(_checkOpenChat);
+      _unread = 0;
+      _listen();
     }
     if (oldWidget.settings != null && widget.settings == null) _leavingSettings = oldWidget.settings;
     if (!oldWidget.location.startsWith(Routes.settings) && widget.location.startsWith(Routes.settings)) {
@@ -97,9 +97,14 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
+    _listen();
+  }
+
+  void _listen() {
     widget.session.addListener(_checkOpenChat);
     _trackOpenChat();
-    _refreshUnread();
+    watchResources(widget.session, {'schedules'}, _refreshUnread);
+    _refreshUnread().ignore();
   }
 
   void _trackOpenChat() {
@@ -152,13 +157,11 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _refreshUnread() async {
-    try {
-      final count = await widget.session.queries.fetch(Queries.unreadSchedules);
-      if (mounted && count != _unread) setState(() => _unread = count);
-    } on ApiException {
-      // Offline: retry on the next poll.
-    } finally {
-      if (mounted) _poll = Timer(const Duration(seconds: 15), _refreshUnread);
+    final session = widget.session;
+    final revision = ++_unreadRevision;
+    final count = await session.queries.fresh(Queries.unreadSchedules);
+    if (mounted && session == widget.session && revision == _unreadRevision && count != _unread) {
+      setState(() => _unread = count);
     }
   }
 
@@ -170,7 +173,6 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     widget.session.removeListener(_checkOpenChat);
-    _poll?.cancel();
     _shell.dispose();
     super.dispose();
   }

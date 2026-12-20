@@ -5,8 +5,8 @@ use uuid::Uuid;
 #[cfg(test)]
 #[tokio::test]
 async fn migrates_once_and_rejects_stale_writes() -> Result<()> {
-    let pool = crate::db::Db::connect("sqlite::memory:").await?.pool;
-    let r = Resources { pool, store: Arc::new(object_store::memory::InMemory::new()) };
+    let db = crate::db::Db::connect("sqlite::memory:").await?;
+    let r = Resources { db, store: Arc::new(object_store::memory::InMemory::new()) };
     r.store
         .put(
             &key("capsules", "old")?,
@@ -28,12 +28,21 @@ async fn migrates_once_and_rejects_stale_writes() -> Result<()> {
 #[cfg(test)]
 #[tokio::test]
 async fn files_are_live_even_when_broken() -> Result<()> {
-    let pool = crate::db::Db::connect("sqlite::memory:").await?.pool;
-    let r = Resources { pool, store: Arc::new(object_store::memory::InMemory::new()) };
+    let db = crate::db::Db::connect("sqlite::memory:").await?;
+    let r = Resources { db, store: Arc::new(object_store::memory::InMemory::new()) };
+    let chats = crate::chat::Conversations::load(r.db.clone()).await?;
+    let (_, mut events) = chats.sidebar.subscribe(false).await?;
     r.manage("capsule_create", &json!({"capsule":"math"})).await?;
+    events.try_recv()?;
+    r.capsule_info("math").await?;
+    r.capsule_names().await?;
     let write = |p: &str, c: &str| json!({"capsule":"math","path":p,"content":c});
     assert!(r.manage("capsule_write", &write("../bad.js", "x")).await.is_err());
+    assert!(events.is_empty());
     r.manage("capsule_write", &write("capsule.json", "{")).await?;
+    assert!(
+        matches!(events.try_recv()?, unum_proto::client::ActivityEvent::ResourcesChanged {resources} if resources.collections["capsules"] == 2)
+    );
     assert!(r.capsule_info("math").await?["manifest"].is_null());
     let manifest = json!({"tools":{"sum":{"entry":"./index.js","description":"sum","inputSchema":{"type":"object","required":["x"]}},"bad":{}}});
     r.manage("capsule_write", &write("capsule.json", &manifest.to_string())).await?;
@@ -62,9 +71,14 @@ async fn files_are_live_even_when_broken() -> Result<()> {
 #[cfg(test)]
 #[tokio::test]
 async fn settings_sources_are_atomic_and_cannot_edit_grants() -> Result<()> {
-    let pool = crate::db::Db::connect("sqlite::memory:").await?.pool;
-    let r = Resources { pool, store: Arc::new(object_store::memory::InMemory::new()) };
+    let db = crate::db::Db::connect("sqlite::memory:").await?;
+    let r = Resources { db, store: Arc::new(object_store::memory::InMemory::new()) };
+    let chats = crate::chat::Conversations::load(r.db.clone()).await?;
+    let (_, mut events) = chats.sidebar.subscribe(false).await?;
     r.manage("capsule_create", &json!({"capsule":"math"})).await?;
+    events.try_recv()?;
+    r.capsule_info("math").await?;
+    r.capsule_names().await?;
     let info = r.capsule_info("math").await?;
     let request = |p: &str| unum_proto::runtime::PutCapsuleSources {
         revision: 1,
@@ -104,7 +118,7 @@ impl Resources {
         for name in self.list("capsules").await? {
             if sqlx::query("SELECT name FROM capsule_imports WHERE name=$1")
                 .bind(&name)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&self.db.pool)
                 .await?
                 .is_some()
             {
@@ -121,7 +135,7 @@ impl Resources {
     }
     pub(super) async fn install_legacy(&self, name: &str, script: &Script, state: &State) -> Result<()> {
         key("capsules", name)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.db.pool.begin().await?;
         sqlx::query("INSERT INTO capsule_imports(name) VALUES($1)").bind(name).execute(&mut *tx).await?;
         let inserted = sqlx::query(
             "INSERT INTO capsules(name,generation,storage) VALUES($1,$2,$3) ON CONFLICT(name) DO NOTHING",
@@ -136,15 +150,16 @@ impl Resources {
             sqlx::query("INSERT INTO capsule_files(capsule,path,content) VALUES($1,'script.json',$2) ON CONFLICT(capsule,path) DO UPDATE SET content=excluded.content").bind(name).bind(serde_json::to_string(script)?).execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        self.db.changed("capsules");
         Ok(())
     }
     pub async fn capsule_names(&self) -> Result<Vec<String>> {
-        Ok(sqlx::query_scalar("SELECT name FROM capsules ORDER BY name").fetch_all(&self.pool).await?)
+        Ok(sqlx::query_scalar("SELECT name FROM capsules ORDER BY name").fetch_all(&self.db.pool).await?)
     }
     // A single statement gives both backends a consistent snapshot, without holding
     // a database connection while waiting for approval or executing JavaScript.
     pub(super) async fn snapshot(&self, name: &str) -> Result<Snapshot> {
-        let rows=sqlx::query("SELECT generation,revision,storage,NULL AS path,NULL AS content FROM capsules WHERE name=$1 UNION ALL SELECT NULL,NULL,NULL,path,content FROM capsule_files WHERE capsule=$1").bind(name).fetch_all(&self.pool).await?;
+        let rows=sqlx::query("SELECT generation,revision,storage,NULL AS path,NULL AS content FROM capsules WHERE name=$1 UNION ALL SELECT NULL,NULL,NULL,path,content FROM capsule_files WHERE capsule=$1").bind(name).fetch_all(&self.db.pool).await?;
         let header = rows
             .iter()
             .find(|r| r.get::<Option<String>, _>("path").is_none())
@@ -174,7 +189,7 @@ impl Resources {
                 .bind(generation())
                 .bind(name)
                 .bind(expected)
-                .execute(&self.pool)
+                .execute(&self.db.pool)
                 .await?;
         ensure!(updated.rows_affected() == 1, "capsule changed during execution");
         Ok(())
@@ -184,12 +199,13 @@ impl Resources {
             sqlx::query("UPDATE capsules SET storage='{}',generation=$2 WHERE name=$1")
                 .bind(name)
                 .bind(generation())
-                .execute(&self.pool)
+                .execute(&self.db.pool)
                 .await?
         } else {
-            sqlx::query("DELETE FROM capsules WHERE name=$1").bind(name).execute(&self.pool).await?
+            sqlx::query("DELETE FROM capsules WHERE name=$1").bind(name).execute(&self.db.pool).await?
         };
         ensure!(result.rows_affected() == 1, "capsule not found");
+        self.db.changed("capsules");
         Ok(())
     }
 }

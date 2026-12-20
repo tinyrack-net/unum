@@ -54,13 +54,15 @@ Need 'apk build'
 $feed = Start-Job { param($adb) while ($true) { & $adb emu geo fix 126.978 37.5665 | Out-Null; Start-Sleep -Milliseconds 500 } } -ArgumentList $adb
 $log = @()
 for ($i = 0; $i -lt 120; $i++) {
-  if ($i % 3 -eq 0) { Accept-SystemPrompt }
+  # UIAutomator toggles accessibility while dumping the view hierarchy.
+  # Do not start it during layout tests: their semantics handles must stay stable.
+  if ($i % 3 -eq 0 -and ($log -match 'resource sync:')) { Accept-SystemPrompt }
   $log = & $adb logcat -d -s flutter:I
   if ($log -match 'All tests passed|Some tests failed') { break }
   Start-Sleep 1
 }
 Stop-Job $feed; Remove-Job $feed -Force
-$log | Select-String -Pattern 'All tests passed|Some tests failed|Expected|Actual|reason|Exception|finder' | % { $_.Line }
+$log | Select-String -Pattern 'All tests passed|Some tests failed|Expected|Actual|reason|Exception|finder|resource sync|package:unum_app|integration_test.*dart' | % { $_.Line }
 & $adb shell am force-stop net.tinyrack.unum | Out-Null
 if ($log -match 'All tests passed') { 'ok   android test'; exit 0 }
 if (-not ($log -match 'tests failed')) { 'FAIL android test: no result within 120 s' }

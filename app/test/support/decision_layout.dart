@@ -40,24 +40,30 @@ void decisionLayoutTests() {
     ),
   ]) {
     testWidgets('complete decision labels at $width / $locale / $scale', (tester) async {
-      await tester.binding.setSurfaceSize(Size(width, 568));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
       final chosen = <int>[];
+      // Constrain the fixture, not the native view: resizing the root on a
+      // live phone can leave its semantics outside the physical viewport.
       await tester.pumpWidget(
-        MaterialApp(
-          locale: Locale(locale),
-          supportedLocales: [Locale(locale)],
-          localizationsDelegates: appDelegates,
-          theme: TinyrackTheme.light(),
-          home: MediaQuery(
-            data: MediaQueryData(size: Size(width, 568), textScaler: TextScaler.linear(scale)),
-            child: Scaffold(
-              body: SingleChildScrollView(
-                child: RequestCard(
-                  id: 'decision',
-                  request: request,
-                  state: const RequestPending(),
-                  responder: DecisionResponder(chosen),
+        Center(
+          child: SizedBox(
+            width: width,
+            height: 568,
+            child: MaterialApp(
+              locale: Locale(locale),
+              supportedLocales: [Locale(locale)],
+              localizationsDelegates: appDelegates,
+              theme: TinyrackTheme.light(),
+              home: MediaQuery(
+                data: MediaQueryData(size: Size(width, 568), textScaler: TextScaler.linear(scale)),
+                child: Scaffold(
+                  body: SingleChildScrollView(
+                    child: RequestCard(
+                      id: 'decision',
+                      request: request,
+                      state: const RequestPending(),
+                      responder: DecisionResponder(chosen),
+                    ),
+                  ),
                 ),
               ),
             ),

@@ -121,20 +121,31 @@ async def main():
                     await version.click()
                 for count in (2, 1):
                     hint = f'{count} more taps to enable developer options'
-                    await host.get_by_text(hint, exact=True).or_(host.get_by_label(hint)).first.wait_for()
+                    await host.get_by_text(hint).or_(host.locator(f'[aria-label*="{hint}"]')).first.wait_for()
                     await version.click()
                 await host.get_by_role('button', name='Developer options').first.wait_for()
                 await host.get_by_role('button', name='Developer options').first.click()
                 await page.wait_for_url('**/settings/developer')
-                refresh = host.get_by_role('button', name='Refresh preview')
                 await host.get_by_role('button', name='Copy', exact=True).first.wait_for()
+                assert await host.get_by_role('button', name='Refresh preview').count() == 0
                 async with page.expect_response(lambda r: r.url.endswith('/api/' + path)) as response:
-                    await refresh.click()
+                    (await c.put(key, json=default)).raise_for_status()
                 assert (await response.value).ok
                 await capture('preview')
                 await host.get_by_role('switch', name='Developer options').click()
                 await page.wait_for_url('**/settings')
                 assert (await c.get(path)).status_code == 403
+                await visit('/settings/notes')
+                await host.get_by_role('button', name='New note').first.wait_for()
+                note = (await c.post('notes', json={'title': 'Remote note', 'content': 'From another device'})).raise_for_status().json()
+                await host.get_by_role('button', name=re.compile('Remote note')).first.wait_for()
+                await page.context.set_offline(True)
+                (await c.post('notes', json={'id': note['id'], 'revision': note['revision'],
+                    'title': 'Recovered note', 'content': 'Edited while offline'})).raise_for_status()
+                await page.context.set_offline(False)
+                await host.get_by_role('button', name=re.compile('Recovered note')).first.wait_for(timeout=10000)
+                await capture('synced-notes')
+                print('ok   remote notes and offline rename without manual refresh', flush=True)
                 assert not errors, errors
             finally:
                 await browser.close()

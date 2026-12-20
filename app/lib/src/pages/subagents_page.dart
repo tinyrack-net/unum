@@ -1,3 +1,4 @@
+import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 
@@ -17,7 +18,7 @@ class SubagentsPage extends StatefulWidget {
   State<SubagentsPage> createState() => _SubagentsPageState();
 }
 
-class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction {
+class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   late final api = widget.session.api;
@@ -28,10 +29,15 @@ class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction 
     super.initState();
     settings = widget.session.queries.peek(Queries.subagentSettings);
 
+    watchResources(widget.session, {'settings'}, () async {
+      if (busy) throw const RetryResource();
+      await load();
+      if (error != null) throw const RetryResource();
+    });
     load();
   }
 
-  void load() => run(() async {
+  Future<void> load() => run(() async {
     settings = await widget.session.queries.fetch(Queries.subagentSettings);
   });
 

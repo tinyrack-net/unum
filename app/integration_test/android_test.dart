@@ -19,6 +19,8 @@ import 'package:flutter/widgets.dart' show Scrollable;
 import 'package:tinyrack_ui/tinyrack_ui.dart' show TRNavigationPane, TRSwitch;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'resource_sync.dart';
+
 import '../test/support/decision_layout.dart';
 
 const base = String.fromEnvironment('UNUM_TEST_BASE');
@@ -63,10 +65,11 @@ void main() {
     await _until(t, () => session.device.link.online);
     expect(session.device.link.online, isTrue);
 
+    await checkResourceSync(t, session, base, token);
     // Phone layout: Settings is in the drawer.
     await t.tap(find.bySemanticsLabel('Open navigation'));
     await t.pumpAndSettle();
-    await t.tap(find.text('Settings'));
+    await t.tap(find.bySemanticsLabel('Settings'));
     await t.pumpAndSettle();
     // Comfortable rows put the category below the fold on a phone.
     await t.scrollUntilVisible(

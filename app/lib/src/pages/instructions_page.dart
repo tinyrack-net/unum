@@ -1,3 +1,4 @@
+import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 
@@ -19,7 +20,7 @@ class InstructionsPage extends StatefulWidget {
 }
 
 class _InstructionsPageState extends State<InstructionsPage>
-    with SettingsAsyncAction, SettingsEditorController {
+    with SettingsAsyncAction, SettingsEditorController, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   final controller = TextEditingController();
@@ -37,6 +38,21 @@ class _InstructionsPageState extends State<InstructionsPage>
     protect(widget.session, SettingsDraft.instructions);
     if (saved != null) restore();
 
+    watchResources(widget.session, {'instructions'}, () async {
+      if (busy || dirty || ModalRoute.isCurrentOf(context) == false) throw const RetryResource();
+      final previous = saved;
+      final latest = await widget.session.queries.fresh(Queries.instructions);
+      if (!mounted) return;
+      // Typing or saving may have started while the read was in flight.
+      if (busy || dirty || saved != previous || ModalRoute.isCurrentOf(context) == false) {
+        throw const RetryResource();
+      }
+      if (previous?.content == latest.content && previous?.enabled == latest.enabled) return;
+      setState(() {
+        saved = latest;
+        restore();
+      });
+    });
     request();
   }
 

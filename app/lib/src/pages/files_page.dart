@@ -10,6 +10,7 @@ import 'archive_page.dart';
 import '../files/viewer.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
+import '../live_resources.dart';
 import '../loading.dart';
 import '../queries.dart';
 import '../session.dart';
@@ -184,7 +185,7 @@ class FilesSettings extends StatefulWidget {
   State<FilesSettings> createState() => _FilesState();
 }
 
-class _FilesState extends State<FilesSettings> with SettingsAsyncAction {
+class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   CoreApi get api => widget.session.api;
@@ -305,7 +306,11 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction {
   void initState() {
     super.initState();
     timeline = widget.session.queries.peek(Queries.fileTimeline);
-
+    watchResources(widget.session, {'files'}, () async {
+      if (busy) throw const RetryResource();
+      await refresh();
+      if (error != null) throw const RetryResource();
+    });
     refresh();
   }
 
@@ -356,6 +361,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction {
       description: Text('$details\n$source', maxLines: 2, overflow: TextOverflow.ellipsis),
       onPressed: busy ? null : () => viewFile(context, FileSource.attachment(api, f)),
       trailing: TRMenu.icon(
+        enabled: !busy,
         icon: const Icon(LucideIcons.ellipsis),
         label: l.commonOptions(f.name),
         menuChildren: [
@@ -442,12 +448,6 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction {
       pattern: Workspace([
         TRPaneAction(
           iconOnly: true,
-          label: l.filesRefreshFiles,
-          icon: LucideIcons.refreshCw,
-          onPressed: busy ? null : () => refresh(),
-        ),
-        TRPaneAction(
-          iconOnly: true,
           label: l.filesSettings,
           icon: LucideIcons.settings,
           onPressed: busy || data == null ? null : () => settings(data),
@@ -456,7 +456,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction {
       leading: widget.leading,
       title: Text(l.settingsFiles),
       error: error,
-      retry: data == null ? refresh : null,
+      retry: refresh,
       children: [
         TRSettingsForm(
           children: [

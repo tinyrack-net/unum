@@ -409,6 +409,12 @@ class CoreApi {
     if (config.token != null) 'authorization': 'Bearer ${config.token}',
   };
 
+  // A stalled mobile connection may never finish a read. Time out metadata
+  // requests at the transport boundary, before parsing or applying a result.
+  // Writes and large object transfers are deliberately not retried here.
+  Future<http.Response> _metadata(Uri url) =>
+      _http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+
   // Setup and auth -----------------------------------------------------------
 
   Future<ServerStatus> status() async {
@@ -524,12 +530,12 @@ class CoreApi {
   );
 
   Future<List<SessionInfo>> sessions() async {
-    final body = await _json(_http.get(config.http('/api/sessions'), headers: _headers));
+    final body = await _json(_metadata(config.http('/api/sessions')));
     return (body as List).map((e) => SessionInfo.fromJson(e as Map<String, dynamic>)).toList();
   }
 
   Future<List<OnlineDevice>> devices() async {
-    final body = await _json(_http.get(config.http('/api/devices'), headers: _headers));
+    final body = await _json(_metadata(config.http('/api/devices')));
     return (body as List).map((e) => OnlineDevice.fromJson(e as Map<String, dynamic>)).toList();
   }
 
@@ -549,9 +555,7 @@ class CoreApi {
     final uri = config.http('/api/settings/instructions');
     return CustomInstructions.fromJson(
       await _json(
-        value == null
-            ? _http.get(uri, headers: _headers)
-            : _http.put(uri, headers: _headers, body: jsonEncode(value.toJson())),
+        value == null ? _metadata(uri) : _http.put(uri, headers: _headers, body: jsonEncode(value.toJson())),
       ) as Map,
     );
   }
@@ -560,7 +564,7 @@ class CoreApi {
     _http.put(config.http('/api/diagnostics'), headers: _headers, body: jsonEncode({'enabled': enabled})),
   );
   Future<String> previewPrompt() async {
-    final response = await _json(_http.get(config.http('/api/diagnostics/prompt'), headers: _headers)) as Map;
+    final response = await _json(_metadata(config.http('/api/diagnostics/prompt'))) as Map;
     return response['text'] as String;
   }
 
@@ -623,8 +627,7 @@ class CoreApi {
   );
 
   Future<ArchiveList> archiveList() async => ArchiveList.fromJson(
-    await _json(_http.get(config.http('/api/conversations/archived'), headers: _headers))
-        as Map<String, dynamic>,
+    await _json(_metadata(config.http('/api/conversations/archived'))) as Map<String, dynamic>,
   );
 
   Future<List<TranscriptItem>> archivedItems(String id) async {
@@ -708,7 +711,7 @@ class CoreApi {
       _json(_http.post(config.http('/api/subagents/$id/stop'), headers: _headers));
 
   Future<SubagentSettings> subagentSettings() async {
-    final body = await _json(_http.get(config.http('/api/settings/features'), headers: _headers));
+    final body = await _json(_metadata(config.http('/api/settings/features')));
     return SubagentSettings.fromJson((body as Map)['subagents'] as Map<String, dynamic>);
   }
 
@@ -725,11 +728,9 @@ class CoreApi {
     return SubagentSettings.fromJson((body as Map)['subagents'] as Map<String, dynamic>);
   }
 
-  Future<int> unreadSchedules() async =>
-      await _json(_http.get(config.http('/api/schedules/unread'), headers: _headers)) as int;
-  Future<ScheduleIndex> schedules() async => ScheduleIndex.fromJson(
-    await _json(_http.get(config.http('/api/schedules'), headers: _headers)) as ScheduleJson,
-  );
+  Future<int> unreadSchedules() async => await _json(_metadata(config.http('/api/schedules/unread'))) as int;
+  Future<ScheduleIndex> schedules() async =>
+      ScheduleIndex.fromJson(await _json(_metadata(config.http('/api/schedules'))) as ScheduleJson);
   Future<void> scheduleSettings(bool enabled, String access) => _json(
     _http.put(
       config.http('/api/schedules'),
@@ -751,17 +752,13 @@ class CoreApi {
     ),
   );
   Future<List<ScheduleRun>> scheduleHistory(String id, int offset) async => (await _json(
-    _http.get(
-      config.http('/api/schedules/$id').replace(queryParameters: {'offset': '$offset'}),
-      headers: _headers,
-    ),
+    _metadata(config.http('/api/schedules/$id').replace(queryParameters: {'offset': '$offset'})),
   ) as List).cast<ScheduleJson>().map(ScheduleRun.fromJson).toList();
 
   // Built-in notes
 
   Future<String> noteAccess() async =>
-      ((await _json(_http.get(config.http('/api/settings/features'), headers: _headers))) as Map)['notes']
-          as String;
+      ((await _json(_metadata(config.http('/api/settings/features')))) as Map)['notes'] as String;
   Future<void> setNoteAccess(String value) => _json(
     _http.patch(config.http('/api/settings/features'), headers: _headers, body: jsonEncode({'notes': value})),
   );
@@ -785,8 +782,7 @@ class CoreApi {
   }
 
   Future<Note> readNote(String id, String? project) async => Note.fromJson(
-    await _json(_http.get(_notes('/${Uri.encodeComponent(id)}', project), headers: _headers))
-        as Map<String, dynamic>,
+    await _json(_metadata(_notes('/${Uri.encodeComponent(id)}', project))) as Map<String, dynamic>,
   );
   Future<void> saveNote(String? project, Note? n, String title, String content) => _json(
     _http.post(
@@ -869,7 +865,7 @@ class CoreApi {
 
   Uri _providers([String suffix = '']) => config.http('/api/settings/providers$suffix');
   Future<LlmProviders> providers() async =>
-      LlmProviders.fromJson(await _json(_http.get(_providers(), headers: _headers)) as Map<String, dynamic>);
+      LlmProviders.fromJson(await _json(_metadata(_providers())) as Map<String, dynamic>);
 
   /// PUT replaces credentials unless keepCredentials is set.
   Future<LlmProviders> saveProvider(PutLlmProvider provider, {String? id}) async {
@@ -897,7 +893,7 @@ class CoreApi {
       (await _json(_http.get(_providers('/$id/models'), headers: _headers)) as List).cast<String>();
 
   Future<List<SecretInfo>> secrets() async {
-    final body = await _json(_http.get(config.http('/api/vault/secrets'), headers: _headers));
+    final body = await _json(_metadata(config.http('/api/vault/secrets')));
     return (body as List).map((e) => SecretInfo.fromJson(e as Map<String, dynamic>)).toList();
   }
 
@@ -916,11 +912,11 @@ class CoreApi {
       _json(_http.delete(config.http('/api/vault/secrets/$id'), headers: _headers));
 
   Future<List<String>> capsules() async =>
-      (await _json(_http.get(config.http('/api/capsules'), headers: _headers)) as List).cast<String>();
+      (await _json(_metadata(config.http('/api/capsules'))) as List).cast<String>();
   Uri _capsule(String name, [String suffix = '']) =>
       config.http('/api/capsules/${Uri.encodeComponent(name)}$suffix');
   Future<Map<String, dynamic>> capsuleInfo(String name) async =>
-      await _json(_http.get(_capsule(name), headers: _headers)) as Map<String, dynamic>;
+      await _json(_metadata(_capsule(name))) as Map<String, dynamic>;
   Future<List<String>> capsuleTools(String name) async {
     final manifest = (await capsuleInfo(name))['manifest'];
     final tools = manifest is Map ? manifest['tools'] : null;
@@ -938,9 +934,8 @@ class CoreApi {
   Future<void> resetCapsule(String name) => _json(_http.post(_capsule(name, '/reset'), headers: _headers));
   Future<void> uninstallCapsule(String name) => _json(_http.delete(_capsule(name), headers: _headers));
 
-  Future<FileTimeline> fileTimeline() async => FileTimeline.fromJson(
-    await _json(_http.get(config.http('/api/files'), headers: _headers)) as Map<String, dynamic>,
-  );
+  Future<FileTimeline> fileTimeline() async =>
+      FileTimeline.fromJson(await _json(_metadata(config.http('/api/files'))) as Map<String, dynamic>);
   Future<void> setRetention(int days) => _json(
     _http.put(config.http('/api/files/retention'), headers: _headers, body: jsonEncode({'days': days})),
   );
@@ -975,13 +970,12 @@ class CoreApi {
   }
 
   Future<List<SkillSummary>> skills() async {
-    final body = await _json(_http.get(config.http('/api/skills'), headers: _headers));
+    final body = await _json(_metadata(config.http('/api/skills')));
     return (body as List).map((e) => SkillSummary.fromJson(e as Map<String, dynamic>)).toList();
   }
 
-  Future<SkillDetail> skill(String id) async => SkillDetail.fromJson(
-    await _json(_http.get(config.http('/api/skills/$id'), headers: _headers)) as Map<String, dynamic>,
-  );
+  Future<SkillDetail> skill(String id) async =>
+      SkillDetail.fromJson(await _json(_metadata(config.http('/api/skills/$id'))) as Map<String, dynamic>);
 
   Future<SkillDetail> saveSkill({
     String? revision,
@@ -1038,8 +1032,7 @@ class CoreApi {
 
   /// `read` or `read_write`.
   Future<String> skillAccess() async =>
-      ((await _json(_http.get(config.http('/api/settings/skills'), headers: _headers)))
-              as Map<String, dynamic>)['access']
+      ((await _json(_metadata(config.http('/api/settings/skills')))) as Map<String, dynamic>)['access']
           as String;
 
   Future<void> setSkillAccess(String access) => _json(
@@ -1049,7 +1042,7 @@ class CoreApi {
   // MCP ------------------------------------------------------------------------
 
   Future<List<McpServerInfo>> mcpServers() async {
-    final body = await _json(_http.get(config.http('/api/mcp'), headers: _headers));
+    final body = await _json(_metadata(config.http('/api/mcp')));
     return (body as List).map((e) => McpServerInfo.fromJson(e as Map<String, dynamic>)).toList();
   }
 
@@ -1112,8 +1105,7 @@ class CoreApi {
 
   /// `use` or `manage`.
   Future<String> mcpAccess() async =>
-      ((await _json(_http.get(config.http('/api/settings/mcp'), headers: _headers)))
-              as Map<String, dynamic>)['access']
+      ((await _json(_metadata(config.http('/api/settings/mcp')))) as Map<String, dynamic>)['access']
           as String;
 
   Future<void> setMcpAccess(String access) => _json(
@@ -1123,7 +1115,7 @@ class CoreApi {
   // Policy ---------------------------------------------------------------------
 
   Future<ToolPolicy> policy() async => ToolPolicy.fromJson(
-    await _json(_http.get(config.http('/api/settings/policy'), headers: _headers)) as Map<String, dynamic>,
+    await _json(_metadata(config.http('/api/settings/policy'))) as Map<String, dynamic>,
   );
 
   Future<ToolPolicy> savePolicy(ToolPolicy p) async => ToolPolicy.fromJson(
@@ -1135,7 +1127,7 @@ class CoreApi {
   // Environments ---------------------------------------------------------------
 
   Future<List<EnvInfo>> envs() async {
-    final body = await _json(_http.get(config.http('/api/envs'), headers: _headers));
+    final body = await _json(_metadata(config.http('/api/envs')));
     return (body as List).map((e) => EnvInfo.fromJson(e as Map<String, dynamic>)).toList();
   }
 
@@ -1192,7 +1184,7 @@ class CoreApi {
   Future<Object?> _decode(Future<http.Response> request, {required bool readOnly}) async {
     final http.Response resp;
     try {
-      resp = await request;
+      resp = await (readOnly ? request.timeout(const Duration(seconds: 15)) : request);
     } catch (e) {
       throw ApiException(0, currentMessages.errorServerUnreachable(e.toString()));
     }
@@ -2244,6 +2236,33 @@ class ChatConnection {
     await _events.close();
     await _channel?.sink.close();
   }
+}
+
+typedef ResourceVersions = ({
+  String instanceId,
+  int projects,
+  int conversations,
+  Map<String, int> collections,
+});
+
+extension ResourceVersionWire on ResourceVersions {
+  static ResourceVersions decode(Map<String, dynamic> json) => (
+    instanceId: json['instance_id'] as String,
+    projects: json['projects'] as int,
+    conversations: json['conversations'] as int,
+    collections: (json['collections'] as Map?)?.cast<String, int>() ?? const {},
+  );
+
+  ResourceVersions merge(ResourceVersions other) => (
+    instanceId: instanceId,
+    projects: projects > other.projects ? projects : other.projects,
+    conversations: conversations > other.conversations ? conversations : other.conversations,
+    collections: {
+      ...collections,
+      for (final entry in other.collections.entries)
+        if ((collections[entry.key] ?? -1) < entry.value) entry.key: entry.value,
+    },
+  );
 }
 
 /// Committed sidebar metadata. Only changes carry a notification intent.

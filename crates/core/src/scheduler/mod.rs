@@ -27,11 +27,17 @@ pub async fn settings(db: &Db) -> Result<Settings> {
     })
 }
 pub async fn configure(db: &Db, s: &Settings) -> Result<()> {
-    sqlx::query("UPDATE scheduler_settings SET enabled=$1,access_mode=$2 WHERE id=1")
-        .bind(i64::from(s.enabled))
-        .bind(serde_json::to_value(s.access)?.as_str().unwrap())
-        .execute(&db.pool)
-        .await?;
+    let result = sqlx::query(
+        "UPDATE scheduler_settings SET enabled=$1,access_mode=$2 \
+            WHERE id=1 AND (enabled<>$1 OR access_mode<>$2)",
+    )
+    .bind(i64::from(s.enabled))
+    .bind(serde_json::to_value(s.access)?.as_str().unwrap())
+    .execute(&db.pool)
+    .await?;
+    if result.rows_affected() > 0 {
+        db.changed("schedules");
+    }
     Ok(())
 }
 pub async fn list(db: &Db) -> Result<Vec<Task>> {
@@ -163,6 +169,7 @@ pub async fn create(db: &Db, d: &Definition, next: i64) -> Result<Uuid> {
     .bind(now())
     .execute(&db.pool)
     .await?;
+    db.changed("schedules");
     Ok(id)
 }
 async fn enqueue(
@@ -264,10 +271,15 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
             "Starting, try again"
         );
     } else if op == "read" {
-        sqlx::query("UPDATE scheduled_runs SET unread=0 WHERE task_id=$1")
+        if sqlx::query("UPDATE scheduled_runs SET unread=0 WHERE task_id=$1 AND unread<>0")
             .bind(&key)
             .execute(&mut *tx)
-            .await?;
+            .await?
+            .rows_affected()
+            == 0
+        {
+            return Ok(());
+        }
     } else {
         ensure!(busy.is_none(), "Stop the current run first");
         let changed = match op {
@@ -331,6 +343,7 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
         ensure!(changed == 1, "Task changed")
     }
     tx.commit().await?;
+    db.changed("schedules");
     for cid in cleanup {
         app.conversations.delete_scheduled(cid.parse()?).await?;
     }
@@ -394,17 +407,21 @@ async fn collect(db: &Db, time: i64) -> Result<()> {
         };
         enqueue(&mut tx, &id, revision, &d, at, false, skip).await?;
         tx.commit().await?;
+        db.changed("schedules");
     }
     Ok(())
 }
 async fn recover(db: &Db) -> Result<()> {
-    sqlx::query(
+    let result = sqlx::query(
         "UPDATE scheduled_runs \
                      SET state='interrupted', finished_at=$1, unread=1, result='Server restarted. Check for partial effects before retrying.' \
                      WHERE state='running'",
     )
     .bind(now())
     .execute(&db.pool).await?;
+    if result.rows_affected() > 0 {
+        db.changed("schedules");
+    }
     Ok(())
 }
 pub async fn worker(app: Arc<App>) {
@@ -436,9 +453,20 @@ pub async fn worker(app: Arc<App>) {
                 let id = row.try_get::<String, _>("id")?;
                 let task = row.try_get::<String, _>("task_id")?;
                 let d = decode(&row)?;
-                if let Some(at)=row.try_get::<Option<i64>,_>("slot")? && expired(&d,at,now()) {
-                    sqlx::query("UPDATE scheduled_runs SET state='skipped', result='Missed execution window', finished_at=$1 WHERE id=$2 AND state='queued'")
-                        .bind(now()).bind(&id).execute(&db.pool).await?;
+                if let Some(at) = row.try_get::<Option<i64>, _>("slot")?
+                    && expired(&d, at, now())
+                {
+                    let result = sqlx::query(
+                        "UPDATE scheduled_runs SET state='skipped', result='Missed execution window', \
+                         finished_at=$1 WHERE id=$2 AND state='queued'",
+                    )
+                    .bind(now())
+                    .bind(&id)
+                    .execute(&db.pool)
+                    .await?;
+                    if result.rows_affected() > 0 {
+                        db.changed("schedules");
+                    }
                     continue;
                 }
                 if sqlx::query(
@@ -451,6 +479,7 @@ pub async fn worker(app: Arc<App>) {
                 .rows_affected()
                     == 1
                 {
+                    db.changed("schedules");
                     jobs.spawn(executor::run(app.clone(), id, task, d));
                 }
             }

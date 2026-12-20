@@ -1,3 +1,4 @@
+import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 
@@ -29,7 +30,7 @@ class CapsulesSettings extends StatefulWidget {
   State<CapsulesSettings> createState() => _CapsulesState();
 }
 
-class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn, SettingsAsyncAction {
+class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadOnReturn, SettingsAsyncAction {
   @override
   AppSession get actionSession => widget.session;
   @override
@@ -45,12 +46,32 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn, Settin
     names = widget.session.queries.peek(Queries.capsules);
 
     reload();
+    watchResources(widget.session, {'capsules'}, () async {
+      if (busy || _editing) throw const RetryResource();
+      final revision = _revision;
+      final name = widget.name;
+      try {
+        await _read(name, revision: revision);
+      } on ApiException catch (e) {
+        if (mounted && !busy && !_editing && revision == _revision && error == null) {
+          setState(() => error = e.message);
+        }
+        rethrow;
+      }
+    });
   }
 
+  int _revision = 0;
+  bool _editing = false, _mutationFailed = false;
   @override
-  void settled() => opening = null;
+  void settled() {
+    _revision++;
+    opening = null;
+  }
+
   Future<void> load({String? name, bool? reset}) => run(() async {
     if (name != selected?['name']) opening = name;
+    _mutationFailed = reset != null;
     if (reset != null && name != null) {
       if (reset) {
         await api.resetCapsule(name);
@@ -60,15 +81,27 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn, Settin
         return;
       }
     }
-    final capsules = name == null ? await widget.session.queries.fetch(Queries.capsules) : null;
-    final details = name == null ? null : await api.capsuleInfo(name);
-    if (mounted) {
-      setState(() {
-        names = capsules;
-        selected = details;
-      });
-    }
+    _mutationFailed = false;
+    await _read(name);
   });
+
+  Future<void> _read(String? name, {int? revision}) async {
+    final capsules = name != null
+        ? null
+        : revision == null
+        ? await widget.session.queries.fetch(Queries.capsules)
+        : await widget.session.queries.fresh(Queries.capsules);
+    final details = name == null ? null : await api.capsuleInfo(name);
+    if (!mounted) return;
+    if (revision != null && (busy || _editing || revision != _revision || widget.name != name)) {
+      throw const RetryResource();
+    }
+    setState(() {
+      names = capsules;
+      selected = details;
+      if (!_mutationFailed) error = null;
+    });
+  }
 
   Future<void> _sources(Map<String, dynamic> data, Map<String, String> files, bool legacy) async {
     final name = data['name'] as String;
@@ -80,6 +113,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn, Settin
       allowFiles: !legacy,
     );
     var saved = false;
+    _editing = true;
     try {
       await openAssetEditor(context, draft, name, () async {
         if (!draft.dirty) return;
@@ -94,6 +128,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn, Settin
         }
       }, confirmExit: true);
     } finally {
+      _editing = false;
       draft.dispose();
     }
     if (mounted && saved) await load(name: name);
@@ -101,7 +136,8 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn, Settin
 
   @override
   Widget build(BuildContext context) {
-    final name = selected?['name'] as String?;
+    final data = selected;
+    final name = data?['name'] as String?;
     final script = selected?['script'] as Map<String, dynamic>?;
     final files = (selected?['files'] as Map?)?.cast<String, String>() ?? {};
     final manifest = selected?['manifest'];
@@ -130,14 +166,8 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn, Settin
         }
       }
     }
-    final refresh = TRPaneAction(
-      iconOnly: true,
-      label: context.l10n.capsulesRefresh,
-      icon: LucideIcons.refreshCw,
-      onPressed: busy ? null : reload,
-    );
     return SettingsPage(
-      pattern: widget.name == null ? Collection(secondary: [refresh]) : Detail(refresh: refresh),
+      pattern: widget.name == null ? const Collection() : const Detail(),
       leading: widget.leading,
       title: Text(widget.name ?? context.l10n.settingsCapsules),
       error: error,
@@ -259,7 +289,7 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn, Settin
                   label: Text(l.sourceFiles),
                   description: Text(l.skillsFileCount(sources.length)),
                   leading: const Icon(LucideIcons.folder),
-                  onPressed: busy ? null : () => _sources(selected!, sources, script != null),
+                  onPressed: busy ? null : () => _sources(data!, sources, script != null),
                 ),
               ],
             ),

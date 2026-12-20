@@ -431,12 +431,15 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     final _RunItem child => _batchCard([child]),
     final _ToolItem tool => _Activity(steps: [tool], onInspect: _inspectActivity, activity: widget.activity),
     final _RequestItem r when widget.responder == null => ResolvedRequest(request: r.request, state: r.state),
-    final _RequestItem r => RequestCard(
-      key: ValueKey(r.id),
-      id: r.id,
-      request: r.request,
-      state: r.state,
-      responder: widget.responder!,
+    final _RequestItem r => AbsorbPointer(
+      absorbing: !widget.online || r.responding,
+      child: RequestCard(
+        key: ValueKey((r.id, r.formVersion)),
+        id: r.id,
+        request: r.request,
+        state: r.state,
+        responder: widget.responder!,
+      ),
     ),
     _AttachmentItem(:final file) => Align(
       alignment: AlignmentDirectional.centerStart,

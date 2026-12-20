@@ -24,9 +24,22 @@ static POSTGRES: Migrator = sqlx::migrate!("./migrations/postgres");
 #[derive(Clone)]
 pub struct Db {
     pub pool: AnyPool,
+    // Shared by HTTP, agent and background writers. Never retain conversations via the database.
+    sidebar: std::sync::Arc<std::sync::RwLock<std::sync::Weak<crate::chat::Sidebar>>>,
 }
 
 impl Db {
+    pub fn observe(&self, sidebar: &std::sync::Arc<crate::chat::Sidebar>) {
+        *self.sidebar.write().unwrap() = std::sync::Arc::downgrade(sidebar);
+    }
+
+    /// Call after the transaction commits, never for reads or polling ticks.
+    pub fn changed(&self, collection: &'static str) {
+        if let Some(sidebar) = self.sidebar.read().unwrap().upgrade() {
+            sidebar.collection_changed(collection);
+        }
+    }
+
     pub async fn connect(url: &str) -> Result<Self> {
         install_default_drivers();
         let sqlite = url.starts_with("sqlite:");
@@ -57,7 +70,7 @@ impl Db {
         let migrator = if sqlite { &SQLITE } else { &POSTGRES };
         migrator.run(&pool).await.context("database migration failed")?;
         info!(backend = if sqlite { "sqlite" } else { "postgres" }, "database ready");
-        Ok(Self { pool })
+        Ok(Self { pool, sidebar: Default::default() })
     }
 }
 

@@ -6,6 +6,7 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/queries.dart';
+import 'package:unum_app/src/activity.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/pages/subagents_page.dart';
 import 'package:unum_app/src/pages/environments_page.dart';
@@ -75,6 +76,8 @@ class _Api implements CoreApi {
 }
 
 class _Session extends ChangeNotifier implements AppSession {
+  @override
+  final activity = ActivityStore();
   @override
   final _Api api = _Api();
   @override
@@ -338,7 +341,18 @@ void main() {
     expect(find.textContaining('Update available'), findsOneWidget);
     for (final state in ['installing', null]) {
       session.api.online[0] = device(state);
-      await t.tap(find.byIcon(LucideIcons.refreshCw));
+      expect(find.byIcon(LucideIcons.refreshCw), findsNothing);
+      session.activity.accept({
+        'type': 'snapshot',
+        'activities': [],
+        'resources': {
+          'instance_id': 'server',
+          'projects': 0,
+          'conversations': 0,
+          'collections': {'sessions': state == null ? 2 : 1},
+        },
+      });
+      await t.pump(const Duration(milliseconds: 200));
       await t.pumpAndSettle();
       expect(find.textContaining('Installing…'), state == null ? findsNothing : findsOneWidget);
     }

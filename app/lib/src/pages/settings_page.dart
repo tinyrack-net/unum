@@ -1,5 +1,4 @@
-import 'dart:async';
-
+import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 
@@ -367,7 +366,7 @@ class ModelSettings extends StatefulWidget {
   State<ModelSettings> createState() => _ModelSettingsState();
 }
 
-class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction {
+class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   late final CoreApi _api = widget.session.api;
@@ -377,6 +376,11 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction 
   void initState() {
     super.initState();
     _connections = widget.session.queries.peek(Queries.providers);
+    watchResources(widget.session, {'providers'}, () async {
+      if (busy || ModalRoute.isCurrentOf(context) == false) throw const RetryResource();
+      await _load();
+      if (error != null) throw const RetryResource();
+    });
     _load();
   }
 
@@ -533,7 +537,7 @@ class AccountSettings extends StatefulWidget {
   State<AccountSettings> createState() => _AccountSettingsState();
 }
 
-class _AccountSettingsState extends State<AccountSettings> {
+class _AccountSettingsState extends State<AccountSettings> with LiveResources {
   late final CoreApi _api = widget.session.api;
   List<SessionInfo>? _sessions;
   String? _error;
@@ -542,36 +546,17 @@ class _AccountSettingsState extends State<AccountSettings> {
   void initState() {
     super.initState();
     _sessions = widget.session.queries.peek(Queries.sessions);
+    watchResources(widget.session, {'sessions'}, () async {
+      if (_revoking.isNotEmpty || _loading) throw const RetryResource();
+      await _load();
+      if (_error != null) throw const RetryResource();
+    });
     _load();
   }
 
   Map<String, List<OnlineDevice>> _online = {};
   bool _loading = false;
   final _requesting = <String>{};
-  Timer? _progress;
-  int _remaining = 0;
-
-  @override
-  void dispose() {
-    _progress?.cancel();
-    super.dispose();
-  }
-
-  void _followUpdate() {
-    _progress?.cancel();
-    _remaining = 60;
-    _progress = Timer.periodic(const Duration(seconds: 3), (timer) async {
-      if (--_remaining <= 0) timer.cancel();
-      if (_loading) return;
-      try {
-        final devices = await _api.devices();
-        if (mounted && timer == _progress && !_loading) _showDevices(devices);
-      } on ApiException catch (e) {
-        if (e.unauthorized) timer.cancel();
-        // A local host stops briefly while replacing the desktop bundle.
-      }
-    });
-  }
 
   void _showDevices(List<OnlineDevice> devices) {
     final online = <String, List<OnlineDevice>>{};
@@ -595,8 +580,9 @@ class _AccountSettingsState extends State<AccountSettings> {
       // Session management must still work if the online list is unavailable.
       await Future.wait([
         _guard(widget.session, failed, () async {
+          final previous = _sessions;
           final sessions = await widget.session.queries.fetch(Queries.sessions);
-          if (mounted) setState(() => _sessions = sessions);
+          if (mounted && previous == _sessions) setState(() => _sessions = sessions);
         }),
         _guard(
           widget.session,
@@ -635,7 +621,6 @@ class _AccountSettingsState extends State<AccountSettings> {
           await _api.requestDeviceUpdate(device.id);
           if (!mounted) return;
           TRToast.show(context, message: l.updateQueued, variant: TRStatusVariant.success);
-          _followUpdate();
           await _load();
         },
       );
@@ -690,14 +675,7 @@ class _AccountSettingsState extends State<AccountSettings> {
     final l = context.l10n;
     final sessions = _sessions;
     return SettingsPage(
-      pattern: Detail(
-        refresh: TRPaneAction(
-          iconOnly: true,
-          label: l.updateRefresh,
-          icon: LucideIcons.refreshCw,
-          onPressed: _loading ? null : _load,
-        ),
-      ),
+      pattern: const Detail(),
       leading: widget.leading,
       title: Text(l.settingsAccount),
       error: _error,

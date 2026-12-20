@@ -58,6 +58,8 @@ async fn scopes_and_revisions() -> Result<()> {
         title: "Title".into(),
         content: "content".into(),
     };
+    let chats = crate::chat::Conversations::load(db.clone()).await?;
+    let (_, mut events) = chats.sidebar.subscribe(false).await?;
     let g = global.write(write(None)).await?.unwrap();
     let n = local.write(write(None)).await?.unwrap();
     assert!(local.read(g.id).await?.is_some());
@@ -73,7 +75,17 @@ async fn scopes_and_revisions() -> Result<()> {
     assert_eq!(local.write(write(Some(n.id))).await?.unwrap().revision, 2);
     assert!(local.write(write(Some(n.id))).await?.is_none());
     assert!(!local.delete(n.id, 1).await?);
-    sqlx::query("DELETE FROM projects").execute(&db.pool).await?;
+    for revision in 1..=3 {
+        assert!(
+            matches!(events.try_recv()?, unum_proto::client::ActivityEvent::ResourcesChanged {resources} if resources.collections["notes"] == revision)
+        );
+    }
+    assert!(events.is_empty());
+    let projects = crate::projects::Projects::new(db.clone(), chats.sidebar.clone());
+    assert!(projects.delete(id).await?);
+    assert!(
+        matches!(chats.sidebar.heartbeat(),unum_proto::client::ActivityEvent::Heartbeat {resources} if resources.collections["notes"]==4)
+    );
     assert!(local.read(n.id).await?.is_none());
     Ok(())
 }
