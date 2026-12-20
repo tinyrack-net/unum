@@ -384,7 +384,23 @@ class _AssetContentState extends State<AssetContent> {
                         ),
                 ),
               );
-        if (!split) return content;
+        if (!split) {
+          if (widget.expand == null) return content;
+          // The inline skill editor is nested in the settings form. Once the
+          // document reaches an edge, continue the same drag on the form.
+          return NotificationListener<OverscrollNotification>(
+            onNotification: (event) {
+              if (event.dragDetails == null || event.metrics.axis != Axis.vertical) return false;
+              final form = Scrollable.maybeOf(context, axis: Axis.vertical)?.position;
+              if (form == null) return false;
+              final next = (form.pixels + event.overscroll).clamp(form.minScrollExtent, form.maxScrollExtent);
+              if (next == form.pixels) return false;
+              form.jumpTo(next);
+              return true;
+            },
+            child: content,
+          );
+        }
         return TRSplitView(
           insetDivider: true,
           first: TRDocumentLayout(
@@ -516,7 +532,10 @@ class _AssetPageState extends State<_AssetPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.draft,
     builder: (context, _) => PopScope<void>(
-      canPop: !busy && (!widget.confirmExit || !widget.draft.dirty),
+      canPop:
+          MediaQuery.viewInsetsOf(context).bottom == 0 &&
+          !busy &&
+          (!widget.confirmExit || !widget.draft.dirty),
       onPopInvokedWithResult: (popped, _) async {
         if (!popped && !busy && await confirmDiscard(context) && context.mounted) Navigator.pop(context);
       },

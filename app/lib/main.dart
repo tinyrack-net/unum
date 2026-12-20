@@ -205,47 +205,49 @@ class _UnumAppState extends State<UnumApp> {
             systemNavigationBarDividerColor: Colors.transparent,
             systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
           ),
-          child: AppDensity(
-            child: DesktopFrame(
-              child: MobilePreview(
-                enabled: widget.session.mobilePreview,
-                child: Builder(
-                  builder: (context) {
-                    final media = MediaQuery.of(context);
-                    // Toasts sit above Scaffold and must avoid the keyboard themselves.
-                    final keyboard = media.viewInsets.bottom;
-                    return AppToasts(
-                      controller: _toasts,
-                      child: MediaQuery(
-                        data: media.copyWith(
-                          padding: media.padding.copyWith(
-                            bottom: keyboard > media.padding.bottom ? keyboard : media.padding.bottom,
+          child: KeyboardBackGuard(
+            child: AppDensity(
+              child: DesktopFrame(
+                child: MobilePreview(
+                  enabled: widget.session.mobilePreview,
+                  child: Builder(
+                    builder: (context) {
+                      final media = MediaQuery.of(context);
+                      // Toasts sit above Scaffold and must avoid the keyboard themselves.
+                      final keyboard = media.viewInsets.bottom;
+                      return AppToasts(
+                        controller: _toasts,
+                        child: MediaQuery(
+                          data: media.copyWith(
+                            padding: media.padding.copyWith(
+                              bottom: keyboard > media.padding.bottom ? keyboard : media.padding.bottom,
+                            ),
                           ),
-                        ),
-                        child: TRToastRegion(
-                          controller: _toasts,
-                          placement: TRToastPlacement.bottomCenter,
-                          semanticLabel: context.l10n.toastNotifications,
-                          child: MediaQuery(
-                            data: media,
-                            child: widget.scenario == null
-                                ? child!
-                                : Overlay.wrap(
-                                    child: DemoPanel(
-                                      scenario: widget.scenario!,
-                                      session: widget.session as DemoSession,
-                                      backend: (widget.session as DemoSession).backend,
-                                      select: widget.select!,
-                                      exit: () => widget.select!(null),
-                                      theme: widget.onTheme!,
-                                      child: child!,
+                          child: TRToastRegion(
+                            controller: _toasts,
+                            placement: TRToastPlacement.bottomCenter,
+                            semanticLabel: context.l10n.toastNotifications,
+                            child: MediaQuery(
+                              data: media,
+                              child: widget.scenario == null
+                                  ? child!
+                                  : Overlay.wrap(
+                                      child: DemoPanel(
+                                        scenario: widget.scenario!,
+                                        session: widget.session as DemoSession,
+                                        backend: (widget.session as DemoSession).backend,
+                                        select: widget.select!,
+                                        exit: () => widget.select!(null),
+                                        theme: widget.onTheme!,
+                                        child: child!,
+                                      ),
                                     ),
-                                  ),
+                            ),
                           ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
             ),

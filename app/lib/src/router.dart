@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -17,6 +18,60 @@ import 'session.dart';
 import 'widgets.dart';
 import 'loading.dart';
 import 'overlay_history_stub.dart' if (dart.library.js_interop) 'overlay_history_web.dart';
+
+// Mount above Router so both ordinary Back and predictive gestures reach
+// this observer before the navigator or a route transition can claim them.
+class KeyboardBackGuard extends StatefulWidget {
+  const KeyboardBackGuard({required this.child, super.key});
+  final Widget child;
+
+  @override
+  State<KeyboardBackGuard> createState() => _KeyboardBackGuardState();
+}
+
+class _KeyboardBackGuardState extends State<KeyboardBackGuard> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  bool get _visible => View.of(context).viewInsets.bottom > 0;
+
+  @override
+  Future<bool> didPopRoute() async {
+    if (!_visible) return false;
+    await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    return true;
+  }
+
+  // Claim at start, even if the IME finishes closing before commit.
+  // A cancelled gesture must leave the text input alone.
+  @override
+  bool handleStartBackGesture(PredictiveBackEvent backEvent) => _visible;
+
+  @override
+  void handleCommitBackGesture() => SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+
+  @override
+  Widget build(BuildContext context) =>
+      _KeyboardVisibility(visible: MediaQuery.viewInsetsOf(context).bottom > 0, child: widget.child);
+}
+
+// The shell's Scaffold consumes the IME inset before building its navigator.
+class _KeyboardVisibility extends InheritedWidget {
+  const _KeyboardVisibility({required this.visible, required super.child});
+  final bool visible;
+
+  @override
+  bool updateShouldNotify(_KeyboardVisibility oldWidget) => visible != oldWidget.visible;
+}
 
 // Predictive back paints both routes at once. The shell's background sits
 // behind both, so each page needs its own surface inside the transition.
@@ -39,7 +94,14 @@ MaterialPage<void> settingsPage(
             },
             child: child,
           )
-        : child,
+        // Flutter broadcasts predictive gestures to every observer. The
+        // page transition must opt out even when KeyboardBackGuard claims it.
+        : Builder(
+            builder: (context) => PopScope<void>(
+              canPop: context.dependOnInheritedWidgetOfExactType<_KeyboardVisibility>()?.visible != true,
+              child: child,
+            ),
+          ),
   ),
 );
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -219,7 +220,7 @@ void main() {
             frameworkHandlesBack = notification.canHandlePop;
             return true;
           },
-          builder: (_, child) => AppDensity(child: child!),
+          builder: (_, child) => KeyboardBackGuard(child: AppDensity(child: child!)),
           routerConfig: router,
           localizationsDelegates: appDelegates,
           theme: TinyrackTheme.light(),
@@ -246,10 +247,53 @@ void main() {
       if (width < 600) {
         await t.tap(find.text('Language model'));
         await check('/settings/model');
+        final route = ModalRoute.of(t.element(find.byType(SettingsCategoryPage)))!;
+        expect(route.popGestureEnabled, isTrue);
+        t.view.viewInsets = const FakeViewPadding(bottom: 280);
+        addTearDown(t.view.resetViewInsets);
+        await t.pumpAndSettle();
+        expect(route.popGestureEnabled, isFalse, reason: 'Predictive Back must not animate the page');
+        t.view.resetViewInsets();
+        await t.pumpAndSettle();
+        expect(route.popGestureEnabled, isTrue);
         for (var i = 0; i < 2; i++) {
           await t.tap(find.byType(TRSelect<ModelChoice>));
           await check('/settings/model');
-          expect(find.byType(EditableText), findsOneWidget);
+          final search = find.byType(EditableText);
+          expect(search, findsOneWidget);
+          await t.showKeyboard(search);
+          t.view.viewInsets = const FakeViewPadding(bottom: 280);
+          await t.pumpAndSettle();
+          if (i == 0) {
+            await back('/settings/model');
+          } else {
+            Future<void> gesture(String method) async {
+              await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+                'flutter/backgesture',
+                const StandardMethodCodec().encodeMethodCall(
+                  MethodCall(method, {
+                    'touchOffset': <double>[5, 300],
+                    'progress': 0.0,
+                    'swipeEdge': 0,
+                  }),
+                ),
+                (_) {},
+              );
+              await t.pumpAndSettle();
+            }
+
+            await gesture('startBackGesture');
+            await gesture('cancelBackGesture');
+            expect(t.testTextInput.isVisible, isTrue);
+            await gesture('startBackGesture');
+            t.view.resetViewInsets(); // IME animation finishes before commit.
+            await t.pump();
+            await gesture('commitBackGesture');
+          }
+          expect(search, findsOneWidget);
+          expect(t.testTextInput.isVisible, isFalse);
+          t.view.resetViewInsets();
+          await t.pumpAndSettle();
           await back('/settings/model');
           expect(find.byType(EditableText), findsNothing);
           expect(frameworkHandlesBack, isTrue, reason: 'Android must deliver Back after sheet dismissal');
