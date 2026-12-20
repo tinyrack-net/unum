@@ -230,7 +230,7 @@ class _UnumAppState extends State<UnumApp> {
                             child: MediaQuery(
                               data: media,
                               child: widget.scenario == null
-                                  ? child!
+                                  ? RecoveryLayer(session: widget.session, child: child!)
                                   : Overlay.wrap(
                                       child: DemoPanel(
                                         scenario: widget.scenario!,

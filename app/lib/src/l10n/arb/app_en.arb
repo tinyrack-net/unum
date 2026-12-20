@@ -1370,6 +1370,19 @@
       }
     }
   },
+  "outageHint": "The server may be temporarily unavailable. Check your network and try again.",
+  "outageSaved": "Your sign-in information is saved on this device.",
+  "outageRetry": "Retrying in {seconds}s",
+  "outageDetails": "Connection details",
+  "outageSignOut": "Sign out on this device?",
+  "outageWarning": "This removes your saved sign-in information and unsaved drafts. Your server session may remain active until it expires or is revoked.",
+  "@outageRetry": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
   "routerCannotReachTheServer": "Cannot reach the server",
   "routerRetry": "Retry",
   "capsuleTool": "Capsule tool",

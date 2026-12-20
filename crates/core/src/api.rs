@@ -36,7 +36,7 @@ use crate::{
     App,
     chat::{self, Conversation},
     llm::LlmClient,
-    store::Session,
+    store::{Session, Store},
 };
 
 mod instructions;
@@ -174,17 +174,29 @@ type ApiResult<T> = Result<Json<T>, ApiError>;
 /// An authenticated device session.
 pub struct Authed(Session);
 
+impl Authed {
+    async fn optional(store: &Store, token: Option<&str>) -> Result<Option<Self>, ApiError> {
+        let Some(token) = token else { return Ok(None) };
+        store
+            .authenticate(token)
+            .await
+            .map(|session| session.map(Self))
+            .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "session service unavailable"))
+    }
+
+    async fn required(store: &Store, token: Option<&str>) -> Result<Self, ApiError> {
+        let token = token.ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))?;
+        Self::optional(store, Some(token))
+            .await?
+            .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "session expired; sign in again"))
+    }
+}
+
 impl FromRequestParts<AppState> for Authed {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, ApiError> {
-        let token =
-            bearer(parts).ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))?;
-        app.store
-            .authenticate(&token)
-            .await
-            .map(Authed)
-            .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "session expired; sign in again"))
+        Self::required(&app.store, bearer(parts).as_deref()).await
     }
 }
 
@@ -192,10 +204,7 @@ impl axum::extract::OptionalFromRequestParts<AppState> for Authed {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Option<Self>, ApiError> {
-        match bearer(parts) {
-            Some(token) => Ok(app.store.authenticate(&token).await.map(Authed)),
-            None => Ok(None),
-        }
+        Self::optional(&app.store, bearer(parts).as_deref()).await
     }
 }
 
@@ -230,19 +239,26 @@ fn session_view(s: &Session, current: Uuid) -> SessionView {
 // ---------------------------------------------------------------------------
 // Setup and auth
 
-async fn status(State(app): State<AppState>) -> Json<ServerStatus> {
-    Json(ServerStatus {
+async fn configured(store: &Store) -> Result<bool, ApiError> {
+    store
+        .is_configured()
+        .await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "session service unavailable"))
+}
+
+async fn status(State(app): State<AppState>) -> ApiResult<ServerStatus> {
+    Ok(Json(ServerStatus {
         auth: app.auth.status.clone(),
         name: app.args.server_name.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
-        configured: app.store.is_configured().await,
+        configured: configured(&app.store).await?,
         llm_defaults: LlmDefaults {
             presets: providers::presets(),
             base_url: app.args.llm_base_url.clone(),
             model: app.args.llm_model.clone(),
             has_key: app.args.llm_api_key.as_deref().is_some_and(|k| !k.is_empty()),
         },
-    })
+    }))
 }
 
 fn check_setup_code(app: &App, code: &str) -> Result<(), ApiError> {
@@ -287,7 +303,7 @@ async fn stop_subagent(State(app): State<AppState>, _: Authed, Path(id): Path<Uu
 }
 
 async fn check_setup(State(app): State<AppState>, Json(req): Json<SetupCheck>) -> ApiResult<bool> {
-    if app.store.is_configured().await {
+    if configured(&app.store).await? {
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is already set up"));
     }
     check_setup_code(&app, &req.setup_code)?;
@@ -296,7 +312,7 @@ async fn check_setup(State(app): State<AppState>, Json(req): Json<SetupCheck>) -
 }
 
 async fn setup(State(app): State<AppState>, Json(req): Json<SetupRequest>) -> ApiResult<AuthResponse> {
-    if app.store.is_configured().await {
+    if configured(&app.store).await? {
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is already set up"));
     }
     check_setup_code(&app, &req.setup_code)?;
@@ -336,7 +352,7 @@ async fn llm_models(
     Json(req): Json<LlmModelsRequest>,
 ) -> ApiResult<Vec<String>> {
     if authed.is_none() {
-        if app.store.is_configured().await {
+        if configured(&app.store).await? {
             return Err(ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"));
         }
         check_setup_code(&app, req.setup_code.as_deref().unwrap_or_default())?;
@@ -369,7 +385,7 @@ async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
 
 async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<AuthResponse> {
     app.auth.require_password()?;
-    if !app.store.is_configured().await {
+    if !configured(&app.store).await? {
         return Err(ApiError::new(StatusCode::CONFLICT, "this server is not set up yet"));
     }
     if !app.store.verify_password(&req.password).await {
@@ -1488,5 +1504,63 @@ async fn delete_conversation(
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::new(StatusCode::NOT_FOUND, "no such conversation"))
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    async fn assert_error<T>(result: Result<T, ApiError>, status: StatusCode, message: &str) {
+        let response = result.err().expect("authentication should fail").into_response();
+        assert_eq!(response.status(), status);
+        let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"error": message})
+        );
+    }
+
+    async fn assert_unavailable(store: &Store, token: &str) {
+        let status = StatusCode::SERVICE_UNAVAILABLE;
+        let message = "session service unavailable";
+        assert_error(Authed::required(store, Some(token)).await, status, message).await;
+        assert_error(Authed::optional(store, Some(token)).await, status, message).await;
+    }
+
+    #[tokio::test]
+    async fn missing_session_is_not_a_store_outage() -> anyhow::Result<()> {
+        let store = Store::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let (session, token) = store.create_session("test", None).await?;
+        assert!(matches!(Authed::required(&store, Some(&token)).await, Ok(Authed(s)) if s.id == session.id));
+        store.delete_session(session.id).await?;
+        assert_error(
+            Authed::required(&store, Some(&token)).await,
+            StatusCode::UNAUTHORIZED,
+            "session expired; sign in again",
+        )
+        .await;
+        assert!(matches!(Authed::optional(&store, Some(&token)).await, Ok(None)));
+        store.db.pool.close().await;
+        assert_error(
+            configured(&store).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session service unavailable",
+        )
+        .await;
+        assert_unavailable(&store, &token).await;
+        assert!(matches!(Authed::optional(&store, None).await, Ok(None)));
+        assert_error(Authed::required(&store, None).await, StatusCode::UNAUTHORIZED, "sign in required")
+            .await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unreadable_session_is_not_expired() -> anyhow::Result<()> {
+        let store = Store::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let (_, token) = store.create_session("test", None).await?;
+        sqlx::query("UPDATE sessions SET last_seen = 'invalid'").execute(&store.db.pool).await?;
+        assert_unavailable(&store, &token).await;
+        Ok(())
     }
 }
