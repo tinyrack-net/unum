@@ -3,7 +3,7 @@ part of 'chat_page.dart';
 class _Inspector extends StatefulWidget {
   const _Inspector({
     super.key,
-    required this.api,
+    required this.session,
     required this.approval,
     required this.conversation,
     required this.runs,
@@ -12,8 +12,8 @@ class _Inspector extends StatefulWidget {
     required this.toggle,
     required this.expanded,
   });
-  final CoreApi api;
-  final ValueNotifier<bool> approval;
+  final AppSession session;
+  final ValueNotifier<bool>? approval;
   final String? conversation;
   final List<SubagentRun> runs;
   final SubagentRun initial;
@@ -27,10 +27,11 @@ class _Inspector extends StatefulWidget {
 class _InspectorState extends State<_Inspector> {
   late SubagentRun run = widget.initial;
   final offsets = <String, double>{};
-  final opened = <String>{};
+  final tools = <String, _ToolItem>{};
   StreamSubscription<SubagentRun>? subscription;
   late TranscriptController scroll;
-  bool follow = true, failed = false;
+  final follow = ValueNotifier(true);
+  bool failed = false;
   String? stopError;
   @override
   void initState() {
@@ -41,7 +42,7 @@ class _InspectorState extends State<_Inspector> {
   void select(SubagentRun next) {
     if (subscription != null) {
       subscription!.cancel();
-      if (scroll.hasClients && !follow) {
+      if (scroll.hasClients && !follow.value) {
         offsets[run.id] = scroll.offset;
       } else {
         offsets.remove(run.id);
@@ -52,13 +53,13 @@ class _InspectorState extends State<_Inspector> {
     failed = false;
     stopError = null;
     final offset = offsets[next.id];
-    follow = offset == null && next.active;
-    scroll = TranscriptController(follow: () => follow, live: () => run.active);
+    follow.value = offset == null && next.active;
+    scroll = TranscriptController(follow: () => follow.value, live: () => run.active);
     bool restored = false;
     final conversation = widget.conversation;
     final snapshots = conversation == null
         ? Stream.value(next)
-        : widget.api.watchSubagent(conversation, next.id);
+        : widget.session.api.watchSubagent(conversation, next.id);
     subscription = snapshots.listen((value) {
       setState(() => run = value);
       if (!restored && offset != null) {
@@ -77,13 +78,14 @@ class _InspectorState extends State<_Inspector> {
   void dispose() {
     subscription?.cancel();
     scroll.dispose();
+    follow.dispose();
     super.dispose();
   }
 
   Future<void> stop() async {
     final id = run.id;
     try {
-      await widget.api.stopSubagent(id);
+      await widget.session.api.stopSubagent(id);
     } on ApiException catch (e) {
       if (mounted && run.id == id) setState(() => stopError = e.message);
     }
@@ -92,9 +94,9 @@ class _InspectorState extends State<_Inspector> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    scroll.reduceMotion = MediaQuery.disableAnimationsOf(context);
+
     return TRFloatingPane(
-      keepTitle: true,
+      keepTitle: widget.runs.length > 1,
       header: TRPaneHeader(
         leading: TRIconButton(
           appearance: TRAppearance.ghost,
@@ -115,84 +117,54 @@ class _InspectorState extends State<_Inspector> {
                   }
                 },
               ),
-        actions: [
+        paneActions: [
           if (widget.toggle != null)
-            TRIconButton(
-              appearance: TRAppearance.ghost,
+            TRPaneAction(
+              iconOnly: true,
               label: widget.expanded ? l.viewerRestore : l.viewerExpand,
-              icon: Icon(widget.expanded ? LucideIcons.minimize : LucideIcons.maximize),
+              icon: widget.expanded ? LucideIcons.minimize : LucideIcons.maximize,
               onPressed: widget.toggle,
             ),
           if (widget.conversation != null && run.active)
-            TRIconButton(
-              appearance: TRAppearance.ghost,
-              label: l.agentsStop,
-              icon: const Icon(LucideIcons.square),
-              onPressed: stop,
-            ),
+            TRPaneAction(iconOnly: true, label: l.agentsStop, icon: LucideIcons.square, onPressed: stop),
         ],
       ),
-      body: Builder(
-        builder: (context) => Padding(
-          padding: EdgeInsets.only(top: TRFloatingPane.topInsetOf(context)),
-          child: Column(
-            children: [
+      body: _ConversationTranscript(
+        key: ObjectKey(scroll),
+        session: widget.session,
+        scroll: scroll,
+        following: follow,
+        running: run.active,
+        online: true,
+        items: history().toList(),
+        leading: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: TRSpacing.small,
+          children: [
+            if (widget.approval case final approval?)
               ValueListenableBuilder<bool>(
-                valueListenable: widget.approval,
+                valueListenable: approval,
                 builder: (_, needed, _) => needed
                     ? TRButton(onPressed: widget.close, child: Text(l.statusWaiting))
                     : const SizedBox.shrink(),
               ),
-              Expanded(
-                child: Builder(
-                  builder: (context) {
-                    return NotificationListener<ScrollNotification>(
-                      onNotification: (n) {
-                        if (n.depth == 0 && n is UserScrollNotification) {
-                          follow = n.metrics.extentAfter <= 1 && n.direction != ScrollDirection.forward;
-                        }
-                        return false;
-                      },
-                      child: SingleChildScrollView(
-                        key: ObjectKey(scroll),
-                        controller: scroll,
-                        padding: const EdgeInsets.all(TRSpacing.large),
-                        child: SelectionArea(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            spacing: TRSpacing.medium,
-                            children: [
-                              TRText(
-                                '${l.statusLabel(run.status)} · ${run.model} · ${l.agentsStepCount(run.steps)}',
-                                color: TRTextColor.muted,
-                              ),
-                              if (run.inputTokens + run.outputTokens > 0)
-                                TRText(
-                                  l.agentsTokenUsage(
-                                    run.estimated ? l.agentsEstimatedTokens : l.agentsTokenLabel,
-                                    '${run.inputTokens}',
-                                    '${run.outputTokens}',
-                                  ),
-                                  variant: TRTextVariant.caption,
-                                  color: TRTextColor.muted,
-                                ),
-                              if (failed)
-                                TRButton(
-                                  onPressed: () => setState(() => select(run)),
-                                  child: Text(l.routerRetry),
-                                ),
-                              if (stopError != null) TRText(l.serverError(stopError!)),
-                              ...history(),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+            TRText(
+              '${l.statusLabel(run.status)} · ${run.model} · ${l.agentsStepCount(run.steps)}',
+              color: TRTextColor.muted,
+            ),
+            if (run.inputTokens + run.outputTokens > 0)
+              TRText(
+                l.agentsTokenUsage(
+                  run.estimated ? l.agentsEstimatedTokens : l.agentsTokenLabel,
+                  '${run.inputTokens}',
+                  '${run.outputTokens}',
                 ),
+                variant: TRTextVariant.caption,
+                color: TRTextColor.muted,
               ),
-            ],
-          ),
+            if (failed) TRButton(onPressed: () => setState(() => select(run)), child: Text(l.routerRetry)),
+            if (stopError != null) TRText(l.serverError(stopError!)),
+          ],
         ),
       ),
     );
@@ -200,7 +172,7 @@ class _InspectorState extends State<_Inspector> {
 
   // Keep the live tail in place when it finishes. Only a new visit to a
   // terminal run leads with the final report.
-  Iterable<Widget> history() sync* {
+  Iterable<_Item> history() sync* {
     final summaryFirst = !widget.runs.firstWhere((r) => r.id == run.id).active;
     final last = run.activity.isEmpty ? 0 : run.responseOffset(run.activity.length - 1);
     final tail = run.response.substring(last).trim();
@@ -209,20 +181,17 @@ class _InspectorState extends State<_Inspector> {
         tail.endsWith(result) ||
         (result.endsWith('…') && tail.startsWith(result.substring(0, result.length - 1)));
     final text = duplicate ? tail : [if (tail.isNotEmpty) tail, result].join('\n\n');
-    final answer = StreamingReply(
-      key: ValueKey('tail:${run.id}'),
-      text: text,
-      streaming: run.active,
-      complete: !run.active,
-    );
+    final answer = _AssistantItem(text, identity: ValueKey('tail:${run.id}'), report: !run.active);
     if (summaryFirst && text.isNotEmpty) yield answer;
-    if (run.task.isNotEmpty) yield TRText(run.task);
+    if (run.task.isNotEmpty) yield _TaskItem(run.task);
     var start = 0;
     for (final (i, step) in run.activity.indexed) {
       final end = run.responseOffset(i);
       if (end > start) {
         final message = run.response.substring(start, end).trim();
-        if (message.isNotEmpty) yield StreamingReply(text: message, streaming: false, complete: false);
+        if (message.isNotEmpty) {
+          yield _AssistantItem(message, identity: ValueKey('step:${run.id}:$i'), report: false);
+        }
         start = end;
       }
       yield tool(i, step);
@@ -230,7 +199,7 @@ class _InspectorState extends State<_Inspector> {
     if (!summaryFirst && text.isNotEmpty) yield answer;
   }
 
-  Widget tool(int i, Map<String, dynamic> step) {
+  _ToolItem tool(int i, Map<String, dynamic> step) {
     final id = '${run.id}:$i:${step['tool']}';
     final item = _ToolItem(
       id,
@@ -238,18 +207,10 @@ class _InspectorState extends State<_Inspector> {
       step['arguments'],
       ok: step['ok'] as bool?,
       output: step['output'] as String?,
-    )..detailsOpen = opened.contains(id);
-    return _ToolCall(
-      item: item,
-      duration: '',
-      onChanged: (open) => setState(() {
-        follow = false;
-        if (open) {
-          opened.add(id);
-        } else {
-          opened.remove(id);
-        }
-      }),
     );
+    final previous = tools[id];
+    item.detailsOpen = previous?.detailsOpen ?? false;
+    item.groupOpen = previous?.groupOpen;
+    return tools[id] = item;
   }
 }

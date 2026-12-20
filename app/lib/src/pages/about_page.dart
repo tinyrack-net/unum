@@ -23,6 +23,13 @@ class AboutPage extends StatefulWidget {
 
 class _AboutPageState extends State<AboutPage> {
   final info = PackageInfo.fromPlatform();
+  final _preview = ValueNotifier<bool?>(false);
+  @override
+  void dispose() {
+    _preview.dispose();
+    super.dispose();
+  }
+
   final clock = Stopwatch();
   int taps = 0;
   Future<void> tap() async {
@@ -72,38 +79,63 @@ class _AboutPageState extends State<AboutPage> {
         FutureBuilder(
           future: info,
           builder: (context, snapshot) {
-            Widget group(TRNavigationRow? update) => TRSettingsGroup(
-              children: [
-                TRNavigationRow(
-                  leading: const Icon(LucideIcons.tag),
-                  label: Text(l.appVersionLabel),
-                  description: Text(
-                    snapshot.data?.version ?? (snapshot.hasError ? l.commonUnavailable : '…'),
+            Widget group(TRNavigationRow? update) => ValueListenableBuilder<bool?>(
+              valueListenable: session.isDemo ? _preview : automaticUpdates,
+              builder: (context, enabled, _) => TRSettingsGroup(
+                children: [
+                  TRNavigationRow(
+                    leading: const Icon(LucideIcons.tag),
+                    label: Text(l.appVersionLabel),
+                    description: Text(
+                      snapshot.data?.version ?? (snapshot.hasError ? l.commonUnavailable : '…'),
+                    ),
+                    disclosure: false,
+                    onPressed: tap,
                   ),
-                  disclosure: false,
-                  onPressed: tap,
-                ),
-                ?update,
-                TRNavigationRow(
-                  leading: const Icon(LucideIcons.server),
-                  label: Text(l.authAddress),
-                  description: Text(address),
-                  trailing: TRTooltip(message: l.commonCopy, child: const Icon(LucideIcons.copy)),
-                  disclosure: false,
-                  onPressed: () async {
-                    try {
-                      await Clipboard.setData(ClipboardData(text: address));
-                      if (context.mounted) {
-                        TRToast.show(context, message: l.addressCopied, variant: TRStatusVariant.success);
+                  ?update,
+                  if ((session.isDemo || update != null) && enabled != null)
+                    TRNavigationRow.staticContent(
+                      leading: const Icon(LucideIcons.download),
+                      label: Text(l.updateAutomatic),
+                      trailing: TRSwitch(
+                        checked: enabled,
+                        semanticLabel: l.updateAutomatic,
+                        onCheckedChange: (v) async {
+                          if (session.isDemo) {
+                            _preview.value = v;
+                            return;
+                          }
+                          try {
+                            await setAutomaticUpdates(v);
+                          } catch (_) {
+                            if (context.mounted) {
+                              TRToast.show(context, message: l.updateFailed, variant: TRStatusVariant.danger);
+                            }
+                          }
+                        },
+                      ),
+                    ),
+                  TRNavigationRow(
+                    leading: const Icon(LucideIcons.server),
+                    label: Text(l.authAddress),
+                    description: Text(address),
+                    trailing: TRTooltip(message: l.commonCopy, child: const Icon(LucideIcons.copy)),
+                    disclosure: false,
+                    onPressed: () async {
+                      try {
+                        await Clipboard.setData(ClipboardData(text: address));
+                        if (context.mounted) {
+                          TRToast.show(context, message: l.addressCopied, variant: TRStatusVariant.success);
+                        }
+                      } on PlatformException {
+                        if (context.mounted) {
+                          TRToast.show(context, message: l.copyFailed, variant: TRStatusVariant.danger);
+                        }
                       }
-                    } on PlatformException {
-                      if (context.mounted) {
-                        TRToast.show(context, message: l.copyFailed, variant: TRStatusVariant.danger);
-                      }
-                    }
-                  },
-                ),
-              ],
+                    },
+                  ),
+                ],
+              ),
             );
             return !session.isDemo && updatesEnabled
                 ? UpdateRow(device: session.device, builder: group)

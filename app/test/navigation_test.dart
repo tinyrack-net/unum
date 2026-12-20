@@ -347,7 +347,7 @@ void main() {
             SettingsCategory.instructions => Editing,
             SettingsCategory.files || SettingsCategory.archive => Workspace,
             SettingsCategory.about => Information,
-            SettingsCategory.account ||
+            SettingsCategory.account => Detail,
             SettingsCategory.thisDevice ||
             SettingsCategory.developer ||
             SettingsCategory.policy ||

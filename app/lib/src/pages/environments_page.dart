@@ -30,6 +30,28 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   List<EnvInfo>? _envs;
   String? _error;
   String? _busy;
+  List<OnlineDevice> _online = [];
+
+  VoidCallback? _updateAction(EnvInfo env) {
+    if (env.provider != 'node' || env.state != 'connected' || !env.enabled || _busy != null) return null;
+    final host = env.wsl?.parentEnv ?? env.name;
+    final d = _online.where((d) => d.updateHost == host && d.updateState != null).singleOrNull;
+    if (d == null) return null;
+    return () async {
+      final l = context.l10n;
+      final approved = await confirmSettingsDanger(
+        context,
+        title: l.updateDeviceTitle(d.name),
+        description: l.updateDeviceHint,
+        action: l.updateInstall,
+      );
+      if (!approved || !mounted || _busy != null) return;
+      await _run(env.name, () async {
+        await _api.requestDeviceUpdate(d.id);
+        return l.updateQueued;
+      });
+    };
+  }
 
   @override
   void initState() {
@@ -54,6 +76,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
       final envs = await widget.session.fetchEnvironments();
       if (!mounted) return;
       setState(() => _envs = envs);
+      _loadHosts();
       widget.session.onScenario(context, 'env.create', _create);
       if (envs.isNotEmpty) {
         widget.session.onScenario(context, 'env.edit', () => _edit(envs.first));
@@ -62,6 +85,15 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     } on ApiException catch (e) {
       if (e.unauthorized) return widget.onUnauthorized();
       _toast(e.message, error: true);
+    }
+  }
+
+  Future<void> _loadHosts() async {
+    try {
+      final devices = await _api.devices();
+      if (mounted) setState(() => _online = devices);
+    } on ApiException {
+      if (mounted) setState(() => _online = []);
     }
   }
 
@@ -206,6 +238,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
                     busy: _busy == env.name,
                     onToggle: _busy == null ? (v) => _toggle(env, v) : null,
                     onEdit: _busy == null ? () => _edit(env) : null,
+                    onUpdate: _updateAction(env),
                     onDelete: _busy == null ? () => _delete(env) : null,
                   ),
               ],
@@ -224,6 +257,7 @@ TRNavigationRow _environmentRow(
   required bool busy,
   required ValueChanged<bool>? onToggle,
   required VoidCallback? onEdit,
+  required VoidCallback? onUpdate,
   required VoidCallback? onDelete,
 }) {
   final colors = context.tinyrackTheme;
@@ -273,6 +307,12 @@ TRNavigationRow _environmentRow(
                 onPressed: onEdit,
                 child: Text(context.l10n.commonEdit),
               ),
+              if (onUpdate != null)
+                TRMenuItem(
+                  leadingIcon: const Icon(LucideIcons.download),
+                  onPressed: onUpdate,
+                  child: Text(context.l10n.updateInstall),
+                ),
               TRMenuItem(
                 leadingIcon: const Icon(LucideIcons.unlink),
                 onPressed: onDelete,

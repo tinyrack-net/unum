@@ -1,0 +1,145 @@
+part of 'chat_page.dart';
+
+sealed class _Item {}
+
+// A delegated task is not a user turn: no retry, answer footer or empty-answer notice.
+class _TaskItem extends _Item {
+  _TaskItem(this.text);
+  final String text;
+}
+
+class _UserItem extends _Item {
+  _UserItem(this.text, this.files);
+  final List<ChatAttachment> files;
+  final String text;
+}
+
+class _AssistantItem extends _Item {
+  _AssistantItem(String initial, {this.identity, this.report}) : live = ValueNotifier(initial);
+  final Key? identity;
+  // An inspector may lead with its finished report before historical steps.
+  final bool? report;
+  final ValueNotifier<String> live;
+  String get text => live.value;
+  bool get visible => _visible ??= text.trim().isNotEmpty;
+  bool? _visible;
+  set text(String value) {
+    if (_visible != true) _visible = null;
+    live.value = value;
+  }
+}
+
+class _ThoughtItem extends _Item {
+  _ThoughtItem(this.seconds);
+  final int seconds;
+}
+
+class _SummaryItem extends _Item {
+  _SummaryItem(this.id, this.text, {this.checkpoint});
+  final Checkpoint? checkpoint;
+  factory _SummaryItem.compacted(Checkpoint cp) =>
+      _SummaryItem('compact-${cp.coveredUntil}', cp.summary, checkpoint: cp);
+  final String id;
+  String text;
+  bool open = false;
+}
+
+class _RunItem extends _Item {
+  _RunItem(this.run);
+  SubagentRun run;
+}
+
+class _ToolItem extends _Item {
+  _ToolItem(this.id, this.name, this.arguments, {this.ok, this.output}) {
+    if (output != null) finish(ok, output!);
+  }
+
+  void finish(bool? success, String result) {
+    ok = success;
+    output = result;
+    // A successful transport can carry a failed test report.
+    if (success == true && name == 'dry_run') {
+      try {
+        final report = jsonDecode(result);
+        if (report is Map && report['ok'] == false) ok = false;
+      } on FormatException {
+        // Older transcripts may contain plain text.
+      }
+    }
+  }
+
+  final String id;
+  final String name;
+  final Object? arguments;
+  bool? ok;
+  String? output;
+
+  // ListView recycles off-screen rows. Keep explicit choices with the call,
+  // including when a second call turns an open single row into a group.
+  bool detailsOpen = false;
+  bool? groupOpen;
+
+  bool get cancelled => output == 'Cancelled by the user.';
+  TRChatToolStatus get status {
+    if (ok == null) return TRChatToolStatus.running;
+    final result = output ?? '';
+    if (cancelled || result.startsWith('The user denied') || result.startsWith("error: the user's policy")) {
+      return TRChatToolStatus.denied;
+    }
+    return ok! ? TRChatToolStatus.succeeded : TRChatToolStatus.failed;
+  }
+}
+
+class _ErrorItem extends _Item {
+  _ErrorItem(this.message, {this.turnFailed = false});
+  final bool turnFailed;
+  final String message;
+}
+
+class _RequestItem extends _Item {
+  _RequestItem(this.id, this.request, this.state);
+  final String id;
+  final AgentRequest request;
+  RequestState state;
+}
+
+class _AttachmentItem extends _Item {
+  _AttachmentItem(this.file);
+  final ChatAttachment file;
+}
+
+class _ImageItem extends _Item {
+  _ImageItem(String data, this.ratio) : bytes = base64Decode(data);
+  final double? ratio;
+  final Uint8List bytes;
+}
+
+class _CommandItem extends _Item {
+  _CommandItem(this.text);
+  final String text;
+}
+
+class _NoticeItem extends _Item {
+  _NoticeItem(this.message);
+  final String message;
+}
+
+_Item _fromTranscript(TranscriptItem i) => switch (i) {
+  UserItem(:final text, :final attachments) => _UserItem(text, attachments),
+  CompactItem(:final checkpoint) => _SummaryItem.compacted(checkpoint),
+  ThoughtItem(:final seconds) => _ThoughtItem(seconds),
+  SummaryItem(:final id, :final text) => _SummaryItem(id, text),
+  AssistantItem(:final text) => _AssistantItem(text),
+  SubagentItem(:final run) => _RunItem(run),
+  ToolItem(:final id, :final name, :final arguments, :final ok, :final output) => _ToolItem(
+    id,
+    name,
+    arguments,
+    ok: ok,
+    output: output,
+  ),
+  ErrorItem(:final message) => _ErrorItem(message, turnFailed: true),
+  RequestItem(:final id, :final request, :final state) => _RequestItem(id, request, state),
+  AssistantAttachmentItem(:final file) => _AttachmentItem(file),
+  ImageItem(:final data, :final ratio) => _ImageItem(data, ratio),
+};

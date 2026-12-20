@@ -165,6 +165,7 @@ class _UnumAppState extends State<UnumApp> {
     _updates.start(
       () => _router.routerDelegate.navigatorKey.currentState?.overlay?.context,
       widget.session.device,
+      busy: () => widget.session.busyForUpdate,
     );
   }
 

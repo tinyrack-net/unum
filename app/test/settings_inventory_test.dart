@@ -1,3 +1,4 @@
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -34,6 +35,15 @@ const _destinations = {
 class _Api implements CoreApi {
   final revoked = <String>[];
   bool subagentsEnabled = true;
+  final requests = <String>[];
+  final online = <OnlineDevice>[];
+  @override
+  Future<List<OnlineDevice>> devices() async => online;
+  @override
+  Future<void> requestDeviceUpdate(String connectionId) async {
+    requests.add(connectionId);
+  }
+
   @override
   Future<SubagentSettings> subagentSettings() async =>
       SubagentSettings.fromJson({'enabled': subagentsEnabled});
@@ -267,6 +277,74 @@ void main() {
         lessThan(tester.getTopLeft(find.text('Phone')).dy),
       );
     }
+  });
+
+  testWidgets('only the explicitly associated environment can update the desktop host', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    session.api.online.add(
+      OnlineDevice.fromJson({
+        'id': 'link',
+        'session': 'test',
+        'name': 'Work PC',
+        'update_state': 'idle',
+        'update_host': 'studio',
+      }),
+    );
+    await t.pumpWidget(_app(EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized'))));
+    await t.pumpAndSettle();
+    await t.tap(find.byType(TRMenu).last);
+    await t.pumpAndSettle();
+    expect(find.text('Update'), findsNothing);
+    await t.tapAt(const Offset(1, 1));
+    await t.pumpAndSettle();
+    await t.tap(find.byType(TRMenu).first);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Update'));
+    await t.pumpAndSettle();
+    expect(find.text('Update Unum on Work PC?'), findsOneWidget);
+    await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Update')));
+    await t.pumpAndSettle();
+    expect(session.api.requests, ['link']);
+  });
+
+  testWidgets('update confirms the target, queues by connection and refreshes reported status', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    OnlineDevice device(String? state) => OnlineDevice.fromJson({
+      'id': 'link',
+      'session': 'false',
+      'name': 'Phone',
+      'app_version': '1.2.3',
+      'update_state': state,
+    });
+    session.api.online.add(device('available'));
+    await t.pumpWidget(_app(AccountSettings(session: session)));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Unum 1.2.3 · Update available'), findsOneWidget);
+    for (final action in ['Cancel', 'Update']) {
+      await t.tap(find.byType(TRMenu));
+      await t.pumpAndSettle();
+      expect(find.text('Revoke'), findsOneWidget);
+      await t.tap(find.text('Update'));
+      await t.pumpAndSettle();
+      expect(find.text('Update Unum on Phone?'), findsOneWidget);
+      expect(find.textContaining('latest stable release'), findsOneWidget);
+      expect(session.api.requests, isEmpty);
+      await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text(action)));
+      await t.pumpAndSettle();
+    }
+    expect(session.api.requests, ['link']);
+    expect(find.textContaining('Update available'), findsOneWidget);
+    for (final state in ['installing', null]) {
+      session.api.online[0] = device(state);
+      await t.tap(find.byIcon(LucideIcons.refreshCw));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Installing…'), state == null ? findsNothing : findsOneWidget);
+    }
+    expect(find.byType(TRMenu), findsNothing);
+    expect(find.text('Revoke'), findsOneWidget);
+    expect(session.api.requests, ['link']);
   });
 
   testWidgets('revocation requires consent for the named session and refreshes the list', (t) async {

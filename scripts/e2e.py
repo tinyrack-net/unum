@@ -301,8 +301,8 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check("deep" in out.split("||")[1] and "SUB-RULE-22" in out.split("||")[1],
           "reading below a folder with AGENTS.md shows that file")
     _, ev = await chat(token, script(
-        call("file_send", {"path": "sub/deep/file.txt", "name": "result.txt"}),
-        call("file_send", {"path": "sub/deep/file.txt", "env": "other-env"}),
+        call("file_send", {"files": [{"path": "sub/deep/file.txt", "name": "result.txt"}]}),
+        call("file_send", {"files": [{"path": "sub/deep/file.txt", "env": "other-env"}]}),
         "@say done"), cid)
     files = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
     assert len(files) == 1, outputs(ev)
@@ -325,6 +325,20 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     url = f"{BASE}/api/attachments/{sent['id']}"
     check((await c.get(url, headers=h)).content == b"deep\n" and (await c.get(url)).status_code == 401,
           "delivered file downloads only when signed in")
+    batch = [{"name": "한글.txt", "text": "hello"}, {"path": "sub/deep/file.txt"}, {"id": sent["id"]}]
+    _, ev = await chat(token, script(call("file_send", {"files": batch}), "@say done"), cid)
+    delivered = [e["file"] for e in ev if e["type"] == "assistant_attachment"]
+    check([f["name"] for f in delivered] == ["한글.txt", "file.txt", "result.txt"]
+          and delivered[-1] == sent and json.loads(outputs(ev)) == delivered,
+          "one batch mixes text, project paths and resends in order")
+    _, ev = await chat(token, script(call("file_send", {"files": [batch[2]]}), "@say done"), cid)
+    check(json.loads(outputs(ev)) == [sent], "one attachment also returns an array")
+    invalid = [*batch, {"files": []}, {"files": [batch[0]] * 11}, {"files": batch, "id": sent["id"]},
+               {"files": [batch[0], {"path": "sub/deep/file.txt", "env": "other-env"}]}]
+    _, ev = await chat(token, script(*(call("file_send", args) for args in invalid), "@say done"), cid)
+    check([e["ok"] for e in ev if e["type"] == "tool_result"] == [False] * len(invalid)
+          and not any(e["type"] == "assistant_attachment" for e in ev),
+          "invalid or failed batches deliver nothing")
     details = {"display_name": "개발 PC", "description": "Run test builds"}
     saved = await c.put(f"{BASE}/api/envs/{ENV}", headers=h, json=details)
     check(saved.is_success and saved.json()["name"] == ENV, "editing details preserves the pairing ID")
@@ -531,7 +545,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check((await c.post(f"{BASE}/api/skills", headers=h, json={"name": "runtime", "description": "x",
            "body": "x", "enabled": True, "files": []})).status_code == 400, "system name reserved")
     check((await c.get(f"{BASE}/api/files")).status_code == 401, "file timeline requires auth")
-    cid, initial = await chat(token, script(call('file_send', {'name':'sample.txt','text':'original'}), '@say done'), on_request=lambda e: {'type':'approve'})
+    cid, initial = await chat(token, script(call('file_send', {"files": [{'name':'sample.txt','text':'original'}]}), '@say done'), on_request=lambda e: {'type':'approve'})
     fid = next(e['file']['id'] for e in initial if e['type']=='assistant_attachment')
     file = f"{BASE}/api/attachments/{fid}"
     async def invoke(tool, args):
@@ -867,6 +881,25 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
            "parameters": {"type": "object", "properties": {"accuracy": {"type": "string"}}}}
     _, ev = await chat(token, discover(namespace='devices'))
     check("device_location" not in answer(ev), "no device tool while no device is online")
+    async with websockets.connect(url) as desktop:
+        await desktop.send(json.dumps(dict(type='hello', platform='linux', app_version='1.2.3',
+                                           tools=[], update_state='idle')))
+        await desktop.send(json.dumps(dict(type='ping')))
+        assert json.loads(await asyncio.wait_for(desktop.recv(), 3))['type'] == 'pong'
+        device, = (await c.get(f"{BASE}/api/devices", headers=h)).json()
+        endpoint = f"{BASE}/api/devices/{device['id']}/update"
+        check(device['app_version'] == '1.2.3' and device['update_state'] == 'idle' and
+              (await c.post(endpoint)).status_code == 401, 'remote update requires login')
+        check((await c.post(endpoint, headers=h)).json() == {'ok': True} and
+              json.loads(await asyncio.wait_for(desktop.recv(), 3)) == {'type': 'request_update'},
+              'another session can queue a desktop update without shell access or tools')
+        await desktop.send(json.dumps(dict(type='update_host', environment='test-pc')))
+        await desktop.send(json.dumps(dict(type='update_state', update_state='waiting')))
+        await desktop.send(json.dumps(dict(type='ping')))
+        assert json.loads(await asyncio.wait_for(desktop.recv(), 3))['type'] == 'pong'
+        state, = (await c.get(f"{BASE}/api/devices", headers=h)).json()
+        check(state['update_state'] == 'waiting' and state['update_host'] == 'test-pc',
+              'desktop update progress is visible across sessions')
     async with websockets.connect(url) as dev:
         await dev.send(json.dumps({"type": "hello", "platform": "android", "app_version": "e2e", "tools": [loc]}))
         await dev.send(json.dumps({'type': 'ping'}))
@@ -874,6 +907,10 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
         online = (await c.get(f"{BASE}/api/devices", headers=h)).json()
         check([(d["name"], d["tools"]) for d in online] == [("Test Phone", ["location"])],
               f"device listed ({[(d['name'], d['tools']) for d in online]})")
+
+        check((await c.post(endpoint, headers=h)).status_code == 409 and
+              (await c.post(f"{BASE}/api/devices/{online[0]['id']}/update", headers=h)).status_code == 409,
+              'offline and unsupported update targets are rejected')
 
         async def serve():
             msg = json.loads(await dev.recv())
@@ -981,7 +1018,7 @@ for line in sys.stdin:
             approve=lambda _: {'type':'approve'}
             cid, cross=await chat(token,script(call('env_list'),call('env_exec',{'env':'e2e-pc','cmd':'printf cross-host-941'}),
                 call('env_read_file',{'env':'e2e-pc','path':root+'/note.txt'}),
-                call('file_send',{'env':'e2e-pc','path':root+'/note.txt','name':'cross.txt'}),'@say done'),project=project['id'],on_request=approve)
+                call('file_send',{"files": [{'env':'e2e-pc','path':root+'/note.txt','name':'cross.txt'}]}),'@say done'),project=project['id'],on_request=approve)
             results=[e['output'] for e in cross if e['type']=='tool_result']
             check({ENV,'e2e-pc'} <= {x['name'] for x in json.loads(results[0])} and 'cross-host-941' in results[1] and 'node-marker-77' in results[2], 'project lists and uses other hosts for shell and reads')
             check(any(e['type']=='request' and e['request'].get('tool')=='env_exec' and e['request']['arguments']['env']=='e2e-pc' for e in cross), 'approval identifies the actual host')
