@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
-import '../widgets.dart';
 import 'features.dart';
 import 'update_dialog.dart';
 import 'update_io.dart';
@@ -96,13 +95,17 @@ Future<void> runUpdateCheck(
     final target = await detect();
     if (!context.mounted) return;
     if (target == null) {
-      if (requested()) snack(context, context.l10n.updateManaged);
+      if (requested()) {
+        TRToast.show(context, message: context.l10n.updateManaged, variant: TRStatusVariant.neutral);
+      }
       return;
     }
     final release = await lookup(target);
     if (!context.mounted) return;
     if (release == null) {
-      if (requested()) snack(context, context.l10n.updateCurrent);
+      if (requested()) {
+        TRToast.show(context, message: context.l10n.updateCurrent, variant: TRStatusVariant.success);
+      }
       return;
     }
     if (!requested() && _dismissed == release.version) return;
@@ -123,7 +126,9 @@ Future<void> runUpdateCheck(
     }
     installing = true;
     if (!await authorize(target)) {
-      if (context.mounted) snack(context, context.l10n.updateAllow);
+      if (context.mounted) {
+        TRToast.show(context, message: context.l10n.updateAllow, variant: TRStatusVariant.neutral);
+      }
       return;
     }
     if (!context.mounted) return;
@@ -152,17 +157,13 @@ Future<void> runUpdateCheck(
     }
   } catch (_) {
     if ((requested() || installing) && context.mounted) {
-      snack(
+      TRSnackbar.show(
         context,
-        context.l10n.updateFailed,
-        error: true,
-        action: TRButton(
-          appearance: TRAppearance.ghost,
-          onPressed: () {
-            if (context.mounted) checkUpdates(context, device, manual: true);
-          },
-          child: Text(context.l10n.routerRetry),
-        ),
+        message: context.l10n.updateFailed,
+        actionLabel: context.l10n.routerRetry,
+        onAction: () {
+          if (context.mounted) checkUpdates(context, device, manual: true);
+        },
       );
     }
   } finally {

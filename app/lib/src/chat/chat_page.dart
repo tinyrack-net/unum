@@ -235,6 +235,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
 
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
+  final _composerKey = GlobalKey();
   bool _loading = false;
 
   late final ConnectionMonitor _monitor = ConnectionMonitor(
@@ -870,99 +871,106 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
                         TRSpacing.extraLarge,
                         TRSpacing.large,
                       ),
-                      child: Focus(
-                        canRequestFocus: false,
-                        onKeyEvent: _commandKey,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: TRSpacing.small,
-                          children: [
-                            if (_open == null)
-                              Align(
-                                alignment: AlignmentDirectional.centerStart,
-                                child: _ChatLocation(
-                                  session: widget.session,
-                                  projectId: widget.projectId,
-                                  enabled: !_running,
-                                ),
-                              ),
-                            TRInlineSuggestions<ChatCommand>(
-                              controller: _commands,
-                              open: choices.isNotEmpty,
-                              sessionKey: _input.text,
-                              semanticLabel: context.l10n.commandSuggestions,
-                              acceptOnTab: false,
-                              items: [
-                                for (final command in choices)
-                                  TRInlineSuggestionItem(
-                                    value: command,
-                                    label: command.label,
-                                    description: command.description,
-                                    leading: Icon(
-                                      command == ChatCommand.help
-                                          ? LucideIcons.circleHelp
-                                          : LucideIcons.terminal,
-                                    ),
-                                    matchedIndices: List.generate(_input.text.length, (i) => i),
+                      child: _ComposerFeedback(
+                        child: Focus(
+                          key: _composerKey,
+                          canRequestFocus: false,
+                          onKeyEvent: _commandKey,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: TRSpacing.small,
+                            children: [
+                              if (_open == null)
+                                Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: _ChatLocation(
+                                    session: widget.session,
+                                    projectId: widget.projectId,
+                                    enabled: !_running,
                                   ),
-                              ],
-                              onSelected: (item) {
-                                _input.clear();
-                                _send(item.label);
-                                _inputFocus.requestFocus();
-                              },
-                              child: TRChatComposer(
-                                leading: secureEntry || widget.session.isDemo ? null : _draft.menu(context),
-                                attachments: _draft.chips(context),
-                                canSendEmpty: _draft.hasFiles && _draft.ready,
-                                accessory: ContextMeter(
-                                  usage: _meter.usage,
-                                  onReady: (open) => widget.session.onScenario(context, 'chat.context', open),
-                                  compact: !ready || _running || secureEntry ? null : () => _send('/compact'),
                                 ),
-                                sendLabel: context.l10n.requestSend,
-                                stopLabel: context.l10n.chatStop,
-                                controller: _input,
-                                focusNode: _inputFocus,
-                                enabled: !secureEntry,
-                                running: _running,
-                                onStop: _stop,
-                                // The draft stays editable while the socket reconnects.
-                                sendEnabled: canSend,
-                                placeholder: secureEntry
-                                    ? (_items.whereType<_RequestItem>().any(
-                                            (i) =>
-                                                i.state is RequestPending && i.request is BrowserHelpRequest,
-                                          )
-                                          ? context.l10n.chatOpenTheBrowserAbove
-                                          : context.l10n.chatUseTheSecureFormAbove)
-                                    : context.l10n.chatMessageUnum,
-                                toolbar: ModelSelect(
-                                  key: ValueKey(_providerRevision.value),
-                                  session: widget.session,
-                                  compact: true,
-                                  value: switch (_pendingModel ?? _savedModel) {
-                                    final s? => (provider: s.provider, model: s.model),
-                                    null => null,
-                                  },
-                                  enabled: !_running && !_loading && !secureEntry,
-                                  onChanged: _chooseModel,
-                                ),
-                                scope: _open == null || project == null
-                                    ? null
-                                    : '${project.name} · ${project.env}:${project.path}',
-                                scopeIcon: project == null ? null : LucideIcons.folder,
-                                onSend: (text) {
-                                  // The composer clears its field before calling onSend.
-                                  final choice = _commands.highlightedItem;
-                                  _send(
-                                    choice != null && choice.label.startsWith(text) ? choice.label : text,
-                                  );
+                              TRInlineSuggestions<ChatCommand>(
+                                controller: _commands,
+                                open: choices.isNotEmpty,
+                                sessionKey: _input.text,
+                                semanticLabel: context.l10n.commandSuggestions,
+                                acceptOnTab: false,
+                                items: [
+                                  for (final command in choices)
+                                    TRInlineSuggestionItem(
+                                      value: command,
+                                      label: command.label,
+                                      description: command.description,
+                                      leading: Icon(
+                                        command == ChatCommand.help
+                                            ? LucideIcons.circleHelp
+                                            : LucideIcons.terminal,
+                                      ),
+                                      matchedIndices: List.generate(_input.text.length, (i) => i),
+                                    ),
+                                ],
+                                onSelected: (item) {
+                                  _input.clear();
+                                  _send(item.label);
+                                  _inputFocus.requestFocus();
                                 },
+                                child: TRChatComposer(
+                                  leading: secureEntry || widget.session.isDemo ? null : _draft.menu(context),
+                                  attachments: _draft.chips(context),
+                                  canSendEmpty: _draft.hasFiles && _draft.ready,
+                                  accessory: ContextMeter(
+                                    usage: _meter.usage,
+                                    onReady: (open) =>
+                                        widget.session.onScenario(context, 'chat.context', open),
+                                    compact: !ready || _running || secureEntry
+                                        ? null
+                                        : () => _send('/compact'),
+                                  ),
+                                  sendLabel: context.l10n.requestSend,
+                                  stopLabel: context.l10n.chatStop,
+                                  controller: _input,
+                                  focusNode: _inputFocus,
+                                  enabled: !secureEntry,
+                                  running: _running,
+                                  onStop: _stop,
+                                  // The draft stays editable while the socket reconnects.
+                                  sendEnabled: canSend,
+                                  placeholder: secureEntry
+                                      ? (_items.whereType<_RequestItem>().any(
+                                              (i) =>
+                                                  i.state is RequestPending &&
+                                                  i.request is BrowserHelpRequest,
+                                            )
+                                            ? context.l10n.chatOpenTheBrowserAbove
+                                            : context.l10n.chatUseTheSecureFormAbove)
+                                      : context.l10n.chatMessageUnum,
+                                  toolbar: ModelSelect(
+                                    key: ValueKey(_providerRevision.value),
+                                    session: widget.session,
+                                    compact: true,
+                                    value: switch (_pendingModel ?? _savedModel) {
+                                      final s? => (provider: s.provider, model: s.model),
+                                      null => null,
+                                    },
+                                    enabled: !_running && !_loading && !secureEntry,
+                                    onChanged: _chooseModel,
+                                  ),
+                                  scope: _open == null || project == null
+                                      ? null
+                                      : '${project.name} · ${project.env}:${project.path}',
+                                  scopeIcon: project == null ? null : LucideIcons.folder,
+                                  onSend: (text) {
+                                    // The composer clears its field before calling onSend.
+                                    final choice = _commands.highlightedItem;
+                                    _send(
+                                      choice != null && choice.label.startsWith(text) ? choice.label : text,
+                                    );
+                                  },
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -1421,6 +1429,19 @@ mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
           icon: LucideIcons.circleStop,
         ),
       };
+}
+
+// The shell keeps chat mounted behind settings and full-screen viewers.
+// The keyed composer retains its editing state when the anchor is removed.
+class _ComposerFeedback extends StatelessWidget {
+  const _ComposerFeedback({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!TickerMode.valuesOf(context).enabled || ModalRoute.isCurrentOf(context) == false) return child;
+    return TRFeedbackAnchor(child: child);
+  }
 }
 
 /// Centers a column at the chat reading width and makes [child] fill it,

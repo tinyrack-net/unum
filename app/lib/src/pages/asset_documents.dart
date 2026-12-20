@@ -15,7 +15,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../chat/chat_markdown.dart';
 
 import '../l10n/localization.dart';
-import '../widgets.dart' show snack;
 import 'document_commands.dart';
 
 part 'document_toolbar.dart';

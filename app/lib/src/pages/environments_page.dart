@@ -10,7 +10,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../chat/chat_markdown.dart';
 import '../core_client.dart';
 import '../editor.dart';
-import '../widgets.dart';
 import '../session.dart';
 import '../demo/demo_session.dart';
 import '../loading.dart';
@@ -44,7 +43,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     if (!mounted) return;
     setState(() => _error = error ? message : null);
     if (!error) {
-      snack(context, message);
+      TRToast.show(context, message: message, variant: TRStatusVariant.success);
     }
   }
 

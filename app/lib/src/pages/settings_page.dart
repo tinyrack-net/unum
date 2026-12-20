@@ -577,7 +577,7 @@ class _AccountSettingsState extends State<AccountSettings> {
           await _api.revokeSession(s.id);
           if (!mounted) return;
           setState(() => _sessions = _sessions?.where((item) => item.id != s.id).toList());
-          snack(context, l.settingsSignedOutDevice(s.name));
+          TRToast.show(context, message: l.settingsSignedOutDevice(s.name), variant: TRStatusVariant.success);
           await _load();
         },
       );
@@ -591,7 +591,9 @@ class _AccountSettingsState extends State<AccountSettings> {
       context: context,
       builder: (_) => _PasswordDialog(api: _api),
     );
-    if (changed == true && context.mounted) snack(context, context.l10n.settingsPasswordChanged);
+    if (changed == true && context.mounted) {
+      TRToast.show(context, message: context.l10n.settingsPasswordChanged, variant: TRStatusVariant.success);
+    }
   }
 
   @override

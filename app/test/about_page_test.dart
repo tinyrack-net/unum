@@ -7,7 +7,6 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/about_page.dart';
 import 'package:unum_app/src/session.dart';
-import 'package:unum_app/src/widgets.dart';
 
 class _Session implements AppSession {
   @override
@@ -35,8 +34,6 @@ void main() {
       buildSignature: '',
     );
     final session = _Session();
-    final controller = TRToastController();
-    addTearDown(controller.dispose);
     tester.view.physicalSize = const Size(360, 720);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -45,12 +42,9 @@ void main() {
       MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
-        home: AppToasts(
-          controller: controller,
-          child: TRToastRegion(
-            controller: controller,
-            child: Scaffold(body: AboutPage(session: session)),
-          ),
+        home: TRFeedbackRegion(
+          semanticLabel: 'Notifications',
+          child: Scaffold(body: AboutPage(session: session)),
         ),
       ),
     );
@@ -83,12 +77,18 @@ void main() {
     for (var i = 0; i < 5; i++) {
       expect(session.developer, isFalse);
       await tester.tap(find.text('Unum version'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(tester.getTopLeft(find.text('Server address')), position);
-      expect(controller.toasts.length, i < 2 ? 0 : 1);
+      expect(
+        find.textContaining('more taps to enable developer options'),
+        i == 2 || i == 3 ? findsOneWidget : findsNothing,
+      );
+      if (i == 2 || i == 3) {
+        expect(find.text('${4 - i} more taps to enable developer options'), findsOneWidget);
+      }
     }
     expect(session.developer, isTrue);
-    expect((controller.toasts.single.title as Text).data, 'Developer options enabled.');
+    expect(find.text('Developer options enabled.'), findsOneWidget);
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.setData') copied = call.arguments['text'] as String;
@@ -97,9 +97,10 @@ void main() {
     await tester.tap(find.text('Server address'));
     await tester.pumpAndSettle();
     expect(copied, 'https://example.test');
-    await tester.pump();
-    expect((controller.toasts.last.title as Text).data, 'Server address copied.');
-    await tester.pump(const Duration(seconds: 4));
-    expect(controller.toasts, isEmpty);
+    expect(find.text('Developer options enabled.'), findsNothing);
+    expect(find.text('Server address copied.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.text('Server address copied.'), findsNothing);
   });
 }
