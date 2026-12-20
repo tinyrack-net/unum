@@ -175,7 +175,7 @@ pub async fn prepare(turn: &Turn<'_>, specs: &mut Vec<ToolSpec>) -> Result<Strin
     }
     Ok(if specs.len() > before {
         format!(
-            "\nServer time: {}. For scheduling confirm ambiguous time zones; never infer the user's time zone from server time. Each agent run starts fresh; write self-contained instructions, never include credentials. Mutations require a confirmation card.\n",
+            "\nServer time: {}. Server time does not imply the user's time zone. Confirm ambiguous time zones. Scheduled agents start without chat history. Never include credentials in schedules. Mutations require a confirmation card.\n",
             chrono::Utc::now().to_rfc3339()
         )
     } else {
