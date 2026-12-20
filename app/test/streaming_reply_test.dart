@@ -7,7 +7,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 void main() {
-  Widget reply(String text, {bool done = false, bool reduce = false, bool fresh = false}) => MaterialApp(
+  Widget reply(
+    String text, {
+    bool latest = true,
+    bool done = false,
+    bool reduce = false,
+    bool fresh = false,
+  }) => MaterialApp(
     localizationsDelegates: appDelegates,
     theme: TinyrackTheme.light(),
     home: Scaffold(
@@ -16,10 +22,16 @@ void main() {
         child: text.length >= 16000
             ? SelectionArea(
                 child: SingleChildScrollView(
-                  child: StreamingReply(fresh: fresh, text: text, streaming: !done, complete: done),
+                  child: StreamingReply(
+                    latest: latest,
+                    fresh: fresh,
+                    text: text,
+                    streaming: !done,
+                    complete: done,
+                  ),
                 ),
               )
-            : StreamingReply(fresh: fresh, text: text, streaming: !done, complete: done),
+            : StreamingReply(latest: latest, fresh: fresh, text: text, streaming: !done, complete: done),
       ),
     ),
   );
@@ -121,6 +133,39 @@ void main() {
     expect(leaves(tester).every((s) => alpha(s) == 1), isTrue);
     await tester.pumpWidget(reply('처음입니다'));
     expect(leaves(tester).every((s) => alpha(s) == 1), isTrue);
+  });
+
+  testWidgets('history never fades on late mount or while finishing the previous turn', (tester) async {
+    await tester.pumpWidget(reply('이전', done: true, fresh: true, latest: false));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(leaves(tester).every((s) => alpha(s) == 1), isTrue);
+    await tester.pumpWidget(reply('이전'));
+    await tester.pumpWidget(reply('이전 답변'));
+    await tester.pumpWidget(reply('이전 답변', done: true));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(leaves(tester).any((s) => alpha(s) < 1), isTrue);
+    await tester.pumpWidget(reply('이전 답변', done: true, latest: false));
+    expect(leaves(tester).every((s) => alpha(s) == 1), isTrue);
+    expect(
+      find.descendant(of: find.byType(StreamingReply), matching: find.byType(TweenAnimationBuilder<double>)),
+      findsNothing,
+    );
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('switching renderers and caching blocks never replay earlier paragraphs', (tester) async {
+    tester.view.physicalSize = const Size(2400, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final prefix = '기존\n\n${'a' * 505}';
+    await tester.pumpWidget(reply(prefix));
+    for (final suffix in ['12345678', '12345678\n\n다음 문단']) {
+      await tester.pumpWidget(reply('$prefix$suffix'));
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(leaves(tester).map((s) => s.text).join(), '기존');
+      expect(leaves(tester).every((s) => alpha(s) == 1), isTrue);
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('a multiline burst does not replay the first paragraph', (tester) async {

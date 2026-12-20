@@ -12,6 +12,7 @@ import 'reply_fade.dart';
 class StreamingReply extends StatefulWidget {
   const StreamingReply({
     required this.text,
+    required this.latest,
     required this.streaming,
     required this.complete,
     this.actions,
@@ -20,6 +21,7 @@ class StreamingReply extends StatefulWidget {
   });
 
   final String text;
+  final bool latest;
   final bool streaming;
   final bool fresh;
   final bool complete;
@@ -31,13 +33,20 @@ class StreamingReply extends StatefulWidget {
 
 class _StreamingReplyState extends State<StreamingReply> {
   late int _added = widget.fresh ? widget.text.length : 0;
-  late bool _finishing = widget.complete && widget.fresh;
+  late bool _finishing = widget.latest && widget.complete && widget.fresh;
   bool _draining = false;
   Timer? _settle;
 
   @override
   void didUpdateWidget(StreamingReply oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // A completed row may still be draining when the next turn starts.
+    if (!widget.latest) {
+      _settle?.cancel();
+      _draining = _finishing = false;
+      _added = 0;
+      return;
+    }
     _finishing = widget.complete && (oldWidget.streaming || _finishing);
     // Keep the cached document mounted while its final letters settle.
     // The footer and full copy source are available immediately.
@@ -50,7 +59,12 @@ class _StreamingReplyState extends State<StreamingReply> {
       _settle?.cancel();
       _settle = Timer(TRMotion.normal + TRMotion.fast, () => setState(() => _draining = false));
     }
-    _added = widget.text.startsWith(oldWidget.text) ? widget.text.length - oldWidget.text.length : 0;
+    // Switching renderers remounts all paragraphs. Never treat an old short
+    // paragraph as newly inserted just because it fits in the latest delta.
+    final changedRenderer = oldWidget.text.length <= 512 && widget.text.length > 512;
+    _added = !changedRenderer && widget.text.startsWith(oldWidget.text)
+        ? widget.text.length - oldWidget.text.length
+        : 0;
   }
 
   @override
@@ -62,9 +76,13 @@ class _StreamingReplyState extends State<StreamingReply> {
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final live = widget.streaming || (_draining && !reduceMotion);
+    final live = widget.latest && (widget.streaming || (_draining && !reduceMotion));
     final document = live && widget.text.length > 512;
     final body = document ? _LiveDocument(widget.text) : ChatMarkdown(widget.text, transcript: true);
+    final actions = widget.complete
+        ? widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage)
+        : null;
+    if (!widget.latest) return TRChatResponse(body: body, footer: actions);
     return TRChatResponse(
       body: !reduceMotion && (live || (_finishing && widget.text.length <= 512))
           ? ReplyFade(added: _added, child: body)
@@ -74,7 +92,7 @@ class _StreamingReplyState extends State<StreamingReply> {
               tween: Tween(begin: _finishing && !reduceMotion ? 0 : 1, end: 1),
               duration: reduceMotion ? Duration.zero : TRMotion.fast,
               builder: (_, value, child) => Opacity(opacity: value, child: child),
-              child: widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage),
+              child: actions,
             )
           : widget.streaming
           ? const SizedBox.shrink()
@@ -101,6 +119,7 @@ class _LiveDocumentState extends State<_LiveDocument> {
   String? _openFence;
   bool _blank = false;
   bool _fullDocument = false;
+  bool _invalidated = false;
   bool _plain = true;
 
   static final _context = RegExp(r'^ {0,3}(?:\[.+?\]:|<)', multiLine: true);
@@ -137,11 +156,13 @@ class _LiveDocumentState extends State<_LiveDocument> {
   }
 
   void _append(int from) {
+    _invalidated = false;
     if (_fullDocument) return;
     final text = widget.source;
     // A definition can finish on the previously unterminated line. Ordinary
     // long lines only need a prefix check, not another document-wide search.
     if (_context.matchAsPrefix(text, _lineStart) != null || _context.allMatches(text, from).isNotEmpty) {
+      _invalidated = from > 0;
       _fullDocument = true;
       _blocks.clear();
       return;
@@ -173,14 +194,24 @@ class _LiveDocumentState extends State<_LiveDocument> {
   void _splitBeforeLine(String text) {
     if (!_blank || _openFence != null || _lineStart - _start < 384 || _lineStart == text.length) return;
     if (!_boundary.hasMatch(text[_lineStart])) return;
-    _blocks.add(RepaintBoundary(child: ChatMarkdown(text.substring(_start, _lineStart), transcript: true)));
+    // Committed blocks are history, even if the live suffix is still fading.
+    _blocks.add(
+      ReplyFade(
+        added: 0,
+        child: RepaintBoundary(child: ChatMarkdown(text.substring(_start, _lineStart), transcript: true)),
+      ),
+    );
     _start = _lineStart;
   }
 
   @override
   Widget build(BuildContext context) {
     final text = widget.source;
-    if (_fullDocument) return ChatMarkdown(text, transcript: true);
+    if (_fullDocument) {
+      // Reference definitions can invalidate and remount every cached block.
+      final added = context.dependOnInheritedWidgetOfExactType<ReplyFade>()?.added ?? 0;
+      return ReplyFade(added: _invalidated ? 0 : added, child: ChatMarkdown(text, transcript: true));
+    }
     if (_plain && text.length >= 16000) {
       return ReplyFade.paragraph(
         context,
