@@ -3,17 +3,17 @@
 use std::{sync::Arc, time::Duration};
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{
         FromRequestParts, Path, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use futures::{SinkExt, StreamExt};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tower_http::{
     cors::CorsLayer,
     services::{ServeDir, ServeFile},
@@ -21,9 +21,10 @@ use tower_http::{
 use tracing::{info, warn};
 use unum_proto::{
     client::{
-        AuthResponse, ChangePasswordRequest, ClientToCore, ConversationSummary, CoreToClient, LlmDefaults,
-        LlmModelsRequest, LoginRequest, ModelSelection, Project, PutLlmProvider, PutProject, ServerStatus,
-        SessionView, SetupCheck, SetupRequest, TurnModel,
+        ArchiveList, AuthResponse, ChangePasswordRequest, ClientToCore, ConversationSummary, CoreToClient,
+        LlmDefaults, LlmModelsRequest, LoginRequest, ModelSelection, Project, PutArchiveRetention,
+        PutLlmProvider, PutProject, ServerStatus, SessionView, SetupCheck, SetupRequest, TranscriptItem,
+        TurnModel,
     },
     hub::CreateEnvRequest,
     mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
@@ -43,10 +44,12 @@ mod instructions;
 pub(crate) mod oidc;
 mod providers;
 type AppState = Arc<App>;
+// Per-router: every authenticated chat socket belongs to the same owner.
+type ConversationChanges = broadcast::Sender<()>;
 mod note_api;
 mod schedules;
 
-pub fn router(app: AppState) -> Router {
+pub fn router(app: AppState, changes: ConversationChanges) -> Router {
     let web = ServeDir::new(&app.args.web_dir).fallback(ServeFile::new(app.args.web_dir.join("index.html")));
     let api = Router::new()
         .route("/status", get(status))
@@ -66,6 +69,10 @@ pub fn router(app: AppState) -> Router {
         .route("/sessions/{id}", delete(delete_session))
         .route("/conversations/{id}/viewer/{request}", post(viewer))
         .route("/conversations", get(list_conversations))
+        .route("/conversations/archived", get(list_archived))
+        .route("/conversations/retention", put(set_retention))
+        .route("/conversations/{id}/archive", get(archived_items).post(archive_conversation))
+        .route("/conversations/{id}/restore", post(restore_conversation))
         .route("/conversations/{id}", delete(delete_conversation))
         .route("/conversations/{id}/branch", post(branch_conversation))
         .route("/settings/features", get(note_api::settings).patch(note_api::configure))
@@ -136,6 +143,7 @@ pub fn router(app: AppState) -> Router {
         .fallback_service(web)
         // Native and web clients may be served from another origin. Auth is
         // bearer-token based, so permissive CORS does not expose cookies.
+        .layer(Extension(changes))
         .layer(CorsLayer::very_permissive())
         .with_state(app)
 }
@@ -671,17 +679,32 @@ async fn estimate_usage(
 
 /// Browsers cannot set headers on WebSocket requests, so the token may also
 /// come from the `token` query parameter (see [`bearer`]).
-async fn ws_handler(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| chat_session(app, socket))
+async fn ws_handler(
+    State(app): State<AppState>,
+    _: Authed,
+    Extension(changes): Extension<ConversationChanges>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let changes = changes.subscribe();
+    ws.on_upgrade(move |socket| chat_session(app, socket, changes))
 }
 
 /// One WebSocket follows one conversation at a time. Turns run in their own
 /// task (see [`chat`]), so closing the socket does not cancel a reply.
-async fn chat_session(app: AppState, socket: WebSocket) {
+async fn chat_session(app: AppState, socket: WebSocket, mut changes: broadcast::Receiver<()>) {
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<CoreToClient>(256);
     let writer = tokio::spawn(async move {
-        while let Some(msg) = out_rx.recv().await {
+        loop {
+            let msg = tokio::select! {
+                msg = out_rx.recv() => match msg { Some(msg) => msg, None => break },
+                change = changes.recv() => match change {
+                    Ok(()) => CoreToClient::ConversationsChanged {},
+                    // Only the latest invalidation matters; it is still queued.
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            };
             let Ok(text) = serde_json::to_string(&msg) else { continue };
             if sink.send(Message::Text(text.into())).await.is_err() {
                 break;
@@ -690,6 +713,8 @@ async fn chat_session(app: AppState, socket: WebSocket) {
     });
 
     let mut current: Option<Arc<Conversation>> = None;
+    // A failed Open must not turn a queued follow-up into a new global chat.
+    let mut open_failed = false;
     // The project a new conversation (opened with id None) will belong to.
     let mut new_project: Option<Uuid> = None;
     let mut forward: Option<tokio::task::JoinHandle<()>> = None;
@@ -710,6 +735,7 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     f.abort();
                 }
                 current = None;
+                open_failed = true;
                 new_project = None;
                 let Some(id) = id else {
                     if let Some(pid) = project {
@@ -717,9 +743,11 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                             Ok(Some(_)) => new_project = Some(pid),
                             _ => {
                                 send_error("This project no longer exists.".into()).await;
+                                continue;
                             }
                         }
                     }
+                    open_failed = false;
                     let _ = out_tx
                         .send(CoreToClient::Opened {
                             id: None,
@@ -732,14 +760,6 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                 };
                 let Some(conv) = app.conversations.get(id).await else {
                     send_error("This conversation no longer exists.".into()).await;
-                    let _ = out_tx
-                        .send(CoreToClient::Opened {
-                            id: None,
-                            items: vec![],
-                            running: false,
-                            activity: None,
-                        })
-                        .await;
                     continue;
                 };
                 let mut opened = conv.open();
@@ -757,9 +777,22 @@ async fn chat_session(app: AppState, socket: WebSocket) {
                     .await;
                 forward = Some(follow(opened.events, out_tx.clone()));
                 current = Some(conv);
+                open_failed = false;
             }
             Ok(input @ (ClientToCore::UserMessage { .. } | ClientToCore::ExecuteCommand { .. })) => {
                 use unum_proto::client::ChatCommand;
+                if open_failed {
+                    send_error("Open a conversation before sending a message.".into()).await;
+                    continue;
+                }
+                // Archive/restore can replace the live object while this socket
+                // still holds the old one. Require a fresh Open in that case.
+                if let Some(conv) = &current
+                    && !app.conversations.get(conv.id).await.is_some_and(|live| Arc::ptr_eq(&live, conv))
+                {
+                    send_error("This conversation is no longer open.".into()).await;
+                    continue;
+                }
                 let (text, command, selection, attachments) = match input {
                     ClientToCore::UserMessage { text, selection, attachments } => {
                         (text, None, selection, attachments)
@@ -912,6 +945,7 @@ async fn rename_project(
 async fn delete_project(
     State(app): State<AppState>,
     _: Authed,
+    Extension(changes): Extension<ConversationChanges>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if !app.projects.delete(id).await? {
@@ -921,6 +955,8 @@ async fn delete_project(
         app.conversations.delete(c.id).await?;
         app.browsers.close(c.id).await;
     }
+    app.conversations.delete_project_archives(id).await?;
+    let _ = changes.send(());
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1452,6 +1488,65 @@ async fn list_conversations(State(app): State<AppState>, _: Authed) -> ApiResult
     Ok(Json(app.conversations.list().await))
 }
 
+async fn list_archived(State(app): State<AppState>, _: Authed) -> ApiResult<ArchiveList> {
+    Ok(Json(app.conversations.archived().await?))
+}
+
+async fn archived_items(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Vec<TranscriptItem>> {
+    let mut items = app
+        .conversations
+        .archived_items(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such archived conversation"))?;
+    app.attachments.mark_removed(id, &mut items).await?;
+    Ok(Json(items))
+}
+
+async fn archive_conversation(
+    State(app): State<AppState>,
+    _: Authed,
+    Extension(changes): Extension<ConversationChanges>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    if !app.conversations.archive(id).await.map_err(|e| ApiError::new(StatusCode::CONFLICT, e))? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such conversation"));
+    }
+    app.browsers.close(id).await;
+    let _ = changes.send(());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn restore_conversation(
+    State(app): State<AppState>,
+    _: Authed,
+    Extension(changes): Extension<ConversationChanges>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    if !app.conversations.restore(id).await.map_err(|e| ApiError::new(StatusCode::CONFLICT, e))? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such archived conversation"));
+    }
+    let _ = changes.send(());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_retention(
+    State(app): State<AppState>,
+    _: Authed,
+    Extension(changes): Extension<ConversationChanges>,
+    Json(req): Json<PutArchiveRetention>,
+) -> Result<StatusCode, ApiError> {
+    app.conversations
+        .set_archive_days(req.days, req.max_deletions)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?;
+    let _ = changes.send(());
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn branch_conversation(
     State(app): State<AppState>,
     _: Authed,
@@ -1498,9 +1593,11 @@ async fn branch_conversation(
 async fn delete_conversation(
     State(app): State<AppState>,
     _: Authed,
+    Extension(changes): Extension<ConversationChanges>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     if app.conversations.delete(id).await? {
+        let _ = changes.send(());
         app.browsers.close(id).await;
         Ok(StatusCode::NO_CONTENT)
     } else {

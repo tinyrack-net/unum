@@ -24,6 +24,7 @@ import 'mcp_page.dart';
 import 'policy_page.dart';
 import 'provider_dialog.dart';
 import 'capsules_page.dart';
+import 'archive_page.dart';
 import 'files_page.dart';
 import 'notes_page.dart';
 import 'subagents_page.dart';
@@ -59,6 +60,7 @@ enum SettingsCategory {
   environments(_SettingsGroup.workspace, LucideIcons.server),
   mcp(_SettingsGroup.workspace, LucideIcons.plug),
   files(_SettingsGroup.workspace, LucideIcons.folder),
+  archive(_SettingsGroup.workspace, LucideIcons.archive),
   policy(_SettingsGroup.security, LucideIcons.shieldCheck),
   vault(_SettingsGroup.security, LucideIcons.lockKeyhole),
   account(_SettingsGroup.security, LucideIcons.userRound),
@@ -81,6 +83,7 @@ enum SettingsCategory {
     SettingsCategory.scheduledTasks => l.schedulesTitle,
     SettingsCategory.vault => l.settingsVault,
     SettingsCategory.files => l.settingsFiles,
+    SettingsCategory.archive => l.archiveTitle,
     SettingsCategory.environments => l.settingsEnvironments,
     SettingsCategory.thisDevice => l.settingsThisDevice,
     SettingsCategory.policy => l.settingsPolicy,
@@ -187,7 +190,7 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.thisDevice => [l.settingsLanguage, l.chatGroupTools],
       SettingsCategory.model => [l.providerList, l.providerDefault],
       SettingsCategory.about => [l.authAddress, l.appVersionLabel],
-      SettingsCategory.files => [l.filesRetention],
+      SettingsCategory.files || SettingsCategory.archive => [l.filesRetention],
       SettingsCategory.policy => [l.policyAdvancedPermissions],
       SettingsCategory.notes => [l.notesAccess],
       SettingsCategory.subagents => [l.agentsConcurrent, l.agentsMaxTasks],
@@ -332,6 +335,7 @@ class SettingsCategoryPage extends StatelessWidget {
       ),
       SettingsCategory.capsules => CapsulesSettings(session: session, leading: leading),
       SettingsCategory.files => FilesSettings(session: session, leading: leading),
+      SettingsCategory.archive => ArchiveSettings(session: session, leading: leading),
       SettingsCategory.subagents => SubagentsPage(session: session, leading: leading),
       SettingsCategory.scheduledTasks => SchedulesPage(session: session, leading: leading),
       SettingsCategory.notes => NotesPage(session: session, leading: leading),

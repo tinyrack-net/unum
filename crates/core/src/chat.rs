@@ -19,8 +19,8 @@ use tokio::sync::{RwLock, broadcast, oneshot, watch};
 use tracing::warn;
 use unum_proto::{
     client::{
-        Activity, ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse, RequestState,
-        TranscriptItem, TurnModel,
+        Activity, ArchiveList, ArchivedConversation, ConversationSummary, CoreToClient, Phase, RequestKind,
+        RequestResponse, RequestState, TranscriptItem, TurnModel,
     },
     vault::PutSecret,
 };
@@ -200,11 +200,11 @@ fn title_from(text: &str) -> String {
 }
 
 impl Conversations {
-    /// Loads every conversation. A personal server holds few enough that
+    /// Loads every active conversation. A personal server holds few enough that
     /// keeping them in memory is simpler than paging.
     pub async fn load(db: Db) -> Result<Self> {
         let rows = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage FROM conversations",
+            "SELECT id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage FROM conversations WHERE archived_at IS NULL",
         )
         .fetch_all(&db.pool)
         .await?;
@@ -384,6 +384,150 @@ impl Conversations {
         result
     }
 
+    pub async fn archive(&self, id: Uuid) -> Result<bool> {
+        let mut map = self.map.write().await;
+        let Some(c) = map.get(&id).cloned() else { return Ok(false) };
+        // prepare_turn takes this lock before admitting a turn. Snapshot even if
+        // finish just cleared activity and its final save is still queued.
+        let _save = c.save.lock().await;
+        let stored = c.with(|st| -> Result<_> {
+            anyhow::ensure!(!st.stored.scheduled && st.activity.is_none(), "Conversation scheduled or busy");
+            Ok(st.stored.clone())
+        })?;
+        let result = sqlx::query(
+            "UPDATE conversations SET archived_at=$1, updated_at=$2, history=$3, items=$4, usage=$5, running=0 \
+             WHERE id=$6 AND archived_at IS NULL AND scheduled=0",
+        )
+        .bind(now() as i64)
+        .bind(stored.summary.updated_at as i64)
+        .bind(serde_json::to_string(&stored.history)?)
+        .bind(serde_json::to_string(&stored.items)?)
+        .bind(stored.usage.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(id.to_string())
+        .execute(&self.db.pool).await?;
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+        // Permanently retire this handle, including on a subsequent restore.
+        c.with(|st| st.deleted = true);
+        map.remove(&id);
+        Ok(true)
+    }
+
+    pub async fn restore(&self, id: Uuid) -> Result<bool> {
+        let mut map = self.map.write().await;
+        let mut tx = self.db.pool.begin().await?;
+        // Claim only a still-archived row; decode before committing so malformed
+        // data cannot leave a conversation invisible in both lists.
+        let Some(row) = sqlx::query(
+            "UPDATE conversations SET archived_at=NULL WHERE id=$1 AND archived_at IS NOT NULL \
+             AND (project_id IS NULL OR project_id IN (SELECT id FROM projects)) RETURNING *",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok(false);
+        };
+        let c = Conversation::new(self.db.clone(), stored_from(&row)?);
+        tx.commit().await?;
+        map.insert(id, Arc::new(c));
+        Ok(true)
+    }
+
+    pub async fn archived(&self) -> Result<ArchiveList> {
+        let days = self.archive_days().await?;
+        let rows = sqlx::query(
+            "SELECT id, title, created_at, updated_at, project_id, archived_at FROM conversations \
+             WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id",
+        )
+        .fetch_all(&self.db.pool)
+        .await?;
+        let mut conversations = Vec::with_capacity(rows.len());
+        for row in rows {
+            conversations.push(ArchivedConversation {
+                conversation: summary_from(&row)?,
+                archived_at: row.try_get("archived_at")?,
+            });
+        }
+        Ok(ArchiveList { days, conversations })
+    }
+
+    pub async fn archived_items(&self, id: Uuid) -> Result<Option<Vec<TranscriptItem>>> {
+        let items: Option<String> =
+            sqlx::query_scalar("SELECT items FROM conversations WHERE id=$1 AND archived_at IS NOT NULL")
+                .bind(id.to_string())
+                .fetch_optional(&self.db.pool)
+                .await?;
+        Ok(items.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    pub async fn delete_project_archives(&self, project: Uuid) -> Result<()> {
+        sqlx::query("DELETE FROM conversations WHERE project_id=$1 AND archived_at IS NOT NULL")
+            .bind(project.to_string())
+            .execute(&self.db.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn archive_days(&self) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT days FROM archive_retention WHERE singleton=1")
+            .fetch_one(&self.db.pool)
+            .await?)
+    }
+
+    pub async fn set_archive_days(&self, days: i64, max_deletions: i64) -> Result<()> {
+        anyhow::ensure!(matches!(days, 0 | 7 | 30 | 90 | 180 | 365), "invalid retention period");
+        anyhow::ensure!(max_deletions >= 0, "invalid deletion limit");
+        let mut tx = self.db.pool.begin().await?;
+        sqlx::query("UPDATE archive_retention SET days=$1 WHERE singleton=1")
+            .bind(days)
+            .execute(&mut *tx)
+            .await?;
+        let deleted = Self::delete_due(&mut tx, days).await?;
+        anyhow::ensure!(deleted <= max_deletions as u64, "Archive changed. Refresh and try again.");
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn expire_archives(&self) -> Result<u64> {
+        let days = self.archive_days().await?;
+        if days == 0 {
+            return Ok(0);
+        }
+        self.expire_if_current(days).await
+    }
+
+    async fn expire_if_current(&self, days: i64) -> Result<u64> {
+        let mut tx = self.db.pool.begin().await?;
+        // Recheck under the same row lock as a policy change (SQLite: writer
+        // lock). A stale worker cannot delete after a longer policy commits.
+        let removed = if sqlx::query("UPDATE archive_retention SET days=days WHERE singleton=1 AND days=$1")
+            .bind(days)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            != 0
+        {
+            Self::delete_due(&mut tx, days).await?
+        } else {
+            0
+        };
+        tx.commit().await?;
+        Ok(removed)
+    }
+
+    async fn delete_due(tx: &mut sqlx::Transaction<'_, sqlx::Any>, days: i64) -> Result<u64> {
+        if days == 0 {
+            return Ok(0);
+        }
+        Ok(sqlx::query("DELETE FROM conversations WHERE archived_at <= $1")
+            .bind(now() as i64 - days * 86400)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected())
+    }
+
     /// Deletes a conversation, stopping its turn if one is running.
     pub async fn delete(&self, id: Uuid) -> Result<bool> {
         self.remove(id, false).await
@@ -394,7 +538,17 @@ impl Conversations {
     async fn remove(&self, id: Uuid, scheduled_only: bool) -> Result<bool> {
         let c = {
             let mut map = self.map.write().await;
-            let Some(c) = map.get(&id) else { return Ok(false) };
+            let Some(c) = map.get(&id) else {
+                if scheduled_only {
+                    return Ok(false);
+                }
+                return Ok(sqlx::query("DELETE FROM conversations WHERE id=$1 AND archived_at IS NOT NULL")
+                    .bind(id.to_string())
+                    .execute(&self.db.pool)
+                    .await?
+                    .rows_affected()
+                    != 0);
+            };
             if !c.with(|s| {
                 if scheduled_only && !s.stored.scheduled {
                     return false;
@@ -416,16 +570,20 @@ impl Conversations {
     }
 }
 
+fn summary_from(row: &sqlx::any::AnyRow) -> Result<ConversationSummary> {
+    Ok(ConversationSummary {
+        id: row.get::<String, _>("id").parse()?,
+        title: row.get("title"),
+        created_at: row.get::<i64, _>("created_at") as u64,
+        updated_at: row.get::<i64, _>("updated_at") as u64,
+        project: row.get::<Option<String>, _>("project_id").and_then(|p| p.parse().ok()),
+    })
+}
+
 fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
     Ok(Stored {
         scheduled: row.try_get::<i64, _>("scheduled")? != 0,
-        summary: ConversationSummary {
-            id: row.get::<String, _>("id").parse()?,
-            title: row.get("title"),
-            created_at: row.get::<i64, _>("created_at") as u64,
-            updated_at: row.get::<i64, _>("updated_at") as u64,
-            project: row.get::<Option<String>, _>("project_id").and_then(|p| p.parse().ok()),
-        },
+        summary: summary_from(row)?,
         history: serde_json::from_str(&row.get::<String, _>("history"))?,
         items: serde_json::from_str(&row.get::<String, _>("items"))?,
         usage: row
@@ -1140,6 +1298,7 @@ pub async fn prepare_turn(
     scheduled: bool,
     attachments: Vec<unum_proto::client::Attachment>,
 ) -> Result<()> {
+    let admission = conv.save.lock().await;
     conv.with(|st| {
         if st.deleted {
             bail!("Conversation deleted");
@@ -1185,6 +1344,7 @@ pub async fn prepare_turn(
         }
         Ok(())
     })?;
+    drop(admission);
     conv.stop.send_replace(false);
     conv.persist_logged().await;
     Ok(())
@@ -1255,6 +1415,121 @@ mod recovery_tests {
             assert_eq!(history.len(), 3);
             assert_eq!(history[2].content.as_deref(), Some(if completed { "saved" } else { INTERRUPTED }));
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+
+    async fn send(c: &Conversation) -> Result<()> {
+        let route = TurnModel { provider: Uuid::nil(), model: "test".into(), context_window: None };
+        prepare_turn(c, "message".into(), None, route, false, vec![]).await
+    }
+
+    #[tokio::test]
+    async fn archive_retires_handles_and_restores_history_after_restart() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let old = chats.create("title", None).await?;
+        let id = old.id;
+        send(&old).await?;
+        assert!(chats.archive(id).await.is_err());
+        old.finish(false).await;
+        assert!(chats.archive(id).await?);
+        assert!(!chats.archive(id).await?);
+        assert!(chats.get(id).await.is_none());
+        assert!(send(&old).await.is_err());
+        let chats = Conversations::load(db).await?;
+        assert!(chats.list().await.is_empty());
+        let listing = chats.archived().await?;
+        assert_eq!(listing.days, 0);
+        assert_eq!(listing.conversations[0].conversation.id, id);
+        assert_eq!(chats.archived_items(id).await?.unwrap().len(), 1);
+        assert!(chats.restore(id).await?);
+        assert!(!chats.restore(id).await?);
+        assert!(chats.archived_items(id).await?.is_none());
+        let fresh = chats.get(id).await.unwrap();
+        assert_eq!(fresh.active_history().2.len(), 1);
+        assert!(send(&old).await.is_err());
+        send(&fresh).await?;
+        fresh.finish(false).await;
+        old.persist().await?;
+        assert_eq!(Conversations::load(chats.db.clone()).await?.get(id).await.unwrap().open().items.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn archive_and_turn_admission_are_exclusive() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let scheduled = chats.create_run("task", None, true).await?;
+        assert!(chats.archive(scheduled.id).await.is_err());
+        let c = chats.create("chat", None).await?;
+        let (archive, turn) = tokio::join!(chats.archive(c.id), send(&c));
+        assert!(matches!((archive, turn), (Ok(true), Err(_)) | (Err(_), Ok(()))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn archive_cleanup_is_scoped_and_keeps_attachments() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let project = Uuid::new_v4();
+        let scoped = chats.create("project", Some(project)).await?.id;
+        let global = chats.create("global", None).await?.id;
+        sqlx::query("INSERT INTO attachments (id, conversation_id, name, mime, size, created_at) VALUES ('file',$1,'a','text/plain',1,0)")
+            .bind(global.to_string()).execute(&db.pool).await?;
+        assert!(chats.archive(scoped).await?);
+        assert!(chats.archive(global).await?);
+        chats.delete_project_archives(project).await?;
+        assert!(chats.archived_items(scoped).await?.is_none());
+        assert!(!chats.delete_scheduled(global).await?);
+        assert!(chats.delete(global).await?);
+        assert!(!chats.delete(global).await?);
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT conversation_id FROM attachments WHERE removal='' ")
+                .fetch_one(&db.pool)
+                .await?,
+            global.to_string()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retention_rolls_back_and_worker_rechecks_policy() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let active = chats.create("active", None).await?.id;
+        for _ in 0..2 {
+            assert!(chats.archive(chats.create("old", None).await?.id).await?);
+        }
+        sqlx::query("UPDATE conversations SET archived_at=$1 WHERE archived_at IS NOT NULL")
+            .bind(now() as i64 - 7 * 86400)
+            .execute(&db.pool)
+            .await?;
+        let recent = chats.create("recent", None).await?.id;
+        assert!(chats.archive(recent).await?);
+        for days in [365, 180, 90, 30, 0] {
+            chats.set_archive_days(days, 0).await?;
+        }
+        assert!(chats.set_archive_days(1, 5).await.is_err());
+        assert!(chats.set_archive_days(7, -1).await.is_err());
+        assert!(chats.set_archive_days(7, 1).await.is_err());
+        chats.expire_if_current(7).await?;
+        let listing = chats.archived().await?;
+        assert_eq!(listing.days, 0);
+        assert_eq!(listing.conversations.len(), 3);
+        chats.set_archive_days(7, 2).await?;
+        assert_eq!(chats.archived().await?.conversations.len(), 1);
+        sqlx::query("UPDATE conversations SET archived_at=1 WHERE id=$1")
+            .bind(recent.to_string())
+            .execute(&db.pool)
+            .await?;
+        let chats = Conversations::load(db).await?;
+        chats.expire_archives().await?;
+        assert!(chats.archived().await?.conversations.is_empty());
+        assert!(chats.get(active).await.is_some());
         Ok(())
     }
 }
