@@ -1950,6 +1950,63 @@ mod recovery_tests {
     }
 
     #[tokio::test]
+    async fn checkpoint_replacement_is_not_published_on_cancellation_or_write_failure() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
+        let llm = LlmClient::new(String::new(), None, "test".into());
+        let manager = crate::context::Manager::new(&llm, "system", &[])?;
+        conv.commit_reply(&Message::assistant(" old".repeat(500))).await?;
+        conv.commit_reply(&Message::assistant(" later".repeat(300))).await?;
+        conv.commit_reply(&Message::user("continue")).await?;
+        let (_, usage, _) = manager.prepare(&conv, None, false).await?;
+        let first = unum_proto::client::Checkpoint {
+            covered_until: 1,
+            summary: "prior".into(),
+            before: usage.history,
+            after: 340,
+            model: "test".into(),
+            created_at: now(),
+            trigger: "manual".into(),
+        };
+        conv.checkpoint(first.clone()).await?;
+        conv.observe([1; 32], first.after, 350);
+        conv.persist().await?;
+        let replacement = unum_proto::client::Checkpoint {
+            covered_until: 2,
+            summary: "replacement".into(),
+            before: 350,
+            after: 40,
+            trigger: "overflow".into(),
+            ..first
+        };
+        let snapshot =
+            |c: &Conversation| json!([c.active_history(), c.open().items, c.usage(), c.observation()]);
+        let before = snapshot(&conv);
+        let mut live = conv.open();
+        // Drop a pending save deterministically, before it can start a transaction.
+        {
+            let _guard = conv.save.lock().await;
+            let mut pending = std::pin::pin!(conv.checkpoint(replacement.clone()));
+            assert!(futures::poll!(&mut pending).is_pending());
+        }
+        assert_eq!(snapshot(&conv), before);
+        sqlx::query(
+            "CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON conversations
+             BEGIN SELECT RAISE(ABORT, 'checkpoint rejected'); END",
+        )
+        .execute(&db.pool)
+        .await?;
+        let err = conv.checkpoint(replacement).await.unwrap_err();
+        assert!(format!("{err:#}").contains("checkpoint rejected"));
+        assert_eq!(conv.context_revision(), live.revision);
+        assert!(live.events.try_recv().is_err());
+        assert_eq!(snapshot(&conv), before);
+        let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap();
+        assert_eq!(snapshot(&restored), before);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn only_committed_tool_results_advance_history() -> Result<()> {
         let conv =
             Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;

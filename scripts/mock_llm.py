@@ -47,6 +47,7 @@ import http.server
 from mock_native import native
 import json
 import re
+import select
 import socketserver
 import time
 import uuid
@@ -191,6 +192,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if body["messages"][0]["content"].startswith("Unum context checkpoint."):
             if body.get("tools") or not body.get("max_tokens"):
                 return self.send_json(400, {"error": {"message": "invalid compaction request"}})
+            if "@hold-compact" in body["messages"][0]["content"]:
+                # Manual focus only. Hold this request until cancellation closes
+                # the socket; bound the wait even if the test client disappears.
+                self.close_connection = True
+                select.select([self.connection], [], [], 15)
+                return
             return self.send_json(200, {"choices": [{"message": {"role": "assistant",
                 "content": "Handoff from " + body["model"]}}]})
         verb, (rest,), ctx = plan(body)

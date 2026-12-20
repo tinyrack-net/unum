@@ -133,7 +133,8 @@ async def snapshots(token, large, small):
 
 
 async def exercise(token):
-    async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token, max_size=None) as ws:
+    url = BASE.replace('http', 'ws', 1) + '/ws?token=' + token
+    async with websockets.connect(url, max_size=None) as ws:
         async def turn(**request):
             await ws.send(json.dumps(request))
             events = []
@@ -176,26 +177,141 @@ async def exercise(token):
         assert (await usage())['history'] > 40000
         small = {'mode': 'pinned', 'provider': provider,
                  'model': 'mock-other', 'context_window': 32768}
+        checkpoints = []
+
+        def checkpoint(events, trigger, route):
+            [index] = [i for i, e in enumerate(events) if e['type'] == 'compacted']
+            marker = events[index]['checkpoint']
+            assert marker['trigger'] == trigger and marker['model'] == route['model'], marker
+            # The mock returns one standalone replacement, never a stack of handoffs.
+            assert marker['summary'] == 'Handoff from ' + route['model'], marker
+            assert marker['covered_until'] > (checkpoints[-1]['covered_until'] if checkpoints else 0), marker
+            before = next(e for e in reversed(events[:index]) if e['type'] == 'context_usage')
+            after = next(e for e in events[index+1:] if e['type'] == 'context_usage')
+            check_meter(after, cid, None, check_meter(before, cid, None) + 1)
+            assert before['usage']['history'] == marker['before'] > marker['after'], marker
+            assert after['usage']['history'] == marker['after'] >= after['usage']['summary'] > 0, after
+            meter = after['usage']
+            assert meter['model'] == route['model'] and meter['window'] == route['context_window'], meter
+            assert meter['fixed'] + meter['history'] <= meter['window'] * 3 // 10, meter
+            if trigger == 'auto':
+                assert marker['before'] >= before['usage']['compact_at'] > marker['after'], marker
+            checkpoints.append(marker)
+
         events = await turn(type='user_message', selection=small, text='Continue @say resumed')
-        marker = next(e['checkpoint'] for e in events if e['type'] == 'compacted')
-        assert marker['trigger'] == 'auto' and marker['summary'] == 'Handoff from mock-other'
+        checkpoint(events, 'auto', small)
         assert ''.join(e['text'] for e in events if e['type'] == 'assistant_delta') == 'resumed'
+
+        # Grow the same chat again. A preview cannot advance the checkpoint.
+        events = await turn(type='user_message', selection=large, text='Next ' + ' bar' * 40000 + ' @say ready')
+        assert not any(e['type'] == 'compacted' for e in events)
+        preview = await usage(request_id=4, selection=small)
+        assert preview['history'] > preview['budget'] and preview['summary'] > 0, preview
+        assert (await usage(request_id=5))['model'] == large['model']
+        events = await turn(type='user_message', selection=small,
+                            text='Continue @call file_list {} @say resumed {{last}}')
+        checkpoint(events, 'auto', small)
+        kinds = [e['type'] for e in events]
+        call, result = kinds.index('tool_call'), kinds.index('tool_result')
+        assert kinds.index('compacted') < call < result < kinds.index('assistant_delta'), kinds
+        tool = events[result]
+        assert events[call]['name'] == 'file_list' and tool['id'] == events[call]['id'], tool
+        assert tool['ok'] and tool['output'] == '[]', tool
+        assert ''.join(e['text'] for e in events if e['type'] == 'assistant_delta') == 'resumed []'
+        previous = next(e for e in reversed(events[:result]) if e['type'] == 'context_usage')
+        committed = next(e for e in events[result+1:kinds.index('assistant_delta')] if e['type'] == 'context_usage')
+        check_meter(committed, cid, None, previous['revision'] + 1)
+        assert committed['usage']['history'] > previous['usage']['history'], (previous, committed)
+
         await turn(type='user_message', text='More work ' + ' bar' * 250 + ' @say done')
-        events = await turn(type='execute_command', selection={**small, 'model': 'mock-model'},
+        manual = {**small, 'model': 'mock-model'}
+        # A temporary manual route must not replace the saved route on stop.
+        # Wait for the summarizer, not just turn start or the initial meter.
+        await ws.send(json.dumps(dict(type='execute_command', selection=manual,
+                                      command={'name': 'compact', 'instructions': '@hold-compact'})))
+
+        async def until(peer, kind, phase=None):
+            async with asyncio.timeout(8):
+                while True:
+                    event = json.loads(await peer.recv())
+                    if event['type'] == kind and (phase is None or event['activity']['phase'] == phase):
+                        return event
+                    assert event['type'] in ('activity', 'context_usage', 'conversations_changed'), event
+
+        await until(ws, 'activity', phase='compacting')
+        async with websockets.connect(url, max_size=None) as peer:
+            await peer.send(json.dumps(dict(type='open', id=cid)))
+            live = await until(peer, 'opened')
+            assert live['running'] and live['activity']['phase'] == 'compacting', live['activity']
+            check_meter(live, cid, None)
+            assert live['usage']['model'] == manual['model'], live['usage']
+            assert [i['checkpoint'] for i in live['items'] if i['type'] == 'compacted'] == checkpoints
+            for request in (dict(type='execute_command', command={'name': 'compact', 'instructions': ''}),
+                            dict(type='user_message', text='Concurrent @say unexpected')):
+                await peer.send(json.dumps(request))
+                busy = await until(peer, 'error')
+                assert 'still in progress' in busy['message'], busy
+            await peer.send('{"type":"stop"}')
+            for client in (ws, peer):
+                done = await until(client, 'turn_done')
+                assert done['stopped'], done
+
+    # A fresh client sees no partial marker or rejected input and can retry.
+    async with websockets.connect(url, max_size=None) as ws:
+        await ws.send(json.dumps(dict(type='open', id=cid)))
+        reopened = await until(ws, 'opened')
+        assert not reopened['running'] and reopened['items'] == live['items'], cid
+        assert (await usage(request_id=9))['model'] == small['model']
+        events = await turn(type='execute_command', selection=manual,
                             command={'name': 'compact', 'instructions': 'keep paths'})
-        assert any(e['type'] == 'compacted' and e['checkpoint']['model'] == 'mock-model' for e in events)
-        assert any(e['type'] == 'compacted' and e['checkpoint']['trigger'] == 'manual' for e in events)
-        assert not any(e['type'] == 'assistant_delta' for e in events)
+        assert not events[-1]['stopped'], events[-1]
+        checkpoint(events, 'manual', manual)
+        assert not any(e['type'] in ('assistant_delta', 'tool_call') for e in events)
+        print('compact: concurrent requests rejected, stop, reconnect and retry OK', flush=True)
+        saved = await usage(request_id=6)
+        assert saved['model'] == small['model'] and saved['history'] == checkpoints[-1]['after'], saved
+
+    # Reconnect on a fresh transport, not just another open on the same socket.
+    async with websockets.connect(url, max_size=None) as ws:
         await ws.send(json.dumps({'type': 'open', 'id': cid}))
-        opened = json.loads(await ws.recv())
-        assert sum(i['type'] == 'compacted' for i in opened['items']) == 2
+        opened = json.loads(await asyncio.wait_for(ws.recv(), 8))
+        assert opened['type'] == 'opened' and not opened['running']
+        items = opened['items']
+        assert [i['checkpoint'] for i in items if i['type'] == 'compacted'] == checkpoints
+        assert sum(i['type'] == 'user' for i in items) == 5
+        [stored] = [i for i in items if i['type'] == 'tool']
+        assert stored['id'] == tool['id'] and stored['ok'] and stored['output'] == tool['output'], stored
         # A legacy open must not inject an untagged refresh before this reply.
-        # Manual compaction does not rewrite the last user message's route.
-        assert (await usage(request_id=3))['model'] == 'mock-other'
-        assert sum(i['type'] == 'user' for i in opened['items']) == 3
+        assert await usage(request_id=7) == saved
+        events = await turn(type='user_message', text='After reconnect @say back')
+        assert not any(e['type'] == 'compacted' for e in events)
+        assert ''.join(e['text'] for e in events if e['type'] == 'assistant_delta') == 'back'
+        assert (await usage(request_id=8))['model'] == small['model']
+
+    # A provider that still rejects the compacted input must not loop.
+    async with websockets.connect(url, max_size=None) as ws:
+        await ws.send('{"type":"open"}')
+        await until(ws, 'opened')
+        await turn(type='user_message', selection=small, text=' old' * 2500 + ' @say ready')
+        await ws.send(json.dumps(dict(type='user_message', selection=small,
+                                      text='Continue @fail 413 context_length_exceeded')))
+        errors, triggers = [], []
+        async with asyncio.timeout(10):
+            while True:
+                event = json.loads(await ws.recv())
+                if event['type'] == 'error':
+                    errors.append(event['message'])
+                elif event['type'] == 'compacted':
+                    triggers.append(event['checkpoint']['trigger'])
+                elif event['type'] == 'turn_done':
+                    break
+        assert triggers == ['overflow'] and len(errors) == 1 and 'Model context exceeded' in errors[0], (triggers, errors)
+        events = await turn(type='user_message', selection=large, text='Continue @say recovered')
+        assert ''.join(e['text'] for e in events if e['type'] == 'assistant_delta') == 'recovered'
 
     await snapshots(token, large, small)
     print('running snapshot, stop, scoped refresh, two-client model switch OK', flush=True)
+    return cid
 
 
 async def attachments(token):
@@ -276,7 +392,7 @@ async def main():
     url = httpx.get(BASE + '/api/status').json()['llm_defaults']['base_url']
     token = httpx.post(BASE + '/api/setup', json={'setup_code': CODE, 'password': '00000000',
         'device_name': 'context-test', 'use_server_key': True, 'provider': {'name':'Server','preset':'bifrost','base_url': url, 'model': 'mock-model'}}).raise_for_status().json()['token']
-    await exercise(token)
+    compact_id = await exercise(token)
     cid, data = await attachments(token)
     print('attachments, image fallback, heartbeat OK', flush=True)
     print('auto, manual, switch, replay OK', flush=True)
@@ -323,6 +439,17 @@ async def main():
         await host.get_by_role('button', name='/help').first.click()
         await host.get_by_text('list commands', exact=False).or_(host.get_by_label('list commands', exact=False)).first.wait_for()
         print('command picker OK')
+        await page.goto(BASE + '/c/' + compact_id)
+        await page.locator('flt-semantics-placeholder').evaluate('(e) => e.click()')
+        marker = host.get_by_text('Context compacted').or_(host.get_by_label('Context compacted')).last
+        await marker.click()
+        await host.get_by_text('Handoff from mock-model').or_(host.get_by_label('Handoff from mock-model')).first.wait_for()
+        for size, w, h in [('desktop', 1280, 800), ('mobile', 390, 844)]:
+            await page.set_viewport_size({'width': w, 'height': h})
+            for scheme in ('dark', 'light'):
+                await page.emulate_media(color_scheme=scheme)
+                await page.wait_for_timeout(250)
+                await page.screenshot(path=pathlib.Path(OUT) / f'compact-{size}-{scheme}.png')
         await page.goto(BASE + '/c/' + cid)
         await page.locator('flt-semantics-placeholder').evaluate('(e) => e.click()')
         download = host.get_by_role('button', name='Download', exact=True).first

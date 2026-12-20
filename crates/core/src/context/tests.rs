@@ -28,6 +28,12 @@ async fn million_to_256k() -> Result<()> {
     exercise(256000, " foo".repeat(950000)).await
 }
 
+#[tokio::test]
+#[ignore = "extreme context reduction; run explicitly"]
+async fn million_to_32k() -> Result<()> {
+    exercise(32768, " foo".repeat(950000)).await
+}
+
 async fn exercise(window: usize, input: String) -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
@@ -53,16 +59,28 @@ async fn exercise(window: usize, input: String) -> Result<()> {
     let db = Db::connect("sqlite::memory:").await?;
     let conversations = Conversations::load(db.clone()).await?;
     let conv = conversations.create("test", None).await?;
-    conv.commit_reply(&Message::assistant(input)).await?;
-    conv.commit_reply(&Message::assistant("last reply")).await?;
+    conv.commit_reply(&Message::user(input)).await?;
+    let large = LlmClient::new(url.clone(), None, "large".into()).with_window(Some(1_048_576));
+    let large_manager = Manager::new(&large, "system", &[])?;
+    let (original, initial, cp) = large_manager.prepare(&conv, None, false).await?;
+    assert!(initial.history > window && initial.history < initial.budget);
+    assert!(cp.is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    large_manager.observe(&conv, initial.fixed + 42, &original, &initial);
+    let last = Message::assistant("last reply");
+    conv.commit_reply(&last).await?;
     let llm = LlmClient::new(url, None, "small".into()).with_window(Some(window));
     let manager = Manager::new(&llm, "system", &[])?;
     let (messages, usage, cp) = manager.prepare(&conv, None, false).await?;
     assert!(calls.load(Ordering::Relaxed) > 2);
     assert_eq!(messages.last().unwrap().content.as_deref(), Some("last reply"));
-    assert!(usage.history < usage.budget * 4 / 10);
+    assert!(usage.fixed + usage.history <= window * 3 / 10);
     assert_eq!(conv.active_history().0, 0);
-    conv.checkpoint(cp.unwrap()).await?;
+    let cp = cp.unwrap();
+    assert_eq!(cp.model, "small");
+    assert_eq!(cp.before, initial.history + manager.cost(&last));
+    assert_eq!(cp.after, usage.history);
+    conv.checkpoint(cp).await?;
     let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap();
     assert_eq!(restored.active_history().0, 1);
     assert_eq!(restored.open().items.len(), 3);
@@ -72,30 +90,14 @@ async fn exercise(window: usize, input: String) -> Result<()> {
 }
 
 // Ignore the requested cap to simulate a provider returning an inflated handoff.
-async fn verbose_model(
-    failures: usize,
-) -> Result<(LlmClient, Arc<AtomicUsize>, tokio::task::JoinHandle<()>)> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let url = format!("http://{}", listener.local_addr()?);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let seen = calls.clone();
-    let router = Router::new().route(
-        "/chat/completions",
-        post(move |Json(_): Json<Value>| {
-            let large = seen.fetch_add(1, Ordering::Relaxed) < failures;
-            async move {
-                let content = if large { " verbose".repeat(4000) } else { "handoff".to_owned() };
-                Json(json!({"choices":[{"message":{"role":"assistant","content":content}}]}))
-            }
-        }),
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    Ok((LlmClient::new(url, None, "small".into()).with_window(Some(4096)), calls, server))
+async fn verbose_model(failures: usize) -> Result<(LlmClient, Arc<std::sync::Mutex<Vec<Value>>>)> {
+    scripted_model(move |n| Ok(if n <= failures { " verbose".repeat(4000) } else { "handoff".to_owned() }))
+        .await
 }
 
 #[tokio::test]
 async fn proactive_failure_keeps_full_request_but_manual_and_required_fail() -> Result<()> {
-    let (llm, _, server) = verbose_model(usize::MAX).await?;
+    let (llm, _) = verbose_model(usize::MAX).await?;
     let manager = Manager::new(&llm, "mandatory", &[])?;
     let conversations = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
     let conv = conversations.create("test", None).await?;
@@ -119,13 +121,12 @@ async fn proactive_failure_keeps_full_request_but_manual_and_required_fail() -> 
     assert!(manager.estimate(&conv).await?.history >= manager.budget);
     assert!(manager.prepare(&conv, None, false).await.is_err());
     assert_eq!(conv.active_history().0, 0);
-    server.abort();
     Ok(())
 }
 
 #[tokio::test]
 async fn overflow_repartitions_nonshrinking_input() -> Result<()> {
-    let (llm, calls, server) = verbose_model(1).await?;
+    let (llm, calls) = verbose_model(1).await?;
     let manager = Manager::new(&llm, "mandatory", &[])?;
     let conversations = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
     let conv = conversations.create("test", None).await?;
@@ -137,7 +138,255 @@ async fn overflow_repartitions_nonshrinking_input() -> Result<()> {
     assert_eq!(cp.trigger, "overflow");
     assert!(usage.history < cp.before * 2 / 3);
     assert_eq!(messages.last().unwrap().content.as_deref(), Some("latest instruction"));
-    assert!(calls.load(Ordering::Relaxed) >= 4); // original, at least two parts, merge
-    server.abort();
+    assert!(calls.lock().unwrap().len() >= 4); // original, at least two parts, merge
+    Ok(())
+}
+
+async fn scripted_model(
+    reply: impl Fn(usize) -> Result<String, axum::http::StatusCode> + Send + Sync + 'static,
+) -> Result<(LlmClient, Arc<std::sync::Mutex<Vec<Value>>>)> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let reply = Arc::new(reply);
+    let router = Router::new().route(
+        "/chat/completions",
+        post(move |Json(request): Json<Value>| {
+            let result = {
+                let mut log = seen.lock().unwrap();
+                log.push(request);
+                reply(log.len())
+            };
+            async move {
+                result.map(|text| Json(json!({"choices":[{"message":{"role":"assistant","content":text}}]})))
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Ok((LlmClient::new(url, None, "small".into()).with_window(Some(4096)), requests))
+}
+
+fn sized(manager: &Manager<'_>, tokens: usize) -> Message {
+    let mut msg = Message::assistant(" a");
+    msg.content = Some(" a".repeat(tokens + 1 - manager.cost(&msg)));
+    // Correct for BPE boundaries at 4096 bytes.
+    let excess = manager.cost(&msg) - tokens;
+    let text = msg.content.as_mut().unwrap();
+    text.truncate(text.len() - 2 * excess);
+    if manager.cost(&msg) < tokens {
+        msg.content.as_mut().unwrap().push_str(" a");
+    }
+    assert_eq!(manager.cost(&msg), tokens);
+    msg
+}
+
+#[tokio::test]
+async fn automatic_and_manual_boundaries() -> Result<()> {
+    let (llm, log) = scripted_model(|_| Ok("summary".into())).await?;
+    let manager = Manager::new(&llm, "system", &[])?;
+    let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+    let command = ChatCommand::Compact { instructions: "keep paths".into() };
+    let threshold = manager.budget * 8 / 10;
+    for (tokens, cmd, trigger) in [
+        (threshold - 1, None, None),
+        (threshold, None, Some("auto")),
+        (127, Some(&command), None),
+        (128, Some(&command), Some("manual")),
+    ] {
+        let conv = chats.create("test", None).await?;
+        conv.commit_reply(&sized(&manager, tokens)).await?;
+        let calls = log.lock().unwrap().len();
+        let (_, usage, cp) = manager.prepare(&conv, cmd, false).await?;
+        assert_eq!(usage.compact_at, threshold);
+        assert_eq!(cp.as_ref().map(|c| c.trigger.as_str()), trigger);
+        assert_eq!(log.lock().unwrap().len() > calls, trigger.is_some());
+        if let Some(cp) = cp {
+            assert_eq!(cp.before, tokens);
+            assert_eq!(cp.after, usage.history);
+            assert!(cp.after < cp.before);
+        }
+    }
+    let log = log.lock().unwrap();
+    assert!(!log[0].to_string().contains("keep paths"));
+    assert!(log.last().unwrap()["messages"][0]["content"].as_str().unwrap().contains("keep paths"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_manual_compaction_does_not_rewrite_a_handoff_for_a_tiny_tail() -> Result<()> {
+    let (llm, log) =
+        scripted_model(|n| Ok(if n == 1 { " saved".repeat(150) } else { "replacement".into() })).await?;
+    let manager = Manager::new(&llm, "system", &[])?;
+    let db = Db::connect("sqlite::memory:").await?;
+    let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
+    let command = ChatCommand::Compact { instructions: String::new() };
+    conv.commit_reply(&Message::assistant(format!("original{}", " a".repeat(1800)))).await?;
+    conv.commit_reply(&Message::user("tail")).await?;
+    let (_, _, first) = manager.prepare(&conv, Some(&command), false).await?;
+    let first = first.unwrap();
+    assert_eq!(first.covered_until, 1);
+    conv.checkpoint(first).await?;
+    assert!(manager.prepare(&conv, Some(&command), false).await?.2.is_none());
+    assert_eq!(log.lock().unwrap().len(), 1);
+    conv.commit_reply(&Message::assistant(" more".repeat(2900))).await?;
+    conv.commit_reply(&Message::user("latest-marker")).await?;
+    let (messages, usage, second) = manager.prepare(&conv, None, false).await?;
+    let second = second.unwrap();
+    assert_eq!(second.covered_until, 3);
+    assert_eq!(second.trigger, "auto");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[2].content.as_deref(), Some("latest-marker"));
+    let requests = json!(&log.lock().unwrap()[1..]).to_string();
+    assert!(requests.contains("Prior handoff:  saved") && requests.contains("tail"));
+    assert!(!requests.contains("original") && !requests.contains("latest-marker"));
+    conv.checkpoint(second).await?;
+    let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap();
+    let (replay, estimate, cp) = manager.prepare(&restored, None, false).await?;
+    assert_eq!(json!(replay), json!(messages));
+    assert_eq!(estimate.history, usage.history);
+    assert!(cp.is_none());
+    assert_eq!(restored.open().items.len(), 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn overflow_can_shrink_a_prefix_even_if_latest_exceeds_retry_target() -> Result<()> {
+    let (llm, log) = scripted_model(|_| Ok("handoff".into())).await?;
+    let manager = Manager::new(&llm, "system", &[])?;
+    let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+    let conv = chats.create("test", None).await?;
+    conv.commit_reply(&Message::assistant(" old".repeat(500))).await?;
+    let latest = Message::user(" new".repeat(1800));
+    conv.commit_reply(&latest).await?;
+    let (messages, usage, cp) = manager.prepare(&conv, None, true).await?;
+    let cp = cp.unwrap();
+    assert_eq!(cp.trigger, "overflow");
+    assert!(cp.after < cp.before && cp.after < usage.budget);
+    assert_eq!(json!(messages.last()), json!(latest));
+    assert_eq!(log.lock().unwrap().len(), 1);
+    conv.commit_reply(&Message::user(" big".repeat(manager.budget))).await?;
+    assert!(manager.prepare(&conv, None, true).await.is_err());
+    assert_eq!(log.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn summary_overflow_retries_smaller_chunks_but_bad_requests_do_not_retry() -> Result<()> {
+    use axum::http::StatusCode;
+    let (llm, log) =
+        scripted_model(|n| if n == 1 { Err(StatusCode::PAYLOAD_TOO_LARGE) } else { Ok("summary".into()) })
+            .await?;
+    let manager = Manager::new(&llm, "system", &[])?;
+    let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+    let conv = chats.create("test", None).await?;
+    conv.commit_reply(&sized(&manager, 2000)).await?;
+    let command = ChatCommand::Compact { instructions: String::new() };
+    let (_, _, cp) = manager.prepare(&conv, Some(&command), false).await?;
+    assert_eq!(cp.unwrap().summary, "summary");
+    {
+        let log = log.lock().unwrap();
+        assert!(log.len() >= 4);
+        assert!(log[1].to_string().len() < log[0].to_string().len());
+        assert!(log[1]["messages"][0]["content"].as_str().unwrap().starts_with(PART));
+        assert!(log.last().unwrap()["messages"][0]["content"].as_str().unwrap().starts_with(PROMPT));
+    }
+    let (llm, log) = scripted_model(|_| Err(StatusCode::BAD_REQUEST)).await?;
+    let manager = Manager::new(&llm, "system", &[])?;
+    assert!(manager.prepare(&conv, Some(&command), false).await.is_err());
+    assert_eq!(log.lock().unwrap().len(), 1);
+    assert_eq!(conv.active_history().0, 0);
+    assert_eq!(conv.open().usage.unwrap().history, 2000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reasoning_headroom_does_not_expand_the_stored_summary_budget() -> Result<()> {
+    let (llm, log) = scripted_model(|i| Ok(if i == 1 { " a".repeat(200) } else { "short".into() })).await?;
+    let manager = Manager::new(&llm, "system", &[])?;
+    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    conv.commit_reply(&sized(&manager, 300)).await?;
+    let command = ChatCommand::Compact { instructions: String::new() };
+    let (_, _, cp) = manager.prepare(&conv, Some(&command), false).await?;
+    assert_eq!(cp.unwrap().summary, "short");
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert!((151..=1024).contains(&log[0]["max_tokens"].as_u64().unwrap()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_compaction_updates_one_handoff() -> Result<()> {
+    let (llm, log) =
+        scripted_model(|i| Ok(if i == 1 { "keep src/retry.rs".into() } else { "updated".into() })).await?;
+    let manager = Manager::new(&llm, "system", &[])?;
+    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let command = ChatCommand::Compact { instructions: String::new() };
+    for _ in 0..3 {
+        conv.commit_reply(&sized(&manager, 1500)).await?;
+        let (_, _, cp) = manager.prepare(&conv, Some(&command), false).await?;
+        let cp = cp.unwrap();
+        assert!(!cp.summary.is_empty());
+        assert!(cp.after < cp.before);
+        conv.checkpoint(cp).await?;
+    }
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 3);
+    assert!(log[1].to_string().contains("src/retry.rs"));
+    assert!(log[1]["messages"][0]["content"].as_str().unwrap().contains(UPDATE));
+    assert!(!log[2].to_string().contains("src/retry.rs"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn checkpoint_budget_includes_fixed_costs_across_windows() -> Result<()> {
+    let db = Db::connect("sqlite::memory:").await?;
+    let chats = Conversations::load(db).await?;
+    let (base, log) = scripted_model(|_| Ok(" handoff".repeat(30))).await?;
+    let system = " fixed".repeat(3500);
+    let mut llm = base;
+    for window in [16384, 32768, 65536, 131072, 200000, 262144, 1048576] {
+        llm.window = window;
+        let manager = Manager::new(&llm, &system, &[])?;
+        let conv = chats.create("test", None).await?;
+        let cap = window * 3 / 10 - manager.fixed;
+        let retained = (cap * 2 / 3).min(32768);
+        conv.commit_reply(&Message::user("Continue editing module A")).await?;
+        // One group above the boundary and one that fits the tail exactly.
+        conv.commit_reply(&Message::assistant(" history".repeat(retained + 256))).await?;
+        let tail = sized(&manager, retained);
+        conv.commit_reply(&tail).await?;
+        let command = ChatCommand::Compact { instructions: String::new() };
+        let (messages, usage, cp) = manager.prepare(&conv, Some(&command), false).await?;
+        let cp = cp.unwrap();
+        assert_eq!(cp.covered_until, 2);
+        assert_eq!(usage.history, retained + usage.summary);
+        assert_eq!(json!(messages.last()), json!(tail));
+        assert!(cp.after + usage.fixed <= window * 3 / 10);
+        assert!(usage.summary < 16384);
+        assert!(
+            log.lock().unwrap().last().unwrap()["messages"][0]["content"].as_str().unwrap().contains(CURRENT)
+        );
+        conv.checkpoint(cp).await?;
+        assert!(manager.prepare(&conv, None, false).await?.2.is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversized_fixed_costs_do_not_force_a_retry_loop() -> Result<()> {
+    let (llm, log) = scripted_model(|_| Ok("summary".into())).await?;
+    let system = " fixed".repeat(1400);
+    let manager = Manager::new(&llm, &system, &[])?;
+    assert!(manager.fixed > llm.window * 3 / 10);
+    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    conv.commit_reply(&sized(&manager, manager.budget)).await?;
+    conv.commit_reply(&Message::user("keep this")).await?;
+    let (messages, usage, cp) = manager.prepare(&conv, None, false).await?;
+    assert_eq!(messages.last().unwrap().content.as_deref(), Some("keep this"));
+    assert!(usage.history < usage.budget);
+    conv.checkpoint(cp.unwrap()).await?;
+    assert!(manager.prepare(&conv, None, false).await?.2.is_none());
+    assert_eq!(log.lock().unwrap().len(), 1);
     Ok(())
 }

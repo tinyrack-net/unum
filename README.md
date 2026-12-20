@@ -403,13 +403,29 @@ At 80% of the available history budget it summarizes older exchanges in bounded
 batches with that same model. Switching models affects the next turn, not
 other idle chats. The original transcript stays available; expand the compact
 marker to inspect the handoff. Summaries can lose details and incur model fees.
+A checkpoint targets at most 30% of the full window **including** the system
+prompt and tools. Of the remaining allowance about two thirds go to recent
+exchanges (up to 32,768 tokens) and one third to a single updated handoff
+(up to 16,384 text tokens). Tool exchanges stay together. Fixed costs or a
+protected latest request may leave too little space for a handoff at 30%; in
+that case the actual input budget takes precedence. A request that cannot fit
+is rejected rather than silently truncated. A failed proactive summary may be
+skipped while the input still fits. Each generation gets at most one overflow
+recovery; no partial summary replaces a saved checkpoint.
+
 The context window is automatic, using provider metadata and built-in model
 limits. A chat saved with an override keeps it. Unknown models default to
 32,768 tokens. Counts are estimates, particularly for models without a
 matching tokenizer.
 
 Run `scripts/test.sh ui-context` for the mock switch and command flow, or
-`cargo test -p unum-core million_to_256k -- --ignored` for the large fixture.
+`cargo test -p unum-core million_to_ -- --ignored` for large switch fixtures.
+After `cargo build -p unum-core`, `uv run scripts/eval_compact.py --scenario coding
+--manual 10` runs a local mock evaluation (`chat` and `tools` are also available).
+Adding `--live` is **billable**: uses `opencode-go/deepseek-v4.1-flash` with
+`BIFROST_BASE_URL` and `BIFROST_DEV_API_KEY` or the LLM settings in `deploy/.env`.
+The disposable server receives synthetic records only. The report separates
+protocol checks from exact-string recall and obsolete-value mentions.
 
 ## Tests
 

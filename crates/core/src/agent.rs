@@ -388,6 +388,7 @@ impl Runner<'_> {
             }
             step = step.saturating_add(1);
             let summary_id = Uuid::new_v4();
+            let mut recovered = false;
             let mut overflow = false;
             let mut emitted = false;
             let mut manager = crate::context::Manager::for_chat(Some(conv), turn.llm, system, specs)?;
@@ -397,7 +398,7 @@ impl Runner<'_> {
                 let (mut messages, usage, checkpoint) = tokio::select! {
                     biased;
                     _=stopped(&mut stop)=>return Ok(Outcome::Cancelled),
-                    result=manager.prepare(conv,command,overflow)=>result?,
+                    result=manager.prepare(conv,command,std::mem::take(&mut overflow))=>result?,
                 };
                 if let Some(cp) = checkpoint {
                     conv.checkpoint(cp).await?;
@@ -469,7 +470,10 @@ impl Runner<'_> {
                         turn.server.models.record_vision(&key, false).await?;
                         continue;
                     }
-                    Err(e) if !overflow && e.is::<crate::llm::Overflow>() => overflow = true,
+                    Err(e) if !recovered && e.is::<crate::llm::Overflow>() => {
+                        recovered = true;
+                        overflow = true;
+                    }
                     r => {
                         let (reply, actual) = r?;
                         if let Some(w) = worker {
