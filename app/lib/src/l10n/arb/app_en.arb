@@ -827,6 +827,14 @@
   "environmentsNoEnvironmentsYet": "No environments yet",
   "environmentsAddASandboxSoTheAgentHas": "Add a sandbox so Unum has somewhere to run code.",
   "environmentsAddEnvironment": "Add environment",
+  "environmentDisconnect": "Disconnect",
+  "environmentDisconnectTitle": "Disconnect {name}?",
+  "@environmentDisconnectTitle": {"placeholders": {"name": {"type": "String"}}},
+  "environmentDisconnectHint": "This revokes the pairing. The environment and its files are not deleted.",
+  "environmentDisconnectDone": "Disconnected {name}",
+  "@environmentDisconnectDone": {"placeholders": {"name": {"type": "String"}}},
+  "environmentEmpty": "No environments yet",
+  "environmentConnectHint": "Connect an environment to run code.",
   "environmentToggleHint": "Turn an environment off to pause access without disconnecting it.",
   "environmentsConnected": "Connected",
   "environmentsRepairing": "Repairing",
@@ -1313,7 +1321,7 @@
       }
     }
   },
-  "vaultIntroduction": "Sign-ins and tokens Unum uses on your behalf, and the sign-in state its browser keeps between sessions. They are sealed on the server: Unum can use them but never read them, and this page never shows them. Delete a saved browser sign-in to sign the browser out of that site.",
+  "vaultIntroduction": "Sign-ins, tokens and browser sessions are encrypted on the server. Unum can use them but never read their values. Values aren’t shown here. Delete a saved browser sign-in to sign out of that site.",
   "vaultStoredCredentials": "Stored credentials",
   "vaultSetupHint": "Added when Unum asks you to sign in or connect a service.",
   "vaultNothingStoredYet": "Nothing stored yet.",

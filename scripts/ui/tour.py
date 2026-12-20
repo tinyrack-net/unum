@@ -133,54 +133,60 @@ async def pointer_states(page: Page, group):
         problems.append(f"Expected distinct hover/press and restored resting surface: {fills}")
 
 
-def check_card_alignment(path: pathlib.Path, size: str, scheme: str, skills: bool):
-    """Compare painted content, not the Flutter semantics containers.
+def check_settings_alignment(path: pathlib.Path, size: str, scheme: str, skills: bool):
+    """Check the painted toggle text and the inset rules of the seeded skill list."""
+    frame = Image.open(path).convert('L')
+    desktop = size == 'desktop'
+    # The split pane adds a 256px sidebar and a 1px divider. PageBody and
+    # TRSettingsGroup each inset their contents by 16px in these viewports.
+    left = (257 if desktop else 0) + 16
+    right = frame.width - 16
+    center = (left + right) // 2
+    canvas = frame.getpixel((left - 3, 98))
+    # The MCP introduction can wrap. Find the first rounded group's fill
+    # just inside its leading edge, outside the text column.
+    def filled(y):
+        return abs(frame.getpixel((left + 6, y)) - canvas) >= 4
 
-    Sample the left strip of the two settings cards in the tour's fixed
-    viewports. Exclude navigation, the introductory paragraph and switches.
-    Allow for a one-pixel difference in glyph bearings and antialiasing.
-    """
-    image = Image.open(path).convert("L")
-    desktop = size == "desktop"
-    x = 265 if desktop else 10
-    top = 115 if desktop else (210 if skills else 155)
-    bottom = (350 if skills else 305) if desktop else (495 if skills else 380)
-    if skills:
-        # Find the first long rule below the header, then compare its endpoints
-        # to the vertical borders on the preceding scanline. Ignore glyphs.
-        center = (x + image.width) // 2
-        for y in range(bottom, image.height - 2):
-            color = image.getpixel((center, y))
-            background = image.getpixel((center, y - 2))
-            # CanvasKit tiles may round a partially covered pixel differently.
-            if abs(color - background) < 4 or not all(
-                abs(image.getpixel((center + dx, y)) - color) <= 1 for dx in (-120, -60, 60, 120)
-            ):
-                continue
-            borders = [i for i in range(x, image.width) if image.getpixel((i, y - 2)) != background]
-            if len(borders) != 2:
-                continue
-            left, right = borders
-            if not all(abs(image.getpixel((i, y)) - color) <= 1 for i in range(left + 1, right)):
-                problems.append(f"{path.name}: divider does not reach both borders at y={y}")
-            break
-        else:
-            problems.append(f"{path.name}: missing Skills divider")
-    strip = image.crop((x, top, x + 120, bottom))
-    ink = strip.point(lambda v: 255 if (v > 120 if scheme == "dark" else v < 160) else 0)
+    top = next((y for y in range(75, 240) if all(filled(y + dy) for dy in range(32))), None)
+    if top is None:
+        problems.append(f'{path.name}: missing access toggle group')
+        return
+    bottom = next((y for y in range(top, frame.height) if not filled(y)), frame.height)
+    ink = frame.point(lambda v: 255 if (v > 120 if scheme == 'dark' else v < 160) else 0)
     starts = []
     previous = -1
-    for y in range(ink.height):
-        bounds = ink.crop((0, y, ink.width, y + 1)).getbbox()
-        if not bounds:
+    for y in range(top, bottom):
+        bounds = ink.crop((left, y, left + 130, y + 1)).getbbox()
+        if bounds:
+            if y - previous > 3:
+                starts.append(bounds[0])
+            else:
+                starts[-1] = min(starts[-1], bounds[0])
+            previous = y
+    if len(starts) < 2 or max(starts) - min(starts) > 1 or abs(min(starts) - 16) > 1:
+        problems.append(f'{path.name}: toggle title/description starts: {starts}')
+    if not skills:
+        return
+    # A skill's 20px icon and 16px gap shift both label and divider.
+    start, end = left + 52, right - 16
+    rules = []
+    for y in range(bottom, frame.height - 2):
+        color = frame.getpixel((center, y))
+        if any(abs(frame.getpixel((center, y + dy)) - color) < 4 for dy in (-2, 2)):
             continue
-        if not starts or y - previous > 3:
-            starts.append(bounds[0])
-        else:
-            starts[-1] = min(starts[-1], bounds[0])
-        previous = y
-    if len(starts) < 4 or max(starts) - min(starts) > 1:
-        problems.append(f"{path.name}: inconsistent card content starts: {starts}")
+        if any(abs(frame.getpixel((center + dx, y)) - color) > 1 for dx in range(-110, 111, 4)):
+            continue
+        lo, hi = frame.crop((start, y, end, y + 1)).getextrema()
+        if hi - lo > 1 or any(abs(frame.getpixel((x, y)) - color) <= 1 for x in (start - 1, end)):
+            problems.append(f'{path.name}: expected divider [{start}, {end}) at y={y}')
+        rules.append(y)
+    if len(rules) < 2:
+        problems.append(f'{path.name}: missing Skills dividers')
+    for y, stop in zip(rules, rules[1:]):
+        bounds = ink.crop((start - 8, y + 1, center, stop)).getbbox()
+        if not bounds or abs(bounds[0] - 8) > 1:
+            problems.append(f'{path.name}: label does not align with divider at y={y}')
 
 
 async def shot(page: Page, name: str):
@@ -203,7 +209,7 @@ async def shot(page: Page, name: str):
             path = OUT / f"{name}-{size}-{scheme}.png"
             await page.screenshot(path=path)
             if name in {"11c-settings-skills", "11c-settings-mcp"}:
-                check_card_alignment(path, size, scheme, name.endswith("skills"))
+                check_settings_alignment(path, size, scheme, name.endswith("skills"))
             if scheme == "dark":
                 check_dark_text(path)
     await page.set_viewport_size({"width": 1280, "height": 800})

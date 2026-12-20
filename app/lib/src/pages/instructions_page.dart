@@ -106,58 +106,62 @@ class _InstructionsPageState extends State<InstructionsPage> {
       children: [
         if (error != null) ErrorAlert(error!),
         if (saved == null && !busy) TRButton(onPressed: request, child: Text(l.routerRetry)),
-        if (saved != null)
-          Section(
-            title: l.instructionsEnable,
-            description: l.instructionsHint,
-            trailing: TRSwitch(
-              semanticLabel: l.instructionsEnable,
-              checked: enabled,
-              disabled: busy,
-              onCheckedChange: (v) => setState(() {
-                enabled = v;
-                confirmed = false;
-              }),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRSpacing.medium,
-              children: [
-                TRTextarea(
-                  controller: controller,
-                  enabled: !busy,
-                  placeholder: l.instructionsExample,
-                  minLines: 8,
-                  onChanged: (_) => setState(() => confirmed = false),
-                ),
-                TRText('$count / ${CustomInstructions.limit}', color: TRTextColor.muted),
-                if (invalid) ErrorAlert(l.instructionsLimit),
-                Wrap(
-                  spacing: TRSpacing.small,
-                  runSpacing: TRSpacing.small,
-                  children: [
-                    TRButton(
-                      onPressed: busy || invalid || !dirty
-                          ? null
-                          : () => request(CustomInstructions(enabled: enabled, content: controller.text)),
-                      child: Text(l.commonSave),
-                    ),
-                    TRButton(
-                      appearance: TRAppearance.ghost,
-                      onPressed: busy || !dirty ? null : () => setState(restore),
-                      child: Text(l.commonCancel),
-                    ),
-                    TRButton(
-                      appearance: TRAppearance.ghost,
-                      onPressed: busy ? null : reset,
-                      child: Text(l.instructionsReset),
-                    ),
-                  ],
-                ),
-                if (confirmed) TRText(l.instructionsSaved),
-              ],
-            ),
+        if (saved != null) ...[
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow.toggle(
+                label: Text(l.instructionsEnable),
+                description: Text(l.instructionsHint),
+                checked: enabled,
+                onChanged: busy
+                    ? null
+                    : (v) => setState(() {
+                        enabled = v;
+                        confirmed = false;
+                      }),
+              ),
+            ],
           ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: TRSpacing.medium,
+            children: [
+              TRTextarea(
+                controller: controller,
+                enabled: !busy,
+                placeholder: l.instructionsExample,
+                minLines: 8,
+                onChanged: (_) => setState(() => confirmed = false),
+              ),
+              TRText('$count / ${CustomInstructions.limit}', color: TRTextColor.muted),
+              if (invalid) ErrorAlert(l.instructionsLimit),
+              Wrap(
+                spacing: TRSpacing.small,
+                runSpacing: TRSpacing.small,
+                children: [
+                  TRButton(
+                    intent: TRIntent.primary,
+                    onPressed: busy || invalid || !dirty
+                        ? null
+                        : () => request(CustomInstructions(enabled: enabled, content: controller.text)),
+                    child: Text(l.commonSave),
+                  ),
+                  TRButton(
+                    appearance: TRAppearance.ghost,
+                    onPressed: busy || !dirty ? null : () => setState(restore),
+                    child: Text(l.commonCancel),
+                  ),
+                  TRButton(
+                    appearance: TRAppearance.ghost,
+                    onPressed: busy ? null : reset,
+                    child: Text(l.instructionsReset),
+                  ),
+                ],
+              ),
+              if (confirmed) TRText(l.instructionsSaved),
+            ],
+          ),
+        ],
       ],
     );
   }

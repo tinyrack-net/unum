@@ -366,7 +366,7 @@ class _FilesState extends State<FilesSettings> {
     }
   }
 
-  Widget row(FileTransfer t) {
+  TRNavigationRow row(FileTransfer t) {
     final l = context.l10n;
     final f = t.file;
     final expires = t.expiresAt;
@@ -529,26 +529,31 @@ class _FilesState extends State<FilesSettings> {
           TRText(l.filesResults(matches), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
         if (data == null && busy)
           LoadingRegion(
-            child: Section.list(
-              title: l.filesAll,
-              children: [
-                for (final width in [.58, .38, .69])
-                  TRNavigationRow(
-                    leading: const Icon(LucideIcons.arrowDownLeft),
-                    label: LoadingLine(width),
-                    description: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [LoadingLine(1 - width / 2), LoadingLine(width)],
+            child: TRNavigationSection(
+              label: Semantics(header: true, child: Text(l.filesAll)),
+              child: TRSettingsGroup(
+                children: [
+                  for (final width in [.58, .38, .69])
+                    TRNavigationRow(
+                      leading: const Icon(LucideIcons.arrowDownLeft),
+                      label: LoadingLine(width),
+                      description: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [LoadingLine(1 - width / 2), LoadingLine(width)],
+                      ),
+                      trailing: loadingMenu,
                     ),
-                    trailing: loadingMenu,
-                  ),
-              ],
+                ],
+              ),
             ),
           )
         else if (data != null && groups.isEmpty)
           TRText(data.transfers.isEmpty ? l.filesNoSharedFilesYet : l.filesNoMatch, color: TRTextColor.muted),
         for (final group in groups.entries)
-          Section.list(title: group.key, children: group.value.map(row).toList()),
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(group.key)),
+            child: TRSettingsGroup(children: group.value.map(row).toList()),
+          ),
         if (matches > limit)
           TRButton(onPressed: () => setState(() => limit += 50), child: Text(l.commonLoadMore)),
       ],

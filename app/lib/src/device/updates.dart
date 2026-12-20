@@ -51,17 +51,21 @@ enum _Check { idle, automatic, manual }
 final _check = ValueNotifier(_Check.idle);
 
 class UpdateRow extends StatelessWidget {
-  const UpdateRow({required this.device, super.key});
+  const UpdateRow({required this.device, this.builder, super.key});
+  final Widget Function(TRNavigationRow row)? builder;
   final DeviceFeatures device;
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: _check,
-    builder: (context, state, _) => TRNavigationRow(
-      leading: state == _Check.idle ? const Icon(LucideIcons.refreshCw) : const TRSpinner(),
-      label: Text(state == _Check.idle ? context.l10n.updateCheck : context.l10n.updateChecking),
-      disclosure: false,
-      onPressed: state == _Check.manual ? null : () => checkUpdates(context, device, manual: true),
-    ),
+    builder: (context, state, _) {
+      final row = TRNavigationRow(
+        leading: state == _Check.idle ? const Icon(LucideIcons.refreshCw) : const TRSpinner(),
+        label: Text(state == _Check.idle ? context.l10n.updateCheck : context.l10n.updateChecking),
+        disclosure: false,
+        onPressed: state == _Check.manual ? null : () => checkUpdates(context, device, manual: true),
+      );
+      return builder?.call(row) ?? row;
+    },
   );
 }
 

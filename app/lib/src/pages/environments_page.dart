@@ -140,11 +140,12 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   }
 
   Future<void> _delete(EnvInfo env) async {
+    final l = context.l10n;
     final ok = await showTRAlertDialog<bool>(
       context: context,
       builder: (context) => TRAlertDialog(
-        title: Text('Disconnect ${env.name}?'),
-        description: const Text('This revokes the pairing. The environment and its files are not deleted.'),
+        title: Text(context.l10n.environmentDisconnectTitle(env.name)),
+        description: Text(context.l10n.environmentDisconnectHint),
         actions: [
           TRButton(
             appearance: TRAppearance.ghost,
@@ -154,7 +155,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
           TRButton(
             intent: TRIntent.danger,
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Disconnect'),
+            child: Text(context.l10n.environmentDisconnect),
           ),
         ],
       ),
@@ -162,7 +163,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     if (ok != true) return;
     await _run(env.name, () async {
       await _api.deleteEnv(env.name);
-      return 'Disconnected ${env.name}';
+      return l.environmentDisconnectDone(env.name);
     });
   }
 
@@ -190,237 +191,113 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
         ],
       ),
       children: [
-        TRText(context.l10n.environmentToggleHint, color: TRTextColor.muted),
         if (_error != null) ErrorAlert(_error!),
         if (envs == null && _error == null)
           const LoadingRegion(
-            child: Column(spacing: TRSpacing.large, children: [_loadingEnvironment, _loadingEnvironment]),
+            child: LoadingRows(
+              settings: true,
+              widths: [.42, .56],
+              description: true,
+              leading: Icon(LucideIcons.laptop),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [loadingSwitch, loadingMenu]),
+            ),
           )
         else if (envs == null)
           TRButton(onPressed: _refresh, child: Text(context.l10n.routerRetry))
         else if (envs.isEmpty)
-          _Empty(onAdd: _create)
-        else
-          for (final env in envs)
-            _EnvCard(
-              env: env,
-              busy: _busy == env.name,
-              onToggle: _busy == null ? (v) => _toggle(env, v) : null,
-              onEdit: () => _edit(env),
-              onDelete: () => _delete(env),
-            ),
+          TRSettingsGroup(
+            children: [
+              TRNavigationRow(
+                leading: const Icon(LucideIcons.server),
+                label: Text(context.l10n.environmentEmpty),
+                description: Text(context.l10n.environmentConnectHint),
+                onPressed: _create,
+              ),
+            ],
+          )
+        else ...[
+          TRSettingsGroup(
+            children: [
+              for (final env in envs)
+                _environmentRow(
+                  context,
+                  env: env,
+                  busy: _busy == env.name,
+                  onToggle: _busy == null ? (v) => _toggle(env, v) : null,
+                  onEdit: () => _edit(env),
+                  onDelete: () => _delete(env),
+                ),
+            ],
+          ),
+          TRText(context.l10n.environmentToggleHint, color: TRTextColor.muted),
+        ],
       ],
     );
   }
 }
 
-class _Empty extends StatelessWidget {
-  const _Empty({required this.onAdd});
+TRNavigationRow _environmentRow(
+  BuildContext context, {
+  required EnvInfo env,
+  required bool busy,
+  required ValueChanged<bool>? onToggle,
+  required VoidCallback onEdit,
+  required VoidCallback onDelete,
+}) {
+  final colors = context.tinyrackTheme;
+  final isNode = env.provider == 'node';
+  final (stateColor, stateLabel) = switch (env.state) {
+    'connected' => (colors.successForeground, context.l10n.environmentsConnected),
+    _ => (colors.textMuted, context.l10n.environmentsDisconnected),
+  };
+  final meta = <String>[
+    stateLabel,
+    if (!env.enabled) context.l10n.agentsDisabled,
+    if (env.displayName != env.name) env.name,
+    if (env.wsl case final wsl?)
+      'WSL ${wsl.version} · ${wsl.parentEnv}'
+    else
+      isNode ? context.l10n.environmentsComputer : context.l10n.environmentsSandbox,
+    if (env.hostname != null && isNode) env.hostname!,
+  ];
 
-  final VoidCallback onAdd;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.tinyrackTheme;
-    return Container(
-      padding: const EdgeInsets.all(TRSpacing.twoExtraLarge),
-      decoration: BoxDecoration(
-        border: Border.all(color: colors.border),
-        borderRadius: const BorderRadius.all(TRRadii.large),
-      ),
-      child: Column(
-        spacing: TRSpacing.medium,
-        children: [
-          Icon(LucideIcons.server, size: TRSpacing.extraLarge, color: colors.textMuted),
-          const TRText('No environments yet', variant: TRTextVariant.headingSm),
-          const TRText(
-            'Connect an environment to run code.',
-            color: TRTextColor.muted,
-            align: TRTextAlign.center,
+  return TRNavigationRow.staticContent(
+    leading: Icon(isNode ? LucideIcons.laptop : LucideIcons.box, color: stateColor),
+    label: Text(env.displayName),
+    description: Text([meta.join(' · '), if (env.description.isNotEmpty) env.description].join('\n')),
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          container: true,
+          child: TRSwitch(
+            semanticLabel: env.displayName,
+            checked: env.enabled,
+            disabled: onToggle == null,
+            onCheckedChange: onToggle,
           ),
-          TRButton(
-            onPressed: onAdd,
-            leading: const Icon(LucideIcons.plus),
-            child: Text(context.l10n.environmentsAddEnvironment),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-const _loadingEnvironment = TRCard(
-  padding: TRCardPadding.lg,
-  child: Row(
-    spacing: TRSpacing.medium,
-    children: [
-      SizedBox.square(
-        dimension: TRControlMetrics.largeHeight,
-        child: TRSkeleton(shape: TRSkeletonShape.rectangle),
-      ),
-      Expanded(
-        child: Column(
-          spacing: TRSpacing.extraSmall,
-          children: [
-            Row(
-              spacing: TRSpacing.small,
-              children: [
-                Flexible(child: LoadingLine(.8)),
-                Flexible(child: LoadingLine(.45)),
-              ],
-            ),
-            LoadingLine(.65),
-          ],
         ),
-      ),
-      loadingSwitch,
-      loadingMenu,
-    ],
-  ),
-);
-
-class _EnvCard extends StatelessWidget {
-  const _EnvCard({
-    required this.env,
-    required this.busy,
-    required this.onToggle,
-    required this.onEdit,
-    required this.onDelete,
-  });
-
-  final EnvInfo env;
-  final bool busy;
-  final ValueChanged<bool>? onToggle;
-  final VoidCallback onEdit;
-  final VoidCallback onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.tinyrackTheme;
-    final isNode = env.provider == 'node';
-    final (stateColor, stateLabel) = switch (env.state) {
-      'connected' => (colors.successForeground, context.l10n.environmentsConnected),
-      _ => (colors.textMuted, context.l10n.environmentsDisconnected),
-    };
-    final meta = <String>[
-      if (!env.enabled) context.l10n.agentsDisabled,
-      if (env.displayName != env.name) env.name,
-      if (env.wsl case final wsl?)
-        'WSL ${wsl.version} · ${wsl.parentEnv}'
-      else
-        isNode ? 'Computer' : 'Sandbox',
-      if (env.hostname != null && isNode) env.hostname!,
-    ];
-    final phone = TRUiDensityScope.of(context) == TRUiDensity.comfortable;
-    final status = _StatusDot(color: stateColor, label: stateLabel);
-    final actions = <Widget>[
-      Semantics(
-        container: true,
-        child: TRSwitch(
-          semanticLabel: env.displayName,
-          checked: env.enabled,
-          disabled: onToggle == null,
-          onCheckedChange: onToggle,
-        ),
-      ),
-      if (busy)
-        const TRSpinner()
-      else
-        TRMenu.icon(
-          icon: const Icon(LucideIcons.ellipsis),
-          label: context.l10n.environmentActions(env.displayName),
-          menuChildren: [
-            TRMenuItem(
-              leadingIcon: const Icon(LucideIcons.pencil),
-              onPressed: onEdit,
-              child: Text(context.l10n.commonEdit),
-            ),
-            TRMenuItem(
-              leadingIcon: const Icon(LucideIcons.unlink),
-              onPressed: onDelete,
-              child: const Text('Disconnect'),
-            ),
-          ],
-        ),
-    ];
-    return TRCard(
-      padding: TRCardPadding.lg,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.medium,
-        children: [
-          Row(
-            spacing: TRSpacing.medium,
-            children: [
-              Container(
-                width: TRControlMetrics.largeHeight,
-                height: TRControlMetrics.largeHeight,
-                decoration: BoxDecoration(
-                  color: colors.surfaceMuted,
-                  borderRadius: const BorderRadius.all(TRRadii.large),
-                ),
-                child: Icon(
-                  isNode ? LucideIcons.laptop : LucideIcons.box,
-                  size: TRControlMetrics.largeIcon,
-                  color: colors.text,
-                ),
+        if (busy)
+          const TRSpinner()
+        else
+          TRMenu.icon(
+            icon: const Icon(LucideIcons.ellipsis),
+            label: context.l10n.environmentActions(env.displayName),
+            menuChildren: [
+              TRMenuItem(
+                leadingIcon: const Icon(LucideIcons.pencil),
+                onPressed: onEdit,
+                child: Text(context.l10n.commonEdit),
               ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: TRSpacing.extraSmall,
-                  children: [
-                    Row(
-                      spacing: TRSpacing.small,
-                      children: [
-                        Flexible(
-                          child: TRText(env.displayName, variant: TRTextVariant.headingSm, truncate: !phone),
-                        ),
-                        if (!phone) status,
-                      ],
-                    ),
-                    TRText(meta.join('  ·  '), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-                  ],
-                ),
+              TRMenuItem(
+                leadingIcon: const Icon(LucideIcons.unlink),
+                onPressed: onDelete,
+                child: Text(context.l10n.environmentDisconnect),
               ),
-              if (!phone) ...actions,
             ],
           ),
-          if (env.description.isNotEmpty) TRText(env.description, variant: TRTextVariant.bodySm),
-          if (phone)
-            Row(
-              spacing: TRSpacing.medium,
-              children: [
-                Expanded(child: status),
-                ...actions,
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StatusDot extends StatelessWidget {
-  const _StatusDot({required this.color, required this.label});
-
-  final Color color;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    spacing: TRSpacing.extraSmall,
-    children: [
-      Container(
-        width: TRSpacing.small,
-        height: TRSpacing.small,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-      ),
-      Flexible(
-        child: TRText(label, variant: TRTextVariant.caption, color: TRTextColor.muted),
-      ),
-    ],
+      ],
+    ),
   );
 }
 

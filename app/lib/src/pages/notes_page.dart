@@ -161,6 +161,15 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
         leading: widget.leading,
         title: Text(editing ? context.l10n.notesSingle : context.l10n.notesTitle),
         contentMaxWidth: pageMaxWidth,
+        paneActions: [
+          if (!editing)
+            TRPaneAction(
+              intent: TRIntent.primary,
+              icon: LucideIcons.plus,
+              label: context.l10n.notesNew,
+              onPressed: !initialized || busy ? null : () => open(null),
+            ),
+        ],
       ),
       children: [
         if (error != null) ErrorAlert(error!),
@@ -224,37 +233,43 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
             ),
           )
         else if (!editing) ...[
-          Section(
-            title: context.l10n.notesAccess,
-            description: context.l10n.notesAccessHint,
-            child: !initialized
-                ? (error == null ? const LoadingRegion(child: LoadingField()) : const SizedBox.shrink())
-                : TRSelect<String>.controlled(
-                    presentation: TRSelectPresentation.adaptive(context),
-                    enabled: !busy,
-                    value: access,
-                    items: [
-                      TRSelectItem(value: 'off', label: context.l10n.mcpOff),
-                      TRSelectItem(value: 'read', label: context.l10n.commonReadOnly),
-                      TRSelectItem(value: 'read_write', label: context.l10n.environmentsReadWrite),
-                    ],
-                    onValueChange: (v) {
-                      if (v != null) {
-                        run(() async {
-                          await api.setNoteAccess(v);
-                          access = v;
-                        });
-                      }
-                    },
-                  ),
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(context.l10n.notesAccess)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: TRSpacing.small,
+              children: [
+                TRText(context.l10n.notesAccessHint, color: TRTextColor.muted),
+                !initialized
+                    ? (error == null ? const LoadingRegion(child: LoadingField()) : const SizedBox.shrink())
+                    : TRSelect<String>.controlled(
+                        presentation: TRSelectPresentation.adaptive(context),
+                        enabled: !busy,
+                        value: access,
+                        items: [
+                          TRSelectItem(value: 'off', label: context.l10n.mcpOff),
+                          TRSelectItem(value: 'read', label: context.l10n.commonReadOnly),
+                          TRSelectItem(value: 'read_write', label: context.l10n.environmentsReadWrite),
+                        ],
+                        onValueChange: (v) {
+                          if (v != null) {
+                            run(() async {
+                              await api.setNoteAccess(v);
+                              access = v;
+                            });
+                          }
+                        },
+                      ),
+              ],
+            ),
           ),
-          Section(
-            title: context.l10n.notesSaved,
-            description: context.l10n.notesScopeHint,
+          TRNavigationSection(
+            label: Semantics(header: true, child: Text(context.l10n.notesSaved)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: TRSpacing.medium,
               children: [
+                TRText(context.l10n.notesScopeHint, color: TRTextColor.muted),
                 TRSelect<String>.controlled(
                   presentation: TRSelectPresentation.adaptive(context),
                   enabled: initialized && !busy,
@@ -277,55 +292,45 @@ class _NotesPageState extends State<NotesPage> with ReloadOnReturn {
                 TRTextField(
                   label: context.l10n.notesSearch,
                   controller: search,
+                  trailingAction: TRFieldAction(
+                    label: context.l10n.commonSearch,
+                    icon: LucideIcons.search,
+                    onPressed: () => run(load),
+                  ),
                   onEditingComplete: search.clearComposing,
                   onSubmitted: (_) => run(load),
                 ),
-                Wrap(
-                  spacing: TRSpacing.small,
-                  runSpacing: TRSpacing.small,
-                  children: [
-                    TRButton(
-                      onPressed: busy ? null : () => run(load),
-                      child: Text(context.l10n.commonSearch),
-                    ),
-                    TRButton(
-                      intent: TRIntent.primary,
-                      onPressed: busy ? null : () => open(null),
-                      child: Text(context.l10n.notesNew),
-                    ),
-                  ],
-                ),
-                if (notes.isEmpty && busy && (!initialized || fetching))
-                  const LoadingRegion(
-                    child: LoadingRows(description: true, trailing: Icon(LucideIcons.chevronRight)),
-                  ),
-                if (notes.isEmpty && !busy && error == null)
-                  TRText(context.l10n.notesEmpty, color: TRTextColor.muted),
-                if (notes.isNotEmpty)
-                  TRNavigationGroup(
-                    children: [
-                      for (final n in notes)
-                        TRNavigationRow(
-                          label: Text(n.title),
-                          description: Text(
-                            '${label(n.project)} · ${n.content}',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onPressed: () => open(n),
-                        ),
-                    ],
-                  ),
-                if (appending)
-                  const LoadingRegion(child: LoadingRows(description: true, widths: [.52, .36]))
-                else if (more)
-                  TRButton(
-                    onPressed: busy ? null : () => run(() => load(append: true)),
-                    child: Text(context.l10n.commonLoadMore),
-                  ),
               ],
             ),
           ),
+          if (notes.isEmpty && busy && (!initialized || fetching))
+            const LoadingRegion(
+              child: LoadingRows(settings: true, description: true, trailing: Icon(LucideIcons.chevronRight)),
+            ),
+          if (notes.isEmpty && !busy && error == null)
+            TRText(context.l10n.notesEmpty, color: TRTextColor.muted),
+          if (notes.isNotEmpty)
+            TRSettingsGroup(
+              children: [
+                for (final n in notes)
+                  TRNavigationRow(
+                    label: Text(n.title),
+                    description: Text(
+                      '${label(n.project)} · ${n.content}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onPressed: () => open(n),
+                  ),
+              ],
+            ),
+          if (appending)
+            const LoadingRegion(child: LoadingRows(settings: true, description: true, widths: [.52, .36]))
+          else if (more)
+            TRButton(
+              onPressed: busy ? null : () => run(() => load(append: true)),
+              child: Text(context.l10n.commonLoadMore),
+            ),
         ],
       ],
     );

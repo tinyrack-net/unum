@@ -184,20 +184,20 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
       children: [
         if (error != null) ErrorAlert(error!),
 
-        if (widget.name == null)
-          Section(
-            title: context.l10n.capsulesInstalled,
-            description: context.l10n.capsulesIntroduction,
-            child: TRNavigationGroup(
+        if (widget.name == null) ...[
+          if (names == null && busy)
+            const LoadingRegion(
+              child: LoadingRows(
+                settings: true,
+                leading: Icon(LucideIcons.blocks),
+                trailing: Icon(LucideIcons.chevronRight),
+              ),
+            )
+          else if (names?.isEmpty ?? false)
+            Text(l.capsulesEmpty)
+          else if (names != null)
+            TRSettingsGroup(
               children: [
-                if (names == null && busy)
-                  const LoadingRegion(
-                    child: LoadingRows(
-                      leading: Icon(LucideIcons.blocks),
-                      trailing: Icon(LucideIcons.chevronRight),
-                    ),
-                  ),
-                if (names?.isEmpty ?? false) Text(context.l10n.capsulesEmpty),
                 for (final capsule in names ?? const <String>[])
                   TRNavigationRow(
                     label: Text(capsule),
@@ -206,7 +206,8 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
                   ),
               ],
             ),
-          ),
+          TRText(l.capsulesIntroduction, color: TRTextColor.muted),
+        ],
         if (opening != null) ...[
           Section.list(
             title: l.capsuleTools,

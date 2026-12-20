@@ -135,89 +135,88 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
         ],
       ),
       children: [
-        TRText(context.l10n.skillsIntroduction, color: TRTextColor.muted),
         if (_error != null) ...[
           ErrorAlert(_error!),
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         ],
-        Section(
-          title: context.l10n.skillsLetUnumManageSkills,
-          description: context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval,
-          trailing: _access == null
-              ? _error == null
-                    ? const LoadingRegion(child: loadingSwitch)
-                    : const SizedBox.shrink()
-              : TRSwitch(
-                  semanticLabel: context.l10n.skillsLetUnumManageSkills,
+        if (_access != null || _error == null)
+          TRSettingsGroup(
+            children: [
+              if (_access == null)
+                TRNavigationRow.staticContent(
+                  label: Text(context.l10n.skillsLetUnumManageSkills),
+                  description: Text(context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval),
+                  trailing: const LoadingRegion(child: loadingSwitch),
+                )
+              else
+                TRNavigationRow.toggle(
+                  label: Text(context.l10n.skillsLetUnumManageSkills),
+                  description: Text(context.l10n.skillsCreateUpdateOrDeleteSkillsYourApproval),
                   checked: _access == 'read_write',
-                  disabled: _changingAccess,
-                  onCheckedChange: (v) => _setAccess(v ? 'read_write' : 'read'),
+                  onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'read_write' : 'read'),
                 ),
-        ),
-        Section.list(
-          navigation: skills == null || skills.isNotEmpty,
-          title: context.l10n.settingsSkills,
-          description: context.l10n.skillsTurnedOffSkillsAreKeptButThe,
-          children: [
-            if (skills == null) ...[
-              if (_error == null)
-                const LoadingRegion(
-                  child: LoadingRows(
-                    divided: true,
-                    widths: [.56, .42, .64],
-                    leading: Icon(LucideIcons.bookOpenText),
-                    description: true,
-                    trailing: loadingSwitch,
+            ],
+          ),
+        if (skills == null && _error == null)
+          const LoadingRegion(
+            child: LoadingRows(
+              settings: true,
+              widths: [.56, .42, .64],
+              leading: Icon(LucideIcons.bookOpenText),
+              description: true,
+              trailing: loadingSwitch,
+            ),
+          )
+        else if (skills != null) ...[
+          if (skills.isEmpty)
+            TRText(context.l10n.skillsNoSkillsYetCreateOneOrImport, color: TRTextColor.muted)
+          else ...[
+            TRSettingsGroup(
+              children: [
+                for (final s in skills)
+                  _skillRow(
+                    context,
+                    s,
+                    onOpen: () => context.go(Routes.skill(s.id)),
+                    onToggle: (v) => _toggle(s, v),
                   ),
-                ),
-            ] else if (skills.isEmpty)
-              TRText(context.l10n.skillsNoSkillsYetCreateOneOrImport, color: TRTextColor.muted)
-            else
-              for (final s in skills)
-                _SkillRow(
-                  skill: s,
-                  onOpen: () => context.go(Routes.skill(s.id)),
-                  onToggle: (v) => _toggle(s, v),
-                ),
+              ],
+            ),
+            if (skills.any((s) => s.source != 'system'))
+              TRText(context.l10n.skillsTurnedOffSkillsAreKeptButThe, color: TRTextColor.muted),
           ],
-        ),
+        ],
       ],
     );
   }
 }
 
-class _SkillRow extends StatelessWidget {
-  const _SkillRow({required this.skill, required this.onOpen, required this.onToggle});
-
-  final SkillSummary skill;
-  final VoidCallback onOpen;
-  final ValueChanged<bool> onToggle;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = skill;
-    final meta = [
-      if (s.files.isNotEmpty) context.l10n.skillsFileCount(s.files.length),
-      if (s.source == 'system') context.l10n.skillsSystemReadOnly,
-      if (s.source == 'agent') context.l10n.skillsSavedByUnum,
-    ].join(' · ');
-    // The switch is the row's trailing control, so it shares the row's
-    // hover and focus surface and lines up with the chevron-free rows.
-    return TRNavigationRow(
-      leading: const Icon(LucideIcons.bookOpenText),
-      label: Text(s.name),
-      description: Text(meta.isEmpty ? s.description : '${s.description} · $meta'),
-      disclosure: false,
-      onPressed: onOpen,
-      trailing: s.source == 'system'
-          ? const Icon(LucideIcons.lockKeyhole)
-          : TRSwitch(
-              checked: s.enabled,
-              onCheckedChange: onToggle,
-              semanticLabel: context.l10n.commonUse(s.name.toString()),
-            ),
-    );
-  }
+TRNavigationRow _skillRow(
+  BuildContext context,
+  SkillSummary s, {
+  required VoidCallback onOpen,
+  required ValueChanged<bool> onToggle,
+}) {
+  final meta = [
+    if (s.files.isNotEmpty) context.l10n.skillsFileCount(s.files.length),
+    if (s.source == 'agent') context.l10n.skillsSavedByUnum,
+  ].join(' · ');
+  // The switch is the row's trailing control, so it shares the row's
+  // hover and focus surface and lines up with the chevron-free rows.
+  return TRNavigationRow(
+    leading: const Icon(LucideIcons.bookOpenText),
+    label: Text(s.name),
+    description: Text(meta.isEmpty ? s.description : '${s.description} · $meta'),
+    disclosure: false,
+    onPressed: onOpen,
+    trailing: s.source == 'system'
+        ? TRTooltip(message: context.l10n.skillsSystemReadOnly, child: const Icon(LucideIcons.lockKeyhole))
+        : TRSwitch(
+            checked: s.enabled,
+            onCheckedChange: onToggle,
+            semanticLabel: context.l10n.commonUse(s.name.toString()),
+          ),
+  );
 }
 
 /// `/settings/skills/<id>` (or `new`): edit a skill's name, description,

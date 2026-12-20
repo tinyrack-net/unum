@@ -178,34 +178,34 @@ class _McpSettingsState extends State<McpSettings> {
           ErrorAlert(_error!),
           TRButton(onPressed: _load, child: Text(context.l10n.routerRetry)),
         ],
-        Section(
-          title: context.l10n.mcpLetUnumAddServices,
-          description: context.l10n.mcpYouStillChooseWhetherToSignIn,
-          trailing: _access == null
-              ? _error == null
-                    ? const LoadingRegion(child: loadingSwitch)
-                    : const SizedBox.shrink()
-              : TRSwitch(
-                  semanticLabel: context.l10n.mcpLetUnumAddServices,
+        if (_access != null || _error == null)
+          TRSettingsGroup(
+            children: [
+              if (_access == null)
+                TRNavigationRow.staticContent(
+                  label: Text(context.l10n.mcpLetUnumAddServices),
+                  description: Text(context.l10n.mcpYouStillChooseWhetherToSignIn),
+                  trailing: const LoadingRegion(child: loadingSwitch),
+                )
+              else
+                TRNavigationRow.toggle(
+                  label: Text(context.l10n.mcpLetUnumAddServices),
+                  description: Text(context.l10n.mcpYouStillChooseWhetherToSignIn),
                   checked: _access == 'manage',
-                  disabled: _changingAccess,
-                  onCheckedChange: (v) => _setAccess(v ? 'manage' : 'use'),
+                  onChanged: _changingAccess ? null : (v) => _setAccess(v ? 'manage' : 'use'),
                 ),
-        ),
-        Section.list(
-          title: context.l10n.mcpServers,
-          children: [
-            if (servers == null) ...[
-              if (_error == null)
-                const LoadingRegion(
-                  child: LoadingIdentities(
-                    icon: Icon(LucideIcons.plug),
-                    actions: [loadingSwitch, loadingMenu],
-                  ),
-                ),
-            ] else if (servers.isEmpty)
-              TRText(context.l10n.mcpNoServersYet, color: TRTextColor.muted)
-            else
+            ],
+          ),
+        if (servers == null && _error == null)
+          const LoadingRegion(
+            child: LoadingIdentities(icon: Icon(LucideIcons.plug), actions: [loadingSwitch, loadingMenu]),
+          )
+        else if (servers != null && servers.isEmpty)
+          TRText(context.l10n.mcpNoServersYet, color: TRTextColor.muted)
+        else if (servers != null)
+          Section.list(
+            title: context.l10n.mcpServers,
+            children: [
               for (final s in servers)
                 _ServerRow(
                   key: ValueKey(s.id),
@@ -218,15 +218,22 @@ class _McpSettingsState extends State<McpSettings> {
                   onToggle: (v) => _run(s.id, () async => _api.setMcpEnabled(s.id, v)),
                   onDelete: () => _delete(s),
                 ),
-          ],
-        ),
+            ],
+          ),
         for (final env in _envs)
           if (env.mcpTools.isNotEmpty)
-            Section.list(
-              title: '${context.l10n.localMcp} · ${env.name}',
-              children: [
-                for (final entry in env.mcpTools.entries) TRText('${entry.key} · ${entry.value.join(', ')}'),
-              ],
+            TRNavigationSection(
+              label: Semantics(header: true, child: Text('${context.l10n.localMcp} · ${env.name}')),
+              child: TRSettingsGroup(
+                children: [
+                  for (final entry in env.mcpTools.entries)
+                    TRNavigationRow.staticContent(
+                      leading: const Icon(LucideIcons.plug),
+                      label: Text(entry.key),
+                      description: Text(entry.value.join(', ')),
+                    ),
+                ],
+              ),
             ),
       ],
     );
@@ -358,6 +365,7 @@ class _ServerRowState extends State<_ServerRow> {
         if (s.status == 'error' && s.lastError != null)
           TRText(s.lastError!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
         TRCollapsible(
+          embedded: true,
           open: _showPermissions,
           onOpenChange: (v) => setState(() => _showPermissions = v),
           trigger: Text(context.l10n.settingsPolicy),
@@ -367,6 +375,7 @@ class _ServerRowState extends State<_ServerRow> {
         ),
         if (s.tools.isNotEmpty)
           TRCollapsible(
+            embedded: true,
             open: _showTools,
             onOpenChange: (v) => setState(() => _showTools = v),
             trigger: TRText(

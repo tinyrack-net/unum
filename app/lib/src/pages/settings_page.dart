@@ -140,6 +140,9 @@ class SettingsCategoryList extends StatelessWidget {
 
   final SettingsCategory? selected;
 
+  Widget _categoryGroup(List<TRNavigationRow> rows) =>
+      compact ? TRSettingsGroup(children: rows) : TRNavigationGroup(children: rows);
+
   /// Phone rows push the category instead of switching the adjacent pane.
   final bool compact;
 
@@ -151,25 +154,23 @@ class SettingsCategoryList extends StatelessWidget {
         for (final group in _SettingsGroup.values)
           TRNavigationSection(
             label: Semantics(header: true, child: Text(group.label(context.l10n))),
-            child: TRNavigationGroup(
-              children: [
-                for (final c in SettingsCategory.values.where(
-                  (c) => c._group == group && (c != SettingsCategory.developer || session.developer),
-                ))
-                  TRNavigationRow(
-                    leading: Icon(c.icon),
-                    label: Text(c.label(context.l10n)),
-                    // A chevron promises a deeper page: true on phones, where the
-                    // category is pushed; beside the content it switches in place.
-                    disclosure: compact,
-                    selected: c == selected,
-                    // `go`, not `push`: /settings/<category> is a child route, so the
-                    // router stacks it over the list (with the push transition) and the
-                    // address bar and browser history follow.
-                    onPressed: () => context.go(Routes.settingsCategory(c)),
-                  ),
-              ],
-            ),
+            child: _categoryGroup([
+              for (final c in SettingsCategory.values.where(
+                (c) => c._group == group && (c != SettingsCategory.developer || session.developer),
+              ))
+                TRNavigationRow(
+                  leading: Icon(c.icon),
+                  label: Text(c.label(context.l10n)),
+                  // A chevron promises a deeper page: true on phones, where the
+                  // category is pushed; beside the content it switches in place.
+                  disclosure: compact,
+                  selected: c == selected,
+                  // `go`, not `push`: /settings/<category> is a child route, so the
+                  // router stacks it over the list (with the push transition) and the
+                  // address bar and browser history follow.
+                  onPressed: () => context.go(Routes.settingsCategory(c)),
+                ),
+            ]),
           ),
       ],
     ),

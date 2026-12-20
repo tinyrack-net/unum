@@ -6,6 +6,7 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/queries.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
+import 'package:unum_app/src/pages/environments_page.dart';
 import 'package:unum_app/src/router.dart';
 
 // Public deep links must survive regrouping, including the gated developer page.
@@ -58,6 +59,17 @@ class _Session extends ChangeNotifier implements AppSession {
   @override
   bool developer = false;
   @override
+  Future<List<EnvInfo>> fetchEnvironments() async => [
+    for (final name in ['studio', 'long-environment-name-for-project-builds'])
+      EnvInfo.fromJson({
+        'name': name,
+        'state': 'connected',
+        'provider': 'node',
+        'hostname': 'workstation.local',
+        'description': 'Build · 개발 환경 · テスト',
+      }),
+  ];
+  @override
   ServerStatus? status;
   @override
   Future<void> signOut() async {}
@@ -72,6 +84,54 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
+  for (final locale in ['ko', 'ja', 'en']) {
+    testWidgets('environment names wrap without displacing actions ($locale)', (tester) async {
+      final session = _Session();
+      addTearDown(session.dispose);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      for (final width in [320.0, 390.0, 430.0, 768.0, 1280.0]) {
+        await tester.binding.setSurfaceSize(Size(width, 3000));
+        for (final scale in [1.0, 1.3, 2.0]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: Locale(locale),
+              supportedLocales: AppLocalizations.supportedLocales,
+              localizationsDelegates: appDelegates,
+              theme: TinyrackTheme.light(),
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => MediaQuery(
+                    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+                    child: TRUiDensityScope(
+                      density: width < 600 ? TRUiDensity.comfortable : TRUiDensity.standard,
+                      child: EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized')),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: '$width at $scale');
+          expect(find.byType(TRSettingsGroup), findsOneWidget);
+          final rows = find.byType(TRNavigationRow);
+          expect(rows, findsNWidgets(2));
+          final labels = tester
+              .widgetList<TRNavigationRow>(rows)
+              .map((row) => tester.getRect(find.byWidget(row.label)))
+              .toList();
+          final controls = find.byType(TRSwitch);
+          expect(controls, findsNWidgets(2));
+          expect(labels.first.left, closeTo(labels.last.left, 1));
+          expect(tester.getCenter(controls.first).dx, closeTo(tester.getCenter(controls.last).dx, 1));
+          for (final (i, label) in labels.indexed) {
+            expect(label.right, lessThanOrEqualTo(tester.getRect(controls.at(i)).left));
+            expect(tester.getSize(rows.at(i)).height, greaterThanOrEqualTo(64));
+          }
+        }
+      }
+    });
+  }
   for (final compact in [true, false]) {
     testWidgets('five settings groups expose each permitted destination once (compact: $compact)', (
       tester,
@@ -88,6 +148,7 @@ void main() {
         session.developer = developer;
         await tester.pumpWidget(_app(SettingsCategoryList(session: session, compact: compact)));
         expect(find.byType(TRNavigationSection), findsNWidgets(5));
+        expect(find.byType(TRSettingsGroup), findsNWidgets(compact ? 5 : 0));
         final rows = tester.widgetList<TRNavigationRow>(find.byType(TRNavigationRow));
         expect(rows.map((row) => (row.label as Text).data), [
           for (final category in _destinations.keys)
