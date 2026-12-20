@@ -13,6 +13,7 @@ import 'oidc_stub.dart' if (dart.library.js_interop) 'oidc_web.dart' as oidc;
 
 import 'core_client.dart';
 import 'chat/drafts.dart';
+import 'activity.dart';
 import 'files/external_stub.dart' if (dart.library.io) 'files/external_io.dart' show clearOpenCopies;
 import 'queries.dart';
 import 'recovery.dart';
@@ -46,6 +47,10 @@ class SettingsExits {
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
   late final recovery = Recovery(_retry);
+  late final activity = ActivityStore()
+    ..knownIds = (() => (conversations ?? const <ConversationSummary>[]).map((c) => c.id))
+    ..syncList = refreshConversations
+    ..titleFor = (id) => conversations?.where((c) => c.id == id).firstOrNull?.title;
   final settingsExits = SettingsExits();
   AppSession({SettingsStore? store, LocalServer? localServer})
     : _callback = oidc.takeCallback(),
@@ -108,6 +113,7 @@ class AppSession extends ChangeNotifier {
     _queries = null;
     _environmentNames.clear();
     _api = null;
+    activity.connect(null);
     _config = value;
   }
 
@@ -121,6 +127,7 @@ class AppSession extends ChangeNotifier {
     device.link.onOffline = null;
     _config = null;
     recovery.dispose();
+    activity.dispose();
     mobilePreview.dispose();
     groupTools.dispose();
     _queries?.dispose();
@@ -675,6 +682,7 @@ class AppSession extends ChangeNotifier {
   void _set(AppStage s) {
     stage = s;
     // The device connection follows the signed-in session.
+    activity.connect(!isDemo && s == AppStage.ready ? api : null);
     device.link.connectTo(!isDemo && s == AppStage.ready ? config : null);
     notifyListeners();
   }

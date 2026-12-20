@@ -40,6 +40,7 @@ import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, Ke
 import 'chat_markdown.dart';
 import 'streaming_reply.dart';
 import 'request_card.dart';
+import 'result_visibility.dart';
 import 'model_picker.dart';
 
 sealed class _Item {}
@@ -285,6 +286,21 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   /// the first message of a new chat, until the router catches up.
   String? _open;
 
+  // For legacy/demo transcripts without a sequence use the last known
+  // committed sequence at the time of the request, never at receipt.
+  final _opens = <(String?, int)>[];
+  int _resultSeq = 0;
+
+  void _requestTranscript() {
+    final id = _open;
+    _opens.add((id, widget.session.activity[id]?.resultSeq ?? 0));
+    _conn?.open(id, project: id == null ? widget.projectId : null);
+  }
+
+  void _refreshResult() {
+    if (_opens.isEmpty && _monitor.online && !_running && !_loading) _requestTranscript();
+  }
+
   /// The conversation's model; null for a new chat, which starts with the
   /// default model.
   ModelSelection? _selection;
@@ -355,7 +371,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (id == null && _open == null && widget.projectId != old.projectId) {
       _bindDraft(null);
       _usage = null;
-      if (_link == _Link.online) _conn?.open(null, project: widget.projectId);
+      if (_link == _Link.online) _requestTranscript();
       return;
     }
     if (id != _open) {
@@ -407,7 +423,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       await conn.connect();
       if (!mounted || !identical(conn, _conn)) return;
       _monitor.connected();
-      conn.open(_open, project: _open == null ? widget.projectId : null);
+      _opens.clear();
+      _requestTranscript();
     } catch (_) {
       if (identical(conn, _conn)) _monitor.lost();
     }
@@ -421,6 +438,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _bindDraft(id);
     _usage = null;
     _open = id;
+    _resultSeq = 0;
     setState(() {
       _anchor = null;
       _items.clear();
@@ -430,7 +448,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _loading = id != null;
       _following.value = true;
     });
-    if (_link == _Link.online) _conn?.open(id, project: id == null ? widget.projectId : null);
+    if (_link == _Link.online) _requestTranscript();
   }
 
   /// The project of the open conversation, or of the new chat.
@@ -531,7 +549,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         case Opened(:final id, :final items, :final running):
           // A subsequent open can unsubscribe before the activity event.
           // Replies to an older `open` are dropped.
-          if (id != _open) return;
+          if (_opens.isEmpty) return;
+          final request = _opens.removeAt(0);
+          if (id != _open || id != request.$1) return;
           _anchor = null;
           if (_sending != null && _sending!.draft != _current) _finishSend();
           _selection = _pendingModel ?? ModelSelection.restore(items);
@@ -539,6 +559,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             ..clear()
             ..addAll(items.map(_fromTranscript));
           if (!running && !_needsModel) _conn?.usage(selection: _selection);
+          _resultSeq = e.resultSeq ?? request.$2;
           _running = running;
           _activity = e.activity;
           _loading = false;
@@ -615,6 +636,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           }
         case TurnDone(:final stopped):
           _finishSend();
+          _resultSeq = e.resultSeq ?? _resultSeq;
           _activity = null;
           _running = false;
           _items.removeWhere((i) => i is _AssistantItem && i.text.trim().isEmpty);
@@ -1127,9 +1149,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
-  Widget _actions(int turn, String text) {
+  Widget _actions(int turn, String text, {required bool latest}) {
     final enabled = !_branching && !_running && _open != null && _link == _Link.online;
-    return Row(
+    final actions = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (text.isNotEmpty) CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
@@ -1148,6 +1170,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           onPressed: enabled ? () => _branch(turn, true) : null,
         ),
       ],
+    );
+    final id = _open;
+    if (!latest || _running || _loading || id == null) return actions;
+    return ResultVisibility(
+      session: widget.session,
+      id: id,
+      resultSeq: _resultSeq,
+      refresh: _refreshResult,
+      child: actions,
     );
   }
 
@@ -1233,7 +1264,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             endsTurn: endsTurn,
             streaming: next == null && live,
             actions: endsTurn && turn >= 0 && item is _AssistantItem
-                ? _actions(turn, answer.join('\n\n'))
+                ? _actions(turn, answer.join('\n\n'), latest: i + 1 == items.length)
                 : null,
           ),
         );
@@ -1241,7 +1272,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       if (turn >= 0 &&
           item is! _AssistantItem &&
           (i + 1 == items.length ? !_running : items[i + 1] is _UserItem)) {
-        children.add(TRChatResponse(footer: _actions(turn, answer.join('\n\n'))));
+        children.add(
+          TRChatResponse(footer: _actions(turn, answer.join('\n\n'), latest: i + 1 == items.length)),
+        );
       }
     }
     // Before the first token, use the same response slot and gap as the answer.

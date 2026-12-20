@@ -1,0 +1,126 @@
+import 'dart:ui' show ViewFocusEvent, ViewFocusState, ViewFocusDirection;
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/main.dart';
+import 'package:unum_app/src/activity.dart';
+import 'package:unum_app/src/chat/chat_page.dart';
+import 'package:unum_app/src/chat/result_visibility.dart';
+import 'package:unum_app/src/demo/demo_panel.dart';
+import 'package:unum_app/src/demo/demo_session.dart';
+import 'package:unum_app/src/router.dart';
+
+Future<DemoSession> showChat(WidgetTester t, String scenario, {bool mobile = false}) async {
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  SharedPreferences.setMockInitialValues({});
+  t.view.devicePixelRatio = 1;
+  t.view.physicalSize = mobile ? const Size(390, 844) : const Size(1280, 800);
+  addTearDown(t.view.reset);
+  final session = Scenario.find(scenario)!.create();
+  addTearDown(session.dispose);
+  await t.pumpWidget(UnumApp(session: session));
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 500));
+  await t.pump();
+  return session;
+}
+
+void main() {
+  testWidgets('a folded project summarizes its chats, expanded rows show their own signals', (t) async {
+    await showChat(t, 'chat.activity');
+    Finder labels(String text) => find.byWidgetPredicate((w) => w is TRTooltip && w.message == text);
+    expect(labels('Waiting for your response'), findsNWidgets(2));
+    expect(labels('In progress'), findsOneWidget);
+    expect(labels('Unread result'), findsOneWidget);
+    expect(labels('Unread failure or interruption'), findsOneWidget);
+    await t.tap(find.text('Workspace'));
+    await t.pump();
+    expect(find.text('Review changes'), findsOneWidget);
+    expect(labels('Waiting for your response'), findsNWidgets(2));
+    expect(labels('In progress'), findsNWidgets(2));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('phone menu updates priority without needing to open the drawer', (t) async {
+    final s = await showChat(t, 'chat.activity', mobile: true);
+    String label() => t.widget<TRAppShellTrigger>(find.byType(TRAppShellTrigger)).label;
+    expect(label(), contains('Waiting for your response'));
+    final failed = ConversationActivity(id: 'tests', outcome: 'interrupted', resultSeq: 2);
+    final done = ConversationActivity(id: 'report', outcome: 'completed', resultSeq: 1);
+    s.activity.seed([failed, done, ConversationActivity(id: 'audit', state: 'running')]);
+    await t.pump();
+    expect(label(), contains('In progress'));
+    s.activity.seed([done, failed]);
+    await t.pump();
+    expect(label(), contains('Unread failure or interruption'));
+    s.activity.seed([done]);
+    await t.pump();
+    expect(label(), contains('Unread result'));
+    s.activity.seed([]);
+    await t.pump();
+    expect(label(), 'Open navigation');
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the mobile drawer hides the active result until closed', (t) async {
+    final s = await showChat(t, 'chat.markdown', mobile: true);
+    await t.pumpAndSettle();
+    final controller = t.widget<TRAppShell>(find.byType(TRAppShell)).controller!;
+    controller.openMobileNavigation();
+    await t.pumpAndSettle();
+    s.activity.seed([ConversationActivity(id: 'demo', outcome: 'failed', resultSeq: 2)]);
+    await t.pumpAndSettle();
+    expect(s.activity['demo']!.unread, isTrue);
+    controller.closeMobileNavigation();
+    await t.pumpAndSettle();
+    expect(s.activity['demo']!.readSeq, 2);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a result is not read behind settings or before the refreshed transcript paints', (t) async {
+    final s = await showChat(t, 'chat.markdown');
+    await t.pumpAndSettle();
+    final router = GoRouter.of(t.element(find.byType(ChatPage)));
+    router.go(Routes.settings);
+    await t.pumpAndSettle();
+    s.activity.seed([ConversationActivity(id: 'demo', outcome: 'completed', resultSeq: 1)]);
+    await t.pumpAndSettle();
+    expect(s.activity['demo']!.unread, isTrue);
+    router.go(Routes.conversation('demo'));
+    await t.pump();
+    expect(s.activity['demo']!.unread, isTrue);
+    await t.pumpAndSettle();
+    expect(s.activity['demo']!.unread, isFalse);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('unfocused or inactive chats retry on resume, only at the newest result', (t) async {
+    final s = await showChat(t, 'chat.long');
+    await t.pumpAndSettle();
+    final position = Scrollable.of(t.element(find.byType(ResultVisibility)), axis: Axis.vertical).position;
+    await t.dragFrom(const Offset(780, 350), const Offset(0, 120));
+    await t.pumpAndSettle();
+    expect(position.extentAfter, greaterThan(1));
+    s.activity.seed([ConversationActivity(id: 'demo', outcome: 'completed', resultSeq: 1)]);
+    await t.pumpAndSettle();
+    expect(s.activity['demo']!.unread, isTrue);
+    void focus(ViewFocusState state) => t.binding.handleViewFocusChanged(
+      ViewFocusEvent(viewId: t.view.viewId, state: state, direction: ViewFocusDirection.undefined),
+    );
+    focus(ViewFocusState.unfocused);
+    position.jumpTo(position.maxScrollExtent);
+    await t.pumpAndSettle();
+    expect(s.activity['demo']!.unread, isTrue);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    focus(ViewFocusState.focused);
+    await t.pumpAndSettle();
+    expect(s.activity['demo']!.unread, isTrue);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(s.activity['demo']!.readSeq, 1);
+    await t.pumpWidget(const SizedBox());
+  });
+}

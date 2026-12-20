@@ -1,6 +1,7 @@
 import '../queries.dart';
 
 import 'dart:async';
+import 'dart:math' show pi;
 
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:go_router/go_router.dart';
@@ -57,7 +58,7 @@ class HomeShell extends StatefulWidget {
     builder: (context) => Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        TRAppShellTrigger(icon: Icon(LucideIcons.menu), label: context.l10n.homeOpenNavigation),
+        const _MenuTrigger(),
         TRAppShellSidebarToggle(icon: Icon(LucideIcons.panelLeft), label: context.l10n.homeToggleSidebar),
       ],
     ),
@@ -134,6 +135,7 @@ class _HomeShellState extends State<HomeShell> {
     final settingsPane = widget.settings ?? _leavingSettings;
     const breakpoint = TRAppShellBreakpoint.sm;
     final mobile = breakpoint.isMobile(MediaQuery.sizeOf(context).width);
+    final visible = ModalRoute.isCurrentOf(context) ?? true;
     final chat = TRAppShell(
       swipeMobileDrawer: true,
       loadingLabel: context.l10n.homeLoadingPage,
@@ -155,7 +157,7 @@ class _HomeShellState extends State<HomeShell> {
         child: PageStorage(
           bucket: _sidebarStorage,
           child: ListenableBuilder(
-            listenable: widget.session,
+            listenable: Listenable.merge([widget.session, widget.session.activity]),
             builder: (context, _) =>
                 _Sidebar(unread: _unread, session: widget.session, location: widget.location, onGo: _go),
           ),
@@ -186,7 +188,7 @@ class _HomeShellState extends State<HomeShell> {
               ignoring: settings,
               child: ExcludeFocus(
                 excluding: settings,
-                child: TickerMode(enabled: !settings, child: child!),
+                child: TickerMode(enabled: !settings && progress == 0 && visible, child: child!),
               ),
             ),
           ),
@@ -426,6 +428,7 @@ class _Sidebar extends StatelessWidget {
                               _ProjectGroup(
                                 key: PageStorageKey(p.id),
                                 project: p,
+                                session: session,
                                 environment: session.environmentName(p.env),
                                 conversations: conversations.where((c) => c.project == p.id).toList(),
                                 openConversation: open,
@@ -453,6 +456,7 @@ class _Sidebar extends StatelessWidget {
                               for (final c in conversations.where((c) => c.project == null))
                                 _ConversationRow(
                                   conversation: c,
+                                  activity: session.activity[c.id],
                                   selected: c.id == open,
                                   onOpen: () => onGo(Routes.conversation(c.id)),
                                   onDelete: () => _delete(context, c),
@@ -603,6 +607,7 @@ class _ProjectGroup extends StatefulWidget {
   const _ProjectGroup({
     super.key,
     required this.project,
+    required this.session,
     required this.environment,
     required this.conversations,
     required this.openConversation,
@@ -614,6 +619,7 @@ class _ProjectGroup extends StatefulWidget {
   });
 
   final Project project;
+  final AppSession session;
   final String environment;
   final List<ConversationSummary> conversations;
   final String? openConversation;
@@ -687,7 +693,12 @@ class _ProjectGroupState extends State<_ProjectGroup> {
             revealActions: !mobile,
             uiSize: mobile ? TRUiSize.xl : TRUiSize.lg,
             leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
-            label: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            label: _ActivityTitle(
+              p.name,
+              _expanded
+                  ? null
+                  : _Signal.highest(widget.conversations.map((c) => widget.session.activity[c.id])),
+            ),
             description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
             disclosure: false,
             onPressed: _toggle,
@@ -722,6 +733,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
                 for (final c in widget.conversations)
                   _ConversationRow(
                     conversation: c,
+                    activity: widget.session.activity[c.id],
                     selected: c.id == widget.openConversation,
                     onOpen: () => widget.onGo(Routes.conversation(c.id)),
                     onDelete: () => widget.onDelete(c),
@@ -755,12 +767,14 @@ class _ItemActions extends StatelessWidget {
 class _ConversationRow extends StatelessWidget {
   const _ConversationRow({
     required this.conversation,
+    required this.activity,
     required this.selected,
     required this.onOpen,
     required this.onDelete,
   });
 
   final ConversationSummary conversation;
+  final ConversationActivity? activity;
   final bool selected;
   final VoidCallback onOpen;
   final VoidCallback onDelete;
@@ -783,7 +797,7 @@ class _ConversationRow extends StatelessWidget {
         compact: true,
         revealActions: !mobile,
         uiSize: mobile ? TRUiSize.xl : TRUiSize.md,
-        label: Text(conversation.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        label: _ActivityTitle(conversation.title, _Signal.of(activity), phase: activity?.phase),
         selected: selected,
         disclosure: false,
         onPressed: onOpen,
@@ -796,6 +810,135 @@ class _ConversationRow extends StatelessWidget {
                 menuChildren: actions,
               ),
       ),
+    );
+  }
+}
+
+// One marker per destination. A folded folder and the phone menu show the
+// highest priority among their hidden conversations, never a second count.
+enum _Signal {
+  unread,
+  error,
+  running,
+  waiting;
+
+  static _Signal? of(ConversationActivity? item) => switch (item?.state) {
+    'waiting' => waiting,
+    'running' => running,
+    _ when item == null || !item.unread => null,
+    _ when item.outcome == 'failed' || item.outcome == 'interrupted' => error,
+    _ => unread,
+  };
+
+  static _Signal? highest(Iterable<ConversationActivity?> items) {
+    _Signal? best;
+    for (final item in items) {
+      final signal = of(item);
+      if (signal != null && (best == null || signal.index > best.index)) best = signal;
+      if (best == waiting) break;
+    }
+    return best;
+  }
+
+  String label(AppLocalizations l) => switch (this) {
+    waiting => l.homeActivityWaiting,
+    running => l.homeActivityRunning,
+    error => l.homeActivityError,
+    unread => l.homeActivityUnread,
+  };
+
+  Widget marker(BuildContext context) {
+    final colors = context.tinyrackTheme;
+    return ExcludeSemantics(
+      child: SizedBox.square(
+        dimension: TRSpacing.large,
+        child: Center(
+          child: switch (this) {
+            waiting => Transform.rotate(
+              angle: pi / 4,
+              child: ColoredBox(
+                color: colors.warningForeground,
+                child: const SizedBox.square(dimension: TRSpacing.small),
+              ),
+            ),
+            running => const TRSpinner(uiSize: TRUiSize.sm, variant: TRSpinnerVariant.primary),
+            error => Icon(LucideIcons.circleAlert, color: colors.dangerForeground, size: TRSpacing.large),
+            unread => DecoratedBox(
+              decoration: BoxDecoration(shape: BoxShape.circle, color: colors.infoForeground),
+              child: const SizedBox.square(dimension: TRSpacing.small),
+            ),
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _ActivityTitle extends StatelessWidget {
+  const _ActivityTitle(this.title, this.signal, {this.phase});
+  final TurnPhase? phase;
+  final String title;
+  final _Signal? signal;
+  @override
+  Widget build(BuildContext context) {
+    final text = Text(title, maxLines: 1, overflow: TextOverflow.ellipsis);
+    final status = signal;
+    if (status == null) return text;
+    final l = context.l10n;
+    final label = switch (phase) {
+      TurnPhase.preparing => l.activityReviewingYourRequest,
+      TurnPhase.executing => l.activityWorkingOnYourRequest,
+      TurnPhase.generating => l.activityPreparingTheNextAction,
+      TurnPhase.reviewing => l.activityReviewingTheResults,
+      TurnPhase.reasoning => l.chatThinking,
+      TurnPhase.responding => l.activityWritingAReply,
+      TurnPhase.compacting => l.activityCompacting('').trim(),
+      null => status.label(l),
+    };
+    return Row(
+      spacing: TRSpacing.extraSmall,
+      children: [
+        Expanded(child: text),
+        Semantics(
+          label: label,
+          child: TRTooltip(message: label, child: status.marker(context)),
+        ),
+      ],
+    );
+  }
+}
+
+class _MenuTrigger extends StatelessWidget {
+  const _MenuTrigger();
+  @override
+  Widget build(BuildContext context) {
+    final session = context.findAncestorWidgetOfExactType<HomeShell>()?.session;
+    final label = context.l10n.homeOpenNavigation;
+    const icon = Icon(LucideIcons.menu);
+    if (session == null || !_mobile(context)) return TRAppShellTrigger(icon: icon, label: label);
+    return ListenableBuilder(
+      listenable: session.activity,
+      builder: (context, _) {
+        final signal = _Signal.highest(session.activity.all);
+        if (signal == null) return TRAppShellTrigger(icon: icon, label: label);
+        return TRAppShellTrigger(
+          label: '$label · ${signal.label(context.l10n)}',
+          icon: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              icon,
+              PositionedDirectional(
+                top: -TRSpacing.small,
+                end: -TRSpacing.small,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: context.tinyrackTheme.surface),
+                  child: signal.marker(context),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
