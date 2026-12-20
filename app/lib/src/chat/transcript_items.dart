@@ -15,7 +15,9 @@ class _UserItem extends _Item {
 }
 
 class _AssistantItem extends _Item {
-  _AssistantItem(String initial, {this.identity, this.report}) : live = ValueNotifier(initial);
+  _AssistantItem(String initial, {this.identity, this.report, this.fresh = false})
+    : live = ValueNotifier(initial);
+  bool fresh;
   final Key? identity;
   // An inspector may lead with its finished report before historical steps.
   final bool? report;

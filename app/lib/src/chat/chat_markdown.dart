@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'reply_fade.dart';
 import '../widgets.dart' show secondaryActionSize;
 
 /// Markdown for assistant messages, styled entirely from Tinyrack tokens.
@@ -137,33 +138,47 @@ class _ChatMarkdownBody extends MarkdownBody {
 
   @override
   Widget build(BuildContext context, List<Widget>? children) {
-    final body = super.build(context, children);
-    return transcript ? _compactLists(body) : body;
+    if (!transcript) return super.build(context, children);
+    // Keep the first paragraph mounted when the second arrives. MarkdownBody
+    // normally replaces its single child with a Column at that point.
+    final body = context.dependOnInheritedWidgetOfExactType<ReplyFade>() == null
+        ? super.build(context, children)
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: children ?? const [],
+          );
+    return _transcript(context, body);
   }
 
   // The renderer groups list rows in a Column. Descend through item bodies
   // and block quotes too, without changing indentation or inline content.
-  Widget _compactLists(Widget widget) => switch (widget) {
+  Widget _transcript(BuildContext context, Widget widget) => switch (widget) {
+    Wrap(:final children) => Wrap(
+      crossAxisAlignment: widget.crossAxisAlignment,
+      alignment: widget.alignment,
+      children: [for (final child in children) child is Text ? ReplyFade.paragraph(context, child) : child],
+    ),
     Column(:final children) => Column(
       mainAxisSize: widget.mainAxisSize,
       crossAxisAlignment: widget.crossAxisAlignment,
       children: [
         for (var i = 0; i < children.length; i++)
-          if (!_betweenItems(children, i)) _compactLists(children[i]),
+          if (!_betweenItems(children, i)) _transcript(context, children[i]),
       ],
     ),
     Row() => Row(
       mainAxisSize: widget.mainAxisSize,
       crossAxisAlignment: widget.crossAxisAlignment,
       textBaseline: widget.textBaseline,
-      children: widget.children.map(_compactLists).toList(),
+      children: widget.children.map((child) => _transcript(context, child)).toList(),
     ),
-    Flexible() => Flexible(fit: widget.fit, flex: widget.flex, child: _compactLists(widget.child)),
+    Flexible() => Flexible(fit: widget.fit, flex: widget.flex, child: _transcript(context, widget.child)),
     DecoratedBox(child: final child?) => DecoratedBox(
       decoration: widget.decoration,
-      child: _compactLists(child),
+      child: _transcript(context, child),
     ),
-    Padding(child: final child?) => Padding(padding: widget.padding, child: _compactLists(child)),
+    Padding(child: final child?) => Padding(padding: widget.padding, child: _transcript(context, child)),
     _ => widget,
   };
 

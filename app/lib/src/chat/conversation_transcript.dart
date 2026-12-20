@@ -419,8 +419,17 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     _AssistantItem(:final live) => ValueListenableBuilder<String>(
       key: item.identity ?? ObjectKey(item),
       valueListenable: live,
-      builder: (_, text, _) =>
-          StreamingReply(text: text, streaming: streaming, complete: endsTurn, actions: actions),
+      builder: (_, text, _) {
+        final fresh = item.fresh;
+        item.fresh = false;
+        return StreamingReply(
+          text: text,
+          streaming: streaming,
+          complete: endsTurn,
+          actions: actions,
+          fresh: fresh,
+        );
+      },
     ),
     _ErrorItem(:final message) => TRAlert(
       variant: TRStatusVariant.danger,
