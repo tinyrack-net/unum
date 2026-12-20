@@ -782,9 +782,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                           ? LucideIcons.circleHelp
                                           : LucideIcons.terminal,
                                     ),
-                                    hint: command == ChatCommand.compact
-                                        ? context.l10n.commandCompactHint
-                                        : null,
                                     matchedIndices: List.generate(_input.text.length, (i) => i),
                                   ),
                               ],

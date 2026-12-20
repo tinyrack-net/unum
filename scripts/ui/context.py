@@ -180,7 +180,9 @@ async def main():
             await page.keyboard.press('Backspace')
             await help_option.wait_for(state='hidden')
             await page.keyboard.type('/')
-            await host.get_by_role('button', name='/compact').first.wait_for()
+            compact = host.get_by_role('button', name='/compact').first
+            await compact.wait_for()
+            assert '[focus]' not in await compact.inner_text()
             for scheme in ('dark', 'light'):
                 await page.emulate_media(color_scheme=scheme)
                 await page.wait_for_timeout(250)
