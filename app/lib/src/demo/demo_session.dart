@@ -242,7 +242,7 @@ class DemoBackend implements LocalBackend {
     },
     '/api/settings/features': <String, dynamic>{
       'notes': 'read_write',
-      'subagents': {'enabled': true, 'max_concurrent': 3, 'max_runs_per_turn': 5},
+      'subagents': {'enabled': true},
     },
     '/api/diagnostics/prompt': {'text': '# Unum Demo'},
     '/api/schedules/unread': 0,
@@ -255,6 +255,17 @@ class DemoBackend implements LocalBackend {
       'tasks': fixtures.tasks,
     },
     '/api/sessions': fixtures.sessions,
+    '/api/devices': [
+      for (final (i, session) in fixtures.sessions.take(3).indexed)
+        {
+          'id': 'connection-$i',
+          'session': session['id'],
+          'name': session['name'],
+          'app_version': '0.1.1',
+          if (i == 2) 'update_host': 'sandbox-1',
+          if (i.isEven) 'update_state': i == 0 ? 'current' : 'available',
+        },
+    ],
     '/api/vault/secrets': fixtures.secrets,
     '/api/skills': fixtures.skills,
     '/api/mcp': fixtures.servers,
@@ -376,11 +387,10 @@ class DemoBackend implements LocalBackend {
     }
     if (method == 'PATCH' && path == '/api/settings/features') {
       final features = resources[path] as _Json;
-      final update = body();
-      if (update['subagents'] case final Map changes) {
-        update['subagents'] = {...features['subagents'] as _Json, ...changes};
-      }
-      return reply(features..addAll(update));
+      return reply(features..addAll(body()));
+    }
+    if (method == 'POST' && path.startsWith('/api/devices/') && path.endsWith('/update')) {
+      return reply({'ok': true});
     }
     final parts = request.url.pathSegments;
     if (parts.length >= 3) {

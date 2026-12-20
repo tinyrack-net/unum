@@ -6,9 +6,15 @@ import 'package:flutter/widgets.dart';
 /// availability changes immediately, but a transient outage is not reported
 /// as offline until the grace period expires.
 class ConnectionMonitor {
-  ConnectionMonitor({required this.reconnect, required this.ping, required this.changed}) {
+  ConnectionMonitor({
+    this.keepAliveWhenHidden = false,
+    required this.reconnect,
+    required this.ping,
+    required this.changed,
+  }) {
     _lifecycle = AppLifecycleListener(onStateChange: _state);
   }
+  final bool keepAliveWhenHidden;
   final VoidCallback reconnect, ping, changed;
   late final AppLifecycleListener _lifecycle;
   Timer? _retry, _heartbeat, _deadline, _grace;
@@ -17,7 +23,7 @@ class ConnectionMonitor {
   bool _background = false, _disposed = false;
 
   void _state(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+    if (state == AppLifecycleState.paused || (!keepAliveWhenHidden && state == AppLifecycleState.hidden)) {
       _background = true;
       _cancel();
     } else if (state == AppLifecycleState.resumed && _background) {

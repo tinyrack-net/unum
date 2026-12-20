@@ -91,7 +91,8 @@ class _ToolItem extends _Item {
 }
 
 class _ErrorItem extends _Item {
-  _ErrorItem(this.message);
+  _ErrorItem(this.message, {this.turnFailed = false});
+  final bool turnFailed;
   final String message;
 }
 
@@ -137,7 +138,7 @@ _Item _fromTranscript(TranscriptItem i) => switch (i) {
     ok: ok,
     output: output,
   ),
-  ErrorItem(:final message) => _ErrorItem(message),
+  ErrorItem(:final message) => _ErrorItem(message, turnFailed: true),
   RequestItem(:final id, :final request, :final state) => _RequestItem(id, request, state),
   AssistantAttachmentItem(:final file) => _AttachmentItem(file),
   ImageItem(:final data, :final ratio) => _ImageItem(data, ratio),

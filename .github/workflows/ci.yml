@@ -36,6 +36,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/release/test_release.py
+      - run: /usr/bin/python3 scripts/release/test_sign_updates.py
       - id: check
         run: python3 scripts/release/check_version.py | tee -a "$GITHUB_OUTPUT"
         shell: bash

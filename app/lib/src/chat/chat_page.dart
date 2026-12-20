@@ -528,7 +528,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             _running = false;
             if (!_meter.opening && _refreshPending) _previewUsage();
           }
-          _items.add(_ErrorItem(message));
+          _items.add(_ErrorItem(message, turnFailed: _activity != null));
           _loading = false;
       }
       if (e is Opened || e is RequestEvent || e is RequestUpdated) {
@@ -917,6 +917,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   Widget _actions(int turn, String text, {required bool latest}) {
+    // Only the active conversation's last failed turn has a resumable checkpoint.
+    // Local errors (e.g. a rejected branch request) are not turn failures.
+    final last = _items.lastOrNull;
+    final retry = latest && last is _ErrorItem && last.turnFailed;
     final enabled = !_branching && !_running && _open != null && _link == _Link.online;
     final actions = Row(
       mainAxisSize: MainAxisSize.min,
@@ -930,11 +934,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           onPressed: enabled ? () => _branch(turn, false) : null,
         ),
         TRIconButton(
-          label: context.l10n.chatRegenerate,
+          label: retry ? context.l10n.routerRetry : context.l10n.chatRegenerate,
           appearance: TRAppearance.ghost,
           uiSize: secondaryActionSize(context),
           icon: const Icon(LucideIcons.refreshCw),
-          onPressed: enabled ? () => _branch(turn, true) : null,
+          onPressed: !enabled
+              ? null
+              : retry
+              ? () => _send(ChatCommand.resume.label)
+              : () => _branch(turn, true),
         ),
       ],
     );

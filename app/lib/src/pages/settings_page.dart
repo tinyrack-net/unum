@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../queries.dart';
 import '../settings_framework.dart';
 
@@ -197,7 +199,7 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.files || SettingsCategory.archive => [l.filesRetention],
       SettingsCategory.policy => [l.policyAdvancedPermissions],
       SettingsCategory.notes => [l.notesAccess],
-      SettingsCategory.subagents => [l.agentsConcurrent, l.agentsMaxTasks],
+      SettingsCategory.subagents => [l.agentsEnable, l.agentsDelegation],
       SettingsCategory.scheduledTasks => [l.scheduleNew, l.schedulesHistory, l.schedulesAccess],
       SettingsCategory.mcp => [l.mcpServers, l.mcpAddServer],
       SettingsCategory.environments => [l.environmentsAddEnvironment, l.environmentDisconnect],
@@ -543,17 +545,104 @@ class _AccountSettingsState extends State<AccountSettings> {
     _load();
   }
 
-  Future<void> _load() => _guard(
-    widget.session,
-    (e) {
+  Map<String, List<OnlineDevice>> _online = {};
+  bool _loading = false;
+  final _requesting = <String>{};
+  Timer? _progress;
+  int _remaining = 0;
+
+  @override
+  void dispose() {
+    _progress?.cancel();
+    super.dispose();
+  }
+
+  void _followUpdate() {
+    _progress?.cancel();
+    _remaining = 60;
+    _progress = Timer.periodic(const Duration(seconds: 3), (timer) async {
+      if (--_remaining <= 0) timer.cancel();
+      if (_loading) return;
+      try {
+        final devices = await _api.devices();
+        if (mounted && timer == _progress && !_loading) _showDevices(devices);
+      } on ApiException catch (e) {
+        if (e.unauthorized) timer.cancel();
+        // A local host stops briefly while replacing the desktop bundle.
+      }
+    });
+  }
+
+  void _showDevices(List<OnlineDevice> devices) {
+    final online = <String, List<OnlineDevice>>{};
+    for (final device in devices) {
+      (online[device.session] ??= []).add(device);
+    }
+    if (mounted) setState(() => _online = online);
+  }
+
+  Future<void> _load() async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    void failed(String e) {
       if (mounted) setState(() => _error = e);
-    },
-    () async {
-      if (_error != null) setState(() => _error = null);
-      final sessions = await widget.session.queries.fetch(Queries.sessions);
-      if (mounted) setState(() => _sessions = sessions);
-    },
-  );
+    }
+
+    try {
+      // Session management must still work if the online list is unavailable.
+      await Future.wait([
+        _guard(widget.session, failed, () async {
+          final sessions = await widget.session.queries.fetch(Queries.sessions);
+          if (mounted) setState(() => _sessions = sessions);
+        }),
+        _guard(
+          widget.session,
+          (e) {
+            _online = {};
+            failed(e);
+          },
+          () async {
+            final devices = await _api.devices();
+            _showDevices(devices);
+          },
+        ),
+      ]);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _requestUpdate(OnlineDevice device) async {
+    final l = context.l10n;
+    final approved = await confirmSettingsDanger(
+      context,
+      title: l.updateDeviceTitle(device.name),
+      description: l.updateDeviceHint,
+      action: l.updateInstall,
+    );
+    if (!mounted || !approved || _requesting.contains(device.id)) return;
+    setState(() => _requesting.add(device.id));
+    try {
+      await _guard(
+        widget.session,
+        (e) {
+          if (mounted) setState(() => _error = e);
+        },
+        () async {
+          await _api.requestDeviceUpdate(device.id);
+          if (!mounted) return;
+          snack(context, l.updateQueued);
+          _followUpdate();
+          await _load();
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _requesting.remove(device.id));
+    }
+  }
 
   final _revoking = <String>{};
   Future<void> _revoke(SessionInfo s) async {
@@ -599,7 +688,14 @@ class _AccountSettingsState extends State<AccountSettings> {
     final l = context.l10n;
     final sessions = _sessions;
     return SettingsPage(
-      pattern: const Preferences(),
+      pattern: Detail(
+        refresh: TRPaneAction(
+          iconOnly: true,
+          label: l.updateRefresh,
+          icon: LucideIcons.refreshCw,
+          onPressed: _loading ? null : _load,
+        ),
+      ),
       leading: widget.leading,
       title: Text(l.settingsAccount),
       error: _error,
@@ -639,13 +735,65 @@ class _AccountSettingsState extends State<AccountSettings> {
                   )
                 : TRSettingsGroup(
                     children: [
-                      for (final s in sessions.where((s) => s.current)) _deviceRow(l, s),
-                      for (final s in sessions.where((s) => !s.current))
-                        _deviceRow(l, s, onRevoke: _revoking.contains(s.id) ? null : () => _revoke(s)),
+                      for (final current in [true, false])
+                        for (final s in sessions.where((s) => s.current == current))
+                          _deviceRow(l, s, _online[s.id] ?? const []),
                     ],
                   ),
           ),
       ],
+    );
+  }
+
+  TRNavigationRow _deviceRow(AppLocalizations l, SessionInfo s, List<OnlineDevice> online) {
+    final targets = online.where((d) => d.updateState != null).toList();
+    final onRevoke = _loading || _revoking.contains(s.id) ? null : () => _revoke(s);
+    final lines = [
+      l.settingsLastActivity(l.relativeTime(s.lastSeen)),
+      for (final d in online)
+        [
+          if (online.length > 1) d.name,
+          if (d.appVersion.isNotEmpty) 'Unum ${d.appVersion}',
+          ?_updateStatus(l, d.updateState),
+        ].join(' · '),
+    ];
+    return TRNavigationRow.staticContent(
+      leading: Icon(_deviceIcon(s.name)),
+      label: Text(s.current ? '${s.name} · ${l.settingsThisDevice}' : s.name),
+      description: TRTooltip(
+        message:
+            "${s.authMethod == 'oidc' ? 'OIDC' : l.authPassword} · ${l.settingsSessionActivity(l.relativeTime(s.lastSeen), l.relativeTime(s.createdAt))}",
+        child: Text(lines.where((line) => line.isNotEmpty).join('\n')),
+      ),
+      trailing: targets.isNotEmpty
+          ? TRMenu.icon(
+              label: l.commonOptions(s.name),
+              icon: const Icon(LucideIcons.ellipsis),
+              menuChildren: [
+                for (final d in targets)
+                  TRMenuItem(
+                    leadingIcon: const Icon(LucideIcons.download),
+                    onPressed: _loading || _requesting.contains(d.id) || _revoking.contains(s.id)
+                        ? null
+                        : () => _requestUpdate(d),
+                    child: Text(online.length > 1 ? '${l.updateInstall} · ${d.name}' : l.updateInstall),
+                  ),
+                if (!s.current)
+                  TRMenuItem(
+                    leadingIcon: const Icon(LucideIcons.logOut),
+                    onPressed: onRevoke,
+                    child: Text(l.settingsRevoke),
+                  ),
+              ],
+            )
+          : s.current
+          ? null
+          : TRButton(
+              appearance: TRAppearance.ghost,
+              intent: TRIntent.danger,
+              onPressed: onRevoke,
+              child: Text(l.settingsRevoke),
+            ),
     );
   }
 }
@@ -662,25 +810,17 @@ Future<void> _guard(AppSession session, void Function(String) onError, Future<vo
   }
 }
 
-TRNavigationRow _deviceRow(AppLocalizations l, SessionInfo s, {VoidCallback? onRevoke}) {
-  return TRNavigationRow.staticContent(
-    leading: Icon(_deviceIcon(s.name)),
-    label: Text(s.current ? '${s.name} · ${l.settingsThisDevice}' : s.name),
-    description: TRTooltip(
-      message:
-          "${s.authMethod == 'oidc' ? 'OIDC' : l.authPassword} · ${l.settingsSessionActivity(l.relativeTime(s.lastSeen), l.relativeTime(s.createdAt))}",
-      child: Text(l.settingsLastActivity(l.relativeTime(s.lastSeen))),
-    ),
-    trailing: s.current
-        ? null
-        : TRButton(
-            appearance: TRAppearance.ghost,
-            intent: TRIntent.danger,
-            onPressed: onRevoke,
-            child: Text(l.settingsRevoke),
-          ),
-  );
-}
+String? _updateStatus(AppLocalizations l, String? state) => switch (state) {
+  'idle' => l.updateIdle,
+  'checking' => l.updateChecking,
+  'current' => l.updateCurrent,
+  'available' => l.updateAvailable,
+  'downloading' => l.updateDownloading,
+  'waiting' => l.updateWaiting,
+  'installing' => l.updateInstalling,
+  'failed' => l.updateDeviceFailed,
+  _ => null,
+};
 
 IconData _deviceIcon(String name) {
   final n = name.toLowerCase();

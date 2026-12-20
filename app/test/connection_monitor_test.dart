@@ -3,6 +3,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:unum_app/src/connection_monitor.dart';
 
 void main() {
+  testWidgets('a desktop device reconnects while hidden in the tray', (tester) async {
+    var attempts = 0;
+    final monitor = ConnectionMonitor(
+      keepAliveWhenHidden: true,
+      reconnect: () => attempts++,
+      ping: () {},
+      changed: () {},
+    );
+    monitor.start();
+    monitor.connected();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    monitor.lost();
+    await tester.pump(const Duration(seconds: 1));
+    expect(attempts, 2);
+    monitor.dispose();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  });
   testWidgets('a short outage does not flash offline; repeated failures do', (tester) async {
     var attempts = 0;
     final monitor = ConnectionMonitor(reconnect: () => attempts++, ping: () {}, changed: () {});
