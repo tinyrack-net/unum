@@ -74,6 +74,9 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> implements RequestResponder {
   final _approvalNeeded = ValueNotifier(false);
   final _items = <_Item>[];
+  int _itemStart = 0, _turnStart = 0;
+  _Item? _snapshotStart;
+  Object? _olderRequest;
   _Link _link = _Link.connecting;
   late final _scroll = TranscriptController(
     follow: () => _following.value,
@@ -99,7 +102,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   // A transport failure is not a rejection. Never replay the write. Check
   // the next user turn, not just the last text (a prompt can be repeated).
-  void _reconcileSend(List<TranscriptItem> items) {
+  void _reconcileSend(List<TranscriptItem> items, int turnStart) {
     final pending = _sending;
     if (pending == null) return;
     if (pending.draft != _current) {
@@ -107,7 +110,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _finishSend();
       return;
     }
-    final user = items.whereType<UserItem>().skip(pending.turn).firstOrNull;
+    final offset = pending.turn - turnStart;
+    final user = offset < 0 ? null : items.whereType<UserItem>().skip(offset).firstOrNull;
     final files = pending.item.files;
     _finishSend(
       accepted:
@@ -243,6 +247,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   void _openChat({bool reconnect = false}) {
+    _olderRequest = null;
     _requestedSeq = widget.session.activity[_open]?.resultSeq ?? 0;
     final requestId = _meter.open(_open, reconnect: reconnect);
     if (_link != _Link.online) return;
@@ -291,6 +296,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
 
     _open = widget.conversationId;
+    unawaited(_resolveSummary(_open));
     _loading = _open != null;
     widget.session.activity.networkChange.addListener(_monitor.start);
     _monitor.start();
@@ -380,10 +386,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (!_synced && _sending?.draft == _current) _finishSend(accepted: false);
     _bindDraft(id);
     _open = id;
+    unawaited(_resolveSummary(id));
     _resultSeq = 0;
     setState(() {
       _anchor = null;
       _items.clear();
+      _itemStart = _turnStart = 0;
+      _snapshotStart = null;
       _approvalNeeded.value = false;
       _activity = null;
       _running = false;
@@ -393,6 +402,17 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _openChat();
   }
 
+  Future<void> _resolveSummary(String? id) async {
+    if (id == null || widget.session.conversations?.any((c) => c.id == id) == true) return;
+    try {
+      final found = await widget.session.ensureConversation(id);
+      if (found && mounted && _open == id) setState(() {});
+    } on ApiException catch (e) {
+      // The chat socket can still open the transcript without sidebar metadata.
+      if (mounted && e.unauthorized) await widget.session.unauthorized();
+    }
+  }
+
   /// The project of the open conversation, or of the new chat.
   Project? get _project {
     final id = _open;
@@ -400,6 +420,39 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         ? widget.projectId
         : widget.session.conversations?.where((c) => c.id == id).firstOrNull?.project;
     return widget.session.project(pid);
+  }
+
+  Future<void> _loadOlder() async {
+    final id = _open;
+    final before = _itemStart;
+    if (id == null || before == 0 || _olderRequest != null || _meter.opening || !_monitor.online) return;
+    final request = Object();
+    setState(() => _olderRequest = request);
+    bool current() => mounted && _olderRequest == request && _open == id && _monitor.online;
+    try {
+      final page = await api.transcriptPage(id, before: before);
+      if (!current()) return;
+      // An overlapping page would duplicate turns and change branch targets.
+      if (page.items.isEmpty ||
+          page.itemStart < 0 ||
+          page.itemStart + page.items.length != before ||
+          page.turnStart < 0 ||
+          page.turnStart + page.items.whereType<UserItem>().length != _turnStart) {
+        throw const FormatException('Invalid transcript page');
+      }
+      final older = page.items.map(_fromTranscript).toList();
+      _snapshotStart ??= _items.firstOrNull;
+      _items.insertAll(0, older);
+      _itemStart = page.itemStart;
+      _turnStart = page.turnStart;
+    } on ApiException catch (e) {
+      if (current() && e.unauthorized) await widget.session.unauthorized();
+      // Leave the cursor and retry button intact, never append to a live reply.
+    } on FormatException {
+      // Ignore malformed pages without disturbing the socket snapshot.
+    } finally {
+      if (mounted && _olderRequest == request) setState(() => _olderRequest = null);
+    }
   }
 
   void _scrollToBottom() {
@@ -465,11 +518,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         case Opened(:final items, :final running):
           _anchor = null;
           _stopping = false;
-          _reconcileSend(items);
+          _reconcileSend(items, e.turnStart);
           final forms = {
             for (final r in _items.whereType<_RequestItem>())
               if (r.state is RequestPending) r.id: r.formVersion + (r.responding ? 1 : 0),
           };
+          _olderRequest = null;
+          _itemStart = e.itemStart;
+          _turnStart = e.turnStart;
+          _snapshotStart = null;
           _savedModel = ModelSelection.restore(items);
           if (running) _pendingModel = null;
           _items
@@ -640,7 +697,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (!_draft.ready) return;
     final files = _current.submit(original);
     final item = _UserItem(text, files);
-    _sending = (draft: _current, item: item, turn: _items.whereType<_UserItem>().length);
+    _sending = (draft: _current, item: item, turn: _turnStart + _items.whereType<_UserItem>().length);
     setState(() {
       _anchor = item;
       _items.add(item);
@@ -812,6 +869,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                               child: _ConversationTranscript(
                                 session: widget.session,
                                 items: _items,
+                                itemStart: _itemStart,
+                                turnStart: _turnStart,
+                                snapshotStart: _snapshotStart,
+                                loadingOlder: _olderRequest != null,
+                                loadOlder: _loadOlder,
                                 scroll: _scroll,
                                 following: _following,
                                 running: _running,

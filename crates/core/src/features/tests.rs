@@ -59,7 +59,7 @@ async fn scopes_and_revisions() -> Result<()> {
         content: "content".into(),
     };
     let chats = crate::chat::Conversations::load(db.clone()).await?;
-    let (_, mut events) = chats.sidebar.subscribe();
+    let (_, mut events) = chats.sidebar.subscribe(false).await?;
     let g = global.write(write(None)).await?.unwrap();
     let n = local.write(write(None)).await?.unwrap();
     assert!(local.read(g.id).await?.is_some());

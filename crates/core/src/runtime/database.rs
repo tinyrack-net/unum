@@ -31,7 +31,7 @@ async fn files_are_live_even_when_broken() -> Result<()> {
     let db = crate::db::Db::connect("sqlite::memory:").await?;
     let r = Resources { db, store: Arc::new(object_store::memory::InMemory::new()) };
     let chats = crate::chat::Conversations::load(r.db.clone()).await?;
-    let (_, mut events) = chats.sidebar.subscribe();
+    let (_, mut events) = chats.sidebar.subscribe(false).await?;
     r.manage("capsule_create", &json!({"capsule":"math"})).await?;
     events.try_recv()?;
     r.capsule_info("math").await?;
@@ -74,7 +74,7 @@ async fn settings_sources_are_atomic_and_cannot_edit_grants() -> Result<()> {
     let db = crate::db::Db::connect("sqlite::memory:").await?;
     let r = Resources { db, store: Arc::new(object_store::memory::InMemory::new()) };
     let chats = crate::chat::Conversations::load(r.db.clone()).await?;
-    let (_, mut events) = chats.sidebar.subscribe();
+    let (_, mut events) = chats.sidebar.subscribe(false).await?;
     r.manage("capsule_create", &json!({"capsule":"math"})).await?;
     events.try_recv()?;
     r.capsule_info("math").await?;

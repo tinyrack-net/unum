@@ -6,7 +6,13 @@
 //! turn. Conversations live in the database; the running ones are also kept
 //! in memory with their live event channel.
 
+mod entries;
+mod repository;
+mod runtime;
 mod sidebar;
+pub(crate) use repository::PageRequest;
+use repository::{ConversationRepository, activity_from};
+use runtime::RuntimeManager;
 pub(crate) use sidebar::Sidebar;
 
 use std::{
@@ -22,9 +28,9 @@ use tokio::sync::{RwLock, broadcast, oneshot, watch};
 use tracing::warn;
 use unum_proto::{
     client::{
-        Activity, ArchiveList, ArchivedConversation, ContextUsage, ConversationActivity, ConversationState,
-        ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse, RequestState, TranscriptItem,
-        TurnModel, TurnOutcome,
+        Activity, ArchiveList, ArchivedConversation, ContextUsage, ConversationActivity, ConversationPage,
+        ConversationState, ConversationSummary, CoreToClient, Phase, RequestKind, RequestResponse,
+        RequestState, TranscriptItem, TurnModel, TurnOutcome,
     },
     subagents::Run,
     vault::PutSecret,
@@ -131,14 +137,16 @@ impl Stored {
     }
 
     // A turn lives in a single server process. Never replay side effects on restart.
-    fn interrupt(&mut self) {
-        for item in self.items.iter_mut().rev() {
+    fn interrupt(&mut self, progress: &mut entries::Progress) {
+        for (index, item) in self.items.iter_mut().enumerate().rev() {
             match item {
                 TranscriptItem::User { .. } => break,
                 TranscriptItem::Request { state, .. } if matches!(state, RequestState::Pending) => {
+                    progress.mark(index);
                     *state = RequestState::Cancelled
                 }
                 TranscriptItem::Tool { ok, output, .. } if ok.is_none() => {
+                    progress.mark(index);
                     *ok = Some(false);
                     *output = Some(INTERRUPTED.into());
                 }
@@ -213,12 +221,14 @@ struct State {
     revision: u64,
     status: ConversationActivity,
     stored: Stored,
+    persisted: entries::Progress,
     inspectors: HashMap<Uuid, watch::Sender<()>>,
     activity: Option<Activity>,
     /// Requests the running turn is waiting on.
     waiting: HashMap<Uuid, oneshot::Sender<Answer>>,
-    // Session-only, tied to the exact action and invalidated on policy changes.
-    grants: std::collections::HashSet<(u64, String)>,
+    committed: Option<ConversationActivity>,
+    // Only live runtimes retain their last visible summary, never the entire sidebar.
+    committed_summary: Option<ConversationSummary>,
     /// Assistant text streamed in the current step, not yet committed.
     partial: Option<String>,
     // Prefix already placed in the transcript before interleaved public summaries.
@@ -230,6 +240,18 @@ struct State {
 }
 
 impl State {
+    fn projection(&self, after: Option<&ContextUsage>, checkpoint: bool) -> Result<Option<String>> {
+        Ok(after
+            .or(self.stored.usage.as_ref())
+            .map(|usage| {
+                serde_json::to_string(&SavedProjection {
+                    usage: usage.clone(),
+                    observation: if checkpoint { None } else { self.stored.observation.clone() },
+                })
+            })
+            .transpose()?)
+    }
+
     fn visible_usage(&self) -> Option<ContextUsage> {
         let mut usage = self.stored.usage.clone()?;
         usage.history += self.stream.tokens;
@@ -242,17 +264,20 @@ impl State {
             .rev()
             .find_map(|i| match i {
                 TranscriptItem::Compacted { checkpoint: c }
-                    if c.covered_until <= self.stored.history.len() =>
+                    if c.covered_until >= self.persisted.history_base
+                        && c.covered_until <= self.persisted.history_base + self.stored.history.len() =>
                 {
                     Some((c.covered_until, c.summary.clone()))
                 }
                 _ => None,
             })
+            .or_else(|| self.persisted.handoff.clone())
             .unwrap_or_default()
     }
 }
 
 pub struct Conversation {
+    runtime: Option<Arc<RuntimeManager>>,
     sidebar: Arc<Sidebar>,
     pub id: Uuid,
     ephemeral: bool,
@@ -267,7 +292,8 @@ pub struct Conversation {
 pub struct Conversations {
     pub sidebar: Arc<Sidebar>,
     db: Db,
-    map: RwLock<HashMap<Uuid, Arc<Conversation>>>,
+    repository: ConversationRepository,
+    runtimes: Arc<RuntimeManager>,
 }
 
 pub fn now() -> u64 {
@@ -287,67 +313,71 @@ fn title_from(text: &str) -> String {
 }
 
 impl Conversations {
-    /// Loads every active conversation. A personal server holds few enough that
-    /// keeping them in memory is simpler than paging.
     pub async fn load(db: Db) -> Result<Self> {
-        let rows = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage, activity FROM conversations WHERE archived_at IS NULL",
-        )
-        .fetch_all(&db.pool)
-        .await?;
-        let mut map = HashMap::new();
-        let sidebar = Arc::new(Sidebar::new());
-        for row in rows {
-            match stored_from(&row) {
-                Ok(mut stored) => {
-                    let mut interrupted = row.try_get::<i64, _>("running")? != 0 || stored.items.iter().any(
-                        |item| matches!(item, TranscriptItem::Tool{name,ok:None,..} if name=="subagent_run"),
-                    );
-                    for item in &mut stored.items {
-                        if let TranscriptItem::Subagent { run } = item
-                            && run.status.active()
-                        {
-                            run.status = unum_proto::subagents::Status::Interrupted;
-                            run.finished_at = Some(now());
-                            interrupted = true;
-                        }
-                    }
-                    if interrupted {
-                        stored.interrupt();
-                    }
-                    let c = Conversation::new(db.clone(), stored, sidebar.clone());
-                    if let Some(data) = row.try_get::<Option<String>, _>("activity")? {
-                        let status: ConversationActivity = serde_json::from_str(&data)?;
-                        anyhow::ensure!(status.id == c.id, "activity id mismatch");
-                        c.with(|st| st.status = status);
-                    }
-                    if interrupted {
-                        c.with(|st| st.end(Some(TurnOutcome::Interrupted)));
-                        c.persist().await?;
-                    } else if !c.with(|st| st.stored.scheduled) {
-                        sidebar.publish(c.with(|st| st.status), c.summary());
-                    }
-                    map.insert(c.id, Arc::new(c));
-                }
-                Err(e) => warn!("skipping unreadable conversation: {e:#}"),
-            }
+        let chats = Self {
+            sidebar: Arc::new(Sidebar::new(db.clone())),
+            repository: ConversationRepository(db.clone()),
+            db,
+            runtimes: Default::default(),
+        };
+        // Only ids are buffered. Release the query before writing back on single-connection SQLite.
+        for id in chats.repository.interrupted().await? {
+            chats.get(id.parse()?).await?;
         }
-        db.observe(&sidebar);
-        Ok(Self { db, sidebar, map: RwLock::new(map) })
+        chats.db.observe(&chats.sidebar);
+        Ok(chats)
     }
 
-    /// Newest first.
-    pub fn list(&self) -> Vec<ConversationSummary> {
-        let mut list = self.sidebar.summaries();
-        list.sort_by_key(|s| std::cmp::Reverse((s.updated_at, s.created_at, s.id)));
-        list
+    pub async fn list(&self) -> Result<Vec<ConversationSummary>> {
+        self.repository.list().await
+    }
+    pub(crate) async fn page(&self, request: PageRequest) -> Result<ConversationPage> {
+        self.repository.page(request).await
+    }
+    pub async fn summary(&self, id: Uuid) -> Result<Option<ConversationSummary>> {
+        self.repository.summary(id).await
+    }
+    pub async fn project_count(&self, project: Uuid) -> Result<i64> {
+        self.repository.project_count(project).await
+    }
+    pub async fn project_ids(&self, project: Uuid) -> Result<Vec<Uuid>> {
+        self.repository.project_ids(project).await
+    }
+    pub fn current(&self, id: Uuid) -> Option<Arc<Conversation>> {
+        self.runtimes.lookup(id)
     }
 
-    pub async fn get(&self, id: Uuid) -> Option<Arc<Conversation>> {
-        self.map.read().await.get(&id).cloned()
+    pub async fn get(&self, id: Uuid) -> Result<Option<Arc<Conversation>>> {
+        let _slot = self.runtimes.lock(id).await;
+        if let Some(c) = self.current(id) {
+            return Ok(Some(c));
+        }
+        let Some((stored, progress, status, interrupted)) = self.repository.load(id).await? else {
+            return Ok(None);
+        };
+        let c = Conversation::new(self.db.clone(), stored, self.sidebar.clone());
+        c.with(|st| {
+            st.persisted = progress;
+            st.status = status;
+            st.committed = Some(status);
+            st.committed_summary = (!st.stored.scheduled).then(|| st.stored.summary.clone());
+            if interrupted {
+                st.end(Some(TurnOutcome::Interrupted));
+            }
+        });
+        if interrupted {
+            c.persist().await?;
+        }
+        Ok(Some(self.runtimes.install(c)))
     }
 
-    /// Creates a conversation titled after its first message.
+    async fn insert(&self, stored: Stored) -> Result<Arc<Conversation>> {
+        let _slot = self.runtimes.lock(stored.summary.id).await;
+        let c = Conversation::new(self.db.clone(), stored, self.sidebar.clone());
+        c.persist().await?;
+        Ok(self.runtimes.install(c))
+    }
+
     /// An empty, unsaved conversation in `project`, to measure what a new
     /// conversation would send.
     pub(crate) fn draft(&self, project: Option<Uuid>) -> Conversation {
@@ -399,11 +429,7 @@ impl Conversations {
             observation: None,
             usage: None,
         };
-        let c = Arc::new(Conversation::new(self.db.clone(), stored, self.sidebar.clone()));
-        let mut map = self.map.write().await;
-        c.persist().await?;
-        map.insert(id, c.clone());
-        Ok(c)
+        self.insert(stored).await
     }
 
     /// Slice each log independently: a single model message can produce many UI blocks.
@@ -413,11 +439,24 @@ impl Conversations {
         request: &unum_proto::client::BranchRequest,
         files: &crate::attachments::Attachments,
     ) -> Result<(Arc<Conversation>, Option<TranscriptItem>)> {
+        let _save = source.save.lock().await;
+        let (item_base, history_base) = source.with(|st| (st.persisted.item_base, st.persisted.history_base));
+        let mut prefix_items = source.prefix::<TranscriptItem>("items", item_base).await?;
+        let mut prefix_history = source.prefix::<Message>("history", history_base).await?;
         let mut stored = source.with(|st| -> Result<Stored> {
             if st.deleted || st.stored.scheduled || st.activity.is_some() {
                 bail!("Conversation unavailable or busy");
             }
-            let original = &st.stored;
+            prefix_items.extend_from_slice(&st.stored.items);
+            prefix_history.extend_from_slice(&st.stored.history);
+            let mut original = Stored {
+                items: prefix_items,
+                history: prefix_history,
+                summary: st.stored.summary.clone(),
+                scheduled: false,
+                usage: None,
+                observation: None,
+            };
             let mut users =
                 original.items.iter().enumerate().filter(|(_, i)| matches!(i, TranscriptItem::User { .. }));
             let (start, _) = users.nth(request.turn).context("Unknown turn")?;
@@ -430,15 +469,12 @@ impl Conversations {
             summary.created_at = now();
             summary.updated_at = summary.created_at;
             summary.title = format!("⑂ {}", summary.title);
-            Ok(Stored {
-                summary,
-                scheduled: false,
-                observation: None,
-                usage: None,
-                items: original.items[..if request.regenerate { start + 1 } else { end }].to_vec(),
-                history: original.history[..if request.regenerate { prompt + 1 } else { limit }].to_vec(),
-            })
+            original.items.truncate(if request.regenerate { start + 1 } else { end });
+            original.history.truncate(if request.regenerate { prompt + 1 } else { limit });
+            original.summary = summary;
+            Ok(original)
         })?;
+        drop(_save);
         let id = stored.summary.id;
         files.mark_removed(source.id, &mut stored.items).await?;
         let result = async {
@@ -478,10 +514,7 @@ impl Conversations {
             } else {
                 None
             };
-            let c = Arc::new(Conversation::new(self.db.clone(), stored, self.sidebar.clone()));
-            let mut map = self.map.write().await;
-            c.persist().await?;
-            map.insert(id, c.clone());
+            let c = self.insert(stored).await?;
             Ok((c, retry))
         }
         .await;
@@ -492,42 +525,52 @@ impl Conversations {
     }
 
     pub async fn archive(&self, id: Uuid) -> Result<bool> {
-        let Some(c) = self.get(id).await else { return Ok(false) };
+        let Some(c) = self.get(id).await? else { return Ok(false) };
         // prepare_turn takes this lock before admitting a turn. Snapshot even if
         // finish just cleared activity and its final save is still queued.
+        let _slot = self.runtimes.lock(id).await;
         let _save = c.save.lock().await;
-        let mut map = self.map.write().await;
-        if !map.get(&id).is_some_and(|live| Arc::ptr_eq(live, &c)) {
+        let _publication = self.sidebar.publication.read().await;
+        if !self.current(id).is_some_and(|live| Arc::ptr_eq(&live, &c)) {
             return Ok(false);
         }
-        let (stored, status) = c.with(|st| -> Result<_> {
+        let (delta, updated, usage, status) = c.with(|st| -> Result<_> {
             anyhow::ensure!(!st.stored.scheduled && st.activity.is_none(), "Conversation scheduled or busy");
-            Ok((st.stored.clone(), st.sidebar_status()))
+            Ok((
+                st.persisted.snapshot(&st.stored, &[])?,
+                st.stored.summary.updated_at,
+                st.projection(None, false)?,
+                st.sidebar_status(),
+            ))
         })?;
+        let mut tx = self.db.pool.begin().await?;
         let result = sqlx::query(
-            "UPDATE conversations SET archived_at=$1, updated_at=$2, history=$3, items=$4, usage=$5, running=0, activity=$7 \
+            "UPDATE conversations SET archived_at=$1, updated_at=$2, history='[]', items='[]', history_count=$3, item_count=$4, usage=$5, running=0, activity=$7 \
              WHERE id=$6 AND archived_at IS NULL AND scheduled=0",
         )
         .bind(now() as i64)
-        .bind(stored.summary.updated_at as i64)
-        .bind(serde_json::to_string(&stored.history)?)
-        .bind(serde_json::to_string(&stored.items)?)
-        .bind(stored.usage.as_ref().map(serde_json::to_string).transpose()?)
+        .bind(updated as i64)
+        .bind(delta.history as i64)
+        .bind(delta.items as i64)
+        .bind(usage)
         .bind(id.to_string())
         .bind(serde_json::to_string(&status)?)
-        .execute(&self.db.pool).await?;
+        .execute(&mut *tx).await?;
         if result.rows_affected() == 0 {
             return Ok(false);
         }
+        delta.write(&mut tx, id).await?;
+        tx.commit().await?;
         // Permanently retire this handle, including on a subsequent restore.
         c.with(|st| st.deleted = true);
-        map.remove(&id);
+        self.runtimes.retire(id);
         self.sidebar.remove(id);
         Ok(true)
     }
 
     pub async fn restore(&self, id: Uuid) -> Result<bool> {
-        let mut map = self.map.write().await;
+        let _slot = self.runtimes.lock(id).await;
+        let _publication = self.sidebar.publication.read().await;
         let mut tx = self.db.pool.begin().await?;
         // Claim only a still-archived row; decode before committing so malformed
         // data cannot leave a conversation invisible in both lists.
@@ -541,15 +584,11 @@ impl Conversations {
         else {
             return Ok(false);
         };
-        let c = Conversation::new(self.db.clone(), stored_from(&row)?, self.sidebar.clone());
-        if let Some(data) = row.try_get::<Option<String>, _>("activity")? {
-            let status: ConversationActivity = serde_json::from_str(&data)?;
-            anyhow::ensure!(status.id == id, "activity id mismatch");
-            c.with(|st| st.status = status);
-        }
+        entries::decode(&mut tx, &row).await?;
+        let status = activity_from(&row, id)?;
         tx.commit().await?;
-        self.sidebar.publish(c.with(|st| st.status), c.summary());
-        map.insert(id, Arc::new(c));
+        self.sidebar.conversations_changed();
+        self.sidebar.publish(None, status);
         Ok(true)
     }
 
@@ -572,12 +611,7 @@ impl Conversations {
     }
 
     pub async fn archived_items(&self, id: Uuid) -> Result<Option<Vec<TranscriptItem>>> {
-        let items: Option<String> =
-            sqlx::query_scalar("SELECT items FROM conversations WHERE id=$1 AND archived_at IS NOT NULL")
-                .bind(id.to_string())
-                .fetch_optional(&self.db.pool)
-                .await?;
-        Ok(items.as_deref().map(serde_json::from_str).transpose()?)
+        Ok(self.repository.items(id, true, usize::MAX, usize::MAX).await?.map(|(_, items)| items))
     }
 
     pub async fn delete_project_archives(&self, project: Uuid) -> Result<()> {
@@ -660,39 +694,35 @@ impl Conversations {
         self.remove(id, true).await
     }
     async fn remove(&self, id: Uuid, scheduled_only: bool) -> Result<bool> {
-        let c = {
-            let map = self.map.write().await;
-            let Some(c) = map.get(&id) else {
-                if scheduled_only {
-                    return Ok(false);
-                }
-                let removed =
-                    sqlx::query("DELETE FROM conversations WHERE id=$1 AND archived_at IS NOT NULL")
-                        .bind(id.to_string())
-                        .execute(&self.db.pool)
-                        .await?
-                        .rows_affected();
-                self.sidebar.archives_deleted(removed);
-                return Ok(removed != 0);
-            };
-            c.clone()
+        let _slot = self.runtimes.lock(id).await;
+        let c = self.current(id);
+        let _guard = match &c {
+            Some(c) => Some(c.save.lock().await),
+            None => None,
         };
-        let _guard = c.save.lock().await;
-        if c.with(|st| st.deleted || (scheduled_only && !st.stored.scheduled)) {
-            return Ok(false);
+        let _publication = self.sidebar.publication.read().await;
+        let row = sqlx::query(
+            "DELETE FROM conversations WHERE id=$1 AND ($2=0 OR (scheduled<>0 AND archived_at IS NULL)) \
+             RETURNING scheduled, archived_at",
+        )
+        .bind(id.to_string())
+        .bind(i64::from(scheduled_only))
+        .fetch_optional(&self.db.pool)
+        .await?;
+        let Some(row) = row else { return Ok(false) };
+        if let Some(c) = &c {
+            c.with(|st| {
+                st.deleted = true;
+                st.inspectors.clear();
+            });
+            c.stop();
         }
-        let mut map = self.map.write().await;
-        sqlx::query("DELETE FROM conversations WHERE id = $1")
-            .bind(id.to_string())
-            .execute(&self.db.pool)
-            .await?;
-        c.with(|st| {
-            st.deleted = true;
-            st.inspectors.clear();
-        });
-        c.stop();
-        map.remove(&id);
-        self.sidebar.remove(id);
+        self.runtimes.retire(id);
+        if row.try_get::<Option<i64>, _>("archived_at")?.is_some() {
+            self.sidebar.archives_deleted(1);
+        } else if row.try_get::<i64, _>("scheduled")? == 0 {
+            self.sidebar.remove(id);
+        }
         Ok(true)
     }
 }
@@ -727,6 +757,8 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
 
 /// What a client receives when it opens a conversation.
 pub struct Opened {
+    pub item_start: usize,
+    pub turn_start: usize,
     pub usage: Option<ContextUsage>,
     pub revision: u64,
     pub items: Vec<TranscriptItem>,
@@ -742,6 +774,7 @@ impl Conversation {
         let (stop, _) = watch::channel(false);
         Self {
             sidebar,
+            runtime: None,
             ephemeral: false,
             id: stored.summary.id,
             db,
@@ -752,10 +785,12 @@ impl Conversation {
                 revision: 0,
                 status: ConversationActivity { id: stored.summary.id, ..Default::default() },
                 stored,
+                persisted: Default::default(),
                 inspectors: Default::default(),
                 activity: None,
                 waiting: HashMap::new(),
-                grants: Default::default(),
+                committed: None,
+                committed_summary: None,
                 partial: None,
                 displayed: 0,
                 reasoning_since: None,
@@ -802,15 +837,18 @@ impl Conversation {
 
     pub(crate) fn update_run(&self, id: Uuid, text_only: bool, update: impl FnOnce(&mut Run)) {
         self.with(|st| {
-            let Some(run) = st.stored.items.iter_mut().rev().find_map(|item| match item {
-                TranscriptItem::Subagent { run } if run.id == id => Some(run),
-                _ => None,
-            }) else {
+            let Some((index, run)) =
+                st.stored.items.iter_mut().enumerate().rev().find_map(|(i, item)| match item {
+                    TranscriptItem::Subagent { run } if run.id == id => Some((i, run)),
+                    _ => None,
+                })
+            else {
                 return;
             };
             if !run.status.active() {
                 return;
             }
+            st.persisted.mark(index);
             update(run);
             if let Some(tx) = st.inspectors.get(&id) {
                 tx.send_replace(());
@@ -845,12 +883,6 @@ impl Conversation {
         })
     }
 
-    pub(crate) fn granted(&self, revision: u64, key: &str) -> bool {
-        self.with(|st| st.grants.contains(&(revision, key.to_owned())))
-    }
-    pub(crate) fn grant(&self, revision: u64, key: String) {
-        self.with(|st| st.grants.insert((revision, key)));
-    }
     /// The model of the last message, which later turns keep.
     pub fn route(&self) -> Option<TurnModel> {
         self.with(|st| {
@@ -865,15 +897,55 @@ impl Conversation {
         self.state.lock().unwrap().stored.summary.clone()
     }
 
+    async fn prefix<T: serde::de::DeserializeOwned>(&self, stream: &str, end: usize) -> Result<Vec<T>> {
+        if end == 0 {
+            return Ok(vec![]);
+        }
+        let mut conn = self.db.pool.acquire().await?;
+        entries::range(&mut conn, self.id, stream, 0, end).await
+    }
+
+    pub async fn open_socket(&self, paged: bool) -> Result<Opened> {
+        let mut snapshot = self.snapshot(paged);
+        if !paged && snapshot.item_start != 0 {
+            let mut items = self.prefix::<TranscriptItem>("items", snapshot.item_start).await?;
+            items.append(&mut snapshot.items);
+            snapshot.items = items;
+            snapshot.item_start = 0;
+            snapshot.turn_start = 0;
+        }
+        Ok(snapshot)
+    }
+
+    pub async fn saved_run(&self, id: Uuid) -> Result<Option<Run>> {
+        let row=sqlx::query_scalar::<_,String>("SELECT payload FROM conversation_entries e JOIN conversations c ON c.id=e.conversation_id WHERE e.conversation_id=$1 AND e.run_id=$2 AND c.archived_at IS NULL")
+            .bind(self.id.to_string()).bind(id.to_string()).fetch_optional(&self.db.pool).await?;
+        if let Some(data) = row
+            && let TranscriptItem::Subagent { run } = serde_json::from_str(&data)?
+            && run.id == id
+            && !run.status.active()
+        {
+            return Ok(Some(run));
+        }
+        Ok(None)
+    }
+
+    pub fn open(&self) -> Opened {
+        self.snapshot(false)
+    }
+
     /// Transcript so far plus a subscription to what follows. Taken under one
     /// lock with every emit, so no event falls between the two.
-    pub fn open(&self) -> Opened {
+    fn snapshot(&self, paged: bool) -> Opened {
         let st = self.state.lock().unwrap();
-        let mut items = st.stored.items.clone();
+        let start = if paged { entries::start(&st.stored.items, entries::PAGE) } else { 0 };
+        let mut items = st.stored.items[start..].to_vec();
         if let Some(p) = st.partial.as_ref().map(|s| &s[st.displayed..]).filter(|p| !p.is_empty()) {
             items.push(TranscriptItem::Assistant { text: p.to_owned() });
         }
         Opened {
+            item_start: st.persisted.item_base + start,
+            turn_start: st.persisted.turn_base + entries::users(&st.stored.items[..start]),
             usage: st.visible_usage(),
             revision: st.revision,
             items,
@@ -930,98 +1002,93 @@ impl Conversation {
             }
             return Ok(());
         }
-        let (summary, history, items, scheduled, running, usage, status) = {
+        let extra = checkpoint
+            .iter()
+            .cloned()
+            .map(|checkpoint| TranscriptItem::Compacted { checkpoint })
+            .chain(files.iter().cloned().map(|file| TranscriptItem::AssistantAttachment { file }))
+            .collect::<Vec<_>>();
+        let (summary, delta, scheduled, running, usage, status) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
                 anyhow::ensure!(files.is_empty(), "conversation deleted");
                 return Ok(());
             }
-            let status = st.sidebar_status();
             (
                 st.stored.summary.clone(),
-                serde_json::to_string(&st.stored.history)?,
-                if checkpoint.is_some() || !files.is_empty() {
-                    let extra = checkpoint
-                        .iter()
-                        .cloned()
-                        .map(|checkpoint| TranscriptItem::Compacted { checkpoint })
-                        .chain(files.iter().cloned().map(|file| TranscriptItem::AssistantAttachment { file }))
-                        .collect::<Vec<_>>();
-                    let items = st.stored.items.iter().chain(&extra).collect::<Vec<_>>();
-                    serde_json::to_string(&items)?
-                } else {
-                    serde_json::to_string(&st.stored.items)?
-                },
+                st.persisted.snapshot(&st.stored, &extra)?,
                 st.stored.scheduled,
                 i64::from(st.activity.is_some()),
-                after
-                    .as_ref()
-                    .or(st.stored.usage.as_ref())
-                    .map(|usage| {
-                        serde_json::to_string(&SavedProjection {
-                            usage: usage.clone(),
-                            observation: if checkpoint.is_some() {
-                                None
-                            } else {
-                                st.stored.observation.clone()
-                            },
-                        })
-                    })
-                    .transpose()?,
-                status,
+                st.projection(after.as_ref(), checkpoint.is_some())?,
+                st.sidebar_status(),
             )
         };
+        let _publication = self.sidebar.publication.read().await;
         let mut tx = self.db.pool.begin().await?;
         for file in files {
             crate::attachments::Attachments::publish(&mut tx, self.id, file.id).await?;
         }
         sqlx::query(
-            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, project_id, scheduled, running, usage, activity) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, history_count, item_count, project_id, scheduled, running, usage, activity, unread) \
+             VALUES ($1, $2, $3, $4, '[]', '[]', $5, $6, $7, $8, $9, $10, $11, $12) \
              ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
-             history = excluded.history, items = excluded.items, scheduled = excluded.scheduled, running = excluded.running, \
-             usage = excluded.usage, activity = excluded.activity",
+             history='[]', items='[]', history_count=excluded.history_count, item_count=excluded.item_count, scheduled = excluded.scheduled, running = excluded.running, \
+             usage = excluded.usage, activity = excluded.activity, unread=excluded.unread",
         )
         .bind(summary.id.to_string())
         .bind(&summary.title)
         .bind(summary.created_at as i64)
         .bind(summary.updated_at as i64)
-        .bind(history)
-        .bind(items)
+        .bind(delta.history as i64)
+        .bind(delta.items as i64)
         .bind(summary.project.map(|p| p.to_string()))
         .bind(i64::from(scheduled))
         .bind(running)
         .bind(usage)
         .bind(serde_json::to_string(&status)?)
+        .bind(i64::from(status.result_seq>status.read_seq))
         .execute(&mut *tx)
         .await
         .context("save conversation")?;
+        delta.write(&mut tx, self.id).await?;
         tx.commit().await?;
         if !files.is_empty() {
             self.db.changed("files");
         }
-        self.with(|st| st.status = status);
-        if scheduled {
-            self.sidebar.remove(self.id);
-        } else {
-            self.sidebar.publish(status, summary);
-        }
-        if !files.is_empty() {
-            self.with(|st| {
-                for file in files {
-                    st.stored.items.push(TranscriptItem::AssistantAttachment { file: file.clone() });
-                    self.emit_locked(st, CoreToClient::AssistantAttachment { file: file.clone() });
+        let (previous, changed) = self.with(|st| {
+            st.persisted.committed(&delta);
+            st.status = status;
+            // Appends that raced the commit take precedence in the live stream.
+            // Rewrite all overlapped staged slots on the next save.
+            let end = delta.items - st.persisted.item_base;
+            if st.stored.items.len() > end - extra.len() {
+                for index in end - extra.len()..end {
+                    st.persisted.mark(index);
                 }
-            });
-        }
-        if let Some(checkpoint) = checkpoint {
-            self.with(|st| {
-                st.stored.items.push(TranscriptItem::Compacted { checkpoint: checkpoint.clone() });
+            }
+            st.stored.items.extend(extra);
+            for file in files {
+                self.emit_locked(st, CoreToClient::AssistantAttachment { file: file.clone() });
+            }
+            if let Some(checkpoint) = checkpoint {
                 self.emit_locked(st, CoreToClient::Compacted { checkpoint });
                 st.stored.observation = None;
                 st.stored.usage = after;
                 self.publish_usage(st);
-            });
+            }
+            let visible = (!scheduled).then_some(summary);
+            let changed = st.committed_summary != visible;
+            let previous = st.committed.replace(status).filter(|_| st.committed_summary.is_some());
+            st.committed_summary = visible;
+            (previous, changed)
+        });
+        if scheduled && changed {
+            self.sidebar.remove(self.id);
+        } else if !scheduled {
+            if changed {
+                self.sidebar.conversations_changed();
+            }
+            self.sidebar.publish(previous, status);
         }
         Ok(())
     }
@@ -1038,7 +1105,7 @@ impl Conversation {
     pub(crate) fn active_history(&self) -> (usize, String, Vec<Message>) {
         self.with(|st| {
             let (offset, summary) = st.handoff();
-            (offset, summary, st.stored.history[offset..].to_vec())
+            (offset, summary, st.stored.history[offset - st.persisted.history_base..].to_vec())
         })
     }
 
@@ -1073,8 +1140,9 @@ impl Conversation {
         self.with(|st| {
             let (offset, summary) = st.handoff();
             st.costs.select(tokenizer, st.stored.history.len());
-            let costs = st.costs.values[offset..].to_vec();
-            let messages = st.stored.history[offset..]
+            let local = offset - st.persisted.history_base;
+            let costs = st.costs.values[local..].to_vec();
+            let messages = st.stored.history[local..]
                 .iter()
                 .zip(&costs)
                 .filter(|(_, cost)| all || **cost == 0)
@@ -1094,6 +1162,7 @@ impl Conversation {
             if !st.costs.tokenizer.is_some_and(|t| std::ptr::eq(t, tokenizer)) {
                 return;
             }
+            let Some(offset) = offset.checked_sub(st.persisted.history_base) else { return };
             for (i, cost) in costs.iter().enumerate() {
                 // A removed attachment or changed vision capability alters projection.
                 if st.stored.history[offset + i].images.is_empty() {
@@ -1231,7 +1300,10 @@ impl Conversation {
                 st.displayed = p.len();
             }
             match st.stored.items.last_mut() {
-                Some(TranscriptItem::Summary { id: prev, text: s }) if *prev == id => s.push_str(text),
+                Some(TranscriptItem::Summary { id: prev, text: s }) if *prev == id => {
+                    s.push_str(text);
+                    st.persisted.mark(st.stored.items.len() - 1);
+                }
                 _ => st.stored.items.push(TranscriptItem::Summary { id, text: text.into() }),
             }
             self.emit_locked(st, CoreToClient::SummaryDelta { id, text: text.into() });
@@ -1361,10 +1433,11 @@ impl Conversation {
         output: String,
     ) {
         self.with(|st| {
-            for item in st.stored.items.iter_mut().rev() {
+            for (index, item) in st.stored.items.iter_mut().enumerate().rev() {
                 if let TranscriptItem::Tool { id: tid, ok: o, output: out, .. } = item
                     && *tid == id
                 {
+                    st.persisted.mark(index);
                     *o = Some(ok);
                     *out = Some(output.clone());
                     break;
@@ -1378,13 +1451,14 @@ impl Conversation {
     }
 
     fn set_request_state(st: &mut State, id: Uuid, new: RequestState) -> bool {
-        for item in st.stored.items.iter_mut().rev() {
+        for (index, item) in st.stored.items.iter_mut().enumerate().rev() {
             if let TranscriptItem::Request { id: rid, state, .. } = item
                 && *rid == id
             {
                 if !matches!(state, RequestState::Pending) {
                     return false;
                 }
+                st.persisted.mark(index);
                 *state = new;
                 return true;
             }
@@ -1599,6 +1673,7 @@ impl Conversation {
             return Err(error);
         }
         self.with(|st| {
+            st.release_prefix();
             self.emit_locked(
                 st,
                 CoreToClient::TurnDone {
@@ -1825,7 +1900,7 @@ mod recovery_tests {
         assert!(live.events.try_recv().is_err());
         let files = [b, a];
         conv.show_attachments(&files).await?;
-        let restored = Conversations::load(db).await?.get(conv.id).await.unwrap().open();
+        let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap().open();
         assert_eq!(restored.items.len(), files.len());
         for (item, expected) in restored.items.iter().zip(files) {
             assert!(matches!(item, TranscriptItem::AssistantAttachment { file } if file == &expected));
@@ -1865,7 +1940,7 @@ mod recovery_tests {
             id: Some(id), revision, request_id: None, usage
         } if id == conv.id && revision == final_snapshot.revision && revision > live.revision && !usage.measured && usage.history == expected));
         assert!(matches!(live.events.try_recv()?, CoreToClient::TurnDone { stopped: true, .. }));
-        let restored = Conversations::load(db).await?.get(conv.id).await.unwrap();
+        let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap();
         assert_eq!(restored.open().usage.unwrap().history, expected);
         Ok(())
     }
@@ -1892,7 +1967,7 @@ mod recovery_tests {
             trigger: "manual".into(),
         })
         .await?;
-        let restored = Conversations::load(db).await?.get(conv.id).await.unwrap();
+        let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap();
         let usage = restored.open().usage.unwrap();
         assert_eq!((usage.history, usage.summary), (after, handoff));
         assert_eq!(manager.estimate(&restored).await?.history, after);
@@ -1938,7 +2013,7 @@ mod recovery_tests {
             if completed {
                 conv.tool_finished(id, "t", true, "saved".into()).await;
             }
-            let restored = Conversations::load(db.clone()).await?.get(conv.id).await.unwrap();
+            let restored = Conversations::load(db.clone()).await?.get(conv.id).await?.unwrap();
             assert!(!restored.open().running);
             assert_eq!(restored.open().usage.unwrap().history, manager.estimate(&restored).await?.history);
             let resume = prepare_turn(
@@ -1983,10 +2058,10 @@ mod archive_tests {
         assert!(old.mark_read(seq).await?);
         assert!(chats.archive(id).await?);
         assert!(!chats.archive(id).await?);
-        assert!(chats.get(id).await.is_none());
+        assert!(chats.get(id).await?.is_none());
         assert!(send(&old).await.is_err());
         let chats = Conversations::load(db).await?;
-        assert!(chats.list().is_empty());
+        assert!(chats.list().await?.is_empty());
         let listing = chats.archived().await?;
         assert_eq!(listing.days, 0);
         assert_eq!(listing.conversations[0].conversation.id, id);
@@ -1994,14 +2069,17 @@ mod archive_tests {
         assert!(chats.restore(id).await?);
         assert!(!chats.restore(id).await?);
         assert!(chats.archived_items(id).await?.is_none());
-        let fresh = chats.get(id).await.unwrap();
+        let fresh = chats.get(id).await?.unwrap();
         assert_eq!(fresh.with(|s| (s.status.result_seq, s.status.read_seq)), (seq, seq));
         assert_eq!(fresh.active_history().2.len(), 1);
         assert!(send(&old).await.is_err());
         send(&fresh).await?;
         fresh.finish(Some(TurnOutcome::Completed)).await?;
         old.persist().await?;
-        assert_eq!(Conversations::load(chats.db.clone()).await?.get(id).await.unwrap().open().items.len(), 2);
+        assert_eq!(
+            Conversations::load(chats.db.clone()).await?.get(id).await?.unwrap().open().items.len(),
+            2
+        );
         Ok(())
     }
 
@@ -2074,7 +2152,7 @@ mod archive_tests {
         let chats = Conversations::load(db).await?;
         chats.expire_archives().await?;
         assert!(chats.archived().await?.conversations.is_empty());
-        assert!(chats.get(active).await.is_some());
+        assert!(chats.get(active).await?.is_some());
         Ok(())
     }
 }

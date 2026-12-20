@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:unum_app/src/device/local_server.dart';
+import 'package:unum_app/src/core_client.dart' show CoreConfig;
 
 void main() {
   test('browser server accepts only a CDP HTTP origin with port', () {
@@ -45,9 +46,24 @@ void main() {
     });
     expect(setup.statusCode, 200);
     final token = jsonDecode(setup.body)['token'] as String;
+    Future<Map<String, dynamic>> firstFrame() async {
+      final config = CoreConfig(baseUrl: server.url, token: token);
+      final ws = await WebSocket.connect(config.activityStream().toString());
+      try {
+        return jsonDecode(await ws.first.timeout(const Duration(seconds: 5)) as String)
+            as Map<String, dynamic>;
+      } finally {
+        await ws.close();
+      }
+    }
+
+    final snapshot = await firstFrame();
+    expect(snapshot, {'type': 'snapshot', 'activities': []});
+    expect(await firstFrame(), snapshot);
     await server.stop();
     await server.start();
     expect(server.setupCode, isNull);
+    expect(await firstFrame(), snapshot);
     final empty = await http.get(
       Uri.parse('${server.url}/api/settings/providers'),
       headers: {'authorization': 'Bearer $token'},

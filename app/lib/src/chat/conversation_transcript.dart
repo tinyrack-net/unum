@@ -40,6 +40,11 @@ class _ConversationTranscript extends StatefulWidget {
     required this.items,
     required this.scroll,
     required this.following,
+    this.itemStart = 0,
+    this.turnStart = 0,
+    this.snapshotStart,
+    this.loadingOlder = false,
+    this.loadOlder,
     this.running = false,
     this.online = false,
     this.anchor,
@@ -56,6 +61,10 @@ class _ConversationTranscript extends StatefulWidget {
   final TranscriptController scroll;
   final ValueNotifier<bool> following;
   final bool running, online;
+  final int itemStart, turnStart;
+  final _Item? snapshotStart;
+  final bool loadingOlder;
+  final VoidCallback? loadOlder;
   final _UserItem? anchor;
   final TurnActivity? activity;
   final RequestResponder? responder;
@@ -96,6 +105,11 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     if (!widget.scroll.hasClients) return;
     final pos = widget.scroll.position;
     final atBottom = pos.extentAfter <= 1;
+    if (widget.itemStart > 0 &&
+        pos.userScrollDirection == ScrollDirection.forward &&
+        pos.extentBefore < 200) {
+      widget.loadOlder?.call();
+    }
     final byUser = pos.userScrollDirection != ScrollDirection.idle;
     if (!widget.running && widget.responder == null && !widget.following.value) return;
     if (atBottom && !widget.following.value && pos.userScrollDirection == ScrollDirection.reverse) {
@@ -216,7 +230,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           )
         : null;
     int? anchorIndex;
-    var turn = -1;
+    var split = 0;
+    var turn = widget.turnStart - 1;
     final answer = <String>[];
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
@@ -228,6 +243,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       }
       final prev = i > 0 ? items[i - 1] : null;
       if (prev != null) children.add(SizedBox(height: _gap(prev, item)));
+      if (identical(item, widget.snapshotStart)) split = children.length;
       if (identical(item, widget.anchor)) anchorIndex = children.length;
       if (item is _RunItem) {
         children.add(_batchCard(batches[item.run.batch]!));
@@ -292,22 +308,52 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     final start = anchorIndex;
     return LayoutBuilder(
       builder: (context, constraints) {
-        return ListView(
+        final content = start == null
+            ? rows
+            : [
+                ...rows.take(start),
+                // Grow into the reserved area first. Once full the transcript's
+                // normal follow policy takes over; keep the space on completion.
+                ConstrainedBox(
+                  constraints: constraints
+                      .deflate(padding)
+                      .copyWith(minWidth: 0, maxWidth: double.infinity, maxHeight: double.infinity),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: rows.sublist(start)),
+                ),
+              ];
+        if (widget.itemStart == 0 && widget.snapshotStart == null) {
+          return ListView(controller: widget.scroll, padding: padding, children: content);
+        }
+        // Grow upward from the original snapshot. Its rows keep their scroll
+        // coordinates even for unmeasured, variable-height pages and live deltas.
+        const center = ValueKey('snapshot');
+        final size = secondaryActionSize(context);
+        final inset = padding.resolve(Directionality.of(context));
+        final header = inset.top + TRControlMetrics.heightOf(size) + TRSpacing.large;
+        return CustomScrollView(
           controller: widget.scroll,
-          padding: padding,
-          children: start == null
-              ? rows
-              : [
-                  ...rows.take(start),
-                  // Grow into the reserved area first. Once full the transcript's
-                  // normal follow policy takes over; keep the space on completion.
-                  ConstrainedBox(
-                    constraints: constraints
-                        .deflate(padding)
-                        .copyWith(minWidth: 0, maxWidth: double.infinity, maxHeight: double.infinity),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: rows.sublist(start)),
+          center: center,
+          anchor: (header / constraints.maxHeight).clamp(0.0, 1.0),
+          slivers: [
+            SliverToBoxAdapter(child: SizedBox(height: inset.top)),
+            if (widget.itemStart > 0) ...[
+              SliverToBoxAdapter(
+                child: Center(
+                  child: TRButton(
+                    uiSize: size,
+                    appearance: TRAppearance.ghost,
+                    loading: widget.loadingOlder,
+                    onPressed: widget.online ? widget.loadOlder : null,
+                    child: Text(context.l10n.commonLoadMore),
                   ),
-                ],
+                ),
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: TRSpacing.large)),
+            ],
+            if (split > 0) SliverList.list(children: content.sublist(0, split).reversed.toList()),
+            SliverList.list(key: center, children: content.sublist(split)),
+            SliverToBoxAdapter(child: SizedBox(height: inset.bottom)),
+          ],
         );
       },
     );

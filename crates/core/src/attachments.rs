@@ -570,7 +570,7 @@ mod tests {
         let (a, dir) = store().await?;
         let chat = Uuid::new_v4();
         let chats = crate::chat::Conversations::load(a.db.clone()).await?;
-        let (_, mut events) = chats.sidebar.subscribe();
+        let (_, mut events) = chats.sidebar.subscribe(false).await?;
         let staged = a.stage("partial.txt", b"not sent".to_vec()).await?;
         assert!(a.claim(chat, &[staged.id]).await.is_err());
         let mut tx = a.db.pool.begin().await?;

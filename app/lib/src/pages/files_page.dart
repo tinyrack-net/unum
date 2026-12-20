@@ -376,19 +376,24 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
             TRMenuItem(
               leadingIcon: const Icon(LucideIcons.messageSquare),
               onPressed: () async {
-                if (!(widget.session.conversations?.any((c) => c.id == t.conversation) ?? false)) {
-                  await widget.session.refreshConversations();
-                  if (!mounted) return;
-                  if (widget.session.conversationError == null &&
-                      !(widget.session.conversations?.any((c) => c.id == t.conversation) ?? false)) {
-                    await Navigator.of(context, rootNavigator: true).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) =>
-                            ArchiveViewer(session: widget.session, id: t.conversation, title: t.title!),
-                      ),
-                    );
-                    return;
+                final bool active;
+                try {
+                  active = await widget.session.ensureConversation(t.conversation);
+                } on ApiException catch (e) {
+                  if (mounted) {
+                    TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
                   }
+                  return;
+                }
+                if (!mounted) return;
+                if (!active) {
+                  await Navigator.of(context, rootNavigator: true).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          ArchiveViewer(session: widget.session, id: t.conversation, title: t.title!),
+                    ),
+                  );
+                  return;
                 }
                 context.go(Routes.conversation(t.conversation));
               },

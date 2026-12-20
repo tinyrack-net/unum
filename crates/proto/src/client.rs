@@ -310,6 +310,21 @@ pub struct Activity {
 pub struct ChatOptions {
     #[serde(default)]
     pub compact_runs: bool,
+    #[serde(default)]
+    pub paged_items: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TranscriptQuery {
+    pub before: usize,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TranscriptPage {
+    pub item_start: usize,
+    pub turn_start: usize,
+    pub items: Vec<TranscriptItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,6 +367,10 @@ pub enum CoreToClient {
         usage: Option<ContextUsage>,
         #[serde(default)]
         id: Option<Uuid>,
+        #[serde(default)]
+        item_start: usize,
+        #[serde(default)]
+        turn_start: usize,
         items: Vec<TranscriptItem>,
         running: bool,
         #[serde(default)]
@@ -577,7 +596,22 @@ pub struct BranchRequest {
     pub regenerate: bool,
 }
 
-/// `GET /api/conversations` (newest first).
+/// `GET /api/conversations/page`. Omitting project selects only global conversations.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConversationPageQuery {
+    pub project: Option<Uuid>,
+    pub cursor: Option<String>,
+    /// Defaults to 50; valid range is 1..=200.
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationPage {
+    pub items: Vec<ConversationSummary>,
+    pub next_cursor: Option<String>,
+}
+
+/// `GET /api/conversations` (newest first) and `GET /api/conversations/{id}/summary`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationSummary {
     pub id: Uuid,
@@ -830,6 +864,13 @@ pub struct ResourceVersions {
     pub conversations: u64,
     #[serde(default)]
     pub collections: BTreeMap<String, u64>,
+}
+
+/// Existing clients expect all conversation IDs in the initial snapshot.
+#[derive(Debug, Default, Deserialize)]
+pub struct ActivityOptions {
+    #[serde(default)]
+    pub sparse: bool,
 }
 
 /// `/api/events` is a server-only stream of committed sidebar state, not chat content.

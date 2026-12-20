@@ -99,7 +99,7 @@ class ActivityStore extends ChangeNotifier {
     _close();
     WebSocketChannel? channel;
     try {
-      final socket = WebSocketChannel.connect(api.config.ws('/api/events'));
+      final socket = WebSocketChannel.connect(api.config.activityStream());
       _socket = channel = socket;
       await socket.ready.timeout(const Duration(seconds: 10));
       if (socket != _socket) return;
@@ -159,13 +159,25 @@ class ActivityStore extends ChangeNotifier {
         final a = ConversationActivity.fromJson(frame['activity']);
         final previous = _items[a.id];
         if (previous != null && a.revision <= previous.revision) return;
-        _items[a.id] = a;
-        if (!_versioned && syncList != null && titleFor?.call(a.id) == null) _refresh();
+        _store(a);
+        if (!_versioned &&
+            syncList != null &&
+            (titleFor?.call(a.id) == null || (a.state == 'running' && previous?.turnId != a.turnId))) {
+          _refresh();
+        }
         if (a.state != 'waiting' && (!a.unread || previous?.state == 'waiting') || a.state == 'running') {
           _dismiss(a.id);
         }
         notifyListeners();
         if (previous != null) _alert(a, frame['notify'] as String?, frame['elapsed_ms'] as int?);
+    }
+  }
+
+  void _store(ConversationActivity a) {
+    if (a.state == 'idle' && !a.unread) {
+      _items.remove(a.id);
+    } else {
+      _items[a.id] = a;
     }
   }
 
@@ -235,6 +247,7 @@ class ActivityStore extends ChangeNotifier {
   @override
   void dispose() {
     connect(null);
+    _sync?.cancel();
     resources.disconnect(reset: true);
     resources.changes.dispose();
     resources.reconnected.dispose();

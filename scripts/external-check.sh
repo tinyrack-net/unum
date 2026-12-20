@@ -70,5 +70,5 @@ start
 curl -fsS "${user[@]}" "$core/api/envs" | python3 -c 'import json,sys; names={e["name"] for e in json.load(sys.stdin)}; assert "desktop" in names and "sandbox-1" not in names'
 test -n "$("${compose[@]}" ps -q sandbox)"
 test "$(curl -fsS "${user[@]}" "$core/api/attachments/$probe")" = round-trip
-"${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc 'SELECT running,items FROM conversations' | grep -q '^0|.*Server restarted'
+"${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT running,payload FROM conversations JOIN conversation_entries ON conversation_id=id WHERE stream='items'" | grep -q '^0|.*Server restarted'
 echo 'PostgreSQL restore, interrupted turn, S3 round trip and persistent unlink passed.'

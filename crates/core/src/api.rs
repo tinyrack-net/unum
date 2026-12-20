@@ -21,10 +21,10 @@ use tower_http::{
 use tracing::{info, warn};
 use unum_proto::{
     client::{
-        ArchiveList, AuthResponse, ChangePasswordRequest, ChatOptions, ClientToCore, ConversationSummary,
-        CoreToClient, LlmDefaults, LlmModelsRequest, LoginRequest, ModelSelection, Project,
-        PutArchiveRetention, PutLlmProvider, PutProject, ServerStatus, SessionView, SetupCheck, SetupRequest,
-        TranscriptItem, TurnModel,
+        ArchiveList, AuthResponse, ChangePasswordRequest, ChatOptions, ClientToCore, ConversationPage,
+        ConversationPageQuery, ConversationSummary, CoreToClient, LlmDefaults, LlmModelsRequest,
+        LoginRequest, ModelSelection, Project, PutArchiveRetention, PutLlmProvider, PutProject, ServerStatus,
+        SessionView, SetupCheck, SetupRequest, TranscriptItem, TurnModel,
     },
     hub::CreateEnvRequest,
     mcp::{McpAccess, McpConnect, McpServer, PutMcpServer},
@@ -73,6 +73,9 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/events", get(activity_events))
         .route("/conversations/{id}/read", post(mark_read))
         .route("/conversations", get(list_conversations))
+        .route("/conversations/page", get(conversation_page))
+        .route("/conversations/{id}/items", get(transcript_page))
+        .route("/conversations/{id}/summary", get(conversation_summary))
         .route("/conversations/archived", get(list_archived))
         .route("/conversations/retention", put(set_retention))
         .route("/conversations/{id}/archive", get(archived_items).post(archive_conversation))
@@ -89,6 +92,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/notes", post(note_api::write))
         .route("/notes/{id}", get(note_api::read).delete(note_api::delete))
         .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{id}/conversation-count", get(project_conversation_count))
         .route("/projects/{id}", get(get_project).put(rename_project).delete(delete_project))
         .route("/vault/secrets", get(list_secrets).post(create_secret))
         .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
@@ -738,7 +742,7 @@ async fn mark_read(
     Path(id): Path<Uuid>,
     Json(body): Json<unum_proto::client::ReadConversation>,
 ) -> Result<StatusCode, ApiError> {
-    if let Some(c) = app.conversations.get(id).await
+    if let Some(c) = app.conversations.get(id).await?
         && c.mark_read(body.result_seq).await?
     {
         return Ok(StatusCode::NO_CONTENT);
@@ -754,8 +758,11 @@ async fn subagent_ws(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let missing = || ApiError::new(StatusCode::NOT_FOUND, "no such run");
-    let conv = app.conversations.get(conversation).await.ok_or_else(missing)?;
-    let mut snapshot = conv.inspect_run(id).ok_or_else(missing)?;
+    let conv = app.conversations.get(conversation).await?.ok_or_else(missing)?;
+    let mut snapshot = match conv.inspect_run(id) {
+        Some(live) => live,
+        None => (conv.saved_run(id).await?.ok_or_else(missing)?, tokio::sync::watch::channel(()).1),
+    };
     Ok(ws.on_upgrade(move |mut socket| async move {
         loop {
             let (run, mut changes) = snapshot;
@@ -786,14 +793,22 @@ async fn subagent_ws(
 
 /// Browsers cannot set headers on WebSocket requests, so the token may also
 /// come from the `token` query parameter (see [`bearer`]).
-async fn activity_events(State(app): State<AppState>, _: Authed, ws: WebSocketUpgrade) -> Response {
+async fn activity_events(
+    State(app): State<AppState>,
+    _: Authed,
+    axum::extract::Query(options): axum::extract::Query<unum_proto::client::ActivityOptions>,
+    ws: WebSocketUpgrade,
+) -> Response {
     ws.on_upgrade(move |mut socket| async move {
         let sidebar = &app.conversations.sidebar;
         let period = Duration::from_secs(20);
         let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         'resync: loop {
-            let (mut event, mut events) = sidebar.subscribe();
+            let Ok((mut event, mut events)) = sidebar.subscribe(options.sparse).await else {
+                warn!("activity snapshot unavailable");
+                return;
+            };
             loop {
                 let Ok(text) = serde_json::to_string(&event) else { return };
                 if socket.send(Message::Text(text.into())).await.is_err() {
@@ -828,7 +843,14 @@ async fn ws_handler(
 ) -> Response {
     let changes = changes.subscribe();
     ws.on_upgrade(move |socket| {
-        chat_session(app, socket, changes, context_updates.subscribe(), options.compact_runs)
+        chat_session(
+            app,
+            socket,
+            changes,
+            context_updates.subscribe(),
+            options.compact_runs,
+            options.paged_items,
+        )
     })
 }
 
@@ -840,28 +862,30 @@ struct CompactChat {
 }
 
 impl CompactChat {
+    fn compact_items(&mut self, items: &mut [TranscriptItem]) {
+        for item in items {
+            match item {
+                TranscriptItem::Subagent { run } => *run = run.compact(),
+                TranscriptItem::Tool { id, name, arguments, ok, output } if name == "subagent_run" => {
+                    *arguments = serde_json::json!({});
+                    match ok {
+                        None => {
+                            self.pending.insert(*id);
+                        }
+                        Some(true) => *output = Some(String::new()),
+                        Some(false) => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn project(&mut self, event: &mut CoreToClient) {
         match event {
             CoreToClient::Opened { items, .. } => {
                 self.pending.clear();
-                for item in items {
-                    match item {
-                        TranscriptItem::Subagent { run } => *run = run.compact(),
-                        TranscriptItem::Tool { id, name, arguments, ok, output }
-                            if name == "subagent_run" =>
-                        {
-                            *arguments = serde_json::json!({});
-                            match ok {
-                                None => {
-                                    self.pending.insert(*id);
-                                }
-                                Some(true) => *output = Some(String::new()),
-                                Some(false) => {}
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                self.compact_items(items);
             }
             CoreToClient::ToolCall { id, name, arguments } if name == "subagent_run" => {
                 self.pending.insert(*id);
@@ -887,6 +911,7 @@ async fn chat_session(
     mut archive_changes: broadcast::Receiver<()>,
     mut changes: tokio::sync::watch::Receiver<()>,
     compact: bool,
+    paged: bool,
 ) {
     let mut subscribed = false;
     let (mut sink, mut stream) = socket.split();
@@ -985,6 +1010,8 @@ async fn chat_session(
                             request_id,
                             revision: 0,
                             usage: None,
+                            item_start: 0,
+                            turn_start: 0,
                             items: vec![],
                             running: false,
                             result_seq: 0,
@@ -1004,11 +1031,18 @@ async fn chat_session(
                     }
                     continue;
                 };
-                let Some(conv) = app.conversations.get(id).await else {
+                let Ok(result) = app.conversations.get(id).await else {
+                    send_error("Could not load this conversation.".into()).await;
+                    continue;
+                };
+                let Some(conv) = result else {
                     send_error("This conversation no longer exists.".into()).await;
                     continue;
                 };
-                let mut opened = conv.open();
+                let Ok(mut opened) = conv.open_socket(paged).await else {
+                    send_error("Could not load the transcript.".into()).await;
+                    continue;
+                };
                 if let Err(e) = app.attachments.mark_removed(id, &mut opened.items).await {
                     send_error(e.to_string()).await;
                     continue;
@@ -1032,6 +1066,8 @@ async fn chat_session(
                         request_id,
                         revision: opened.revision,
                         usage: if opened.running || selection.is_none() { opened.usage } else { None },
+                        item_start: opened.item_start,
+                        turn_start: opened.turn_start,
                         items: opened.items,
                         running: opened.running,
                         result_seq: opened.result_seq,
@@ -1062,7 +1098,7 @@ async fn chat_session(
                 // Archive/restore can replace the live object while this socket
                 // still holds the old one. Require a fresh Open in that case.
                 if let Some(conv) = &current
-                    && !app.conversations.get(conv.id).await.is_some_and(|live| Arc::ptr_eq(&live, conv))
+                    && !app.conversations.current(conv.id).is_some_and(|live| Arc::ptr_eq(&live, conv))
                 {
                     send_error("This conversation is no longer open.".into()).await;
                     continue;
@@ -1173,6 +1209,14 @@ async fn list_projects(State(app): State<AppState>, _: Authed) -> Result<Json<Ve
     Ok(Json(app.projects.list().await?))
 }
 
+async fn project_conversation_count(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<i64> {
+    Ok(Json(app.conversations.project_count(id).await?))
+}
+
 async fn get_project(
     State(app): State<AppState>,
     _: Authed,
@@ -1221,9 +1265,9 @@ async fn delete_project(
     if !app.projects.delete(id).await? {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such project"));
     }
-    for c in app.conversations.list().into_iter().filter(|c| c.project == Some(id)) {
-        app.conversations.delete(c.id).await?;
-        app.browsers.close(c.id).await;
+    for cid in app.conversations.project_ids(id).await? {
+        app.conversations.delete(cid).await?;
+        app.browsers.close(cid).await;
     }
     app.conversations.delete_project_archives(id).await?;
     let _ = changes.send(());
@@ -1757,8 +1801,7 @@ async fn viewer(
 ) -> ApiResult<unum_proto::browser::ViewerReply> {
     let conv = app
         .conversations
-        .get(id)
-        .await
+        .current(id)
         .filter(|c| c.browser_pending(request))
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "browser request ended"))?;
     let reply = app
@@ -1774,7 +1817,48 @@ async fn viewer(
 }
 
 async fn list_conversations(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<ConversationSummary>> {
-    Ok(Json(app.conversations.list()))
+    Ok(Json(app.conversations.list().await?))
+}
+
+async fn conversation_page(
+    State(app): State<AppState>,
+    _: Authed,
+    axum::extract::Query(query): axum::extract::Query<ConversationPageQuery>,
+) -> ApiResult<ConversationPage> {
+    let page = chat::PageRequest::try_from(query).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(app.conversations.page(page).await?))
+}
+
+async fn transcript_page(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    axum::extract::Query(query): axum::extract::Query<unum_proto::client::TranscriptQuery>,
+) -> ApiResult<unum_proto::client::TranscriptPage> {
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=200).contains(&limit) || query.before == 0 {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid transcript window"));
+    }
+    let mut page = app
+        .conversations
+        .transcript(id, query.before, limit)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such page"))?;
+    app.attachments.mark_removed(id, &mut page.items).await?;
+    CompactChat::default().compact_items(&mut page.items);
+    Ok(Json(page))
+}
+
+async fn conversation_summary(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> ApiResult<ConversationSummary> {
+    app.conversations
+        .summary(id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such conversation"))
 }
 
 async fn list_archived(State(app): State<AppState>, _: Authed) -> ApiResult<ArchiveList> {
@@ -1845,7 +1929,7 @@ async fn branch_conversation(
     let source = app
         .conversations
         .get(id)
-        .await
+        .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown conversation"))?;
     let (conv, retry) = app.conversations.branch(&source, &req, &app.attachments).await?;
     if let Some(unum_proto::client::TranscriptItem::User { text, route, attachments }) = retry {
@@ -1904,6 +1988,8 @@ mod session_tests {
         let mut projection = CompactChat::default();
         let id = Uuid::new_v4();
         let mut opened = CoreToClient::Opened {
+            item_start: 0,
+            turn_start: 0,
             usage: None,
             revision: 0,
             request_id: None,

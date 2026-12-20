@@ -509,7 +509,7 @@ mod tests {
         use unum_proto::skills::SkillAccess::ReadWrite;
         let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
         let chats = crate::chat::Conversations::load(skills.db.clone()).await?;
-        let (_, mut events) = chats.sidebar.subscribe();
+        let (_, mut events) = chats.sidebar.subscribe(false).await?;
         let mut input = req("guide");
         input.files.push(SkillFile { path: "refs/a.md".into(), content: "old".into() });
         input.metadata = Some("version: 3".into());

@@ -40,9 +40,19 @@ class _Socket extends ChatConnection {
     opens.add(requestId);
   }
 
-  void snapshot(List<TranscriptItem> items, {bool running = false, int? request}) {
+  void snapshot(List<TranscriptItem> items, {bool running = false, int? request, int turnStart = 0}) {
     onReceive?.call();
-    frames.add(Opened('demo', items, running: running, requestId: request ?? opens.single, revision: 0));
+    frames.add(
+      Opened(
+        'demo',
+        items,
+        running: running,
+        turnStart: turnStart,
+        itemStart: turnStart * 2,
+        requestId: request ?? opens.single,
+        revision: 0,
+      ),
+    );
   }
 
   @override
@@ -97,7 +107,7 @@ void main() {
       final backend = await _mount(tester);
       final first = backend.sockets.single;
       const history = [UserItem('repeat'), AssistantItem('previous')];
-      first.snapshot(history);
+      first.snapshot(history, turnStart: 40);
       await tester.pumpAndSettle();
       final composer = _composer(tester);
       composer.onSend('repeat');
@@ -117,7 +127,8 @@ void main() {
       await tester.pump();
       expect(_composer(tester).sendEnabled, isFalse);
       composer.onSend('stale send');
-      second.snapshot([...history, if (committed) const UserItem('repeat'), const AssistantItem('latest')]);
+      // The reconnect window can shift by a turn even with the same visible prompt.
+      second.snapshot(const [UserItem('repeat'), AssistantItem('latest')], turnStart: committed ? 41 : 40);
       await tester.pumpAndSettle();
       expect(_composer(tester).controller!.text, committed ? 'next draft' : 'repeat\nnext draft');
       expect(_composer(tester).sendEnabled, isTrue);

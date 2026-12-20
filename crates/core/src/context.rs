@@ -534,7 +534,7 @@ mod accounting_tests {
         assert!(!usage.measured);
         assert_eq!(usage.history, 42 + manager.cost(&reply));
         assert_eq!(manager.estimate(&conv).await?.history, usage.history);
-        let restored = Conversations::load(db).await?.get(conv.id).await.unwrap();
+        let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap();
         assert_eq!(manager.estimate(&restored).await?.history, usage.history);
         let (messages, next, _) = manager.prepare(&conv, None, false).await?;
         assert_eq!(next.history, usage.history);

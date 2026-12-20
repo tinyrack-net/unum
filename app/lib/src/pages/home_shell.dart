@@ -48,6 +48,7 @@ class HomeShell extends StatefulWidget {
     final location = Routes.conversation(id);
     if (shell != null && shell.widget.location.startsWith(Routes.settings)) {
       shell._returnLocation = location;
+      shell._trackOpenChat();
     } else {
       context.go(location);
     }
@@ -90,6 +91,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
     if (!oldWidget.location.startsWith(Routes.settings) && widget.location.startsWith(Routes.settings)) {
       _returnLocation = oldWidget.location;
     }
+    _trackOpenChat();
   }
 
   @override
@@ -100,8 +102,14 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
 
   void _listen() {
     widget.session.addListener(_checkOpenChat);
+    _trackOpenChat();
     watchResources(widget.session, {'schedules'}, _refreshUnread);
     _refreshUnread().ignore();
+  }
+
+  void _trackOpenChat() {
+    final parts = Uri.parse(widget.settings == null ? widget.location : _returnLocation).pathSegments;
+    widget.session.openSidebarChat = parts.length == 2 && parts.first == 'c' ? parts.last : null;
   }
 
   void _checkOpenChat() {
@@ -338,8 +346,10 @@ class _Sidebar extends StatelessWidget {
 
   Future<void> _deleteProject(BuildContext context, Project p) async {
     final ArchiveList archive;
+    final int count;
     try {
       archive = await session.api.archiveList();
+      count = await session.freshProjectCount(p.id);
     } on ApiException catch (e) {
       if (context.mounted) {
         TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
@@ -348,7 +358,7 @@ class _Sidebar extends StatelessWidget {
     }
     if (!context.mounted) return;
     final archived = archive.conversations.where((row) => row.conversation.project == p.id).length;
-    final count = session.conversations?.where((c) => c.project == p.id).length ?? 0;
+
     final confirmed = await showTRAlertDialog<bool>(
       context: context,
       builder: (context) => TRAlertDialog(
@@ -419,6 +429,13 @@ class _Sidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     final mobile = _mobile(context);
     final conversations = session.conversations;
+    final byProject = <String?, List<ConversationSummary>>{};
+    final known = <String>{};
+    for (final c in conversations ?? const <ConversationSummary>[]) {
+      (byProject[c.project] ??= []).add(c);
+      known.add(c.id);
+    }
+    final unmatched = _Signal.highest(session.activity.all.where((a) => !known.contains(a.id)));
     final projects = session.projects ?? const <Project>[];
     final open = _openConversation;
     final projectId = _openProject ?? conversations?.where((c) => c.id == open).firstOrNull?.project;
@@ -439,6 +456,16 @@ class _Sidebar extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const _Logo(),
+                  // Unknown activity may also belong to a global chat. Don't
+                  // attribute overflow to a particular folder or section.
+                  if (unmatched != null)
+                    Semantics(
+                      label: unmatched.label(context.l10n),
+                      child: TRTooltip(
+                        message: unmatched.label(context.l10n),
+                        child: unmatched.marker(context),
+                      ),
+                    ),
                   Flexible(
                     child: TRText(
                       session.status?.name ?? 'Unum',
@@ -508,7 +535,7 @@ class _Sidebar extends StatelessWidget {
                                 project: p,
                                 session: session,
                                 environment: session.environmentName(p.env),
-                                conversations: conversations.where((c) => c.project == p.id).toList(),
+                                conversations: byProject[p.id] ?? const [],
                                 openConversation: open,
                                 newChatOpen: _openProject == p.id,
                                 onGo: onGo,
@@ -521,7 +548,8 @@ class _Sidebar extends StatelessWidget {
                           ],
                         ),
                         _SectionLabel(context.l10n.homeConversations),
-                        if (!conversations.any((c) => c.project == null))
+                        if (!conversations.any((c) => c.project == null) &&
+                            !session.hasMoreConversations(null))
                           Padding(
                             padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
                             child: TRText(
@@ -542,6 +570,7 @@ class _Sidebar extends StatelessWidget {
                                   onArchive: session.archiveBusy(c.id) ? null : () => onArchive(c),
                                   onDelete: () => _delete(context, c),
                                 ),
+                              if (session.hasMoreConversations(null)) _loadMore(context, session, null),
                             ],
                           ),
                       ],
@@ -727,19 +756,38 @@ class _ProjectGroupState extends State<_ProjectGroup> {
     super.initState();
     final saved = PageStorage.maybeOf(context)?.readState(context) as (bool, String?)?;
     _expanded = saved?.$1 == true || (_active && (saved == null || saved.$2 != widget.openConversation));
+    if (_expanded) _load();
   }
 
   @override
   void didUpdateWidget(_ProjectGroup old) {
     super.didUpdateWidget(old);
     if (_active &&
-        (old.openConversation != widget.openConversation || old.newChatOpen != widget.newChatOpen)) {
+        (old.openConversation != widget.openConversation ||
+            old.newChatOpen != widget.newChatOpen ||
+            !old.conversations.any((c) => c.id == widget.openConversation) && !widget.newChatOpen)) {
       _expanded = true;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    try {
+      await widget.session.expandProject(widget.project.id);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _expanded = false);
+      TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
     }
   }
 
   void _toggle() {
     setState(() => _expanded = !_expanded);
+    if (_expanded) {
+      _load();
+    } else {
+      widget.session.collapseProject(widget.project.id);
+    }
     PageStorage.maybeOf(context)?.writeState(context, (_expanded, widget.openConversation));
   }
 
@@ -810,7 +858,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
                   ),
           ),
         ),
-        if (_expanded && widget.conversations.isNotEmpty)
+        if (_expanded && (widget.conversations.isNotEmpty || widget.session.hasMoreConversations(p.id)))
           Padding(
             padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
             child: TRNavigationGroup(
@@ -824,6 +872,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
                     onArchive: widget.archiveBusy(c.id) ? null : () => widget.onArchive(c),
                     onDelete: () => widget.onDelete(c),
                   ),
+                if (widget.session.hasMoreConversations(p.id)) _loadMore(context, widget.session, p.id),
               ],
             ),
           ),
@@ -831,6 +880,24 @@ class _ProjectGroupState extends State<_ProjectGroup> {
     );
   }
 }
+
+Widget _loadMore(BuildContext context, AppSession session, String? project) => TRNavigationRow(
+  compact: true,
+  uiSize: TRUiSize.md,
+  leading: const Icon(LucideIcons.chevronDown),
+  label: Text(context.l10n.commonLoadMore),
+  disclosure: false,
+  enabled: !session.loadingMoreConversations(project),
+  onPressed: () async {
+    try {
+      await session.loadMoreConversations(project);
+    } on ApiException catch (e) {
+      if (context.mounted) {
+        TRToast.show(context, message: e.message, variant: TRStatusVariant.danger);
+      }
+    }
+  },
+);
 
 class _ItemActions extends StatelessWidget {
   const _ItemActions({required this.label, required this.actions, required this.child});

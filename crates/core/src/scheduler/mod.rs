@@ -252,7 +252,7 @@ pub async fn change(app: &App, id: Uuid, mut req: Change) -> Result<()> {
         let busy = busy.context("Not running")?;
         if let Some(cid) = busy.try_get::<Option<String>, _>("conversation")? {
             tx.commit().await?;
-            app.conversations.get(cid.parse()?).await.context("Already stopped")?.stop();
+            app.conversations.current(cid.parse()?).context("Already stopped")?.stop();
             return Ok(());
         }
         ensure!(

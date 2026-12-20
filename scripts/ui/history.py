@@ -44,6 +44,8 @@ async def inspect(browser, token, cid, device, width, height):
     page = await browser.new_page(viewport={'width': width, 'height': height}, color_scheme='dark')
     page.set_default_timeout(5000)
     errors = []
+    pages = []
+    page.on('response', lambda r: pages.append(r.status) if '/items?' in r.url and 'before=' in r.url else None)
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.on('console', lambda msg: errors.append(msg.text[:180]) if msg.type == 'error' else None)
     await page.add_init_script(f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
@@ -132,7 +134,24 @@ async def inspect(browser, token, cid, device, width, height):
         await page.screenshot(path=OUT / f'{device}-latest.png')
         # Cross the whole oversized input and answer, not just their last viewport.
         await wheel(-200000)
+        await page.screenshot(path=OUT / f'{device}-older.png')
         oldest = host.get_by_text('과거 답변 000', exact=False).or_(host.get_by_label('과거 답변 000', exact=False))
+        # Each prepend retains its reading anchor. Scroll again to cross each boundary.
+        for _ in range(10):
+            if len(pages) >= 4 and await oldest.first.is_visible():
+                break
+            await wheel(-200000)
+        await oldest.first.wait_for()
+        await wheel(-200000)
+        assert len(pages) >= 4 and all(status == 200 for status in pages), pages
+        print('ok:', device, 'history pages:', len(pages), flush=True)
+        # An oversized wheel event stops at the estimated sliver boundary.
+        # Reach the measured first row before checking the overscroll invariant.
+        for _ in range(4):
+            previous = await frame()
+            await wheel(-200000)
+            if await frame() == previous:
+                break
         await oldest.first.wait_for()
         first = await frame()
         await wheel(-2000)

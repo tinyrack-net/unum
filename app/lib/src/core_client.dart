@@ -38,6 +38,11 @@ class CoreConfig {
     );
   }
 
+  Uri activityStream() {
+    final uri = ws('/api/events');
+    return uri.replace(queryParameters: {...uri.queryParameters, 'sparse': 'true'});
+  }
+
   /// Adds a scheme when missing and strips trailing slashes.
   static String normalize(String url) {
     var s = url.trim();
@@ -568,6 +573,38 @@ class CoreApi {
       _http.get(config.http('/api/conversations'), headers: _headers).timeout(const Duration(seconds: 10)),
     );
     return (body as List).map((e) => ConversationSummary.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<int> projectConversationCount(String id) async {
+    final uri = config.http('/api/projects/${Uri.encodeComponent(id)}/conversation-count');
+    return await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10))) as int;
+  }
+
+  Future<ConversationPage> conversationPage({String? project, String? cursor}) async {
+    final uri = config
+        .http('/api/conversations/page')
+        .replace(queryParameters: {'limit': '50', 'project': ?project, 'cursor': ?cursor});
+    final body = await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10)));
+    return ConversationPage.fromJson(body as Map<String, dynamic>);
+  }
+
+  Future<TranscriptPage> transcriptPage(String id, {required int before}) async {
+    final uri = config
+        .http('/api/conversations/${Uri.encodeComponent(id)}/items')
+        .replace(queryParameters: {'before': '$before', 'limit': '50'});
+    final body = await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10)));
+    return TranscriptPage.fromJson(body as Map<String, dynamic>);
+  }
+
+  Future<ConversationSummary?> conversationSummary(String id) async {
+    final uri = config.http('/api/conversations/${Uri.encodeComponent(id)}/summary');
+    try {
+      final body = await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10)));
+      return ConversationSummary.fromJson(body as Map<String, dynamic>);
+    } on ApiException catch (e) {
+      if (e.status == 404) return null;
+      rethrow;
+    }
   }
 
   Future<ConversationSummary> branch(String id, int turn, {required bool regenerate}) async {
@@ -1199,6 +1236,15 @@ class ArchivedConversation {
   final int archivedAt;
 }
 
+class ConversationPage {
+  ConversationPage.fromJson(Map<String, dynamic> j)
+    : items = [for (final item in j['items'] as List) ConversationSummary.fromJson(item)],
+      nextCursor = j['next_cursor'] as String?;
+
+  final List<ConversationSummary> items;
+  final String? nextCursor;
+}
+
 class ConversationSummary {
   ConversationSummary.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
@@ -1327,6 +1373,17 @@ class Project {
   final String name;
   final String env;
   final String path;
+}
+
+/// Offsets count raw transcript entries and user turns, not rendered rows.
+class TranscriptPage {
+  TranscriptPage.fromJson(Map<String, dynamic> j)
+    : items = [for (final item in j['items'] as List) TranscriptItem.fromJson(item)],
+      itemStart = j['item_start'] as int,
+      turnStart = j['turn_start'] as int;
+
+  final List<TranscriptItem> items;
+  final int itemStart, turnStart;
 }
 
 /// One stored transcript entry.
@@ -1850,6 +1907,8 @@ sealed class CoreEvent {
       j['id'] as String?,
       [for (final i in j['items'] as List) TranscriptItem.fromJson(i as Map<String, dynamic>)],
       running: j['running'] as bool,
+      itemStart: j['item_start'] as int? ?? 0,
+      turnStart: j['turn_start'] as int? ?? 0,
       revision: j['revision'],
       requestId: j['request_id'],
       usage: j['usage'] == null ? null : ContextUsage.fromJson(j['usage']),
@@ -1932,6 +1991,8 @@ class Opened extends CoreEvent {
     this.id,
     this.items, {
     required this.running,
+    this.itemStart = 0,
+    this.turnStart = 0,
     this.activity,
     this.resultSeq,
     this.usage,
@@ -1944,6 +2005,7 @@ class Opened extends CoreEvent {
   final TurnActivity? activity;
   final String? id;
   final List<TranscriptItem> items;
+  final int itemStart, turnStart;
   final bool running;
 }
 
@@ -2032,7 +2094,7 @@ class ChatConnection {
   Future<void> connect() async {
     final uri = config.ws('/ws');
     final channel = WebSocketChannel.connect(
-      uri.replace(queryParameters: {...uri.queryParameters, 'compact_runs': 'true'}),
+      uri.replace(queryParameters: {...uri.queryParameters, 'compact_runs': 'true', 'paged_items': 'true'}),
     );
     _channel = channel;
     await channel.ready;

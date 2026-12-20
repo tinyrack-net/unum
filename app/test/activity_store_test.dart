@@ -99,11 +99,23 @@ void main() {
     change(1, 'completed');
     change(2, null, read: 2);
     expect(alerts.closed, ['a']);
-    expect(feed['a']!.unread, isFalse);
+    expect(feed['a'], isNull);
     snapshot(3);
     change(3, 'completed');
     expect(alerts.sent, hasLength(1));
     feed.accept({'type': 'removed', 'id': 'a'});
     expect(feed.all, isEmpty);
+  });
+  test('reconnect replaces old badges without alerts', () {
+    snapshot(1);
+    feed.accept({
+      'type': 'snapshot',
+      'activities': [
+        {...item(2), 'id': 'b'},
+      ],
+    });
+    expect(feed['a'], isNull);
+    expect(feed['b']!.resultSeq, 2);
+    expect(alerts.sent, isEmpty);
   });
 }

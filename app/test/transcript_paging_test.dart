@@ -1,0 +1,215 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/chat_markdown.dart';
+import 'package:unum_app/src/chat/transcript_scroll.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/demo/demo_session.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/router.dart';
+import 'package:unum_app/src/session.dart';
+
+class _Socket extends ChatConnection {
+  _Socket(super.config) : super.transport();
+  final frames = StreamController<CoreEvent>();
+  @override
+  Stream<CoreEvent> get events => frames.stream;
+  @override
+  Future<void> connect() async {}
+  @override
+  Future<void> close() => frames.close();
+  late int request;
+  @override
+  void open(String? id, {String? project, required int requestId, ModelSelection? selection}) {
+    expect(id, 'demo');
+    request = requestId;
+  }
+
+  void snapshot(int start, int end, {bool running = false}) {
+    frames.add(
+      CoreEvent.fromJson({
+        'type': 'opened',
+        'id': 'demo',
+        'running': running,
+        'request_id': request,
+        'revision': 1,
+        ..._page(start, end),
+      }),
+    );
+  }
+}
+
+Map<String, dynamic> _page(int start, int end) => {
+  'item_start': start * 2,
+  'turn_start': start,
+  'items': [
+    for (var i = start; i < end; i++) ...[
+      {'type': 'user', 'text': 'Question $i'},
+      {'type': 'assistant', 'text': 'Answer $i'},
+    ],
+  ],
+};
+
+class _Backend implements LocalBackend {
+  _Backend(this.demo);
+  final DemoBackend demo;
+  late _Socket socket;
+  @override
+  ChatConnection chat(CoreConfig config, void Function()? onReceive) => socket = _Socket(config);
+  final requests = <int>[];
+  final responses = <Completer<http.Response>>[];
+  final branches = <Object?>[];
+  @override
+  late final client = MockClient((req) async {
+    if (req.url.path == '/api/conversations/demo/items') {
+      expect(req.url.queryParameters['limit'], '50');
+      requests.add(int.parse(req.url.queryParameters['before']!));
+      final response = Completer<http.Response>();
+      responses.add(response);
+      return response.future;
+    }
+    if (req.url.path == '/api/conversations/demo/branch') {
+      branches.add(jsonDecode(req.body));
+      return http.Response('{}', 400);
+    }
+    return http.Response.fromStream(await demo.client.send(http.Request(req.method, req.url)));
+  });
+}
+
+Future<_Backend> _mount(WidgetTester t) async {
+  final session = DemoSession('chat.markdown', Routes.conversation('demo'), AppStage.ready);
+  final backend = _Backend(session.backend);
+  session.config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend);
+  final router = buildRouter(session);
+  addTearDown(session.dispose);
+  addTearDown(router.dispose);
+  addTearDown(backend.client.close);
+  await t.pumpWidget(
+    MaterialApp.router(
+      routerConfig: router,
+      theme: TinyrackTheme.light(),
+      localizationsDelegates: appDelegates,
+    ),
+  );
+  await t.pump(const Duration(milliseconds: 300));
+  return backend;
+}
+
+void main() {
+  test('legacy opens cover the full transcript', () {
+    final opened =
+        CoreEvent.fromJson({'type': 'opened', 'id': 'demo', 'running': false, 'items': []}) as Opened;
+    expect((opened.itemStart, opened.turnStart), (0, 0));
+  });
+  testWidgets('short tail: load once, preserve live text, use absolute turn for branch', (t) async {
+    final b = await _mount(t);
+    b.socket.snapshot(26, 27, running: true);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pump();
+    final button = find.text('Load more');
+    expect(button.hitTestable(), findsOneWidget);
+    final action = t.widget<TRButton>(find.ancestor(of: button, matching: find.byType(TRButton))).onPressed!;
+    await t.tap(button);
+    action();
+    await t.pump();
+    expect(b.requests, [52]);
+    b.socket.frames.add(const AssistantDelta(' live'));
+    b.responses.single.complete(http.Response(jsonEncode(_page(0, 26)), 200));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    b.socket.frames.add(const TurnDone());
+    await t.pumpAndSettle();
+    expect(button, findsNothing);
+    expect(
+      t.widgetList<ChatMarkdown>(find.byType(ChatMarkdown)).map((w) => w.data),
+      contains('Answer 26 live'),
+    );
+    final branch = t
+        .widgetList<TRIconButton>(find.byType(TRIconButton))
+        .lastWhere((w) => w.label == 'Branch from here');
+    branch.onPressed!();
+    await t.pumpAndSettle();
+    expect(b.branches, [
+      {'turn': 26, 'regenerate': false},
+    ]);
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('regenerate targets the absolute turn before any history has been loaded', (t) async {
+    final b = await _mount(t);
+    b.socket.snapshot(37, 38);
+    await t.pumpAndSettle();
+    final regenerate = t
+        .widgetList<TRIconButton>(find.byType(TRIconButton))
+        .singleWhere((w) => w.label == 'Regenerate answer');
+    regenerate.onPressed!();
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(TRButton, 'Regenerate answer'));
+    await t.pumpAndSettle();
+    expect(b.branches, [
+      {'turn': 37, 'regenerate': true},
+    ]);
+    expect(b.requests, isEmpty);
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('scrolling up preserves the visible anchor through consecutive prepends', (t) async {
+    final b = await _mount(t);
+    b.socket.snapshot(50, 65);
+    await t.pumpAndSettle();
+    final view = t.widget<CustomScrollView>(
+      find.byWidgetPredicate((w) => w is CustomScrollView && w.controller is TranscriptController),
+    );
+    final pos = view.controller!.position;
+    expect(pos.extentAfter, 0);
+    for (final turn in [50, 25]) {
+      pos.jumpTo(pos.minScrollExtent + 90);
+      await t.dragFrom(const Offset(450, 220), const Offset(0, 140));
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump();
+      final anchor = find.text('Question $turn');
+      final y = t.getTopLeft(anchor).dy;
+      expect(b.requests.last, turn * 2);
+      b.responses.last.complete(http.Response(jsonEncode(_page(turn - 25, turn)), 200));
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(anchor).dy, closeTo(y, 1.0));
+      expect(pos.extentBefore, greaterThan(500));
+    }
+    expect(b.requests, [100, 50]);
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('reconnect invalidates a pending page even with the same cursor; retry after error', (t) async {
+    final b = await _mount(t);
+    b.socket.snapshot(1, 2);
+    await t.pumpAndSettle();
+    final button = find.text('Load more');
+    await t.tap(button);
+    await t.pump();
+    b.socket.frames.add(const CoreError(ChatConnection.disconnected));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    await t.pump();
+    b.socket.snapshot(1, 2);
+    await t.pumpAndSettle();
+    await t.tap(button);
+    await t.pump();
+    b.responses.first.complete(http.Response(jsonEncode(_page(0, 1)), 200));
+    b.responses.last.complete(http.Response('{}', 404));
+    await t.pumpAndSettle();
+    expect(find.text('Question 0'), findsNothing);
+    await t.tap(button);
+    await t.pump();
+    expect(b.requests, [2, 2, 2]);
+    b.responses.last.complete(http.Response(jsonEncode(_page(0, 1)), 200));
+    await t.pumpAndSettle();
+    expect(button, findsNothing);
+    await t.dragFrom(const Offset(450, 220), const Offset(0, 200));
+    await t.pumpAndSettle();
+    expect(find.text('Question 0'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+}

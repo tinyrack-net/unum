@@ -1,104 +1,100 @@
 use super::*;
 use unum_proto::client::{ActivityEvent, ActivityNotification, ResourceVersions};
 
-struct Committed {
-    activities: HashMap<Uuid, ConversationActivity>,
-    summaries: HashMap<Uuid, ConversationSummary>,
-    resources: ResourceVersions,
-}
-
-/// Hold only committed state. Snapshot and subscribe under the same lock as
-/// publication so a reconnect neither loses changes nor replays notifications.
+/// Commits may proceed concurrently. A new subscription takes an exclusive
+/// barrier across the database snapshot and receiver registration so that no
+/// committed notification is lost or replayed. Always acquire before a DB connection.
 pub struct Sidebar {
-    current: Mutex<Committed>,
+    db: Db,
+    resources: Mutex<ResourceVersions>,
+    pub(super) publication: RwLock<()>,
     events: broadcast::Sender<ActivityEvent>,
 }
 
 impl Sidebar {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(db: Db) -> Self {
         Self {
-            current: Mutex::new(Committed {
-                activities: HashMap::new(),
-                summaries: HashMap::new(),
-                resources: ResourceVersions {
-                    instance_id: Uuid::new_v4(),
-                    projects: 0,
-                    conversations: 0,
-                    collections: [
-                        "notes",
-                        "capsules",
-                        "schedules",
-                        "files",
-                        "envs",
-                        "skills",
-                        "mcp",
-                        "providers",
-                        "sessions",
-                        "policy",
-                        "vault",
-                        "instructions",
-                        "settings",
-                    ]
-                    .into_iter()
-                    .map(|k| (k.to_owned(), 0))
-                    .collect(),
-                },
+            db,
+            resources: Mutex::new(ResourceVersions {
+                instance_id: Uuid::new_v4(),
+                projects: 0,
+                conversations: 0,
+                collections: [
+                    "notes",
+                    "capsules",
+                    "schedules",
+                    "files",
+                    "envs",
+                    "skills",
+                    "mcp",
+                    "providers",
+                    "sessions",
+                    "policy",
+                    "vault",
+                    "instructions",
+                    "settings",
+                ]
+                .into_iter()
+                .map(|k| (k.to_owned(), 0))
+                .collect(),
             }),
+            publication: Default::default(),
             events: broadcast::channel(512).0,
         }
     }
 
-    pub fn subscribe(&self) -> (ActivityEvent, broadcast::Receiver<ActivityEvent>) {
-        let current = self.current.lock().unwrap();
-        let activities = current.activities.values().copied().collect();
-        (
-            ActivityEvent::Snapshot { activities, resources: current.resources.clone() },
-            self.events.subscribe(),
-        )
+    pub async fn subscribe(
+        &self,
+        sparse: bool,
+    ) -> Result<(ActivityEvent, broadcast::Receiver<ActivityEvent>)> {
+        let _snapshot = self.publication.write().await;
+        let sql = if sparse {
+            "SELECT id, activity FROM conversations WHERE archived_at IS NULL AND scheduled=0 AND (running<>0 OR unread<>0)"
+        } else {
+            "SELECT id, activity FROM conversations WHERE archived_at IS NULL AND scheduled=0"
+        };
+        let rows = sqlx::query(sql).fetch_all(&self.db.pool).await?;
+        let (resources, rx) = {
+            let versions = self.resources.lock().unwrap();
+            (versions.clone(), self.events.subscribe())
+        };
+        drop(_snapshot);
+        let mut activities = Vec::with_capacity(rows.len());
+        for row in rows {
+            activities.push(activity_from(&row, row.try_get::<String, _>("id")?.parse()?)?);
+        }
+        Ok((ActivityEvent::Snapshot { activities, resources }, rx))
     }
 
     pub fn heartbeat(&self) -> ActivityEvent {
-        ActivityEvent::Heartbeat { resources: self.current.lock().unwrap().resources.clone() }
+        ActivityEvent::Heartbeat { resources: self.resources.lock().unwrap().clone() }
     }
 
     pub fn collection_changed(&self, name: &'static str) {
-        let mut current = self.current.lock().unwrap();
-        *current.resources.collections.get_mut(name).expect("unknown resource collection") += 1;
-        let _ = self.events.send(ActivityEvent::ResourcesChanged { resources: current.resources.clone() });
+        let mut current = self.resources.lock().unwrap();
+        *current.collections.get_mut(name).expect("unknown resource collection") += 1;
+        let _ = self.events.send(ActivityEvent::ResourcesChanged { resources: current.clone() });
     }
 
     pub fn projects_changed(&self) {
-        let mut current = self.current.lock().unwrap();
-        current.resources.projects += 1;
-        let _ = self.events.send(ActivityEvent::ResourcesChanged { resources: current.resources.clone() });
-    }
-
-    pub(super) fn summaries(&self) -> Vec<ConversationSummary> {
-        self.current.lock().unwrap().summaries.values().cloned().collect()
+        let mut current = self.resources.lock().unwrap();
+        current.projects += 1;
+        let _ = self.events.send(ActivityEvent::ResourcesChanged { resources: current.clone() });
     }
 
     pub(super) fn archives_deleted(&self, count: u64) {
         if count > 0 {
-            self.conversations_changed(&mut self.current.lock().unwrap());
+            self.conversations_changed();
         }
     }
 
-    fn conversations_changed(&self, current: &mut Committed) {
-        current.resources.conversations += 1;
-        let _ = self.events.send(ActivityEvent::ResourcesChanged { resources: current.resources.clone() });
+    pub(super) fn conversations_changed(&self) {
+        let mut current = self.resources.lock().unwrap();
+        current.conversations += 1;
+        let _ = self.events.send(ActivityEvent::ResourcesChanged { resources: current.clone() });
     }
 
-    pub(super) fn publish(&self, activity: ConversationActivity, summary: ConversationSummary) {
-        let mut current = self.current.lock().unwrap();
-        if current.summaries.get(&activity.id) != Some(&summary) {
-            current.summaries.insert(activity.id, summary);
-            self.conversations_changed(&mut current);
-        }
-        self.publish_activity(&mut current, activity);
-    }
-
-    fn publish_activity(&self, current: &mut Committed, activity: ConversationActivity) {
-        let previous = current.activities.insert(activity.id, activity);
+    pub(super) fn publish(&self, previous: Option<ConversationActivity>, activity: ConversationActivity) {
         if previous == Some(activity) {
             return;
         }
@@ -127,12 +123,8 @@ impl Sidebar {
     }
 
     pub(super) fn remove(&self, id: Uuid) {
-        let mut current = self.current.lock().unwrap();
-        if current.activities.remove(&id).is_some() {
-            current.summaries.remove(&id);
-            self.conversations_changed(&mut current);
-            let _ = self.events.send(ActivityEvent::Removed { id });
-        }
+        self.conversations_changed();
+        let _ = self.events.send(ActivityEvent::Removed { id });
     }
 }
 
@@ -188,13 +180,18 @@ impl Conversation {
         }
         status.read_seq = seq;
         status.revision += 1;
-        sqlx::query("UPDATE conversations SET activity=$1 WHERE id=$2")
+        let _publication = self.sidebar.publication.read().await;
+        sqlx::query("UPDATE conversations SET activity=$1, unread=$3 WHERE id=$2")
             .bind(serde_json::to_string(&status)?)
             .bind(self.id.to_string())
+            .bind(i64::from(status.result_seq > status.read_seq))
             .execute(&self.db.pool)
             .await?;
-        self.with(|st| st.status = status);
-        self.sidebar.publish_activity(&mut self.sidebar.current.lock().unwrap(), status);
+        let previous = self.with(|st| {
+            st.status = status;
+            st.committed.replace(status)
+        });
+        self.sidebar.publish(previous, status);
         Ok(true)
     }
 }
@@ -231,7 +228,7 @@ mod tests {
         let db = Db::connect("sqlite::memory:").await?;
         let store = crate::store::Store::new(db.clone());
         let chats = Conversations::load(db).await?;
-        let (snapshot, mut rx) = chats.sidebar.subscribe();
+        let (snapshot, mut rx) = chats.sidebar.subscribe(false).await?;
         let ActivityEvent::Snapshot { mut resources, .. } = snapshot else { panic!() };
         let legacy: ResourceVersions = serde_json::from_value(
             json!({"instance_id":resources.instance_id,"projects":0,"conversations":0}),
@@ -260,7 +257,7 @@ mod tests {
         }
         assert!(matches!(chats.sidebar.heartbeat(),ActivityEvent::Heartbeat{resources:r} if r==resources));
         assert!(
-            matches!(chats.sidebar.subscribe().0,ActivityEvent::Snapshot{resources:r,..} if r==resources)
+            matches!(chats.sidebar.subscribe(false).await?.0,ActivityEvent::Snapshot{resources:r,..} if r==resources)
         );
         assert!(rx.is_empty());
         Ok(())
@@ -270,7 +267,7 @@ mod tests {
     async fn live_requests_results_read_and_removal() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let chats = Conversations::load(db.clone()).await?;
-        let (snapshot, mut rx) = chats.sidebar.subscribe();
+        let (snapshot, mut rx) = chats.sidebar.subscribe(false).await?;
         let ActivityEvent::Snapshot { ref resources, .. } = snapshot else { panic!() };
         assert_eq!(
             serde_json::to_value(&snapshot)?,
@@ -328,7 +325,7 @@ mod tests {
         let read = changed(&mut rx, Phase::Idle, None);
         assert!(read.revision > stale.revision && read.read_seq == 2);
         let restored = Conversations::load(db).await?;
-        let (snapshot, _) = restored.sidebar.subscribe();
+        let (snapshot, _) = restored.sidebar.subscribe(false).await?;
         let ActivityEvent::Snapshot { resources: restarted, activities } = snapshot else { panic!() };
         assert_ne!(resources.instance_id, restarted.instance_id);
         assert_eq!(activities, vec![read]);
@@ -359,7 +356,7 @@ mod tests {
         start(&c).await?;
         for _ in 0..2 {
             let restored = Conversations::load(db.clone()).await?;
-            let (snapshot, rx) = restored.sidebar.subscribe();
+            let (snapshot, rx) = restored.sidebar.subscribe(false).await?;
             assert_eq!(
                 serde_json::to_value(snapshot)?["activities"],
                 json!([{
@@ -382,7 +379,7 @@ mod tests {
             .bind(id.to_string())
             .execute(&db.pool)
             .await?;
-        let (snapshot, mut rx) = chats.sidebar.subscribe();
+        let (snapshot, mut rx) = chats.sidebar.subscribe(false).await?;
         let ActivityEvent::Snapshot { mut resources, .. } = snapshot else { panic!() };
         projects.rename(id, "test").await?;
         assert!(!projects.delete(Uuid::nil()).await?);
@@ -404,9 +401,9 @@ mod tests {
         c.persist().await?;
         assert!(rx.is_empty());
         c.with(|st| st.stored.summary.title = "next".into());
-        assert_eq!(chats.list()[0].title, "first");
+        assert_eq!(chats.list().await?[0].title, "first");
         c.persist().await?;
-        assert_eq!(chats.list()[0].title, "next");
+        assert_eq!(chats.list().await?[0].title, "next");
         c.with(|st| st.stored.summary.updated_at += 1);
         c.persist().await?;
         for _ in 0..2 {
@@ -422,9 +419,9 @@ mod tests {
             serde_json::to_value(chats.sidebar.heartbeat())?,
             json!({"type":"heartbeat","resources":resources})
         );
-        let active = chats.get(c.id).await.unwrap();
+        let active = chats.get(c.id).await?.unwrap();
         start(&active).await?;
-        let (_, mut tokens) = chats.sidebar.subscribe();
+        let (_, mut tokens) = chats.sidebar.subscribe(false).await?;
         active.on_text("a");
         active.on_text("b");
         active.persist().await?;
@@ -433,16 +430,37 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn lag_resubscription_includes_latest_versions() {
-        let sidebar = Sidebar::new();
-        let (_, mut rx) = sidebar.subscribe();
+    #[tokio::test]
+    async fn sparse_versions_survive_lazy_reload_and_archive_deletion() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let id = chats.create("idle", None).await?.id;
+        assert!(chats.current(id).is_none());
+        let (snapshot, rx) = chats.sidebar.subscribe(true).await?;
+        let ActivityEvent::Snapshot { activities, mut resources } = snapshot else { panic!() };
+        assert!(activities.is_empty());
+        assert_eq!(resources.conversations, 1);
+        chats.get(id).await?.unwrap().persist().await?;
+        assert!(rx.is_empty());
+        assert!(chats.archive(id).await?);
+        assert!(chats.delete(id).await?);
+        assert!(!chats.delete(id).await?);
+        resources.conversations += 2;
+        assert!(
+            matches!(chats.sidebar.heartbeat(), ActivityEvent::Heartbeat { resources:r } if r == resources)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lag_resubscription_includes_latest_versions() -> Result<()> {
+        let sidebar = Sidebar::new(Db::connect("sqlite::memory:").await?);
+        let (_, mut rx) = sidebar.subscribe(false).await?;
         sidebar.collection_changed("notes");
         for _ in 0..513 {
             sidebar.projects_changed();
         }
         assert!(matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Lagged(_))));
-        let (snapshot, mut rx) = sidebar.subscribe();
+        let (snapshot, mut rx) = sidebar.subscribe(false).await?;
         let ActivityEvent::Snapshot { mut resources, .. } = snapshot else { panic!() };
         assert_eq!(resources.projects, 513);
         assert_eq!(resources.collections["notes"], 1);
@@ -451,6 +469,7 @@ mod tests {
         assert!(
             matches!(rx.try_recv(), Ok(ActivityEvent::ResourcesChanged { resources:r }) if r == resources)
         );
+        Ok(())
     }
 
     #[tokio::test]
@@ -459,8 +478,8 @@ mod tests {
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("test", None).await?;
         start(&c).await?;
-        let (before, rx) = chats.sidebar.subscribe();
-        let committed = chats.list();
+        let (before, rx) = chats.sidebar.subscribe(false).await?;
+        let committed = chats.list().await?;
         c.with(|st| st.stored.summary.title = "uncommitted".into());
         sqlx::query(
             "CREATE TRIGGER reject BEFORE UPDATE ON conversations BEGIN SELECT RAISE(FAIL, 'test'); END",
@@ -468,9 +487,35 @@ mod tests {
         .execute(&db.pool)
         .await?;
         assert!(c.finish(Some(TurnOutcome::Completed)).await.is_err());
-        assert_eq!(chats.list(), committed);
+        assert_eq!(chats.list().await?, committed);
         assert!(rx.is_empty());
-        assert_eq!(serde_json::to_value(before)?, serde_json::to_value(chats.sidebar.subscribe().0)?);
+        assert_eq!(
+            serde_json::to_value(before)?,
+            serde_json::to_value(chats.sidebar.subscribe(false).await?.0)?
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn reconnect_snapshots_only_active_or_unread_without_replaying_alerts() -> Result<()> {
+        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let c = chats.create("test", None).await?;
+        let (empty, _) = chats.sidebar.subscribe(true).await?;
+        assert!(matches!(empty, ActivityEvent::Snapshot{activities,..} if activities.is_empty()));
+        start(&c).await?;
+        let (active, _) = chats.sidebar.subscribe(true).await?;
+        assert!(
+            matches!(active, ActivityEvent::Snapshot{activities,..} if activities.len()==1 && activities[0].state==Phase::Running)
+        );
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        let (done, mut rx) = chats.sidebar.subscribe(true).await?;
+        assert!(
+            matches!(done, ActivityEvent::Snapshot{activities,..} if activities.len()==1 && activities[0].result_seq==1)
+        );
+        assert!(rx.is_empty());
+        c.mark_read(1).await?;
+        assert!(matches!(rx.try_recv()?, ActivityEvent::Changed { notify: None, .. }));
+        let (read, _) = chats.sidebar.subscribe(true).await?;
+        assert!(matches!(read, ActivityEvent::Snapshot{activities,..} if activities.is_empty()));
         Ok(())
     }
 }

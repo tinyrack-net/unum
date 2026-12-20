@@ -27,6 +27,8 @@ Future<void> checkResourceSync(WidgetTester tester, AppSession session, String b
   expect(project.statusCode, 200);
   final id = jsonDecode(project.body)['id'] as String;
   await until(() => session.project(id)?.name == 'Remote');
+  // Only expanded project windows participate in automatic sidebar sync.
+  await session.expandProject(id);
   final url = Uri.parse('$base/api/projects/$id');
   session.activity.connect(null);
   final rename = await http.put(url, headers: headers, body: jsonEncode({'name': 'Recovered'}));

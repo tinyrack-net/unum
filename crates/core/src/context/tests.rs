@@ -63,7 +63,7 @@ async fn exercise(window: usize, input: String) -> Result<()> {
     assert!(usage.history < usage.budget * 4 / 10);
     assert_eq!(conv.active_history().0, 0);
     conv.checkpoint(cp.unwrap()).await?;
-    let restored = Conversations::load(db).await?.get(conv.id).await.unwrap();
+    let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap();
     assert_eq!(restored.active_history().0, 1);
     assert_eq!(restored.open().items.len(), 3);
     assert!(manager.prepare(&restored, None, false).await?.2.is_none());

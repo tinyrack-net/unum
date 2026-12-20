@@ -8,7 +8,7 @@ async fn claim_and_restart() -> Result<()> {
     )?;
     let t = Calendar::parse(&d.trigger)?.next(0)?.unwrap();
     let chats = crate::chat::Conversations::load(db.clone()).await?;
-    let (_, mut events) = chats.sidebar.subscribe();
+    let (_, mut events) = chats.sidebar.subscribe(false).await?;
     let id = create(&db, &d, t).await?;
     collect(&db, t - 1).await?;
     assert!(history(&db, id, 0).await?.is_empty());
