@@ -53,6 +53,7 @@ const listPaths = {
   'settings.notes': '/api/notes/search',
   'settings.skills': '/api/skills',
   'settings.mcp': '/api/mcp',
+  'settings.archive': '/api/conversations/archived',
   'settings.files': '/api/files',
   'settings.capsules': '/api/capsules',
   'settings.vault': '/api/vault/secrets',

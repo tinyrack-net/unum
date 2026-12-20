@@ -45,7 +45,7 @@ class SettingsExits {
 ///
 /// The router listens to it, so signing in or out moves to the right route
 /// without pages calling each other.
-class AppSession extends ChangeNotifier {
+class AppSession extends ChangeNotifier implements ChatObserver {
   late final recovery = Recovery(_retry);
   late final activity = ActivityStore()
     ..knownIds = (() => (conversations ?? const <ConversationSummary>[]).map((c) => c.id))
@@ -114,7 +114,20 @@ class AppSession extends ChangeNotifier {
     _environmentNames.clear();
     _api = null;
     activity.connect(null);
-    _config = value;
+    _archiving.clear();
+    _removed.clear();
+    _checkingConversations = false;
+    _running = null;
+    _conversationRevision++;
+    _config = value == null || value.token == null
+        ? value
+        : CoreConfig(
+            baseUrl: value.baseUrl,
+            token: value.token,
+            local: value.local,
+            backend: value.backend,
+            chatObserver: this,
+          );
   }
 
   SessionQueries? _queries;
@@ -285,6 +298,7 @@ class AppSession extends ChangeNotifier {
     if (opening != _attempt) return;
     if (config?.baseUrl != c.baseUrl) status = null;
     config = c;
+    c = config!;
     conversations = null;
     projects = null;
     conversationError = null;
@@ -493,9 +507,10 @@ class AppSession extends ChangeNotifier {
     signedOut = false;
     if (config!.local) device.server?.setupCode = null;
     setupTicket = null;
-    final c = config!.withToken(token);
-    await _store.save(c);
-    config = c;
+    final next = config!.withToken(token);
+    await _store.save(next);
+    config = next;
+    final c = config!;
     projects = null;
     conversationError = null;
     conversations = null;
@@ -578,23 +593,63 @@ class AppSession extends ChangeNotifier {
 
   bool get canChangeServer => webOrigin() == null;
 
+  final _archiving = <String>{};
+  // Scheduled runs can be opened but are never in the sidebar. Only evict
+  // chats that actually disappeared, not every route absent from the list.
+  final _removed = <String>{};
+  bool conversationRemoved(String id) => _removed.contains(id);
+  bool _checkingConversations = false;
+  String? _running;
+  int _conversationRevision = 0;
+
+  bool archiveBusy(String id) =>
+      _running == id || _archiving.contains(id) || const {'running', 'waiting'}.contains(activity[id]?.state);
+
+  @override
+  void runningChanged(String? id) {
+    if (_running == id || config == null) return;
+    _running = id;
+    notifyListeners();
+  }
+
+  @override
+  String? sendError(String id) {
+    if (_removed.contains(id)) return currentMessages.errorConversation;
+    if (_checkingConversations || _archiving.contains(id)) return currentMessages.commonTryAgain;
+    return null;
+  }
+
+  @override
+  void conversationsChanged() {
+    if (config?.token == null) return;
+    _checkingConversations = true;
+    queries.invalidate([Queries.projects, Queries.conversations]);
+    unawaited(refreshConversations());
+  }
+
   Future<void> refreshConversations() async {
     final current = config;
     if (current?.token == null) return;
+    final revision = ++_conversationRevision;
     conversationError = null;
     notifyListeners();
     try {
       final q = queries;
       final folders = await q.fetch(Queries.projects);
-      if (!identical(current, config)) return;
+      if (!identical(current, config) || revision != _conversationRevision) return;
       final rows = await q.fetch(Queries.conversations);
-      if (!identical(current, config)) return;
+      if (!identical(current, config) || revision != _conversationRevision) return;
       projects = folders;
       if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
+      final active = rows.map((c) => c.id).toSet();
+      _removed.addAll((conversations ?? const <ConversationSummary>[]).map((c) => c.id));
+      _removed.removeAll(active);
+      _checkingConversations = false;
       conversations = rows;
       notifyListeners();
     } on ApiException catch (e) {
-      if (!identical(current, config)) return;
+      if (!identical(current, config) || revision != _conversationRevision) return;
+      _checkingConversations = false;
       if (e.unauthorized) {
         await unauthorized();
       } else {
@@ -606,6 +661,7 @@ class AppSession extends ChangeNotifier {
 
   /// Adds a conversation created by the chat socket without a round trip.
   void addConversation(ConversationSummary c) {
+    _removed.remove(c.id);
     queries.invalidate([Queries.conversations]);
     conversations = [c, ...?conversations?.where((x) => x.id != c.id)];
     notifyListeners();
@@ -652,18 +708,47 @@ class AppSession extends ChangeNotifier {
   Future<void> deleteProject(String id) async {
     final store = drafts;
     await api.deleteProject(id);
+    if (!identical(store, _drafts)) return;
     store.delete(null, id);
     for (final c in conversations ?? <ConversationSummary>[]) {
-      if (c.project == id) store.delete(c.id, null);
+      if (c.project == id) {
+        _removed.add(c.id);
+        store.delete(c.id, null);
+      }
     }
     projects = projects?.where((p) => p.id != id).toList();
     conversations = conversations?.where((c) => c.project != id).toList();
     notifyListeners();
   }
 
+  Future<void> archiveConversation(String id) async {
+    final current = config;
+    if (!_archiving.add(id)) return;
+    notifyListeners();
+    try {
+      await api.archiveConversation(id);
+      if (!identical(current, config)) return;
+      _removed.add(id);
+      conversations = conversations?.where((c) => c.id != id).toList();
+    } finally {
+      if (identical(current, config)) {
+        _archiving.remove(id);
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> restoreConversation(String id) async {
+    final current = config;
+    await api.restoreConversation(id);
+    if (identical(current, config)) await refreshConversations();
+  }
+
   Future<void> deleteConversation(String id) async {
     final store = drafts;
     await api.deleteConversation(id);
+    if (!identical(store, _drafts)) return;
+    _removed.add(id);
     store.delete(id, null);
     conversations = conversations?.where((c) => c.id != id).toList();
     notifyListeners();

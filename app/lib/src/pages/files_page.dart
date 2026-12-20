@@ -6,6 +6,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import 'archive_page.dart';
 import '../files/viewer.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
@@ -368,7 +369,23 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction {
           if (t.title != null)
             TRMenuItem(
               leadingIcon: const Icon(LucideIcons.messageSquare),
-              onPressed: () => context.go(Routes.conversation(t.conversation)),
+              onPressed: () async {
+                if (!(widget.session.conversations?.any((c) => c.id == t.conversation) ?? false)) {
+                  await widget.session.refreshConversations();
+                  if (!mounted) return;
+                  if (widget.session.conversationError == null &&
+                      !(widget.session.conversations?.any((c) => c.id == t.conversation) ?? false)) {
+                    await Navigator.of(context, rootNavigator: true).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            ArchiveViewer(session: widget.session, id: t.conversation, title: t.title!),
+                      ),
+                    );
+                    return;
+                  }
+                }
+                context.go(Routes.conversation(t.conversation));
+              },
               child: Text(t.title!, maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
           TRMenuItem(

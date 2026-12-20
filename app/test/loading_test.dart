@@ -21,7 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-class _Session implements AppSession {
+class _Session extends ChangeNotifier implements AppSession {
   @override
   final activity = ActivityStore();
   @override
