@@ -131,7 +131,8 @@ class _ToolItem extends _Item {
 }
 
 class _ErrorItem extends _Item {
-  _ErrorItem(this.message);
+  _ErrorItem(this.message, {this.turnFailed = false});
+  final bool turnFailed;
   final String message;
 }
 
@@ -639,7 +640,7 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
             _running = false;
             if (!_meter.opening && _refreshPending) _previewUsage();
           }
-          _items.add(_ErrorItem(message));
+          _items.add(_ErrorItem(message, turnFailed: _activity != null));
           _loading = false;
       }
       if (e is Opened || e is RequestEvent || e is RequestUpdated) {
@@ -1018,6 +1019,10 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
 
   @override
   Widget _actions(int turn, String text, {required bool latest}) {
+    // Only the active conversation's last failed turn has a resumable checkpoint.
+    // Local errors (e.g. a rejected branch request) are not turn failures.
+    final last = _items.lastOrNull;
+    final retry = latest && last is _ErrorItem && last.turnFailed;
     final enabled = !_branching && !_running && _open != null && _link == _Link.online;
     final actions = Row(
       mainAxisSize: MainAxisSize.min,
@@ -1031,11 +1036,15 @@ class _ChatPageState extends State<ChatPage> with _TranscriptRendering implement
           onPressed: enabled ? () => _branch(turn, false) : null,
         ),
         TRIconButton(
-          label: context.l10n.chatRegenerate,
+          label: retry ? context.l10n.routerRetry : context.l10n.chatRegenerate,
           appearance: TRAppearance.ghost,
           uiSize: secondaryActionSize(context),
           icon: const Icon(LucideIcons.refreshCw),
-          onPressed: enabled ? () => _branch(turn, true) : null,
+          onPressed: !enabled
+              ? null
+              : retry
+              ? () => _send(ChatCommand.resume.label)
+              : () => _branch(turn, true),
         ),
       ],
     );
@@ -1126,7 +1135,7 @@ mixin _TranscriptRendering<T extends StatefulWidget> on State<T> {
       ok: ok,
       output: output,
     ),
-    ErrorItem(:final message) => _ErrorItem(message),
+    ErrorItem(:final message) => _ErrorItem(message, turnFailed: true),
     RequestItem(:final id, :final request, :final state) => _RequestItem(id, request, state),
     AssistantAttachmentItem(:final file) => _AttachmentItem(file),
     ImageItem(:final data, :final ratio) => _ImageItem(data, ratio),
