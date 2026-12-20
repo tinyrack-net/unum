@@ -273,50 +273,38 @@ class PageBody extends StatelessWidget {
   }
 }
 
-/// Titled settings card. Use Section.list when the body consists of divided rows.
+/// A settings heading and its content share one column. Only the grouped
+/// controls own a surface. Use Section.list for complex divided disclosures.
 class Section extends StatelessWidget {
   const Section({required this.title, this.description, this.child, this.trailing, this.footer, super.key})
-    : rows = null,
-      navigation = false;
-  const Section.list({
-    this.navigation = false,
-    required this.title,
-    this.description,
-    required List<Widget> children,
-    super.key,
-  }) : rows = children,
-       child = null,
-       trailing = null,
-       footer = null;
-  final bool navigation;
+    : rows = null;
+  const Section.list({required this.title, this.description, required List<Widget> children, super.key})
+    : rows = children,
+      child = null,
+      trailing = null,
+      footer = null;
   final List<Widget>? rows;
-
   final String title;
   final String? description;
-  final Widget? child;
-  final Widget? trailing;
+  final Widget? child, trailing;
   final List<Widget>? footer;
-
   @override
-  Widget build(BuildContext context) {
-    final footer = this.footer;
-    final header = TRSectionHeader(title: title, description: description, trailing: trailing);
-    if (rows case final items?) return TRListCard(navigation: navigation, header: header, children: items);
-    return TRCard(
-      padding: TRCardPadding.lg,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          header,
-          if (child != null) ...[const SizedBox(height: TRSpacing.large), child!],
-          if (footer != null) ...[
-            const SizedBox(height: TRSpacing.large),
-            Row(mainAxisAlignment: MainAxisAlignment.end, spacing: TRSpacing.small, children: footer),
-          ],
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: TRSpacing.medium,
+    children: [
+      TRSectionHeader(title: title, description: description, trailing: trailing),
+      if (rows case final items?) TRDividedRows(children: items),
+      ?child,
+      if (footer case final actions?)
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: TRSpacing.small,
+          runSpacing: TRSpacing.small,
+          children: actions,
+        ),
+    ],
+  );
 }
 
 /// One region above the navigator, shared by routes, dialogs and background checks.

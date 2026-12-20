@@ -48,7 +48,8 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
   }
 
   Future<void> _refresh() async {
-    if (_envs == null && _error != null && mounted) setState(() => _error = null);
+    if (!mounted) return;
+    if (_error != null) setState(() => _error = null);
     try {
       final envs = await widget.session.fetchEnvironments();
       if (!mounted) return;
@@ -77,7 +78,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
     } finally {
       if (mounted) setState(() => _busy = null);
     }
-    await _refresh();
+    if (mounted && _error == null) await _refresh();
   }
 
   Future<void> _create() async {
@@ -85,7 +86,8 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
       context: context,
       builder: (_) => _CreateDialog(existing: {...?_envs?.map((e) => e.name)}),
     );
-    if (result == null) return;
+    if (result == null || !mounted) return;
+    final l = context.l10n;
     await _run(result, () async {
       final created = await _api.createEnv(name: result, provider: 'node');
       final token = created.pairingToken;
@@ -98,7 +100,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
           wideBuilder: (_) => _PairingDialog(env: result, token: token, host: host),
         );
       }
-      return 'Registered $result';
+      return l.environmentRegistered(result);
     });
   }
 
@@ -160,7 +162,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
     await _run(env.name, () async {
       await _api.deleteEnv(env.name);
       return l.environmentDisconnectDone(env.name);
@@ -180,11 +182,11 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
             iconOnly: true,
             label: context.l10n.environmentsRefresh,
             icon: LucideIcons.refreshCw,
-            onPressed: _refresh,
+            onPressed: _busy == null ? _refresh : null,
           ),
           TRPaneAction(
             intent: TRIntent.primary,
-            onPressed: _create,
+            onPressed: _busy == null ? _create : null,
             icon: LucideIcons.plus,
             label: context.l10n.environmentsAdd,
           ),
@@ -211,7 +213,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
                 leading: const Icon(LucideIcons.server),
                 label: Text(context.l10n.environmentEmpty),
                 description: Text(context.l10n.environmentConnectHint),
-                onPressed: _create,
+                onPressed: _busy == null ? _create : null,
               ),
             ],
           )
@@ -224,8 +226,8 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> {
                   env: env,
                   busy: _busy == env.name,
                   onToggle: _busy == null ? (v) => _toggle(env, v) : null,
-                  onEdit: () => _edit(env),
-                  onDelete: () => _delete(env),
+                  onEdit: _busy == null ? () => _edit(env) : null,
+                  onDelete: _busy == null ? () => _delete(env) : null,
                 ),
             ],
           ),
@@ -241,8 +243,8 @@ TRNavigationRow _environmentRow(
   required EnvInfo env,
   required bool busy,
   required ValueChanged<bool>? onToggle,
-  required VoidCallback onEdit,
-  required VoidCallback onDelete,
+  required VoidCallback? onEdit,
+  required VoidCallback? onDelete,
 }) {
   final colors = context.tinyrackTheme;
   final isNode = env.provider == 'node';

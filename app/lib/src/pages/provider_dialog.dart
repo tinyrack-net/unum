@@ -21,7 +21,15 @@ class ProviderDialog extends StatefulWidget {
 
 class _ProviderDialogState extends State<ProviderDialog> {
   LlmProviderView? get saved => widget.provider;
-  late LlmPreset preset = widget.presets.firstWhere((p) => p.id == (saved?.preset ?? 'custom'));
+  // A server upgrade can retire a preset without removing its saved providers.
+  late final presets = [
+    ...widget.presets,
+    if (!widget.presets.any((p) => p.id == 'custom'))
+      LlmPreset.fromJson({'id': 'custom', 'name': 'Custom', 'base_url': ''}),
+    if (saved != null && saved!.preset != 'custom' && !widget.presets.any((p) => p.id == saved!.preset))
+      LlmPreset.fromJson({'id': saved!.preset, 'name': saved!.preset, 'base_url': saved!.baseUrl}),
+  ];
+  late LlmPreset preset = presets.firstWhere((p) => p.id == (saved?.preset ?? 'custom'));
   late final name = TextEditingController(text: saved?.name);
   late final url = TextEditingController(text: saved?.baseUrl ?? preset.baseUrl);
   late final model = TextEditingController(text: saved?.model);
@@ -47,7 +55,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
   void changePreset(String? id) {
     if (id == null || id == preset.id) return;
     setState(() {
-      final next = widget.presets.firstWhere((p) => p.id == id);
+      final next = presets.firstWhere((p) => p.id == id);
       if (name.text.trim().isEmpty || name.text == preset.name) name.text = next.name;
       preset = next;
       url.text = preset.baseUrl;
@@ -140,7 +148,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
               value: preset.id,
               enabled: !busy,
               items: [
-                for (final p in widget.presets)
+                for (final p in presets)
                   TRSelectItem(
                     value: p.id,
                     label: p.id == 'custom' ? context.l10n.settingsOpenAICompatibleProvider : p.name,
@@ -161,41 +169,37 @@ class _ProviderDialogState extends State<ProviderDialog> {
             enabled: !busy,
           ),
           if (hasSecrets)
-            Row(
-              spacing: TRSpacing.small,
+            TRSettingsGroup(
               children: [
-                Expanded(child: TRText(context.l10n.providerReplace, weight: TRTextWeight.medium)),
-                TRSwitch(
-                  semanticLabel: context.l10n.providerReplace,
+                TRNavigationRow.toggle(
+                  label: Text(context.l10n.providerReplace),
+                  description: Text(
+                    keep
+                        ? context.l10n.providerKeeping(
+                            ([
+                              if (saved!.keySource != 'none') context.l10n.modelKey,
+                              ...saved!.headerNames,
+                            ].join(', ')).toString(),
+                          )
+                        : context.l10n.providerSecretsWarning,
+                  ),
                   checked: replacing,
-                  onCheckedChange: (v) {
-                    if (busy) return;
-                    setState(() {
-                      keyField.clear();
-                      for (final h in headers) {
-                        h.dispose();
-                      }
-                      headers.clear();
-                      replacing = v;
-                      url.text = saved!.baseUrl;
-                      models = [];
-                    });
-                  },
+                  onChanged: busy
+                      ? null
+                      : (v) {
+                          setState(() {
+                            keyField.clear();
+                            for (final h in headers) {
+                              h.dispose();
+                            }
+                            headers.clear();
+                            replacing = v;
+                            url.text = saved!.baseUrl;
+                            models = [];
+                          });
+                        },
                 ),
               ],
-            ),
-          if (hasSecrets)
-            TRText(
-              keep
-                  ? context.l10n.providerKeeping(
-                      ([
-                        if (saved!.keySource != 'none') context.l10n.modelKey,
-                        ...saved!.headerNames,
-                      ].join(', ')).toString(),
-                    )
-                  : context.l10n.providerSecretsWarning,
-              variant: TRTextVariant.bodySm,
-              color: TRTextColor.muted,
             ),
           TRTextField(
             label: context.l10n.modelUrl,

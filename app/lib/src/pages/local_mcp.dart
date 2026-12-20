@@ -55,7 +55,7 @@ class _LocalMcpSectionState extends State<LocalMcpSection> {
     if (remove) {
       next.remove(name);
     } else if (enabled != null) {
-      next[name]['enabled'] = enabled;
+      next[name] = {...next[name] as Map<String, dynamic>, 'enabled': enabled};
     }
     setState(() {
       pending = name;
@@ -76,67 +76,75 @@ class _LocalMcpSectionState extends State<LocalMcpSection> {
     final tools = widget.computer.mcpTools(widget.id);
     return AbsorbPointer(
       absorbing: pending != null,
-      child: Section.list(
+      child: Section(
         title: '${l.localMcp} · ${widget.name}',
-        children: [
-          for (final entry in servers.entries)
-            row(entry.key, entry.value['enabled'] != false, [
-              for (final tool in tools)
-                if (tool['server'] == entry.key) tool['name'] as String,
-            ]),
-          Wrap(
-            spacing: TRSpacing.small,
-            runSpacing: TRSpacing.small,
-            children: [
-              TRButton(onPressed: () => edit(), child: Text(l.mcpAddServer)),
-              TRButton(
-                appearance: TRAppearance.ghost,
-                onPressed: () => edit(importing: true),
-                child: Text(l.localMcpImport),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget row(String name, bool enabled, List<String> tools) {
-    final l = context.l10n;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.small,
-      children: [
-        Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: TRSpacing.medium,
           children: [
-            Expanded(child: TRText(name, truncate: true)),
-            if (pending == name) const TRSpinner(),
-            TRSwitch(
-              checked: enabled,
-              semanticLabel: l.commonUse(name),
-              onCheckedChange: (v) => update(name, enabled: v),
-            ),
-            TRMenu.icon(
-              icon: const Icon(LucideIcons.ellipsis),
-              label: l.commonOptions(name),
-              menuChildren: [
-                TRMenuItem(
-                  onPressed: () => edit(name: name),
-                  child: Text(l.commonEdit),
+            if (servers.isNotEmpty)
+              TRSettingsGroup(
+                children: [
+                  for (final entry in servers.entries)
+                    row(entry.key, entry.value['enabled'] != false, [
+                      for (final tool in tools)
+                        if (tool['server'] == entry.key) tool['name'] as String,
+                    ]),
+                ],
+              ),
+            if (failure != null) ErrorAlert(l.localMcpError),
+            Wrap(
+              spacing: TRSpacing.small,
+              runSpacing: TRSpacing.small,
+              children: [
+                TRButton(onPressed: () => edit(), child: Text(l.mcpAddServer)),
+                TRButton(
+                  appearance: TRAppearance.ghost,
+                  onPressed: () => edit(importing: true),
+                  child: Text(l.localMcpImport),
                 ),
-                if (enabled) TRMenuItem(onPressed: () => update(name), child: Text(l.mcpReloadTools)),
-                TRMenuItem(onPressed: () => update(name, remove: true), child: Text(l.commonDelete)),
               ],
             ),
           ],
         ),
-        TRText(
-          enabled ? [l.mcpToolsHeading(tools.length.toString()), ...tools].join(' · ') : l.mcpOff,
-          variant: TRTextVariant.bodySm,
-          color: TRTextColor.muted,
-        ),
-        if (failure == name) ErrorAlert(l.localMcpError),
-      ],
+      ),
+    );
+  }
+
+  TRNavigationRow row(String name, bool enabled, List<String> tools) {
+    final l = context.l10n;
+    return TRNavigationRow.staticContent(
+      label: Text(name),
+      description: Text(
+        enabled ? [l.mcpToolsHeading(tools.length.toString()), ...tools].join(' · ') : l.mcpOff,
+      ),
+      leading: const Icon(LucideIcons.plug),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (pending == name)
+            const TRSpinner()
+          else
+            TRSwitch(
+              checked: enabled,
+              semanticLabel: l.commonUse(name),
+              disabled: pending != null,
+              onCheckedChange: (v) => update(name, enabled: v),
+            ),
+          TRMenu.icon(
+            icon: const Icon(LucideIcons.ellipsis),
+            label: l.commonOptions(name),
+            menuChildren: [
+              TRMenuItem(
+                onPressed: () => edit(name: name),
+                child: Text(l.commonEdit),
+              ),
+              if (enabled) TRMenuItem(onPressed: () => update(name), child: Text(l.mcpReloadTools)),
+              TRMenuItem(onPressed: () => update(name, remove: true), child: Text(l.commonDelete)),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -177,6 +185,7 @@ class _EditorState extends State<_Editor> {
   }
 
   Future<void> save() async {
+    if (busy) return;
     setState(() {
       busy = true;
       failed = false;
@@ -265,13 +274,12 @@ class _EditorState extends State<_Editor> {
               field('cwd', l.localMcpCwd),
               field('env', l.localMcpEnv, sensitive: true, hint: r'{"TOKEN":"${env:MY_TOKEN}"}'),
             ],
-            Row(
+            TRSettingsGroup(
               children: [
-                Expanded(child: TRText(l.localMcpReveal)),
-                TRSwitch(
+                TRNavigationRow.toggle(
+                  label: Text(l.localMcpReveal),
                   checked: reveal,
-                  semanticLabel: l.localMcpReveal,
-                  onCheckedChange: (v) => setState(() => reveal = v),
+                  onChanged: busy ? null : (v) => setState(() => reveal = v),
                 ),
               ],
             ),

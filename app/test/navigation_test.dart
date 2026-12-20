@@ -290,6 +290,7 @@ void main() {
         }
       }
       for (final suffix in [
+        'instructions',
         'notes/new',
         'notes/n',
         'scheduled-tasks/new',
@@ -304,7 +305,7 @@ void main() {
         await t.enterText(input, 'unsaved draft');
         await back(url, header: true);
         expect(find.text('Discard changes?'), findsOneWidget);
-        await t.tap(find.text('Cancel'));
+        await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Cancel')));
         await check(url);
         expect(t.widget<EditableText>(input).controller.text, 'unsaved draft');
         await t.enterText(input, original);

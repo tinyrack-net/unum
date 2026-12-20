@@ -9,12 +9,12 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:tinyrack_ui/tinyrack_ui.dart' show TRSwitch;
+import 'package:tinyrack_ui/tinyrack_ui.dart' show TRNavigationPane, TRSwitch;
 
 import 'package:unum_app/main.dart';
 import 'package:unum_app/src/device/this_computer.dart';
 import 'package:unum_app/src/device/local_server.dart';
-import 'package:flutter/widgets.dart' show EditableText;
+import 'package:flutter/widgets.dart' show EditableText, Scrollable;
 import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -107,7 +107,11 @@ void main() {
     // Settings → This device.
     await t.tap(find.text('Settings'));
     await t.pumpAndSettle();
-    await t.ensureVisible(find.text('This device').first);
+    await t.scrollUntilVisible(
+      find.text('This device'),
+      240,
+      scrollable: find.descendant(of: find.byType(TRNavigationPane), matching: find.byType(Scrollable)).first,
+    );
     await t.pumpAndSettle();
     await t.tap(find.text('This device').first);
     await t.pumpAndSettle();

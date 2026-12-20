@@ -3,6 +3,7 @@ import '../queries.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../editor.dart' show confirmDiscard;
 import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
@@ -21,10 +22,18 @@ class _InstructionsPageState extends State<InstructionsPage> {
   CustomInstructions? saved;
   bool enabled = true, busy = false, confirmed = false;
   String? error;
+  bool get dirty => saved != null && (saved!.content != controller.text || saved!.enabled != enabled);
+  Future<bool> _leave() async {
+    if (!dirty) return true;
+    if (busy) return false;
+    return confirmDiscard(context);
+  }
+
   @override
   void initState() {
     super.initState();
     saved = widget.session.queries.peek(Queries.instructions);
+    widget.session.confirmInstructionsExit = _leave;
     if (saved != null) restore();
 
     request();
@@ -32,6 +41,7 @@ class _InstructionsPageState extends State<InstructionsPage> {
 
   @override
   void dispose() {
+    if (widget.session.confirmInstructionsExit == _leave) widget.session.confirmInstructionsExit = null;
     controller.dispose();
     super.dispose();
   }
@@ -96,12 +106,20 @@ class _InstructionsPageState extends State<InstructionsPage> {
     final l = context.l10n;
     final count = controller.text.runes.length;
     final invalid = count > CustomInstructions.limit;
-    final dirty = saved?.content != controller.text || saved?.enabled != enabled;
     return PageBody(
       header: TRPaneHeader(
         leading: widget.leading,
         title: Text(l.customInstructions),
         contentMaxWidth: pageMaxWidth,
+        paneActions: [
+          TRPaneAction(
+            label: l.commonSave,
+            intent: TRIntent.primary,
+            onPressed: busy || invalid || !dirty
+                ? null
+                : () => request(CustomInstructions(enabled: enabled, content: controller.text)),
+          ),
+        ],
       ),
       children: [
         if (error != null) ErrorAlert(error!),
@@ -139,13 +157,6 @@ class _InstructionsPageState extends State<InstructionsPage> {
                 spacing: TRSpacing.small,
                 runSpacing: TRSpacing.small,
                 children: [
-                  TRButton(
-                    intent: TRIntent.primary,
-                    onPressed: busy || invalid || !dirty
-                        ? null
-                        : () => request(CustomInstructions(enabled: enabled, content: controller.text)),
-                    child: Text(l.commonSave),
-                  ),
                   TRButton(
                     appearance: TRAppearance.ghost,
                     onPressed: busy || !dirty ? null : () => setState(restore),

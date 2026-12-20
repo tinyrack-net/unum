@@ -297,19 +297,25 @@ class _ModelSettingsState extends State<ModelSettings> {
     _load();
   }
 
-  Future<void> _load() => _guard(widget.session, (e) => setState(() => _error = e), () async {
-    if (_error != null) setState(() => _error = null);
-    final connections = await widget.session.queries.fetch(Queries.providers);
-    if (!mounted) return;
-    setState(() {
-      _error = null;
-      _connections = connections;
-    });
-    widget.session.onScenario(context, 'model.create', () => _edit());
-    if (connections.providers.isNotEmpty) {
-      widget.session.onScenario(context, 'model.edit', () => _edit(connections.providers.first));
-    }
-  });
+  Future<void> _load() => _guard(
+    widget.session,
+    (e) {
+      if (mounted) setState(() => _error = e);
+    },
+    () async {
+      if (_error != null) setState(() => _error = null);
+      final connections = await widget.session.queries.fetch(Queries.providers);
+      if (!mounted) return;
+      setState(() {
+        _error = null;
+        _connections = connections;
+      });
+      widget.session.onScenario(context, 'model.create', () => _edit());
+      if (connections.providers.isNotEmpty) {
+        widget.session.onScenario(context, 'model.edit', () => _edit(connections.providers.first));
+      }
+    },
+  );
 
   Future<void> _change(Future<LlmProviders> Function() run) async {
     if (_saving) return;
@@ -498,18 +504,49 @@ class _AccountSettingsState extends State<AccountSettings> {
     },
   );
 
-  Future<void> _revoke(SessionInfo s) => _guard(
-    widget.session,
-    (e) {
-      if (mounted) setState(() => _error = e);
-    },
-    () async {
-      await _api.revokeSession(s.id);
-      if (!mounted) return;
-      await _load();
-      if (mounted) snack(context, context.l10n.settingsSignedOutDevice(s.name));
-    },
-  );
+  final _revoking = <String>{};
+  Future<void> _revoke(SessionInfo s) async {
+    if (s.current || _revoking.contains(s.id)) return;
+    final l = context.l10n;
+    final approved = await showTRAlertDialog<bool>(
+      context: context,
+      builder: (c) => TRAlertDialog(
+        title: Text(l.settingsRevokeTitle(s.name)),
+        description: Text(l.settingsRevokeHint),
+        actions: [
+          TRButton(
+            appearance: TRAppearance.ghost,
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(l.commonCancel),
+          ),
+          TRButton(
+            intent: TRIntent.danger,
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(l.settingsRevoke),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || approved != true) return;
+    setState(() => _revoking.add(s.id));
+    try {
+      await _guard(
+        widget.session,
+        (e) {
+          if (mounted) setState(() => _error = e);
+        },
+        () async {
+          await _api.revokeSession(s.id);
+          if (!mounted) return;
+          setState(() => _sessions = _sessions?.where((item) => item.id != s.id).toList());
+          snack(context, l.settingsSignedOutDevice(s.name));
+          await _load();
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _revoking.remove(s.id));
+    }
+  }
 
   Future<void> _changePassword(BuildContext context) async {
     final changed = await showTREditor<bool>(
@@ -566,7 +603,7 @@ class _AccountSettingsState extends State<AccountSettings> {
                     children: [
                       for (final s in sessions.where((s) => s.current)) _deviceRow(l, s),
                       for (final s in sessions.where((s) => !s.current))
-                        _deviceRow(l, s, onRevoke: () => _revoke(s)),
+                        _deviceRow(l, s, onRevoke: _revoking.contains(s.id) ? null : () => _revoke(s)),
                     ],
                   ),
           ),

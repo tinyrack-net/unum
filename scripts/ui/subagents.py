@@ -6,10 +6,11 @@
 import asyncio
 import json
 import pathlib
+import re
 import sys
 
 import httpx
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import e2e
@@ -61,11 +62,16 @@ async def main():
                 await host.get_by_role('switch').first.wait_for()
                 await capture('skills')
                 await open_page('/settings/subagents')
+                toggle = host.get_by_role('switch', name=re.compile(r'^Enable subagents\b'))
+                # Clicking the center must toggle, not open the neighboring limits selector.
+                await expect(toggle).not_to_have_accessible_name(re.compile('Maximum'))
                 for enabled in (False, True):
                     async with page.expect_response(lambda r: r.request.method == 'PATCH' and r.url.endswith('/settings/features')) as response:
-                        await host.get_by_role('switch', name='Enable subagents',exact=True).click()
+                        await expect(toggle).to_be_enabled()
+                        await toggle.click()
                     settings = (await (await response.value).json())['subagents']
                     assert settings['enabled'] == enabled and 'agents' not in settings
+                    await expect(toggle).to_be_checked(checked=enabled)
                 await capture('settings')
                 tasks = [{'title': 'Check files', 'task': '@say Found files'},
                          {'title': 'Review changes', 'task': '@say Reviewed'}]

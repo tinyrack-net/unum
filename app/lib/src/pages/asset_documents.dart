@@ -177,8 +177,9 @@ class _AssetContentState extends State<AssetContent> {
               onChanged: (v) => value = v,
               onSubmitted: (_) => submit(),
             ),
-            actions: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            actions: Wrap(
+              alignment: WrapAlignment.end,
+              runSpacing: TRSpacing.small,
               spacing: TRSpacing.small,
               children: [
                 TRButton(
@@ -186,7 +187,17 @@ class _AssetContentState extends State<AssetContent> {
                   onPressed: () => Navigator.pop(c),
                   child: Text(l.commonCancel),
                 ),
-                TRButton(onPressed: submit, child: Text(rename ? l.homeRename : l.skillsAddFile)),
+                TRButton(
+                  intent: TRIntent.primary,
+                  onPressed: submit,
+                  child: Text(
+                    duplicate
+                        ? l.commonDuplicate
+                        : rename
+                        ? l.homeRename
+                        : l.skillsAddFile,
+                  ),
+                ),
               ],
             ),
           );
@@ -533,7 +544,10 @@ class _AssetPageState extends State<_AssetPage> {
                   flex: 4,
                   child: AbsorbPointer(
                     absorbing: busy,
-                    child: TRDocumentLayout(page: true, child: AssetContent(widget.draft)),
+                    child: ExcludeFocus(
+                      excluding: busy,
+                      child: TRDocumentLayout(page: true, child: AssetContent(widget.draft)),
+                    ),
                   ),
                 ),
               ],

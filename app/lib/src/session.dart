@@ -27,6 +27,7 @@ enum AppStage { loading, connect, unreachable, setup, login, ready }
 /// without pages calling each other.
 class AppSession extends ChangeNotifier {
   Future<bool> Function()? confirmSkillExit, confirmNoteExit, confirmScheduleExit;
+  Future<bool> Function()? confirmInstructionsExit, confirmServerExit;
   AppSession({SettingsStore? store, LocalServer? localServer})
     : _callback = oidc.takeCallback(),
       _store = store ?? SettingsStore() {

@@ -57,7 +57,7 @@ const listPaths = {
   'settings.capsules': '/api/capsules',
   'settings.vault': '/api/vault/secrets',
   'settings.scheduled-tasks': '/api/schedules',
-  'settings.devices': '/api/sessions',
+  'settings.account': '/api/sessions',
 };
 
 String? listPath(String id) =>

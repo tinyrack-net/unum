@@ -242,19 +242,14 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
               ),
             ),
           ),
-          Section.list(
-            title: l.settingsFiles,
-            navigation: true,
-            children: [
-              const LoadingRegion(
-                child: LoadingRows(
-                  widths: [.4],
-                  description: true,
-                  leading: Icon(LucideIcons.folder),
-                  trailing: Icon(LucideIcons.chevronRight),
-                ),
-              ),
-            ],
+          const LoadingRegion(
+            child: LoadingRows(
+              settings: true,
+              widths: [.4],
+              description: true,
+              leading: Icon(LucideIcons.folder),
+              trailing: Icon(LucideIcons.chevronRight),
+            ),
           ),
           Section(
             title: l.sourceData,
@@ -266,7 +261,12 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
                 children: [
                   for (final action in [l.capsulesResetData, l.capsulesUninstall])
                     LoadingSlot(
-                      TRButton(appearance: TRAppearance.outline, onPressed: null, child: Text(action)),
+                      TRButton(
+                        intent: TRIntent.danger,
+                        appearance: TRAppearance.ghost,
+                        onPressed: null,
+                        child: Text(action),
+                      ),
                     ),
                 ],
               ),
@@ -307,18 +307,13 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
               child: TRText.selectable(grants.isEmpty ? l.mcpNone : grants.join('\n')),
             ),
           if (sources.isNotEmpty)
-            Section.list(
-              title: l.settingsFiles,
-              navigation: true,
+            TRSettingsGroup(
               children: [
-                Semantics(
-                  container: true,
-                  child: TRNavigationRow(
-                    label: Text(l.sourceFiles),
-                    description: Text(l.skillsFileCount(sources.length)),
-                    leading: const Icon(LucideIcons.folder),
-                    onPressed: busy ? null : () => _sources(selected!, sources, script != null),
-                  ),
+                TRNavigationRow(
+                  label: Text(l.sourceFiles),
+                  description: Text(l.skillsFileCount(sources.length)),
+                  leading: const Icon(LucideIcons.folder),
+                  onPressed: busy ? null : () => _sources(selected!, sources, script != null),
                 ),
               ],
             ),
@@ -331,7 +326,8 @@ class _CapsulesState extends State<CapsulesSettings> with ReloadOnReturn {
               children: [
                 for (final (reset, action) in [(true, l.capsulesResetData), (false, l.capsulesUninstall)])
                   TRButton(
-                    appearance: TRAppearance.outline,
+                    intent: TRIntent.danger,
+                    appearance: TRAppearance.ghost,
                     onPressed: busy ? null : () => load(name: name, reset: reset),
                     child: Text(action),
                   ),

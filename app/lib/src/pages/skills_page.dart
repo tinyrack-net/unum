@@ -54,6 +54,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
   String? _access;
   bool _changingAccess = false;
   String? _error;
+  final _toggling = <String>{};
 
   @override
   void initState() {
@@ -68,6 +69,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     if (_error != null) setState(() => _error = null);
     await Future.wait([
       _guard(context, widget.session, _fail, () async {
@@ -93,20 +95,26 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
   });
 
   Future<void> _toggle(SkillSummary s, bool enabled) => _guard(context, widget.session, _fail, () async {
-    await _api.setSkillEnabled(s.id, enabled);
-    await _load();
+    if (_toggling.contains(s.id)) return;
+    setState(() => _toggling.add(s.id));
+    try {
+      await _api.setSkillEnabled(s.id, enabled);
+      await _load();
+    } finally {
+      if (mounted) setState(() => _toggling.remove(s.id));
+    }
   });
 
   Future<void> _import() async {
-    final file = await openFile(
-      acceptedTypeGroups: [
-        XTypeGroup(label: context.l10n.skillsSkillZip, extensions: ['zip'], mimeTypes: ['application/zip']),
-      ],
-    );
-    if (file == null) return;
-    final bytes = await file.readAsBytes();
-    if (!mounted) return;
     await _guard(context, widget.session, _fail, () async {
+      final file = await openFile(
+        acceptedTypeGroups: [
+          XTypeGroup(label: context.l10n.skillsSkillZip, extensions: ['zip'], mimeTypes: ['application/zip']),
+        ],
+      );
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
       final s = await _api.importSkill(bytes);
       await _load();
       if (mounted) snack(context, context.l10n.skillsImported(s.summary.name.toString()));
@@ -179,7 +187,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
                     context,
                     s,
                     onOpen: () => context.go(Routes.skill(s.id)),
-                    onToggle: (v) => _toggle(s, v),
+                    onToggle: _toggling.contains(s.id) ? null : (v) => _toggle(s, v),
                   ),
               ],
             ),
@@ -196,7 +204,7 @@ TRNavigationRow _skillRow(
   BuildContext context,
   SkillSummary s, {
   required VoidCallback onOpen,
-  required ValueChanged<bool> onToggle,
+  required ValueChanged<bool>? onToggle,
 }) {
   final meta = [
     if (s.files.isNotEmpty) context.l10n.skillsFileCount(s.files.length),
@@ -214,6 +222,7 @@ TRNavigationRow _skillRow(
         ? TRTooltip(message: context.l10n.skillsSystemReadOnly, child: const Icon(LucideIcons.lockKeyhole))
         : TRSwitch(
             checked: s.enabled,
+            disabled: onToggle == null,
             onCheckedChange: onToggle,
             semanticLabel: context.l10n.commonUse(s.name.toString()),
           ),
@@ -467,11 +476,12 @@ class _SkillEditorState extends State<SkillEditor> {
                             Positioned.fill(child: LoadingField(label: label)),
                           ],
                         ),
-                      Row(
-                        spacing: TRSpacing.medium,
+                      TRSettingsGroup(
                         children: [
-                          Expanded(child: TRText(context.l10n.skillsUseThisSkill)),
-                          loadingSwitch,
+                          TRNavigationRow.staticContent(
+                            label: Text(context.l10n.skillsUseThisSkill),
+                            trailing: loadingSwitch,
+                          ),
                         ],
                       ),
                     ],
@@ -509,14 +519,12 @@ class _SkillEditorState extends State<SkillEditor> {
                       placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
                       helperText: context.l10n.skillsSelectionHint,
                     ),
-                    Row(
-                      spacing: TRSpacing.medium,
+                    TRSettingsGroup(
                       children: [
-                        Expanded(child: TRText(context.l10n.skillsUseThisSkill)),
-                        TRSwitch(
+                        TRNavigationRow.toggle(
+                          label: Text(context.l10n.skillsUseThisSkill),
                           checked: _enabled,
-                          onCheckedChange: (v) => setState(() => _enabled = v),
-                          semanticLabel: context.l10n.skillsUseThisSkill,
+                          onChanged: _saving ? null : (v) => setState(() => _enabled = v),
                         ),
                       ],
                     ),

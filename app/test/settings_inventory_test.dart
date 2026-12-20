@@ -30,16 +30,23 @@ const _destinations = {
 };
 
 class _Api implements CoreApi {
+  final revoked = <String>[];
+  @override
+  Future<void> revokeSession(String id) async {
+    revoked.add(id);
+  }
+
   @override
   Future<List<SessionInfo>> sessions() async => [
     for (final current in [false, true])
-      SessionInfo.fromJson({
-        'name': current ? 'Browser' : 'Phone',
-        'id': '$current',
-        'created_at': 1,
-        'last_seen': current ? DateTime.now().millisecondsSinceEpoch ~/ 1000 : 2,
-        'current': current,
-      }),
+      if (!revoked.contains('$current'))
+        SessionInfo.fromJson({
+          'name': current ? 'Browser' : 'Phone',
+          'id': '$current',
+          'created_at': 1,
+          'last_seen': current ? DateTime.now().millisecondsSinceEpoch ~/ 1000 : 2,
+          'current': current,
+        }),
   ];
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
@@ -47,7 +54,7 @@ class _Api implements CoreApi {
 
 class _Session extends ChangeNotifier implements AppSession {
   @override
-  final api = _Api();
+  final _Api api = _Api();
   @override
   late final queries = SessionQueries(api);
   @override
@@ -194,6 +201,25 @@ void main() {
         lessThan(tester.getTopLeft(find.text('Phone')).dy),
       );
     }
+  });
+
+  testWidgets('revocation requires consent for the named session and refreshes the list', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(_app(AccountSettings(session: session)));
+    await t.pumpAndSettle();
+    for (final action in ['Cancel', 'Revoke']) {
+      await t.tap(find.text('Revoke'));
+      await t.pumpAndSettle();
+      expect(find.text('Sign out Phone?'), findsOneWidget);
+      expect(session.api.revoked, isEmpty);
+      await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text(action)));
+      await t.pumpAndSettle();
+    }
+    expect(session.api.revoked, ['false']);
+    expect(find.text('Phone'), findsNothing);
+    expect(find.textContaining('Browser ·'), findsOneWidget);
+    expect(find.text('Revoke'), findsNothing);
   });
 
   testWidgets('phone account action pitch stays compact without shrinking touch targets', (tester) async {

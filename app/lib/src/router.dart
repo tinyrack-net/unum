@@ -175,6 +175,11 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
       );
   return GoRoute(
     path: category.slug,
+    onExit: switch (category) {
+      SettingsCategory.instructions => (_, _) => session.confirmInstructionsExit?.call() ?? true,
+      SettingsCategory.thisDevice => (_, _) => session.confirmServerExit?.call() ?? true,
+      _ => null,
+    },
     pageBuilder: (context, state) => settingsPage(
       context,
       key: ValueKey(category),

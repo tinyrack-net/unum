@@ -272,8 +272,9 @@ class _FilesState extends State<FilesSettings> {
               TRText(l.filesRetentionHelp, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
             ],
           ),
-          actions: Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          actions: Wrap(
+            alignment: WrapAlignment.end,
+            runSpacing: TRSpacing.small,
             spacing: TRSpacing.small,
             children: [
               TRButton(

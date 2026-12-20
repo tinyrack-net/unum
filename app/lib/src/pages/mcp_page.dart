@@ -33,7 +33,7 @@ class _McpSettingsState extends State<McpSettings> {
   String? _access;
   bool _changingAccess = false;
   String? _error;
-  String? _busy;
+  final _busy = <String>{};
   int _seenVersion = 0;
 
   @override
@@ -106,10 +106,19 @@ class _McpSettingsState extends State<McpSettings> {
   });
 
   Future<void> _run(String id, Future<void> Function() f) async {
-    setState(() => _busy = id);
-    await _guard(f);
-    await _load();
-    if (mounted) setState(() => _busy = null);
+    if (!mounted || _busy.contains(id)) return;
+    setState(() {
+      _busy.add(id);
+      _error = null;
+    });
+    try {
+      await _guard(() async {
+        await f();
+        if (mounted) await _load();
+      });
+    } finally {
+      if (mounted) setState(() => _busy.remove(id));
+    }
   }
 
   Future<void> _add() async {
@@ -117,7 +126,7 @@ class _McpSettingsState extends State<McpSettings> {
       context: context,
       builder: (_) => _AddDialog(api: _api),
     );
-    if (added == null) return;
+    if (added == null || !mounted) return;
     await _load();
     if (added.status == 'needs_auth' && added.auth == 'oauth' && mounted) {
       await _run(added.id, () async => signInMcp(_api, added.id));
@@ -129,7 +138,7 @@ class _McpSettingsState extends State<McpSettings> {
       context: context,
       builder: (_) => _TokenDialog(api: _api, server: s),
     );
-    if (ok == true) await _load();
+    if (ok == true && mounted) await _load();
   }
 
   Future<void> _delete(McpServerInfo s) async {
@@ -211,7 +220,7 @@ class _McpSettingsState extends State<McpSettings> {
                   key: ValueKey(s.id),
                   session: widget.session,
                   server: s,
-                  busy: _busy == s.id,
+                  busy: _busy.contains(s.id),
                   onSignIn: () => _run(s.id, () async => signInMcp(_api, s.id)),
                   onToken: () => _token(s),
                   onRefresh: () => _run(s.id, () async => _api.refreshMcp(s.id)),
@@ -314,42 +323,45 @@ class _ServerRowState extends State<_ServerRow> {
                 ],
               ),
             ),
-            if (widget.busy) const TRSpinner(),
-            TRSwitch(
-              checked: s.enabled,
-              onCheckedChange: widget.onToggle,
-              semanticLabel: context.l10n.commonUse(s.title.toString()),
-            ),
-            TRMenu.icon(
-              icon: const Icon(LucideIcons.ellipsis),
-              label: context.l10n.commonOptions(s.title.toString()),
-              menuChildren: [
-                if (s.auth == 'oauth')
-                  TRMenuItem(
-                    leadingIcon: const Icon(LucideIcons.externalLink),
-                    onPressed: widget.onSignIn,
-                    child: Text(
-                      s.status == 'connected' ? context.l10n.mcpSignInAgain : context.l10n.authSignIn,
+            if (widget.busy)
+              const TRSpinner()
+            else
+              TRSwitch(
+                checked: s.enabled,
+                onCheckedChange: widget.onToggle,
+                semanticLabel: context.l10n.commonUse(s.title.toString()),
+              ),
+            if (!widget.busy)
+              TRMenu.icon(
+                icon: const Icon(LucideIcons.ellipsis),
+                label: context.l10n.commonOptions(s.title.toString()),
+                menuChildren: [
+                  if (s.auth == 'oauth')
+                    TRMenuItem(
+                      leadingIcon: const Icon(LucideIcons.externalLink),
+                      onPressed: widget.onSignIn,
+                      child: Text(
+                        s.status == 'connected' ? context.l10n.mcpSignInAgain : context.l10n.authSignIn,
+                      ),
                     ),
-                  ),
-                if (s.auth == 'token')
+                  if (s.auth == 'token')
+                    TRMenuItem(
+                      leadingIcon: const Icon(LucideIcons.keyRound),
+                      onPressed: widget.onToken,
+                      child: Text(context.l10n.mcpReplaceToken),
+                    ),
                   TRMenuItem(
-                    leadingIcon: const Icon(LucideIcons.keyRound),
-                    onPressed: widget.onToken,
-                    child: Text(context.l10n.mcpReplaceToken),
+                    leadingIcon: const Icon(LucideIcons.refreshCw),
+                    onPressed: widget.onRefresh,
+                    child: Text(context.l10n.mcpReloadTools),
                   ),
-                TRMenuItem(
-                  leadingIcon: const Icon(LucideIcons.refreshCw),
-                  onPressed: widget.onRefresh,
-                  child: Text(context.l10n.mcpReloadTools),
-                ),
-                TRMenuItem(
-                  leadingIcon: const Icon(LucideIcons.trash2),
-                  onPressed: widget.onDelete,
-                  child: Text(context.l10n.commonRemove),
-                ),
-              ],
-            ),
+                  TRMenuItem(
+                    leadingIcon: const Icon(LucideIcons.trash2),
+                    onPressed: widget.onDelete,
+                    child: Text(context.l10n.commonRemove),
+                  ),
+                ],
+              ),
           ],
         ),
         if (s.status == 'needs_auth' && !widget.busy)
@@ -439,6 +451,7 @@ class _AddDialogState extends State<_AddDialog> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -452,8 +465,9 @@ class _AddDialogState extends State<_AddDialog> {
         header: _auth == 'token' ? _header.text.trim() : null,
         scheme: _auth == 'token' ? _scheme.text.trim() : null,
       );
+      if (!mounted) return;
       _token.clear();
-      if (mounted) Navigator.pop(context, s);
+      Navigator.pop(context, s);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {

@@ -84,22 +84,39 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
             TRText(context.l10n.deviceCapabilities(_kind().toString()), color: TRTextColor.muted),
           if (_error != null) ErrorAlert(_error!),
           if (!device.isEmpty)
-            Section.list(
+            Section(
               title: defaultDeviceName(context.l10n),
               description: link.online
                   ? context.l10n.thisConnectedToTheServer
                   : context.l10n.thisNotConnectedToTheServer,
-              children: [
-                for (final f in link.features)
-                  _FeatureRow(
-                    feature: f,
-                    enabled: link.enabled(f),
-                    supported: link.supported(f),
-                    busy: _busy.contains(f.id),
-                    onChanged: (v) => _toggle(f, v),
-                  ),
-                if (device.computer case final computer?) _ComputerSwitch(computer: computer),
-              ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: TRSpacing.medium,
+                children: [
+                  if (link.features.isNotEmpty)
+                    TRSettingsGroup(
+                      children: [
+                        for (final f in link.features)
+                          TRNavigationRow.staticContent(
+                            leading: Icon(f.icon),
+                            label: Text(f.title),
+                            description: Text(
+                              link.supported(f)
+                                  ? f.description
+                                  : (f.unsupportedReason ?? context.l10n.thisNotAvailableOnThisDevice),
+                            ),
+                            trailing: TRSwitch(
+                              checked: link.enabled(f),
+                              disabled: !link.supported(f) || _busy.contains(f.id),
+                              semanticLabel: f.title,
+                              onCheckedChange: (v) => _toggle(f, v),
+                            ),
+                          ),
+                      ],
+                    ),
+                  if (device.computer case final computer?) _ComputerSwitch(computer: computer),
+                ],
+              ),
             ),
           if (device.computer case final c? when c.enabled) ...[
             LocalMcpSection(computer: c, name: c.name!),
@@ -108,67 +125,47 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
                 LocalMcpSection(key: ValueKey(d.id), computer: c, name: d.name, id: d.id),
             if (c.discoveryError case final error?) ErrorAlert(error),
             if (c.distributions.isNotEmpty)
-              Section.list(
+              Section(
                 title: 'Windows Subsystem for Linux',
                 description: context.l10n.wslOnDemand,
-                children: [
-                  for (final d in c.distributions)
-                    Builder(
-                      builder: (context) {
-                        final status = switch (c.wslState(d.id)) {
-                          EnvdState.running => context.l10n.requestConnected,
-                          EnvdState.starting => context.l10n.chatConnecting,
-                          EnvdState.failed => context.l10n.thisNotRunning,
-                          EnvdState.off =>
-                            c.wslEnabled(d.id) ? context.l10n.chatConnecting : context.l10n.mcpOff,
-                        };
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              spacing: TRSpacing.medium,
-                              children: [
-                                Icon(LucideIcons.terminal, color: context.tinyrackTheme.textMuted),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    spacing: TRSpacing.extraSmall,
-                                    children: [
-                                      TRText(d.name),
-                                      TRText(
-                                        'WSL ${d.version} · $status',
-                                        variant: TRTextVariant.bodySm,
-                                        color: TRTextColor.muted,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                TRSwitch(
-                                  semanticLabel: d.name,
-                                  checked: c.wslEnabled(d.id),
-                                  disabled: _busy.contains(d.id),
-                                  onCheckedChange: (on) async {
-                                    setState(() {
-                                      _busy.add(d.id);
-                                      _error = null;
-                                    });
-                                    try {
-                                      await c.setWslEnabled(d, on);
-                                    } catch (e) {
-                                      if (mounted) setState(() => _error = '$e');
-                                    } finally {
-                                      if (mounted) setState(() => _busy.remove(d.id));
-                                    }
-                                  },
-                                ),
-                              ],
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: TRSpacing.medium,
+                  children: [
+                    TRSettingsGroup(
+                      children: [
+                        for (final d in c.distributions)
+                          TRNavigationRow.staticContent(
+                            leading: const Icon(LucideIcons.terminal),
+                            label: Text(d.name),
+                            description: Text(
+                              'WSL ${d.version} · ${_status(c.wslState(d.id), c.wslEnabled(d.id))}',
                             ),
-                            if (c.wslError(d.id) case final message?) ErrorAlert(message),
-                          ],
-                        );
-                      },
+                            trailing: TRSwitch(
+                              semanticLabel: d.name,
+                              checked: c.wslEnabled(d.id),
+                              disabled: _busy.contains(d.id),
+                              onCheckedChange: (on) async {
+                                setState(() {
+                                  _busy.add(d.id);
+                                  _error = null;
+                                });
+                                try {
+                                  await c.setWslEnabled(d, on);
+                                } catch (e) {
+                                  if (mounted) setState(() => _error = '$e');
+                                } finally {
+                                  if (mounted) setState(() => _busy.remove(d.id));
+                                }
+                              },
+                            ),
+                          ),
+                      ],
                     ),
-                ],
+                    for (final d in c.distributions)
+                      if (c.wslError(d.id) case final message?) ErrorAlert('${d.name}: $message'),
+                  ],
+                ),
               ),
           ],
         ],
@@ -176,6 +173,12 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
     );
   }
 
+  String _status(EnvdState state, bool enabled) => switch (state) {
+    EnvdState.running => context.l10n.requestConnected,
+    EnvdState.starting => context.l10n.chatConnecting,
+    EnvdState.failed => context.l10n.thisNotRunning,
+    EnvdState.off => enabled ? context.l10n.chatConnecting : context.l10n.mcpOff,
+  };
   String _kind() => switch (DeviceLinkPlatform.current) {
     'android' || 'ios' => context.l10n.devicePhone,
     _ => context.l10n.deviceComputer,
@@ -190,58 +193,6 @@ abstract final class DeviceLinkPlatform {
     } catch (_) {
       return 'web';
     }
-  }
-}
-
-class _FeatureRow extends StatelessWidget {
-  const _FeatureRow({
-    required this.feature,
-    required this.enabled,
-    required this.supported,
-    required this.busy,
-    required this.onChanged,
-  });
-
-  final PlatformFeature feature;
-  final bool enabled;
-  final bool supported;
-  final bool busy;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.tinyrackTheme;
-    return Row(
-      spacing: TRSpacing.medium,
-      children: [
-        Icon(feature.icon, color: colors.textMuted),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: TRSpacing.extraSmall,
-            children: [
-              TRText(feature.title),
-              TRText(
-                supported
-                    ? feature.description
-                    : (feature.unsupportedReason ?? context.l10n.thisNotAvailableOnThisDevice),
-                variant: TRTextVariant.bodySm,
-                color: TRTextColor.muted,
-              ),
-            ],
-          ),
-        ),
-        if (busy)
-          const TRSpinner()
-        else
-          TRSwitch(
-            checked: enabled,
-            disabled: !supported,
-            onCheckedChange: onChanged,
-            semanticLabel: feature.title,
-          ),
-      ],
-    );
   }
 }
 
@@ -284,30 +235,23 @@ class _ComputerSwitchState extends State<_ComputerSwitch> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          spacing: TRSpacing.medium,
+        TRSettingsGroup(
           children: [
-            Icon(LucideIcons.monitor, color: context.tinyrackTheme.textMuted),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: TRSpacing.extraSmall,
-                children: [
-                  TRText(l.thisUseThisComputer),
-                  TRText(
-                    ThisComputer.bundled ? l.computerFullAccess : l.thisThisBuildOfUnumDoesNotInclude,
-                    variant: TRTextVariant.bodySm,
-                    color: TRTextColor.muted,
-                  ),
-                  if (c.enabled) TRText('${c.name} · $status', variant: TRTextVariant.bodySm),
-                ],
+            TRNavigationRow.staticContent(
+              leading: const Icon(LucideIcons.monitor),
+              label: Text(l.thisUseThisComputer),
+              description: Text(
+                [
+                  ThisComputer.bundled ? l.computerFullAccess : l.thisThisBuildOfUnumDoesNotInclude,
+                  if (c.enabled) '${c.name} · $status',
+                ].join('\n'),
               ),
-            ),
-            TRSwitch(
-              checked: c.enabled,
-              disabled: !ThisComputer.bundled || _busy,
-              onCheckedChange: _toggle,
-              semanticLabel: l.thisUseThisComputer,
+              trailing: TRSwitch(
+                checked: c.enabled,
+                disabled: !ThisComputer.bundled || _busy,
+                onCheckedChange: _toggle,
+                semanticLabel: l.thisUseThisComputer,
+              ),
             ),
           ],
         ),

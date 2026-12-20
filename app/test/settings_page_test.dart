@@ -18,6 +18,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 class _Session implements AppSession {
   @override
+  Future<bool> Function()? confirmInstructionsExit;
+  @override
   final _Api api = _Api();
   @override
   late final queries = SessionQueries(api);
@@ -34,7 +36,7 @@ class _Api implements CoreApi {
   Future<LlmProviders> providers() async => LlmProviders.fromJson({
     'default_id': 'initial',
     'presets': [
-      {'id': 'custom', 'name': 'Custom', 'base_url': ''},
+      if (includeCustom) {'id': 'custom', 'name': 'Custom', 'base_url': ''},
       {'id': 'go', 'name': 'Go', 'base_url': 'https://go.test'},
     ],
     'providers': [
@@ -49,6 +51,7 @@ class _Api implements CoreApi {
       },
     ],
   });
+  bool includeCustom = true;
   String? defaultModel;
   @override
   Future<List<String>> providerModels(String id) async => ['test', 'vendor/other-1'];
@@ -260,7 +263,7 @@ void main() {
     expect(tester.widget<EditableText>(field).controller.text, 'original');
     await tester.ensureVisible(find.byType(TRSwitch));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(TRSwitch));
+    await tester.tap(find.text('Use custom instructions'));
     await tester.pumpAndSettle();
     await press('Save');
     expect(session.api.saved.enabled, isFalse);
@@ -278,7 +281,8 @@ void main() {
     tester.view.physicalSize = const Size(320, 720);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final session = _Session();
+    // Older servers may omit the custom preset from the catalog.
+    final session = _Session()..api.includeCustom = false;
     addTearDown(session.queries.dispose);
     await tester.pumpWidget(
       MaterialApp(

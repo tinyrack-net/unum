@@ -317,13 +317,6 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
               ),
           ],
         ] else if (t != null) ...[
-          _buttons([
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: () => context.pop(),
-              child: Text(context.l10n.schedulesAll),
-            ),
-          ]),
           Section(
             title: t.name,
             description: '${_state(t.state)} · ${scheduleDescription(t.trigger)}',
@@ -365,21 +358,31 @@ class _SchedulesState extends State<SchedulesPage> with ReloadOnReturn {
                           : () => run(() => change(t.state == 'active' ? 'pause' : 'resume')),
                       child: Text(t.state == 'active' ? context.l10n.commonPause : context.l10n.commonResume),
                     ),
-                  TRButton(onPressed: busy ? null : () => edit(), child: Text(context.l10n.commonEdit)),
-                  TRButton(
-                    onPressed: busy ? null : () => edit(copy: true),
-                    child: Text(context.l10n.commonDuplicate),
-                  ),
-                  TRButton(
-                    intent: TRIntent.danger,
-                    appearance: TRAppearance.ghost,
-                    onPressed: busy ? null : () => run(() => change('delete')),
-                    child: Text(context.l10n.commonDelete),
-                  ),
                 ],
               ]),
             ]),
           ),
+          if (!['running', 'queued'].contains(t.last))
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.pencil),
+                  label: Text(context.l10n.commonEdit),
+                  onPressed: busy ? null : () => edit(),
+                ),
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.copy),
+                  label: Text(context.l10n.commonDuplicate),
+                  onPressed: busy ? null : () => edit(copy: true),
+                ),
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.trash2),
+                  label: TRText(context.l10n.commonDelete, color: TRTextColor.danger),
+                  disclosure: false,
+                  onPressed: busy ? null : () => run(() => change('delete')),
+                ),
+              ],
+            ),
           Section(
             title: context.l10n.schedulesHistory,
             child: _stack([

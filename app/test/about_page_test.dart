@@ -55,15 +55,21 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Unum'), findsOneWidget);
+    expect(find.text('About'), findsOneWidget);
+    expect(find.text('1.2.3'), findsOneWidget);
     expect(find.text('https://example.test'), findsOneWidget);
     expect(find.textContaining('private-token'), findsNothing);
-    final list = find.byType(TRListCard);
-    final inner = tester.getRect(list).deflate(TRControlMetrics.borderWidth);
+    final list = find.byType(TRSettingsGroup);
+    final inner = tester.getRect(list);
     final rows = find.descendant(of: list, matching: find.byType(TRNavigationRow));
-    final lines = find.descendant(of: list, matching: find.byType(TRSeparator));
+    final lines = find.descendant(
+      of: list,
+      matching: find.byWidgetPredicate(
+        (w) => w is ColoredBox && w.child is SizedBox && (w.child as SizedBox).height == 1,
+      ),
+    );
     final inset = tester.getRect(rows.first).top - inner.top;
-    expect(inset, greaterThan(0));
+    expect(inset, 0);
     expect(inner.bottom - tester.getRect(rows.last).bottom, closeTo(inset, .01));
     expect(lines, findsNWidgets(rows.evaluate().length - 1));
     for (var i = 0; i < lines.evaluate().length; i++) {

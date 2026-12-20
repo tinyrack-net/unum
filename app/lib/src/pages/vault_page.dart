@@ -231,6 +231,7 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
   static bool _masked(String field) => !const {'username', 'email', 'user'}.contains(field);
 
   Future<void> _submit() async {
+    if (_busy) return;
     final values = {
       for (final e in _fields.entries)
         if (e.value.text.isNotEmpty) e.key: e.value.text,
@@ -249,10 +250,12 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
-      for (final c in _fields.values) {
-        c.clear();
+      if (mounted) {
+        for (final c in _fields.values) {
+          c.clear();
+        }
+        setState(() => _busy = false);
       }
-      if (mounted) setState(() => _busy = false);
     }
   }
 
