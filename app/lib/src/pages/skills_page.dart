@@ -132,6 +132,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn {
         create: (label: context.l10n.skillsNewSkill, invoke: () => context.go(Routes.skill('new'))),
         secondary: [
           TRPaneAction(
+            iconOnly: true,
             icon: LucideIcons.upload,
             onPressed: widget.session.isDemo ? null : _import,
             label: context.l10n.skillsImport,

@@ -186,7 +186,7 @@ void main() {
     expect(find.text('Project chat'), findsNothing);
     await t.tap(find.text('Workspace'));
     await t.pumpAndSettle();
-    expect(find.text('New chat'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'New chat'), findsOneWidget);
     for (final name in ['Project chat', 'General chat']) {
       final row = find.ancestor(of: find.text(name), matching: find.byType(TRNavigationRow));
       expect(t.getSize(row).height, TRControlMetrics.heightOf(TRUiSize.xl));
