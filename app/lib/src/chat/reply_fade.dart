@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import 'reply_selection.dart';
+
 /// Apply the reveal to parsed prose, not Markdown syntax. Text layout and the
 /// selection/copy source are final from the first frame of each delta.
 class ReplyFade extends InheritedWidget {
@@ -112,8 +114,12 @@ class _ParagraphState extends State<_Paragraph> with SingleTickerProviderStateMi
     animation: _clock,
     builder: (context, _) {
       final text = widget.text;
+      Widget selectable(Text value) =>
+          SelectionContainer.maybeOf(context) != null && !_plain.contains('\uFFFC')
+          ? ReplySelection(value)
+          : value;
       final now = _clock.value;
-      if (_queue.isEmpty || now >= _queue.last.at + _fade) return text;
+      if (_queue.isEmpty || now >= _queue.last.at + _fade) return selectable(text);
       var index = 0, offset = 0;
       InlineSpan paint(InlineSpan span, Color inherited) {
         if (span is! TextSpan) {
@@ -172,12 +178,14 @@ class _ParagraphState extends State<_Paragraph> with SingleTickerProviderStateMi
       }
 
       final root = text.textSpan ?? TextSpan(text: text.data);
-      return Text.rich(
-        paint(root, text.style?.color ?? context.tinyrackTheme.text),
-        style: text.style,
-        textAlign: text.textAlign,
-        textScaler: text.textScaler,
-        strutStyle: text.strutStyle,
+      return selectable(
+        Text.rich(
+          paint(root, text.style?.color ?? context.tinyrackTheme.text),
+          style: text.style,
+          textAlign: text.textAlign,
+          textScaler: text.textScaler,
+          strutStyle: text.strutStyle,
+        ),
       );
     },
   );

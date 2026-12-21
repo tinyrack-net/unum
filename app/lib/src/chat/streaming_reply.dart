@@ -7,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../widgets.dart' show secondaryActionSize;
 import 'chat_markdown.dart';
 import 'reply_fade.dart';
+import 'reply_selection.dart';
 
 /// Keep the action rail mounted while the live turn finishes. Restored turns
 /// start opaque; a pending turn reserves space without mounting any controls.
@@ -88,10 +89,9 @@ class _StreamingReplyState extends State<StreamingReply> {
       _settle?.cancel();
       _settle = Timer(TRMotion.normal + TRMotion.fast, () => setState(() => _draining = false));
     }
-    // Switching renderers remounts all paragraphs. Never treat an old short
-    // paragraph as newly inserted just because it fits in the latest delta.
-    final changedRenderer = oldWidget.text.length <= 512 && widget.text.length > 512;
-    _added = !changedRenderer && widget.text.startsWith(oldWidget.text)
+    // A long delta can commit multiple blocks. Do not replay existing text.
+    final crossedCacheThreshold = oldWidget.text.length <= 512 && widget.text.length > 512;
+    _added = !crossedCacheThreshold && widget.text.startsWith(oldWidget.text)
         ? widget.text.length - oldWidget.text.length
         : 0;
   }
@@ -106,15 +106,17 @@ class _StreamingReplyState extends State<StreamingReply> {
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final live = widget.latest && (widget.streaming || (_draining && !reduceMotion));
-    final document = live && widget.text.length > 512;
+    final document = live || (widget.latest && _finishing && widget.text.length <= 512);
     final body = document ? _LiveDocument(widget.text) : ChatMarkdown(widget.text, transcript: true);
     final actions = widget.complete
         ? widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage)
         : null;
     if (!widget.latest) return TRChatResponse(body: body, footer: actions);
     return TRChatResponse(
-      body: !reduceMotion && (live || (_finishing && widget.text.length <= 512))
-          ? ReplyFade(added: _added, child: body)
+      body: document
+          ? ReplySelectionScope(
+              child: ReplyFade(added: reduceMotion ? 0 : _added, child: body),
+            )
           : body,
       footer:
           widget.progress ??
@@ -213,25 +215,26 @@ class _LiveDocumentState extends State<_LiveDocument> {
     _splitBeforeLine(text);
   }
 
+  // Keep the live block mounted as it becomes part of the cached prefix.
+  Widget _block(String text, int added) => ReplyFade(
+    added: added,
+    child: RepaintBoundary(child: ChatMarkdown(text, transcript: true)),
+  );
+
   void _splitBeforeLine(String text) {
+    if (text.length <= 512) return;
     if (!_blank || _openFence != null || _lineStart - _start < 384 || _lineStart == text.length) return;
     if (!_boundary.hasMatch(text[_lineStart])) return;
     // Committed blocks are history, even if the live suffix is still fading.
-    _blocks.add(
-      ReplyFade(
-        added: 0,
-        child: RepaintBoundary(child: ChatMarkdown(text.substring(_start, _lineStart), transcript: true)),
-      ),
-    );
+    _blocks.add(_block(text.substring(_start, _lineStart), 0));
     _start = _lineStart;
   }
 
   @override
   Widget build(BuildContext context) {
     final text = widget.source;
+    final added = context.dependOnInheritedWidgetOfExactType<ReplyFade>()?.added ?? 0;
     if (_fullDocument) {
-      // Reference definitions can invalidate and remount every cached block.
-      final added = context.dependOnInheritedWidgetOfExactType<ReplyFade>()?.added ?? 0;
       return ReplyFade(added: _invalidated ? 0 : added, child: ChatMarkdown(text, transcript: true));
     }
     if (_plain && text.length >= 16000) {
@@ -243,7 +246,7 @@ class _LiveDocumentState extends State<_LiveDocument> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: TRChatTypography.blockSpacing,
-      children: [..._blocks, ChatMarkdown(text.substring(_start), transcript: true)],
+      children: [..._blocks, _block(text.substring(_start), added)],
     );
   }
 }
