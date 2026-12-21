@@ -187,9 +187,9 @@ def check_settings_alignment(path: pathlib.Path, size: str, scheme: str, skills:
         problems.append(f'{path.name}: toggle title/description starts: {starts}')
     if not skills:
         return
-    # Only text is inset by the icon rail. Each rule spans the entire surface.
+    # Skill names align with the permission row. Each rule spans the entire surface.
     start, end = left, right
-    label = left + 16 + 20 + 16
+    label = left + 16
     rules = check_group_rules(path, frame, start, end, bottom, 2)
     for y, stop in zip(rules, rules[1:]):
         bounds = ink.crop((label - 8, y + 1, center, stop)).getbbox()
@@ -248,18 +248,17 @@ async def settings_extra(page: Page):
             await shot(page, "11c-skill-editor")
             await page.mouse.move(850, 650)
             await page.mouse.wheel(0, 1600)
-            await click(page, "File actions", exact=True)
-            await click(page, "Add file", exact=True)
+            await click(page, "Add reference file", exact=True)
             await page.wait_for_timeout(300)
-            field = sem(page).get_by_role("textbox").last
+            field = sem(page).get_by_role("textbox").first
             await field.click(timeout=3500)
             await page.keyboard.insert_text("references/examples/guide.md")
-            await page.keyboard.press("Enter")
+            await click(page, "Done", exact=True)
             await page.mouse.wheel(0, 1000)
             await page.wait_for_timeout(400)
             tree = await sem(page).aria_snapshot()
             assert all(part in tree for part in ("references", "examples", "guide.md")), tree
-            await shot(page, "11d-skill-tree")
+            await shot(page, "11d-skill-files")
             await click(page, "Back to skills", exact=True)
             await click(page, "Discard", exact=True)
     for _ in range(5):

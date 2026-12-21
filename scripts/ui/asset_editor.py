@@ -4,7 +4,7 @@
 # ///
 """Korean settings screenshots with local fixtures; never writes to the live server.
 
-uv run scripts/ui/asset_editor.py http://localhost:7000 out/editor
+uv run scripts/ui/asset_editor.py http://127.0.0.1:38493 out/editor
 """
 
 import asyncio
@@ -30,6 +30,7 @@ def fixtures():
         "description": "회의록, 보고서, 안내문을 작성하거나 다듬을 때 사용합니다.",
         "enabled": True,
         "source": "agent",
+        "directories": ["samples"],
         "metadata": "license: MIT\n",
         "revision": "v1",
         "updated_at": 1779000000,
@@ -187,7 +188,7 @@ async def run(browser, mobile):
             await page.emulate_media(color_scheme="dark")
             await page.wait_for_selector("flt-semantics-placeholder", state="attached")
             await page.wait_for_timeout(1100)
-            await page.mouse.click(850, 590)
+            await page.mouse.click(850, 320)
             await page.wait_for_function("document.activeElement.value !== undefined")
             await page.keyboard.insert_text("# ")
             await page.keyboard.insert_text("안")
@@ -212,132 +213,50 @@ async def run(browser, mobile):
             assert (await page.evaluate("document.activeElement.value")).endswith("# 안녕하세요")
         await goto("skills")
         await shot("01-skills")
+        assert "ZIP 가져오기" in await root.aria_snapshot()
+        await click("새 스킬")
+        await page.wait_for_url("**/settings/skills/new",timeout=4000)
+        await shot("05-new-skill")
+        assert not await root.get_by_role("button", name="더 보기", exact=True).count()
+        assert "SKILL.md" not in await root.aria_snapshot()
+        await click("참고 파일 추가")
+        await shot("05-reference")
+        await click("취소")
         await goto("skills/writing")
         await shot("02-skill")
-        assert "SKILL.md" in await root.aria_snapshot()
-        await click("기본 정보")
-        await shot("03-about")
-        await click("기본 정보")
-        if mobile:
-            for width in (320, 360):
-                await page.set_viewport_size({"width": width, "height": 740})
-                await shot(f"04-width-{width}")
-            await page.set_viewport_size({"width": 390, "height": 844})
-            await click("SKILL.md")
-            await shot("05-tree")
-            await click("새 폴더")
-            assert await root.get_by_role("textbox").count() == 1
-            await shot("05-mobile-folder")
-            await click("취소")
-            await root.get_by_role("button", name="파일 작업 references/style.md", exact=True).last.click(timeout=3000)
-            await page.wait_for_timeout(450)
-            await shot("05-mobile-menu")
-            assert "복제" in await root.aria_snapshot()
-        else:
-            await root.get_by_role("switch", name="나란히 보기").click(timeout=3000)
-            await page.wait_for_timeout(350)
-            await shot("04-split")
-            await root.get_by_role("switch", name="수정").click(timeout=3000)
-            await page.wait_for_timeout(350)
-            await root.get_by_role("button", name="style.md", exact=True).first.click(button="right", timeout=3000)
-            await page.wait_for_timeout(400)
-            assert "복제" in await root.aria_snapshot()
-            await shot("04-context")
-            await page.keyboard.press("Escape")
-            await page.wait_for_timeout(400)
-            await click("파일 작업 SKILL.md")
-            await shot("04-menu")
-            await root.get_by_text("SKILL.md 원본 편집", exact=True).last.click(timeout=3000)
-            await page.wait_for_timeout(500)
-            await shot("04-source")
-            await root.get_by_role("textbox").last.click(timeout=3000)
-            await page.keyboard.press("Control+a")
-            await page.keyboard.insert_text("---\nname: document-writing\ndescription: 회의록 작성\nlicense: MIT\ncustom: true\n---\n\n" + skill_body)
-            await click("초안에 적용")
-            await click("새 폴더")
-            await shot("04-folder")
-            fields = root.get_by_role("textbox")
-            assert await fields.count() == 1
-            await fields.first.click(timeout=3000)
-            await page.keyboard.insert_text("samples")
-            await click("만들기")
-            assert "samples" in await root.aria_snapshot()
-            assert "기본 정보" in await root.aria_snapshot()
-            await shot("04-empty")
-            await click("제목")
-            await shot("04-headings")
-            await page.keyboard.press("Escape")
-            await click("파일 참조 삽입")
-            await shot("04-reference")
-            await page.keyboard.press("Escape")
-            await click("파일 추가")
-            field = root.get_by_role("textbox").last
-            await field.click(timeout=2500)
-            await page.keyboard.insert_text("references/examples/guide.md")
-            await shot("05-add-file")
-            await page.keyboard.press("Enter")
-            await page.wait_for_timeout(450)
-            assert "guide.md" in await root.aria_snapshot()
-            await click("저장")
-            assert writes["/api/skills/writing"]["body"] == skill_body
-            assert writes["/api/skills/writing"]["directories"] == ["samples"]
-            assert not any(f["path"].startswith("samples/") for f in writes["/api/skills/writing"]["files"])
-            assert "custom: true" in writes["/api/skills/writing"]["metadata"]
-            assert "license: MIT" in writes["/api/skills/writing"]["metadata"]
-            assert any(
-                f["path"] == "references/examples/guide.md"
-                for f in writes["/api/skills/writing"]["files"]
-            )
-
-            await goto("skills/writing")
-            assert "samples" in await root.aria_snapshot()
-            await shot("05-reloaded")
-            await root.get_by_role("button", name="guide.md", exact=True).first.click(timeout=3000)
-            await page.wait_for_timeout(400)
-
-            async def action(label):
-                await root.get_by_role("button", name="파일 작업", exact=True).first.click(timeout=3000)
-                await root.get_by_text(label, exact=True).last.click(timeout=3500)
-                await page.wait_for_timeout(400)
-
-            async with page.expect_file_chooser(timeout=6000) as chooser:
-                await action("텍스트 파일 가져오기")
-            payload = "안녕하세요".encode()
-            await (await chooser.value).set_files({"name": "sample.txt", "mimeType": "text/plain", "buffer": payload})
-            await page.wait_for_timeout(500)
-            await shot("05-import")
-            await root.get_by_role("button", name="파일 추가", exact=True).last.click(timeout=3000)
-            await page.wait_for_timeout(400)
-            async with page.expect_download(timeout=6500) as downloaded:
-                await action("다운로드")
-            item = await downloaded.value
-            assert item.suggested_filename == "sample.txt" and (await item.path()).read_bytes() == payload
-            await action("복제")
-            await root.get_by_role("button", name="복제", exact=True).last.click(timeout=3000)
-            await page.wait_for_timeout(400)
-            await action("이름 변경 또는 이동")
-            await shot("05-move")
-            await root.get_by_role("textbox").last.click(timeout=3000)
-            await page.keyboard.press("Control+a")
-            await page.keyboard.insert_text("copy")
-            await page.keyboard.press("Enter")
-            await page.wait_for_timeout(400)
-            await click("저장")
-            saved = {f["path"]: f["content"] for f in writes["/api/skills/writing"]["files"]}
-            assert saved["references/examples/copy.md"] == saved["references/examples/sample.txt"] == payload.decode()
+        await click("더 보기")
+        await shot("02-options")
+        menu = await root.get_by_role("dialog").aria_snapshot()
+        assert "SKILL.md" not in menu and "저장된 스킬 ZIP 다운로드" in menu and "스킬 삭제" in menu
+        await page.keyboard.press("Escape")
+        await page.wait_for_timeout(400)
+        snapshot = await root.aria_snapshot()
+        assert "언제 사용하나요?" in snapshot and "SKILL.md" not in snapshot
+        await click("참고 파일")
+        await shot("03-files")
+        await root.get_by_role("button", name="references/style.md", exact=True).click(timeout=3500)
+        await root.get_by_role("dialog").wait_for()
+        await shot("04-reference")
+        field = root.get_by_role("textbox").last
+        await field.click(timeout=3500)
+        await page.keyboard.press("Control+a")
+        await page.keyboard.insert_text("짧고 명확한 문장으로 작성합니다.")
+        await click("완료")
+        assert not writes
+        await click("저장")
+        saved = writes["/api/skills/writing"]
+        assert saved["body"] == skill_body and saved["directories"] == ["samples"]
+        assert "metadata" not in saved and saved["revision"] == "v1" and saved["enabled"]
+        files = {f["path"]: f["content"] for f in saved["files"]}
+        assert len(files) == 4 and files["references/style.md"] == "짧고 명확한 문장으로 작성합니다."
+        if not mobile:
+            await click("더 보기")
             async with page.expect_download(timeout=6500) as exported:
-                await action("저장된 스킬 ZIP 다운로드")
+                await click("저장된 스킬 ZIP 다운로드")
             archive = await exported.value
             assert archive.suggested_filename == "document-writing.zip"
             with zipfile.ZipFile(await archive.path()) as z:
-                assert z.read("document-writing/references/examples/copy.md") == payload
-        await goto("skills/new")
-        await shot("05-new-skill")
-        assert "SKILL.md" in await root.aria_snapshot()
-        if mobile:
-            await click("SKILL.md")
-            await shot("05-new-tree")
-        assert "파일 추가" in await root.aria_snapshot()
+                assert z.read("document-writing/references/style.md").decode() == files["references/style.md"]
         await goto("capsules")
         await shot("06-capsules")
         await goto("capsules/expenses")

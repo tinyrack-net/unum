@@ -91,9 +91,13 @@ class AssetDocuments extends ChangeNotifier {
   }
 
   void replaceBody(String body) {
-    if (!isSkill || docs['']!.text == body) return;
-    final old = docs['']!;
-    docs[''] = _Document(body, preview: false);
+    if (isSkill) replaceText('', body);
+  }
+
+  void replaceText(String path, String body) {
+    final old = docs[path]!;
+    if (old.text == body) return;
+    docs[path] = _Document(body, preview: false);
     WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
     notifyListeners();
   }
@@ -242,11 +246,8 @@ class _Document {
 }
 
 class AssetContent extends StatefulWidget {
-  const AssetContent(this.draft, {this.metadata, this.source, this.editSource, this.downloadZip, super.key});
+  const AssetContent(this.draft, {super.key});
   final AssetDocuments draft;
-  final Widget? metadata;
-  final String Function()? source;
-  final VoidCallback? editSource, downloadZip;
   @override
   State<AssetContent> createState() => _AssetContentState();
 }
@@ -497,30 +498,12 @@ class _AssetContentState extends State<AssetContent> {
                   toggleWrap: () => setState(() => d.wrap = !d.wrap),
                   child: _source(d, ext, locked),
                 );
-          final primary = path.isEmpty && !preview && widget.metadata != null
-              ? LayoutBuilder(
-                  builder: (context, bounds) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: TRSpacing.small,
-                    children: [
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: (bounds.maxHeight - TRSpacing.small - TRMeasurements.splitPaneMinExtent)
-                              .clamp(TRMeasurements.headerHeight, double.infinity),
-                        ),
-                        child: SingleChildScrollView(child: widget.metadata),
-                      ),
-                      Expanded(child: editor),
-                    ],
-                  ),
-                )
-              : editor;
           return TRDocumentLayout(
             toolbar: toolbar,
             child: alongside
                 ? TRSplitView(
                     insetDivider: true,
-                    first: primary,
+                    first: editor,
                     second: ValueListenableBuilder(
                       valueListenable: d.edits,
                       builder: (_, _, _) => rendered(),
@@ -531,7 +514,7 @@ class _AssetContentState extends State<AssetContent> {
                     separatorLabel: l.viewerResize,
                     onRatioChanged: (v) => setState(() => draft.previewRatio = v),
                   )
-                : primary,
+                : editor,
           );
         }
 
