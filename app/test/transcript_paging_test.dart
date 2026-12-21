@@ -101,6 +101,23 @@ Future<_Backend> _mount(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('opening a page skips building offscreen answers before the latest turn', (t) async {
+    final b = await _mount(t);
+    final built = <String>{};
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    debugOnRebuildDirtyWidget = (element, rebuilt) {
+      if (element.widget case ChatMarkdown(:final data)) built.add(data);
+      previous?.call(element, rebuilt);
+    };
+    b.socket.snapshot(0, 25);
+    await t.pumpAndSettle();
+    expect(built, contains('Answer 24'));
+    expect(built, isNot(contains('Answer 0')));
+    expect(find.text('Question 24').hitTestable(), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
   for (final start in [0, 25]) {
     testWidgets('mixed rows keep the measured range when scrolling back (start $start)', (t) async {
       final b = await _mount(t);
@@ -128,13 +145,18 @@ void main() {
           .position;
       expect(pos.extentAfter, 0);
       final end = pos.maxScrollExtent;
-      expect(end, greaterThan(1000));
+      // The latest turn is the origin. Earlier turns occupy negative offsets.
+      expect(pos.extentBefore, greaterThan(1000));
+      expect(pos.minScrollExtent, lessThan(0));
+      expect(find.text('Question ${start + 11}').hitTestable(), findsOneWidget);
       var drift = 0.0;
-      for (var y = end; y > 0; y -= 240) {
-        pos.pointerScroll(y - pos.pixels);
+      for (var step = 0; step < 100 && pos.extentBefore > 0; step++) {
+        pos.pointerScroll(-240);
         await t.pump();
         drift = (pos.maxScrollExtent - end).abs().clamp(drift, double.infinity);
       }
+      expect(pos.extentBefore, closeTo(0, 1));
+      expect(find.text('Question $start'), findsOneWidget);
       expect(drift, lessThan(1), reason: 'measured end was $end');
       if (start > 0) {
         expect(b.requests, [start * 2]);

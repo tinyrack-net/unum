@@ -1,3 +1,5 @@
+import 'dart:ui' show FlutterView;
+
 import 'package:flutter/services.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:go_router/go_router.dart';
@@ -63,17 +65,32 @@ class _KeyboardBackGuardState extends State<KeyboardBackGuard> with WidgetsBindi
   void handleCommitBackGesture() => SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
 
   @override
-  Widget build(BuildContext context) =>
-      _KeyboardVisibility(visible: MediaQuery.viewInsetsOf(context).bottom > 0, child: widget.child);
+  Widget build(BuildContext context) => widget.child;
 }
 
-// The shell's Scaffold consumes the IME inset before building its navigator.
-class _KeyboardVisibility extends InheritedWidget {
-  const _KeyboardVisibility({required this.visible, required super.child});
-  final bool visible;
+// Flutter broadcasts predictive back to every observer, even when the IME
+// guard claims it. Gate the transition, not the route's pop disposition:
+// header actions must still reach maybePop and the normal draft guards.
+class _SettingsPage extends MaterialPage<void> {
+  const _SettingsPage({required super.key, required super.child});
 
   @override
-  bool updateShouldNotify(_KeyboardVisibility oldWidget) => visible != oldWidget.visible;
+  Route<void> createRoute(BuildContext context) => _SettingsRoute(this, View.of(context));
+}
+
+class _SettingsRoute extends PageRoute<void> with MaterialRouteTransitionMixin<void> {
+  _SettingsRoute(_SettingsPage page, this.view) : super(settings: page);
+
+  final FlutterView view;
+
+  @override
+  bool get popGestureEnabled => view.viewInsets.bottom == 0 && super.popGestureEnabled;
+
+  @override
+  bool get maintainState => true;
+
+  @override
+  Widget buildContent(BuildContext context) => (settings as _SettingsPage).child;
 }
 
 // Predictive back paints both routes at once. The shell's background sits
@@ -83,7 +100,7 @@ MaterialPage<void> settingsPage(
   required LocalKey key,
   required Widget child,
   bool isIndex = false,
-}) => MaterialPage<void>(
+}) => _SettingsPage(
   key: key,
   child: ColoredBox(
     color: Theme.of(context).scaffoldBackgroundColor,
@@ -97,14 +114,7 @@ MaterialPage<void> settingsPage(
             },
             child: child,
           )
-        // Flutter broadcasts predictive gestures to every observer. The
-        // page transition must opt out even when KeyboardBackGuard claims it.
-        : Builder(
-            builder: (context) => PopScope<void>(
-              canPop: context.dependOnInheritedWidgetOfExactType<_KeyboardVisibility>()?.visible != true,
-              child: child,
-            ),
-          ),
+        : child,
   ),
 );
 

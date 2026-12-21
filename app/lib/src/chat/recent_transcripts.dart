@@ -9,7 +9,15 @@ class _RecentTranscripts {
 
   _RecentTranscript? take(String id) => _entries.remove(id);
 
-  void remember(String id, List<_Item> items, int itemStart, int turnStart, bool running, double? offset) {
+  void remember(
+    String id,
+    List<_Item> items,
+    int itemStart,
+    int turnStart,
+    bool running,
+    int? origin,
+    double? offset,
+  ) {
     // Cap both row count and retained payload. Don't serialize large tool
     // calls or images on the navigation path. Unknown payloads are misses.
     if (items.isEmpty || items.length > maxRows || id.length > 256) return;
@@ -54,14 +62,15 @@ class _RecentTranscripts {
       rows.add(row is _AssistantItem ? _AssistantItem(row.text) : row);
     }
     if (_entries.length >= 8) _entries.remove(_entries.keys.first);
-    _entries[id] = _RecentTranscript(rows, itemStart, turnStart, running, offset);
+    _entries[id] = _RecentTranscript(rows, itemStart, turnStart, running, origin, offset);
   }
 }
 
 class _RecentTranscript {
-  const _RecentTranscript(this.items, this.itemStart, this.turnStart, this.running, this.offset);
+  const _RecentTranscript(this.items, this.itemStart, this.turnStart, this.running, this.origin, this.offset);
   final List<_Item> items;
   final int itemStart, turnStart;
   final bool running;
+  final int? origin;
   final double? offset;
 }

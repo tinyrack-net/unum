@@ -111,7 +111,7 @@ class _Session extends AppSession {
 }
 
 void main() {
-  testWidgets('phone main pane opens navigation only on a deliberate right swipe', (t) async {
+  testWidgets('phone navigation opens by header tap with IME or deliberate right swipe', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
     addTearDown(t.view.resetPhysicalSize);
@@ -139,16 +139,17 @@ void main() {
         home: HomeShell(
           session: session,
           location: Routes.chat,
-          child: const Column(
+          child: Column(
             children: [
-              SizedBox(
+              TRPaneHeader(leading: HomeShell.menuButton, title: const Text('Chat')),
+              const SizedBox(
                 height: 120,
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: SizedBox(width: 900, height: 120),
                 ),
               ),
-              Expanded(child: SizedBox.expand()),
+              const Expanded(child: SizedBox.expand()),
             ],
           ),
         ),
@@ -156,9 +157,26 @@ void main() {
     );
     await t.pumpAndSettle();
     final controller = t.widget<TRAppShell>(find.byType(TRAppShell)).controller!;
+    addTearDown(t.view.resetViewInsets);
+    t.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await t.pumpAndSettle();
+    await t.tap(find.byType(TRAppShellTrigger));
+    await t.pumpAndSettle();
+    expect(controller.mobileOpen, isTrue);
+    t.view.resetViewInsets();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(controller.mobileOpen, isFalse);
     const start = Offset(120, 400);
     const right = Offset(220, 0);
-    await t.dragFrom(const Offset(120, 60), right);
+    await t.dragFrom(
+      t.getCenter(
+        find
+            .byWidgetPredicate((w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal)
+            .last,
+      ),
+      right,
+    );
     await t.pumpAndSettle();
     expect(controller.mobileOpen, isFalse);
     for (final delta in [const Offset(40, 0), const Offset(0, 150), -right]) {
@@ -250,14 +268,24 @@ void main() {
       Future<void> back(String path, {bool header = false}) async {
         if (header) {
           final button = find.byWidgetPredicate((w) => w is TRIconButton && w.label.startsWith('Back')).last;
+          // Keep the IME inset through the whole tap and route transition.
+          if (width < 600) {
+            t.view.viewInsets = const FakeViewPadding(bottom: 280);
+            await t.pumpAndSettle();
+          }
           await t.tap(button);
         } else {
           expect(frameworkHandlesBack, isTrue, reason: 'Android must deliver Back from ${router.state.uri}');
           expect(await t.binding.handlePopRoute(), isTrue);
         }
         await check(path);
+        if (header && width < 600) {
+          t.view.resetViewInsets();
+          await t.pumpAndSettle();
+        }
       }
 
+      addTearDown(t.view.resetViewInsets);
       await check('/settings');
       final search = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Search settings');
       final headerHeight = t.getSize(search).height;
@@ -292,7 +320,6 @@ void main() {
         final route = ModalRoute.of(t.element(find.byType(SettingsCategoryPage)))!;
         expect(route.popGestureEnabled, isTrue);
         t.view.viewInsets = const FakeViewPadding(bottom: 280);
-        addTearDown(t.view.resetViewInsets);
         await t.pumpAndSettle();
         expect(route.popGestureEnabled, isFalse, reason: 'Predictive Back must not animate the page');
         t.view.resetViewInsets();
@@ -460,8 +487,14 @@ void main() {
       await check('/notes/n');
       expect(t.widget<EditableText>(find.byType(EditableText).first).controller.text, 'saved title');
       session.rejectNoteSave = false;
+      if (width < 600) {
+        t.view.viewInsets = const FakeViewPadding(bottom: 280);
+        await t.pumpAndSettle();
+      }
       await t.tap(find.text('Save'));
       await check('/notes');
+      t.view.resetViewInsets();
+      await t.pumpAndSettle();
       expect(session.savedNotes.single, {
         'id': 'n',
         'revision': 1,

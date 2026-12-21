@@ -408,6 +408,8 @@ mixin SettingsEditorController<T extends StatefulWidget> on State<T> {
   Future<bool> confirmExit() {
     if (saving) return Future.value(false);
     if (!dirty) return Future.value(true);
+    // Do not restore the field and reopen the keyboard as the discard dialog closes.
+    FocusScope.of(context).unfocus();
     return _pending ??= confirmDiscard(context).whenComplete(() => _pending = null);
   }
 }
