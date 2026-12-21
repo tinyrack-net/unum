@@ -127,6 +127,7 @@ class _BootLoading extends StatelessWidget {
       );
     }
     final path = Uri.tryParse(destination ?? '/')?.path ?? '/';
+    final segments = Uri.parse(path).pathSegments;
     final settings = path == Routes.settings || path.startsWith('${Routes.settings}/');
     return TRSurface.page(
       child: TRAppShell(
@@ -174,11 +175,11 @@ class _BootLoading extends StatelessWidget {
                     location: path,
                     child: SettingsPage(
                       pattern: const Information(),
-                      title: Text(
-                        SettingsCategory.parse(Uri.parse(path).pathSegments.elementAtOrNull(1))
-                                ?.label(context.l10n) ??
-                            context.l10n.settingsTitle,
-                      ),
+                      heading: switch (SettingsCategory.parse(segments.elementAtOrNull(1))) {
+                        final category? when segments.length == 2 => SettingsHeading.category(category),
+                        final category? => SettingsHeading.secondary(category.label(context.l10n)),
+                        null => SettingsHeading.secondary(context.l10n.settingsTitle),
+                      },
                       children: const [
                         TRSettingsForm(children: [LoadingLine(.4), LoadingLine(.72), LoadingField()]),
                       ],

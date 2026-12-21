@@ -576,7 +576,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
       return SettingsPage(
         pattern: Workspace([viewerSearchAction(context, l.filesSearchTitle, SettingsCategory.files)]),
         leading: widget.leading,
-        title: Text(l.settingsFiles),
+        heading: const SettingsHeading.category(SettingsCategory.files),
         error: error,
         retry: refresh,
         children: [

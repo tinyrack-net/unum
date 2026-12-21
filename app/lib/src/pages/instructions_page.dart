@@ -1,6 +1,7 @@
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -104,7 +105,7 @@ class _InstructionsPageState extends State<InstructionsPage>
             : () => request(CustomInstructions(enabled: enabled, content: controller.text)),
       ),
       leading: widget.leading,
-      title: Text(l.customInstructions),
+      heading: const SettingsHeading.category(SettingsCategory.instructions),
       error: error,
       retry: saved == null ? request : null,
       children: [

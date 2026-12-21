@@ -1,6 +1,7 @@
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
@@ -47,7 +48,7 @@ class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction,
     return SettingsPage(
       pattern: const Preferences(),
       leading: widget.leading,
-      title: Text(context.l10n.settingsSubagents),
+      heading: const SettingsHeading.category(SettingsCategory.subagents),
       error: error,
       retry: s == null ? load : null,
       children: [

@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 
 import '../live_resources.dart';
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -80,7 +81,7 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction,
     return SettingsPage(
       pattern: const Preferences(),
       leading: widget.leading,
-      title: Text(l.developerOptions),
+      heading: const SettingsHeading.category(SettingsCategory.developer),
       children: [
         ValueListenableBuilder(
           valueListenable: widget.session.mobilePreview,

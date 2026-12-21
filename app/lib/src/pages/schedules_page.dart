@@ -1,6 +1,7 @@
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'package:intl/intl.dart';
 import 'package:unum_app/src/l10n/localization.dart';
@@ -218,7 +219,9 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
           ? Collection(create: (label: context.l10n.scheduleNew, invoke: data == null ? null : () => edit()))
           : const Detail(),
       leading: widget.leading,
-      title: Text(context.l10n.schedulesTitle),
+      heading: selected == null
+          ? const SettingsHeading.category(SettingsCategory.scheduledTasks)
+          : SettingsHeading.secondary(context.l10n.schedulesTitle),
       error: error,
       retry: () => run(load),
       children: [
@@ -278,7 +281,6 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
               ),
             ],
           ),
-          TRText(context.l10n.schedulesHint, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
           if (data == null)
             const LoadingRegion(
               child: TRSettingsGroup(

@@ -92,6 +92,27 @@ enum SettingsCategory {
     SettingsCategory.about => l.settingsAbout,
   };
 
+  // Exhaustive by design: every category needs localized guidance.
+  String description(AppLocalizations l) => switch (this) {
+    SettingsCategory.model => l.settingsModelDescription,
+    SettingsCategory.instructions => l.settingsInstructionsDescription,
+    SettingsCategory.skills => l.settingsSkillsDescription,
+    SettingsCategory.subagents => l.settingsSubagentsDescription,
+    SettingsCategory.notes => l.settingsNotesDescription,
+    SettingsCategory.scheduledTasks => l.settingsScheduledTasksDescription,
+    SettingsCategory.capsules => l.settingsCapsulesDescription,
+    SettingsCategory.environments => l.settingsEnvironmentsDescription,
+    SettingsCategory.mcp => l.settingsMcpDescription,
+    SettingsCategory.files => l.settingsFilesDescription,
+    SettingsCategory.archive => l.settingsArchiveDescription,
+    SettingsCategory.policy => l.settingsPolicyDescription,
+    SettingsCategory.vault => l.settingsVaultDescription,
+    SettingsCategory.account => l.settingsAccountDescription,
+    SettingsCategory.thisDevice => l.settingsThisDeviceDescription,
+    SettingsCategory.about => l.settingsAboutDescription,
+    SettingsCategory.developer => l.settingsDeveloperDescription,
+  };
+
   /// Path segment: `this-device` for [thisDevice].
   String get slug => name.replaceAllMapped(RegExp('[A-Z]'), (m) => '-${m[0]!.toLowerCase()}');
 
@@ -179,7 +200,7 @@ class _SettingsSearchPageState extends State<SettingsSearchPage> {
   Widget build(BuildContext context) => SettingsPage(
     pattern: const Workspace([]),
     leading: const SettingsUp(),
-    title: Text(context.l10n.settingsSearch),
+    heading: SettingsHeading.secondary(context.l10n.settingsSearch),
     searchBar: SettingsSearch.live(
       controller: input,
       autofocus: true,
@@ -513,7 +534,7 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
         create: (label: context.l10n.providerAdd, invoke: connections == null || busy ? null : () => _edit()),
       ),
       leading: widget.leading,
-      title: Text(context.l10n.settingsModel),
+      heading: const SettingsHeading.category(SettingsCategory.model),
       error: error,
       retry: connections == null ? _load : null,
       children: [
@@ -697,7 +718,7 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
     return SettingsPage(
       pattern: const Detail(),
       leading: widget.leading,
-      title: Text(l.settingsAccount),
+      heading: const SettingsHeading.category(SettingsCategory.account),
       error: _error,
       retry: _load,
       children: [
