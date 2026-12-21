@@ -45,6 +45,8 @@ class Scenario {
     Scenario('chat.markdown', '/c/demo', (_) => 'Markdown'),
     Scenario('chat.long', '/c/demo', (l) => l.demoLong),
     Scenario('chat.streaming', '/c/demo', (l) => l.demoStream),
+    Scenario('chat.waiting', '/c/demo', (l) => l.activityGettingStarted),
+    Scenario('chat.running', '/c/demo', (l) => l.chatRunning),
     Scenario('chat.error', '/c/demo', (l) => l.demoError),
     Scenario('chat.attachments', '/c/demo', (l) => l.demoAttachments),
     Scenario('chat.tools', '/c/demo', (l) => l.demoTools),

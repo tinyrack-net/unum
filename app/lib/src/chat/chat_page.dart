@@ -774,7 +774,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       FileWorkspace(key: ValueKey(widget.conversationId), child: _conversation(context));
 
   Widget _conversation(BuildContext context) {
-    final empty = _items.isEmpty && !_loading;
+    final empty = _items.isEmpty && !_loading && !_running;
     final secureEntry = _items.whereType<_RequestItem>().any(
       (item) =>
           item.state is RequestPending &&

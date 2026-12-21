@@ -183,7 +183,8 @@ class DemoBackend implements LocalBackend {
             ? attachments
             : const [],
       ),
-      if (scenario == 'chat.tools' || flags.contains(DemoFlag.tools)) ...toolBatch,
+      if (scenario == 'chat.tools' || scenario == 'chat.running' || flags.contains(DemoFlag.tools))
+        ...toolBatch,
       if (scenario == 'chat.agents') ...agentBatch(),
       if (scenario == 'chat.attachments')
         const AssistantAttachmentItem(
@@ -204,13 +205,19 @@ class DemoBackend implements LocalBackend {
         const ErrorItem('429 · Too many requests')
       else if (scenario == 'chat.streaming')
         const AssistantItem('Checking **release notes**…')
-      else
+      else if (!const {'chat.waiting', 'chat.running'}.contains(scenario))
         const AssistantItem(
           '## Release checklist\n\n- **Build** complete\n- Review translations\n\n| Platform | Status |\n| --- | --- |\n| Web | Ready |\n| Mobile | Pending |\n\n```dart\nvoid main() => runApp(const App());\n```',
         ),
     ],
   };
-  late bool running = const {'chat.streaming', 'chat.approval', 'chat.agents'}.contains(scenario);
+  late bool running = const {
+    'chat.waiting',
+    'chat.running',
+    'chat.streaming',
+    'chat.approval',
+    'chat.agents',
+  }.contains(scenario);
   late final envs = <_Json>[
     for (var i = 1; i <= size(3); i++)
       {
