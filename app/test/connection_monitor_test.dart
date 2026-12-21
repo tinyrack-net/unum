@@ -63,4 +63,28 @@ void main() {
     expect(attempts, 3);
     monitor.dispose();
   });
+  testWidgets('hidden macOS device link continues heartbeat and retry without duplicating on resume', (
+    tester,
+  ) async {
+    var attempts = 0, pings = 0;
+    final monitor = ConnectionMonitor(
+      keepAliveWhenHidden: true,
+      reconnect: () => attempts++,
+      ping: () => pings++,
+      changed: () {},
+    );
+    monitor.start();
+    monitor.connected();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump(const Duration(seconds: 20));
+    expect(pings, 1);
+    await tester.pump(const Duration(seconds: 7));
+    expect(attempts, 2);
+    monitor.connected();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(attempts, 2);
+    monitor.dispose();
+  });
 }

@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:window_manager/window_manager.dart' as wm;
 
-/// Keep the router (including dialogs) below the desktop window controls.
+/// Native macOS chrome shares the first pane header; other desktops use a separate row.
 class DesktopFrame extends StatefulWidget {
   const DesktopFrame({required this.child, super.key});
 
@@ -40,8 +40,10 @@ class _DesktopFrameState extends State<DesktopFrame> {
     if (!mounted) return;
     final window = wm.WindowManager.instance.getCurrent();
     if (window == null) return; // Keep system decorations without a native window.
-    window.titleBarStyle = wm.TitleBarStyle.hidden;
-    window.isWindowControlButtonsVisible = false;
+    if (!_mac) {
+      window.titleBarStyle = wm.TitleBarStyle.hidden;
+      window.isWindowControlButtonsVisible = false;
+    }
     _window = window;
     _listener = window.addListener((event) {
       if (mounted &&
@@ -70,6 +72,26 @@ class _DesktopFrameState extends State<DesktopFrame> {
 
   @override
   Widget build(BuildContext context) {
+    if (_mac) {
+      final compact = TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width);
+      // Narrow windows use a drawer; keep its close button and nested pages
+      // below the system controls without remounting the navigator on resize.
+      return _MacFrame(
+        controls: !_fullscreen && !compact,
+        child: Column(
+          children: [
+            if (compact && !_fullscreen)
+              wm.DragToMoveArea(
+                child: ColoredBox(
+                  color: context.tinyrackTheme.surface,
+                  child: SizedBox(height: TRPaneHeader.restingHeightOf(context), width: double.infinity),
+                ),
+              ),
+            Expanded(child: widget.child),
+          ],
+        ),
+      );
+    }
     final window = _window;
     if (window == null) return widget.child;
     return wm.DragToResizeArea(
@@ -135,6 +157,50 @@ class UnumTitleBar extends StatelessWidget {
           button(context.l10n.windowClose, LucideIcons.x, onClose),
         ],
       ),
+    );
+  }
+}
+
+bool get _mac => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
+class _MacFrame extends InheritedWidget {
+  const _MacFrame({required this.controls, required super.child});
+  final bool controls;
+  @override
+  bool updateShouldNotify(_MacFrame oldWidget) => controls != oldWidget.controls;
+}
+
+/// Pin the header on macOS: scrolling content must not cross AppKit's buttons.
+class WindowPane extends StatelessWidget {
+  const WindowPane({required this.header, required this.body, this.keepTitle = false, super.key});
+  final Widget header, body;
+  final bool keepTitle;
+
+  static bool integrated(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_MacFrame>()?.controls ?? false;
+
+  // AppKit's unified toolbar extends through x=79 pt on macOS 27.
+  // Align the following control to the same window coordinate, even when
+  // the shell switches from a compact sidebar header to a wide chat header.
+  static Widget leading(Widget control, {required double paneWidth}) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      SizedBox(
+        width: TRSpacing.fourExtraLarge + TRSpacing.extraLarge - TRPaneHeader.inlineInsetFor(paneWidth),
+      ),
+      control,
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_mac) return TRFloatingPane(header: header, body: body, keepTitle: keepTitle);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        wm.DragToMoveArea(child: header),
+        Expanded(child: body),
+      ],
     );
   }
 }
