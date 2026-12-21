@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
@@ -7,6 +8,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pasteboard/pasteboard.dart';
 
+import '../files/thumbnail.dart';
 import '../files/viewer.dart';
 import '../files/preview.dart' show languages;
 
@@ -222,6 +224,27 @@ class DraftAttachments extends ChangeNotifier {
     }
   }
 
+  void _preview(BuildContext context, _Pending selected) {
+    // Build the gallery on demand: uploads and removals can finish while the
+    // composer is open. Do not offer failed or unvalidated references.
+    final sources = {
+      for (final a in _pending)
+        if (!a.checking && a.error == null && a.file != null)
+          a: a.image == null
+              ? FileSource.attachment(api, a.file!)
+              : FileSource(
+                  a.name,
+                  () async => a.image!,
+                  size: a.image!.length,
+                  mime: a.file!.mime,
+                  canExport: api.config.backend == null,
+                ),
+    };
+    if (sources[selected] case final source?) {
+      viewFile(context, source, gallery: sources.values.toList());
+    }
+  }
+
   List<Widget> chips(BuildContext context) => [
     for (final a in _pending)
       TRChatAttachment(
@@ -229,6 +252,7 @@ class DraftAttachments extends ChangeNotifier {
         uploading: a.checking || (a.file == null && a.error == null),
         error: a.error,
         image: a.image == null ? null : MemoryImage(a.image!),
+        onOpen: a.checking || a.error != null || a.file == null ? null : () => _preview(context, a),
         onRemove: () => _remove(a),
         removeLabel: context.l10n.commonRemove,
       ),
@@ -254,17 +278,110 @@ class DraftAttachments extends ChangeNotifier {
   }
 }
 
-class SentAttachment extends StatefulWidget {
-  const SentAttachment(this.api, this.file, {super.key});
+/// A single user message or a contiguous run of assistant files.
+class AttachmentGrid extends StatefulWidget {
+  const AttachmentGrid(this.api, this.files, {this.alignment = WrapAlignment.start, super.key});
   final CoreApi api;
-  final ChatAttachment file;
+  final List<ChatAttachment> files;
+  final WrapAlignment alignment;
+
   @override
-  State<SentAttachment> createState() => _SentAttachmentState();
+  State<AttachmentGrid> createState() => _AttachmentGridState();
 }
 
-class _SentAttachmentState extends State<SentAttachment> {
-  late final image = widget.file.removal == null && widget.file.isImage ? source.read() : null;
-  IconData get icon => switch (source.extension) {
+class _AttachmentGridState extends State<AttachmentGrid> {
+  // Keep capabilities stable across transcript rebuilds and streaming appends.
+  // Never share them across sessions or look them up by filename.
+  Map<ChatAttachment, FileSource> sources = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(AttachmentGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.api, widget.api)) {
+      sources.clear();
+    } else if (listEquals(oldWidget.files, widget.files)) {
+      return;
+    }
+    _sync();
+  }
+
+  void _sync() {
+    sources = {
+      for (final file in widget.files)
+        if (file.removal == null) file: sources[file] ?? FileSource.attachment(widget.api, file),
+    };
+  }
+
+  // Balance rows (e.g. six files in two rows of three rather than five
+  // plus one). Keep a trio together even in a phone-sized reading column.
+  ({double width, int columns}) _layout(double width) {
+    final count = widget.files.length;
+    if (count == 1) return (width: math.min(width, TRMeasurements.measureMd), columns: 1);
+    const gap = TRSpacing.small;
+    const minWidth = TRMeasurements.measureMd / 2;
+    final capacity = ((width + gap) ~/ (minWidth + gap)).clamp(1, count);
+    final rows = (count / capacity).ceil();
+    final columns = (count / rows).ceil();
+    return (width: math.min(TRMeasurements.measureSm, (width + gap) / columns - gap), columns: columns);
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (widget.files.isEmpty) return const SizedBox.shrink();
+      final (:width, :columns) = _layout(constraints.maxWidth);
+      final gallery = sources.values.toList(growable: false);
+      final end = widget.alignment == WrapAlignment.end;
+      return Align(
+        alignment: widget.alignment == WrapAlignment.end
+            ? AlignmentDirectional.centerEnd
+            : AlignmentDirectional.centerStart,
+        widthFactor: 1,
+        heightFactor: 1,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: end ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          spacing: TRSpacing.small,
+          children: [
+            for (var i = 0; i < widget.files.length; i += columns)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: TRSpacing.small,
+                children: [
+                  for (final file in widget.files.skip(i).take(columns))
+                    SizedBox(
+                      key: ObjectKey(file),
+                      width: width,
+                      child: _AttachmentTile(file, sources[file], gallery, single: widget.files.length == 1),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class _AttachmentTile extends StatefulWidget {
+  const _AttachmentTile(this.file, this.source, this.gallery, {required this.single});
+  final bool single;
+  final ChatAttachment file;
+  final FileSource? source;
+  final List<FileSource> gallery;
+
+  @override
+  State<_AttachmentTile> createState() => _AttachmentTileState();
+}
+
+class _AttachmentTileState extends State<_AttachmentTile> {
+  IconData _icon(FileSource source) => switch (source.extension) {
     'zip' || 'tar' || 'gz' || 'tgz' => LucideIcons.fileArchive,
     'csv' || 'tsv' || 'xlsx' => LucideIcons.fileSpreadsheet,
     'mp4' || 'webm' || 'mov' => LucideIcons.fileVideo2,
@@ -272,69 +389,99 @@ class _SentAttachmentState extends State<SentAttachment> {
     _ => languages.containsKey(source.extension) ? LucideIcons.fileCode : LucideIcons.fileText,
   };
   bool saving = false;
-  late final source = FileSource.attachment(widget.api, widget.file);
-  Future<void> download(Uint8List? original) async {
+  Future<void> download(FileSource source) async {
     if (saving) return;
     setState(() => saving = true);
     try {
-      await exportFile(context, source, original: original);
+      await exportFile(context, source);
     } finally {
       if (mounted) setState(() => saving = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<Uint8List>(
-    future: image,
-    builder: (context, snapshot) {
-      if (widget.file.removal case final reason?) {
-        return TRNavigationRow(
-          disclosure: false,
-          leading: const Icon(LucideIcons.fileX),
-          label: Text(widget.file.name),
-          description: Text(reason == 'expired' ? context.l10n.filesExpired : context.l10n.filesRemoved),
-        );
-      }
-      final preview = snapshot.hasData ? MemoryImage(snapshot.data!) : null;
-      final file = widget.file;
-      final size = byteLabel(file.size);
-      return ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: TRMeasurements.overlayWidthSm),
-        child: TRCard(
-          padding: TRCardPadding.none,
-          semanticContainer: false,
-          child: TRNavigationRow(
-            disclosure: false,
-            label: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            description: Text(size),
-            leading: preview == null
-                ? Icon(icon)
-                : ClipRRect(
-                    borderRadius: const BorderRadius.all(TRRadii.small),
-                    child: SizedBox.square(
-                      dimension: TRControlMetrics.heightOf(TRUiSize.lg),
-                      child: Image(
-                        image: ResizeImage.resizeIfNeeded(128, null, preview),
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const Icon(LucideIcons.file),
+  Widget build(BuildContext context) {
+    final file = widget.file;
+    final source = widget.source;
+    final l = context.l10n;
+    final colors = context.tinyrackTheme;
+    final image = file.isImage || file.mime.startsWith('image/');
+    final status = switch (file.removal) {
+      null => null,
+      'expired' => l.filesExpired,
+      _ => l.filesRemoved,
+    };
+    final ratio = widget.single && file.isImage && (file.height ?? 0) > 0
+        ? (file.width! / file.height!).clamp(1.0, 2.0)
+        : 4 / 3;
+    final preview = AspectRatio(
+      aspectRatio: ratio,
+      child: ClipRRect(
+        borderRadius: const BorderRadius.all(TRRadii.large),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: ColoredBox(
+                color: colors.surfaceMuted,
+                child: source == null
+                    ? Icon(LucideIcons.fileX, color: colors.textMuted)
+                    : FileThumbnail(
+                        source: source,
+                        fallback: Icon(image ? LucideIcons.image : _icon(source), color: colors.textMuted),
                       ),
-                    ),
-                  ),
-            onPressed: () => viewFile(
-              context,
-              snapshot.data == null
-                  ? source
-                  : FileSource(file.name, () async => snapshot.data!, size: file.size, mime: file.mime),
+              ),
             ),
-            trailing: TRIconButton(
-              appearance: TRAppearance.ghost,
-              label: mobileShare ? context.l10n.viewerShare : context.l10n.chatDownload,
-              icon: const Icon(LucideIcons.download),
-              onPressed: saving || widget.api.config.backend != null ? null : () => download(snapshot.data),
+            if (!image || status != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: TRSpacing.small,
+                  vertical: TRSpacing.extraSmall,
+                ),
+                child: TRText(status ?? file.name, variant: TRTextVariant.caption, truncate: true),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (source == null) {
+      return Semantics(
+        label: file.name,
+        child: TRCard(padding: TRCardPadding.none, child: preview),
+      );
+    }
+    void open() => viewFile(context, source, gallery: widget.gallery);
+    return Actions(
+      actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => open())},
+      child: TRContextMenu(
+        menuChildren: [
+          TRMenuItem(onPressed: open, child: Text(l.chatView)),
+          if (source.canExport)
+            TRMenuItem(
+              onPressed: saving ? null : () => download(source),
+              child: Text(mobileShare ? l.viewerShare : l.chatDownload),
+            ),
+        ],
+        child: Builder(
+          builder: (context) => MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: Semantics(
+              button: true,
+              label: file.name,
+              child: TRPressTarget(
+                onTap: open,
+                child: ExcludeSemantics(
+                  child: TRCard(
+                    focused: Focus.of(context).hasFocus,
+                    padding: TRCardPadding.none,
+                    child: preview,
+                  ),
+                ),
+              ),
             ),
           ),
         ),
-      );
-    },
-  );
+      ),
+    );
+  }
 }

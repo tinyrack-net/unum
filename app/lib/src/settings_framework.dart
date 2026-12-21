@@ -84,7 +84,20 @@ class SettingsPage extends StatelessWidget {
     this.error,
     this.retry,
     super.key,
-  });
+  }) : viewport = null;
+
+  /// A lazy workspace supplies its own scrolling body, including inline errors.
+  const SettingsPage.workspace({
+    required Workspace this.pattern,
+    required this.title,
+    required Widget this.viewport,
+    this.leading,
+    super.key,
+  }) : children = const [],
+       searchBar = null,
+       error = null,
+       retry = null;
+  final Widget? viewport;
   final SettingsPattern pattern;
   final Widget title;
   final Widget? leading, searchBar;
@@ -94,15 +107,21 @@ class SettingsPage extends StatelessWidget {
   final List<Widget> children;
   @override
   Widget build(BuildContext context) {
+    final header = TRPaneHeader(
+      title: title,
+      leading: leading,
+      contentMaxWidth: pageMaxWidth,
+      paneActions: pattern.actions,
+    );
+    if (viewport case final content?) {
+      final pane = TRFloatingPane(keepTitle: true, header: header, body: content);
+      final compact = TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact;
+      return compact ? pane : TRUiDensityScope(controlSize: TRUiSize.lg, child: pane);
+    }
     final body = PageBody(
       pinned: searchBar,
       keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
-      header: TRPaneHeader(
-        title: title,
-        leading: leading,
-        contentMaxWidth: pageMaxWidth,
-        paneActions: pattern.actions,
-      ),
+      header: header,
       children: [
         if (error case final message?) SettingsErrorState(message, retry: retry),
         ...children,

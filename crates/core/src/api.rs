@@ -124,6 +124,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(unum_proto::client::MAX_FILE_BYTES)),
         )
         .route("/attachments/{id}", get(download_attachment).delete(discard_attachment))
+        .route("/attachments/{id}/thumbnail", get(attachment_thumbnail))
         .route("/files", get(file_timeline))
         .route("/files/retention", axum::routing::put(file_retention))
         .route("/files/{id}", axum::routing::put(keep_file).delete(remove_file))
@@ -1472,6 +1473,29 @@ async fn download_attachment(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such attachment"))?;
     Ok(app.attachments.stream(&a, &headers).await?)
 }
+async fn attachment_thumbnail(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    use axum::http::header;
+    let png = app
+        .attachments
+        .thumbnail(id)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "thumbnail unavailable"))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CONTENT_DISPOSITION, "attachment"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        png,
+    )
+        .into_response())
+}
+
 async fn discard_attachment(
     State(app): State<AppState>,
     _: Authed,

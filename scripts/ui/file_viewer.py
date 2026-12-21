@@ -3,6 +3,7 @@
 # dependencies = ["playwright", "httpx", "websockets"]
 # ///
 """Run against a fresh test stack with the scripted mock provider."""
+import base64
 import json
 import websockets
 import asyncio
@@ -26,12 +27,31 @@ async def main():
             provider=dict(name='Server', preset='bifrost', base_url=url, model='mock-model')))
         token = auth.raise_for_status().json()['token']
         client.headers['authorization'] = 'Bearer ' + token
+        # A cached derivative must never grant access after the draft is gone.
+        png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
+        draft = client.post('/api/attachments?name=test.png', content=png).raise_for_status().json()
+        original = '/api/attachments/' + draft['id']
+        thumbnail = original + '/thumbnail'
+        preview = client.get(thumbnail).raise_for_status()
+        assert preview.headers['content-type'] == 'image/png' and preview.content.startswith(png[:8])
+        assert 'no-store' in preview.headers['cache-control']
+        assert client.get(thumbnail).raise_for_status().content == preview.content
+        assert httpx.get(BASE + thumbnail).status_code == 401
+        assert client.get(original).raise_for_status().content == png
+        client.delete(original).raise_for_status()
+        assert client.get(thumbnail).status_code == 404
+        audio = Path('crates/core/src/attachments/samples/tone.mp3').read_bytes()
+        sound = client.post('/api/attachments?name=tone.mp3', content=audio).raise_for_status().json()
+        wave_path = '/api/attachments/' + sound['id'] + '/thumbnail'
+        wave = client.get(wave_path).raise_for_status().content
+        assert wave.startswith(png[:8]) and wave[16:24] == bytes.fromhex('00000140000000a0')
+        (OUT / 'tone-waveform.png').write_bytes(wave)
         payload = b'Project,Status,Count\nUnum,Active,12\nSample,Done,3'
         file = client.post('/api/attachments?name=report.csv', content=payload).raise_for_status().json()
         async with websockets.connect(BASE.replace('http', 'ws', 1) + '/ws?token=' + token) as ws:
             await ws.send(json.dumps({'type':'open'}))
             assert json.loads(await ws.recv())['type'] == 'opened'
-            await ws.send(json.dumps({'type':'user_message', 'text':'@say Received', 'attachments':[file['id']]}))
+            await ws.send(json.dumps({'type':'user_message', 'text':'@say Received', 'attachments':[file['id'], sound['id']]}))
             while True:
                 event = json.loads(await asyncio.wait_for(ws.recv(), 5))
                 assert event['type'] != 'error', event
@@ -61,6 +81,9 @@ async def main():
                     await host.get_by_role('button', name=name, exact=False).last.click(timeout=3000)
                     option = host.get_by_text(choice, exact=True).or_(host.get_by_label(choice, exact=True)).first
                     await option.wait_for(timeout=3000)
+                    # Keep the hover tooltip off the trigger: otherwise Escape
+                    # dismisses that tooltip instead of the open popover.
+                    await page.mouse.move(1, 1)
                     for scheme in ['dark', 'light']:
                         await page.emulate_media(color_scheme=scheme)
                         await page.wait_for_timeout(350)
@@ -74,6 +97,13 @@ async def main():
                         await host.get_by_role('button', name='Manage files', exact=False).last.click(timeout=3000)
                         await page.wait_for_url('**/settings/files/browse')
                     assert page.url.endswith('/settings/files/browse')
+                async with page.expect_response(lambda r: r.url.endswith(wave_path) and r.status == 200, timeout=10000):
+                    await page.reload()
+                    await page.wait_for_selector('flt-semantics-placeholder', state='attached')
+                    await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
+                await report.wait_for(timeout=4000)
+                await page.wait_for_timeout(400)
+                await page.screenshot(path=OUT / f'{device}-gallery.png')
                 await report.click(timeout=4000)
                 await host.get_by_role('button', name='Source', exact=True).first.wait_for(timeout=4000)
                 for scheme in ['dark', 'light']:
@@ -86,6 +116,7 @@ async def main():
                     await host.get_by_role('button', name='Download', exact=True).first.click()
                 assert (await (await download.value).path()).read_bytes() == payload
                 await host.get_by_role('button', name='Close', exact=True).first.click()
+                await report.wait_for(timeout=4000)
                 assert not errors, errors
                 print(device, 'OK')
             except Exception:

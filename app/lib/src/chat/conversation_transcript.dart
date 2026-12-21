@@ -229,6 +229,15 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       if (identical(item, widget.anchor)) anchorIndex = children.length;
       if (item is _RunItem) {
         children.add(_batchCard(batches[item.run.batch]!));
+      } else if (item is _AttachmentItem && i + 1 < items.length && items[i + 1] is _AttachmentItem) {
+        final files = [item.file];
+        // Never absorb the first row of the anchored snapshot into an older page.
+        while (i + 1 < items.length &&
+            !identical(items[i + 1], widget.snapshotStart) &&
+            items[i + 1] is _AttachmentItem) {
+          files.add((items[++i] as _AttachmentItem).file);
+        }
+        children.add(AttachmentGrid(api, files));
       } else if (grouped && item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
         final steps = [item];
         while (i + 1 < items.length && items[i + 1] is _ToolItem) {
@@ -367,23 +376,18 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     Widget? actions,
   }) => switch (item) {
     _TaskItem(:final text) => _userBubble(Text(text)),
-    _UserItem(:final text, :final files) => _userBubble(
+    _UserItem(:final text, :final files) =>
       files.isEmpty
-          ? Text(text)
+          ? _userBubble(Text(text))
           : Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
-              spacing: TRSpacing.medium,
+              spacing: TRSpacing.small,
               children: [
-                Wrap(
-                  spacing: TRSpacing.small,
-                  runSpacing: TRSpacing.small,
-                  children: [for (final file in files) SentAttachment(api, file, key: ValueKey(file.id))],
-                ),
-                if (text.isNotEmpty) Text(text),
+                AttachmentGrid(api, files, alignment: WrapAlignment.end),
+                if (text.isNotEmpty) _userBubble(Text(text)),
               ],
             ),
-    ),
     _ThoughtItem(:final seconds) => TRChatStatusRow(
       label: '${context.l10n.chatThinking} · ${context.l10n.activitySeconds(seconds.toString())}',
       icon: LucideIcons.brain,
@@ -443,10 +447,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         responder: widget.responder!,
       ),
     ),
-    _AttachmentItem(:final file) => Align(
-      alignment: AlignmentDirectional.centerStart,
-      child: SentAttachment(api, file, key: ValueKey(file.id)),
-    ),
+    _AttachmentItem(:final file) => AttachmentGrid(api, [file]),
     _ImageItem(:final bytes, :final ratio) => _Screenshot(bytes: bytes, ratio: ratio),
     _CommandItem(:final text) => TRText(context.l10n.serverError(text)),
     _NoticeItem(:final message) => TRChatStatusRow(
