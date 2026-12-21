@@ -30,6 +30,7 @@ Placeholders in TEXT and in call arguments:
 
     {{last}}           output of the latest tool call
     {{tools}}          names of the tools offered in this request
+    {{schemas}}        digest of ordered tool schemas
     {{prev}}           the assistant's last answer before this user message
     {{system}}         the system prompt
     {{project}}        only the project instructions from the system prompt
@@ -43,6 +44,7 @@ message is obvious). `GET /v1/models` lists `mock-model` and `mock-other`.
 """
 
 import argparse
+import hashlib
 import http.server
 from mock_native import native
 import json
@@ -94,6 +96,8 @@ def plan(body: dict) -> tuple[str, list, dict]:
         "prev": prev,
         "system": next((text_of(m.get("content")) for m in messages if m.get("role") == "system"), ""),
     }
+    if step < len(script) and "{{schemas}}" in script[step]:
+        ctx["schemas"] = hashlib.sha256(json.dumps(body.get("tools")).encode()).hexdigest()
     if not script:
         return "say", ["mock: no script"], ctx
     if step >= len(script):

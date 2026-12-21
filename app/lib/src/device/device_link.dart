@@ -76,15 +76,28 @@ class DeviceLink extends ChangeNotifier {
         ok = false;
       }
       _supported[f.id] = ok;
-      final on = ok && (prefs.getBool(_key(f.id)) ?? f.defaultEnabled);
-      _enabled[f.id] = on;
       try {
+        final on = ok && await f.initialEnabled(prefs.getBool(_key(f.id)) ?? f.defaultEnabled);
         await f.apply(on);
+        _enabled[f.id] = on;
       } catch (e) {
         debugPrint('feature ${f.id}: $e');
       }
     }
     notifyListeners();
+  }
+
+  Future<void> refreshSystemSetting(PlatformFeature feature) async {
+    if (!supported(feature)) return;
+    try {
+      final on = await feature.initialEnabled(enabled(feature));
+      if (!_closed && enabled(feature) != on) {
+        _enabled[feature.id] = on;
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('feature ${feature.id}: $e');
+    }
   }
 
   /// Turns a feature on or off. Throws [FeatureException] with a message for

@@ -1,5 +1,5 @@
 use super::*;
-use crate::llm::{FunctionCall, ToolCall, function_type};
+use crate::llm::{FunctionCall, ToolCall, function_type, usage::ProviderUsage};
 use anyhow::bail;
 use futures::StreamExt;
 use serde_json::json;
@@ -218,30 +218,6 @@ impl Reply {
     }
 }
 
-fn read_usage(usage: &mut Usage, protocol: Protocol, v: &Value) {
-    let count = |value: &Value| value.as_u64().and_then(|n| usize::try_from(n).ok());
-    let (input, output) = match protocol {
-        Protocol::Gemini => {
-            let u = &v["usageMetadata"];
-            let output = count(&u["candidatesTokenCount"])
-                .map(|n| n.saturating_add(count(&u["thoughtsTokenCount"]).unwrap_or_default()));
-            (count(&u["promptTokenCount"]), output)
-        }
-        Protocol::Messages | Protocol::Responses => {
-            let u =
-                v.pointer("/response/usage").or_else(|| v.pointer("/message/usage")).unwrap_or(&v["usage"]);
-            let input = count(&u["input_tokens"]).map(|n| {
-                n.saturating_add(count(&u["cache_read_input_tokens"]).unwrap_or_default())
-                    .saturating_add(count(&u["cache_creation_input_tokens"]).unwrap_or_default())
-            });
-            (input, count(&u["output_tokens"]))
-        }
-        Protocol::Chat => return,
-    };
-    usage.input = input.or(usage.input);
-    usage.output = output.or(usage.output);
-}
-
 pub(super) async fn decode(
     client: &LlmClient,
     response: reqwest::Response,
@@ -249,10 +225,10 @@ pub(super) async fn decode(
     mut progress: impl FnMut(Option<&str>),
     mut summary: impl FnMut(&str),
 ) -> Result<(Message, Usage)> {
-    let mut usage = Usage::default();
+    let mut usage = ProviderUsage::default();
     let mut reply = Reply::default();
     let mut event = |v: &Value| -> Result<bool> {
-        read_usage(&mut usage, client.protocol, v);
+        usage.update(client.protocol, v);
         reply.event(client.protocol, v, &mut text, &mut progress, &mut summary)?;
         Ok(reply.finished)
     };
@@ -296,36 +272,13 @@ pub(super) async fn decode(
             }
         }
     }
-    Ok((reply.finish(client)?, usage))
+    Ok((reply.finish(client)?, usage.finish(client)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn usage_is_cumulative_not_a_sum_of_stream_events() {
-        let mut u = Usage::default();
-        read_usage(
-            &mut u,
-            Protocol::Messages,
-            &json!({"message":{"usage":{"input_tokens":8,"cache_read_input_tokens":2,"output_tokens":1}}}),
-        );
-        read_usage(&mut u, Protocol::Messages, &json!({"usage":{"output_tokens":12}}));
-        assert_eq!((u.input, u.output), (Some(10), Some(12)));
-        read_usage(
-            &mut u,
-            Protocol::Gemini,
-            &json!({"usageMetadata":{"promptTokenCount":21,"candidatesTokenCount":3,"thoughtsTokenCount":4}}),
-        );
-        assert_eq!((u.input, u.output), (Some(21), Some(7)));
-        read_usage(
-            &mut u,
-            Protocol::Responses,
-            &json!({"response":{"usage":{"input_tokens":4,"output_tokens":9}}}),
-        );
-        assert_eq!((u.input, u.output), (Some(4), Some(9)));
-    }
     fn client(protocol: Protocol) -> LlmClient {
         let mut c = LlmClient::new("http://example.test".into(), None, "test".into());
         c.protocol = protocol;

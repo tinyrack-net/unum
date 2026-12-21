@@ -61,9 +61,14 @@ Read `README.md` for the architecture. Keep these invariants:
   repeats a suite concurrently. Reserve scripts/test --full (legacy:
   scripts/test.sh) for CI, explicit requests or broad risk. Use scripts/test
   external for Postgres restore + S3 after schema changes, alongside SQLite.
-  Never call real LLMs in tests. Use scripts/mock_llm.py scripts (@call,
+  Automated tests and CI must use scripts/mock_llm.py (@call,
   @say, @count, @slow, @fail). Keep suites independent and under a minute;
   prefer readiness signals over sleeps. Logs live in out/runs/<id>/.
+* Live LLM checks are allowed only as isolated, manual runs when the user
+  explicitly authorizes the specific provider and model for that check.
+  Use synthetic inputs only. Never send private conversations, project data
+  or real tool results. Never print, log or persist credentials. Keep live
+  calls out of automated suites and CI; do not fall back to other models.
 * Assume concurrent worktrees. Use the isolated runners; never stop another
   run, reset shared services, reuse mutable image tags or remove unrelated
   artifacts. Native Windows tests use local snapshots; no push required.

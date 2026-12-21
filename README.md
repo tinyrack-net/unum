@@ -228,6 +228,14 @@ serially and are not transactional. A run allows 32 searches/calls across up to
 four capsule levels; cycles are rejected. Dry runs consume only `tool_results`
 queues and cannot request live access.
 
+The system prompt describes environments without embedding live device lists or
+clock readings. `device_list` reports online clients and allowed capabilities;
+`time_now` accepts an optional IANA `timezone` (default UTC).
+
+Direct `env_list` calls omit `mcp_tools` unless `include_mcp_tools` is `true`.
+Runtime and capsule calls retain the full listing by default; pass
+`include_mcp_tools: false` to omit the per-server tool names.
+
 Enabled MCP services, skills and capsules are **global**, including in projects.
 Core tools are offered directly. For other tools, Unum sends a bounded namespace
 index; `tool_search` returns names and schemas, and `tool_execute` accepts an exact
@@ -410,6 +418,11 @@ PCM WAV waveforms do not require starting a player. Unavailable or oversized
 previews retain a type icon. No thumbnail is required for export.
 
 ## Conversation context
+
+The `LLM token usage` tracing event reports provider counters when available.
+`cache_hit_ratio` is cache reads divided by total input, including cache writes;
+`uncached_input_tokens` is total input minus reads. Missing metrics are omitted,
+not treated as zero. These are request measurements, not billing estimates.
 
 The composer meter estimates the next input, excluding unsent text and files.
 Opening or reconnecting restores a conversation snapshot and follows live changes,

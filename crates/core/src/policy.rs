@@ -57,6 +57,8 @@ pub fn decide(
             "ask_user"
                 | "dry_run"
                 | "request_credential"
+                | "time_now"
+                | "device_list"
                 | "env_list"
                 | "env_status"
                 | "file_list"
@@ -101,6 +103,18 @@ pub fn decide(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn device_list_is_a_read_but_respects_overrides() {
+        let mut p = Policy { mode: Mode::Ask, ..Default::default() };
+        let decision = |p: &Policy| decide(p, "device_list", None, false, false, &Value::Null);
+        assert_eq!(decision(&p), Decision::Auto);
+        p.mode = Mode::Auto;
+        p.rules.insert("device_*".into(), Decision::Deny);
+        assert_eq!(decision(&p), Decision::Deny);
+        p.rules.insert("device_list".into(), Decision::Ask);
+        assert_eq!(decision(&p), Decision::Ask);
+    }
+
     #[test]
     fn smart_checks_target_and_effect() {
         let mut p = Policy { mode: Mode::Smart, ..Default::default() };

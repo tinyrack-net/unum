@@ -103,19 +103,9 @@ impl<'a> Manager<'a> {
             .chain_update(llm.window_key(&llm.model))
             .chain_update(llm.window.to_le_bytes())
             .chain_update(&tools);
-        let exact = identity.clone().chain_update(system).finalize().into();
+        let key = identity.chain_update(system).finalize().into();
         let compute = || count(tokenizer, system) + count(tokenizer, &tools) + 32;
-        let fixed = conv.map_or_else(compute, |c| c.fixed_cost(exact, compute));
-        // The scheduler injects a new clock reading on each preparation. Its
-        // actual size is counted above; it need not invalidate prefix calibration.
-        let key = if let Some((before, clock)) = system.rsplit_once("\nServer time: ")
-            && let Some((stamp, after)) = clock.split_once(". For scheduling confirm ambiguous time zones;")
-            && chrono::DateTime::parse_from_rfc3339(stamp).is_ok()
-        {
-            identity.chain_update(before).chain_update(after).finalize().into()
-        } else {
-            exact
-        };
+        let fixed = conv.map_or_else(compute, |c| c.fixed_cost(key, compute));
         let window = llm.window.min(100_000_000);
         let budget = window.saturating_sub(fixed + window / 20 + (window / 8).min(16384));
         Ok(Self {

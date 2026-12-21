@@ -103,6 +103,59 @@ void _resume(WidgetTester tester) {
 }
 
 void main() {
+  final progress = find.byWidgetPredicate(
+    (w) =>
+        w is TRChatStatusRow && w.status == TRChatToolStatus.running ||
+        w is TRChatToolDisclosure && w.status == TRChatToolStatus.running,
+  );
+
+  testWidgets('send always has one live row, including the first frame and tool gaps', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('previous'), ToolItem('old', 'env_exec', {}, ok: true)]);
+    await tester.pumpAndSettle();
+    _composer(tester).onSend('inspect');
+    await tester.pump();
+    expect(progress, findsOneWidget);
+    expect(find.text('Getting started…'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 10));
+    expect(progress, findsOneWidget);
+    final now = DateTime.now();
+    for (final event in [
+      TurnActivity(TurnPhase.reasoning, null, now, now),
+      const ToolCallEvent('a', 'env_exec', {}),
+      const ToolResultEvent('a', true, 'ok'),
+      const AssistantStart(),
+      const AssistantDelta('checking'),
+      const ToolCallEvent('b', 'env_exec', {}),
+      const ToolResultEvent('b', false, 'failed'),
+      const AssistantDelta('done'),
+    ]) {
+      socket.frames.add(event);
+      await tester.pump();
+      await tester.pump();
+      expect(progress, findsOneWidget, reason: event.runtimeType.toString());
+      expect(find.descendant(of: progress, matching: find.byType(TRSpinner)), findsOneWidget);
+    }
+    socket.frames.add(const TurnDone());
+    await tester.pumpAndSettle();
+    expect(progress, findsNothing);
+  });
+
+  testWidgets('restored prompt has progress before text, during streaming and until stop', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('inspect')], running: true);
+    await tester.pump();
+    await tester.pump();
+    expect(progress, findsOneWidget);
+    socket.frames.add(const AssistantDelta('partial'));
+    await tester.pump();
+    await tester.pump();
+    expect(progress, findsOneWidget);
+    socket.frames.add(const TurnDone(stopped: true));
+    await tester.pumpAndSettle();
+    expect(progress, findsNothing);
+  });
+
   testWidgets('tool gaps keep the same group, transcript extent and stop ring', (tester) async {
     final backend = await _mount(tester);
     final socket = backend.sockets.single;
@@ -149,6 +202,7 @@ void main() {
     expect(tester.widget<TRChatToolDisclosure>(group).status, TRChatToolStatus.succeeded);
     expect(tester.element(ring), same(stop));
     expect(spinner, findsNothing);
+    expect(progress, findsOneWidget);
     socket.frames.add(const TurnDone());
     await frame();
     expect(ring, findsNothing);
@@ -290,6 +344,7 @@ void main() {
     first.snapshot(const [UserItem('original'), request], running: true);
     await tester.pumpAndSettle();
     expect(_composer(tester).showStopProgress, isFalse);
+    expect(progress, findsNothing);
     final responder = tester.widget<RequestCard>(find.byType(RequestCard)).responder;
     final stop = _composer(tester).onStop!;
     responder.choose('r', 0);
@@ -314,6 +369,8 @@ void main() {
     responder.choose('r', 1);
     second.frames.add(const RequestUpdated('r', RequestChosen(1)));
     await tester.pump();
+    await tester.pump();
+    expect(progress, findsOneWidget);
     responder.dismiss('r');
     expect(second.writes, ['choose:1']);
     await tester.pumpWidget(const SizedBox.shrink());

@@ -247,7 +247,9 @@ async fn read(hub: &Environments, env: &str, path: &str) -> Option<String> {
 async fn dirs(hub: &Environments, env: &str, path: &str) -> Vec<String> {
     match hub.op(env, &Op::ListDir { path: path.into() }).await {
         Ok(OpResult::Ok { value: OpValue::Dir { entries } }) => {
-            entries.into_iter().filter(|e| e.is_dir).map(|e| e.name).collect()
+            let mut names: Vec<_> = entries.into_iter().filter(|e| e.is_dir).map(|e| e.name).collect();
+            names.sort();
+            names
         }
         _ => Vec::new(),
     }

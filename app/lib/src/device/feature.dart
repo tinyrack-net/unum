@@ -35,6 +35,9 @@ abstract class PlatformFeature {
   /// state that actually took effect (false when permission was refused).
   Future<bool> setEnabled(bool enabled) async => enabled;
 
+  /// Read-only override for settings whose source of truth is the OS.
+  Future<bool> initialEnabled(bool stored) async => stored;
+
   /// Applies the stored choice at startup.
   Future<void> apply(bool enabled) async {}
 

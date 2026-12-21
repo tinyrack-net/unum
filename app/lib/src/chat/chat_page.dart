@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../device/window_frame.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
 
@@ -779,7 +780,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       FileWorkspace(key: ValueKey(widget.conversationId), child: _conversation(context));
 
   Widget _conversation(BuildContext context) {
-    final empty = _items.isEmpty && !_loading;
+    final empty = _items.isEmpty && !_loading && !_running;
     final secureEntry = _items.whereType<_RequestItem>().any(
       (item) =>
           item.state is RequestPending &&
@@ -796,10 +797,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final choices = !secureEntry && !_running && canSend && !_input.value.composing.isValid
         ? suggestions(_input.text)
         : const <ChatCommand>[];
-    return TRFloatingPane(
+    return WindowPane(
       key: ValueKey(_loading || empty),
       keepTitle: _link != _Link.online,
       header: TRPaneHeader(
+        leadingAlignment: WindowPane.integrated(context)
+            ? TRPaneHeaderLeadingAlignment.box
+            : TRPaneHeaderLeadingAlignment.glyph,
         leading: HomeShell.menuButton,
         title: _loading && title == null
             ? const LoadingRegion(child: LoadingLine(.42))
@@ -1130,6 +1134,9 @@ class ChatBootLoading extends StatelessWidget {
     child: Column(
       children: [
         TRPaneHeader(
+          leadingAlignment: WindowPane.integrated(context)
+              ? TRPaneHeaderLeadingAlignment.box
+              : TRPaneHeaderLeadingAlignment.glyph,
           leading: HomeShell.menuButton,
           divider: false,
           title: conversation ? const LoadingLine(.38) : Text(context.l10n.chatNewConversation),
