@@ -36,6 +36,7 @@ class ViewerFindBar extends StatelessWidget {
         const SingleActivator(LogicalKeyboardKey.enter, shift: true): () => move(-1),
       },
       child: Row(
+        spacing: TRSpacing.extraSmall,
         children: [
           Expanded(
             child: TRTextField(
@@ -48,12 +49,9 @@ class ViewerFindBar extends StatelessWidget {
             ),
           ),
           if (count > 0)
-            Padding(
-              padding: const EdgeInsets.only(left: TRSpacing.small),
-              child: Semantics(
-                liveRegion: true,
-                child: TRText('${index + 1} / $count${partial ? '+' : ''}', variant: TRTextVariant.label),
-              ),
+            Semantics(
+              liveRegion: true,
+              child: TRText('${index + 1} / $count${partial ? '+' : ''}', variant: TRTextVariant.label),
             ),
           TRIconButton(
             appearance: TRAppearance.ghost,
@@ -262,6 +260,7 @@ class _ViewerPageFieldState extends State<ViewerPageField> {
     return CallbackShortcuts(
       bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.close},
       child: Row(
+        spacing: TRSpacing.extraSmall,
         children: [
           Expanded(
             child: TRTextField(

@@ -61,6 +61,14 @@ void main() {
     await t.enterText(input, 'a.');
     await t.pumpAndSettle();
     expect(find.text('1 / 3'), findsOneWidget);
+    Rect action(IconData icon) =>
+        t.getRect(find.ancestor(of: find.byIcon(icon), matching: find.byType(TRIconButton)));
+    final previous = action(LucideIcons.chevronUp);
+    final next = action(LucideIcons.chevronDown);
+    expect(next.left - previous.right, TRSpacing.extraSmall);
+    expect(action(LucideIcons.x).left - next.right, TRSpacing.extraSmall);
+    expect(previous.size, next.size);
+    expect(previous.center.dy, next.center.dy);
     List<Color?> highlights() =>
         (t.widget<RichText>(find.text('a. A. ab', findRichText: true)).text as TextSpan).children!
             .where((s) => s.style?.backgroundColor != null)

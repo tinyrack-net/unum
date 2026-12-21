@@ -371,6 +371,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
               spacing: TRSpacing.small,
               children: [
                 Row(
+                  spacing: TRSpacing.extraSmall,
                   children: [
                     if (view != _View.browse)
                       TRIconButton(
@@ -397,6 +398,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                 ),
                 if (!compact)
                   Row(
+                    spacing: TRSpacing.extraSmall,
                     children: [
                       TRIconButton(
                         label: l.demoPrevious,

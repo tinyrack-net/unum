@@ -964,6 +964,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
             trailing: mobile
                 ? null
                 : Row(
+                    spacing: TRSpacing.extraSmall,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       TRIconButton(
