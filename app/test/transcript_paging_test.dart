@@ -101,6 +101,45 @@ Future<_Backend> _mount(WidgetTester t) async {
 }
 
 void main() {
+  for (final start in [0, 25]) {
+    testWidgets('mixed rows keep the measured range when scrolling back (start $start)', (t) async {
+      final b = await _mount(t);
+      final page = _page(start, start + 12);
+      final items = page['items'] as List;
+      for (var i = 1; i < items.length; i += 2) {
+        if (i % 8 == 3) items[i]['text'] = 'A lengthy response. ' * 24;
+      }
+      b.socket.frames.add(
+        CoreEvent.fromJson({
+          'type': 'opened',
+          'id': 'demo',
+          'running': false,
+          'request_id': b.socket.request,
+          'revision': 1,
+          ...page,
+        }),
+      );
+      await t.pumpAndSettle();
+      final pos = t
+          .widget<ScrollView>(
+            find.byWidgetPredicate((w) => w is ScrollView && w.controller is TranscriptController),
+          )
+          .controller!
+          .position;
+      expect(pos.extentAfter, 0);
+      final end = pos.maxScrollExtent;
+      expect(end, greaterThan(1000));
+      var drift = 0.0;
+      for (var y = end; y > 0; y -= 240) {
+        pos.pointerScroll(y - pos.pixels);
+        await t.pump();
+        drift = (pos.maxScrollExtent - end).abs().clamp(drift, double.infinity);
+      }
+      expect(drift, lessThan(1), reason: 'measured end was $end');
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
   test('legacy opens cover the full transcript', () {
     final opened =
         CoreEvent.fromJson({'type': 'opened', 'id': 'demo', 'running': false, 'items': []}) as Opened;
