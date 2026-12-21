@@ -1,7 +1,6 @@
 import 'package:flutter/services.dart';
 
 import '../live_resources.dart';
-import '../queries.dart';
 import '../settings_framework.dart';
 import 'settings_page.dart' show SettingsCategory;
 
@@ -27,18 +26,17 @@ class DeveloperPage extends StatefulWidget {
 class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
-  static final _preview = Query((api) => api.previewPrompt());
   String? prompt;
   @override
   void initState() {
     super.initState();
-    if (!widget.session.developer) return;
-    prompt = widget.session.queries.peek(_preview);
+    if (!widget.session.canPreviewPrompt) return;
+    prompt = widget.session.cachedPrompt;
     watchResources(
       widget.session,
       {'instructions', 'skills', 'mcp', 'settings', 'envs', 'policy', 'capsules', 'schedules', 'providers'},
       () async {
-        if (!widget.session.developer) return;
+        if (!widget.session.canPreviewPrompt) return;
         if (busy) throw const RetryResource();
         await load();
         if (error != null) throw const RetryResource();
@@ -48,7 +46,7 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction,
   }
 
   Future<void> load() => run(() async {
-    prompt = await widget.session.queries.fetch(_preview);
+    if (widget.session.canPreviewPrompt) prompt = await widget.session.previewPrompt();
   });
 
   Future<void> copy(String text) async {
@@ -65,6 +63,7 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction,
   }
 
   Future<void> disable() async {
+    if (!widget.session.canPreviewPrompt) return;
     try {
       await widget.session.setDeveloper(false);
     } on ApiException catch (e) {
