@@ -10,13 +10,25 @@ class TranscriptController extends ScrollController {
   final bool Function() follow;
   final bool Function() live;
   bool reduceMotion = false;
+  // Consumed once by the new conversation's keyed viewport, before paint.
+  double? restoreOffset;
 
   @override
   ScrollPosition createScrollPosition(
     ScrollPhysics physics,
     ScrollContext context,
     ScrollPosition? oldPosition,
-  ) => _TranscriptPosition(physics: physics, context: context, oldPosition: oldPosition, owner: this);
+  ) {
+    final initial = restoreOffset;
+    restoreOffset = null;
+    return _TranscriptPosition(
+      physics: physics,
+      context: context,
+      oldPosition: oldPosition,
+      owner: this,
+      initialPixels: initial ?? 0,
+    );
+  }
 }
 
 class _TranscriptPosition extends ScrollPositionWithSingleContext {
@@ -24,6 +36,7 @@ class _TranscriptPosition extends ScrollPositionWithSingleContext {
     required super.physics,
     required super.context,
     super.oldPosition,
+    required super.initialPixels,
     required this.owner,
   }) : super(keepScrollOffset: false);
   final TranscriptController owner;

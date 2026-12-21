@@ -61,6 +61,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
   void initState() {
     super.initState();
     _envs = widget.session.queries.peek(Queries.envs);
+    _online = widget.session.queries.peek(Queries.devices) ?? [];
     watchResources(widget.session, {'envs', 'sessions'}, () async {
       if (!_idle) throw const RetryResource();
       await _refresh();
@@ -104,7 +105,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
 
   Future<void> _loadHosts() async {
     try {
-      final devices = await _api.devices();
+      final devices = await widget.session.queries.fetch(Queries.devices);
       if (mounted) setState(() => _online = devices);
     } on ApiException {
       if (mounted) setState(() => _online = []);

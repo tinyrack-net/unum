@@ -171,9 +171,92 @@ void main() {
     s.collapseProject(project);
     expect(s.ids(project), ['p4']);
     await s.expandProject(project);
-    expect(s.ids(project), ['p1', 'p2', 'p4']);
-    await s.loadMoreConversations(project);
     expect(s.ids(project), ['p1', 'p2', 'p3', 'p4']);
+    await s.loadMoreConversations(project);
+    expect(s.ids(project), s.folder);
+  });
+  test('reopen seeds all cached pages while fresh cursors replay atomically', () async {
+    await s.refreshConversations();
+    await s.expandProject(project);
+    await s.loadMoreConversations(project);
+    s.collapseProject(project);
+    s.folder.insert(0, 'p0');
+    s.requests.clear();
+    s.gate = Completer();
+    final pending = s.expandProject(project);
+    expect(s.ids(project), ['p1', 'p2', 'p3', 'p4']);
+    expect(s.hasMoreConversations(project), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(s.scopedPages.map((u) => u.queryParameters['cursor']), [null, cursor]);
+    expect(s.ids(project), ['p1', 'p2', 'p3', 'p4']);
+    s.gate!.complete();
+    await pending;
+    expect(s.ids(project), ['p0', 'p1', 'p2', 'p3']);
+    expect(s.conversationRemoved('p4'), isFalse);
+    await s.loadMoreConversations(project);
+    expect(s.ids(project), s.folder);
+  });
+  test('replay failure keeps cached rows and cursor but not local archives', () async {
+    await s.refreshConversations();
+    await s.expandProject(project);
+    s.collapseProject(project);
+    await s.archiveConversation('p1');
+    s.pageError = 503;
+    await s.expandProject(project);
+    expect(s.ids(project), ['p2']);
+    expect(s.hasMoreConversations(project), isTrue);
+    expect(s.loadingMoreConversations(project), isFalse);
+    expect(s.conversationRemoved('p1'), isTrue);
+  });
+  test('least recently folded folders are evicted within the page budget', () async {
+    s.extraProjects = 32;
+    await s.refreshConversations();
+    await s.expandProject(project);
+    await s.loadMoreConversations(project);
+    s.collapseProject(project);
+    for (var i = 0; i < 31; i++) {
+      await s.expandProject('other$i');
+      s.collapseProject('other$i');
+    }
+    final cold = s.expandProject(project);
+    expect(s.ids(project), isEmpty);
+    await cold;
+    expect(s.ids(project), ['p1', 'p2']);
+  });
+  test('idle heartbeat revalidates reopened depth but never fetches folded scopes', () async {
+    final sync = s.activity.resources;
+    final reload = sync.reload!;
+    Future<void> frame(int version) async {
+      final applied = Completer<bool>();
+      sync.reload = (p, c, current) async {
+        final result = await reload(p, c, current);
+        applied.complete(result);
+        return result;
+      };
+      s.activity.accept({
+        'type': version == 0 ? 'snapshot' : 'heartbeat',
+        'activities': <dynamic>[],
+        'resources': {'instance_id': 'a', 'projects': 0, 'conversations': version},
+      });
+      expect(await applied.future.timeout(const Duration(seconds: 3)), isTrue);
+      await Future<void>.value();
+      expect(sync.caughtUp, isTrue);
+    }
+
+    await frame(0);
+    await s.expandProject(project);
+    await s.loadMoreConversations(project);
+    s.collapseProject(project);
+    s.requests.clear();
+    s.folder.insert(0, 'p0');
+    await frame(1);
+    expect(s.scopedPages, isEmpty);
+    await s.expandProject(project);
+    expect(s.ids(project), ['p0', 'p1', 'p2', 'p3']);
+    s.folder.remove('p2');
+    await frame(2);
+    expect(s.ids(project), ['p0', 'p1', 'p3', 'p4']);
+    expect(s.scopedPages, hasLength(4));
   });
   test('rapid re-expansion ignores an old in-flight load more', () async {
     await s.refreshConversations();
@@ -322,6 +405,15 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Chat p3'), findsOneWidget);
     expect(find.text('Chat g3'), findsNothing);
+    await t.tap(find.text('Workspace'));
+    await t.pumpAndSettle();
+    expect(find.text('Chat p3'), findsNothing);
+    s.gate = Completer();
+    await t.tap(find.text('Workspace'));
+    await t.pump();
+    expect(find.text('Chat p3'), findsOneWidget);
+    s.gate!.complete();
+    await t.pumpAndSettle();
     await t.tap(find.text('Load more').last);
     await t.pumpAndSettle();
     expect(find.text('Chat g3'), findsOneWidget);

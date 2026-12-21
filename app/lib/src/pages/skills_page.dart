@@ -287,13 +287,25 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   bool _saving = false;
   String? _error;
 
+  Query<SkillDetail> get _detail {
+    final id = widget.id;
+    return widget.session.queries.key(('skills', id), (api) => api.skill(id));
+  }
+
   bool get _isNew => widget.id == 'new';
 
   @override
   void initState() {
     super.initState();
     protect(widget.session, SettingsDraft.skill);
-    if (!_isNew) watchResources(widget.session, {'skills'}, _sync);
+    if (!_isNew) {
+      watchResources(widget.session, {'skills'}, _sync);
+      final cached = widget.session.queries.peek(_detail);
+      if (cached != null) {
+        _apply(cached);
+        _loading = false;
+      }
+    }
     _load();
   }
 
@@ -310,6 +322,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   }
 
   Future<void> _load() async {
+    if (_revalidating) return;
     if (_loadFailed) {
       setState(() {
         _loadFailed = false;
@@ -321,12 +334,24 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       setState(() => _loading = false);
       return;
     }
-    await _guard(context, widget.session, _fail, () async {
-      final s = await _api.skill(widget.id);
-      if (!mounted) return;
-      _apply(s);
-    });
-    if (mounted) {
+    _revalidating = true;
+    final revision = _revision;
+    await _guard(
+      context,
+      widget.session,
+      (message) {
+        if (mounted && !_saving && revision == _revision && !dirty) _fail(message);
+      },
+      () async {
+        final s = await widget.session.queries.fetch(_detail);
+        if (!mounted) return;
+        // A warm editor is interactive while the request is pending.
+        if (!_loading && (_editing || revision != _revision)) return;
+        _accept(s);
+      },
+    );
+    _revalidating = false;
+    if (mounted && _loading) {
       setState(() {
         _loading = false;
         _loadFailed = _error != null;
@@ -334,17 +359,17 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
     }
   }
 
+  bool _revalidating = false;
   bool get _editing => _loading || _saving || dirty || ModalRoute.of(context)?.isCurrent == false;
 
   Future<void> _sync() async {
-    if (_editing) throw const RetryResource();
+    if (_revalidating || _editing) throw const RetryResource();
     final revision = _revision;
     try {
-      final s = await _api.skill(widget.id);
+      final s = await widget.session.queries.fresh(_detail);
       if (!mounted) return;
       if (_editing || revision != _revision) throw const RetryResource();
-      if (!_loadFailed && revision != null && revision == s.summary.revision) return;
-      _apply(s);
+      _accept(s);
     } on ApiException catch (e) {
       if (!mounted) return;
       if (_editing || revision != _revision) throw const RetryResource();
@@ -354,6 +379,14 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
         _loadFailed = true;
       });
     }
+  }
+
+  void _accept(SkillDetail s) {
+    if (!_loadFailed && _revision != null && _revision == s.summary.revision) {
+      if (_error != null) setState(() => _error = null);
+      return;
+    }
+    _apply(s);
   }
 
   void _apply(SkillDetail s) {
@@ -497,6 +530,8 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
         pattern: const Detail(),
         leading: widget.leading,
         heading: SettingsHeading.secondary(_name.text),
+        error: _error,
+        retry: _load,
         children: [
           Section(
             title: context.l10n.skillsSystemSkillReadOnly,
@@ -524,7 +559,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       pattern: edit,
       leading: widget.leading,
       error: _error,
-      retry: _loadFailed ? _load : null,
+      retry: _loadFailed || (!_isNew && !dirty && !_saving) ? _load : null,
       title: Row(
         mainAxisSize: MainAxisSize.min,
         spacing: TRSpacing.small,
@@ -546,6 +581,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
             child: TRSwitch(
               checked: _enabled,
               semanticLabel: l.skillsUseThisSkill,
+              disabled: _loading || _loadFailed,
               onCheckedChange: (v) => setState(() => _enabled = v),
             ),
           ),
