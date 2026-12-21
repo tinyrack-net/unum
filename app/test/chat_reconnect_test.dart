@@ -246,6 +246,8 @@ void main() {
   });
 
   testWidgets('sending glides from the previous position to the new turn', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final backend = await _mount(tester);
     backend.sockets.single.snapshot([
       for (var i = 0; i < 8; i++) ...[UserItem('question $i'), AssistantItem('answer $i')],
@@ -267,6 +269,9 @@ void main() {
     expect(scroll.offset, inExclusiveRange(before, end));
     await tester.pump(const Duration(milliseconds: 500));
     expect(scroll.position.extentAfter, closeTo(0, 0.5));
+    // No part of the previous response (including its action rail) is onstage.
+    expect(find.byType(StreamingReply), findsNothing);
+    expect(find.text('next'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

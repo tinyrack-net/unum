@@ -260,6 +260,24 @@ class _Waveform extends CustomPainter {
   bool shouldRepaint(_Waveform oldDelegate) => peaks != oldDelegate.peaks || color != oldDelegate.color;
 }
 
+/// Bounded first frame for an adjacent gallery page. No fallback to the
+/// original when the server provides a derivative capability.
+Future<ui.Image?> galleryThumbnail(FileSource file) async {
+  try {
+    final cached = file.thumbnail;
+    if (cached == null && (file.size == null || file.size! > 256 * 1024)) return null;
+    final bytes = await (cached ?? file.read)().timeout(const Duration(seconds: 15));
+    if (bytes == null ||
+        bytes.length > 4 * 1024 * 1024 ||
+        identify(bytes, file.extension) != FileKind.image) {
+      return null;
+    }
+    return await _firstFrame(bytes);
+  } catch (_) {
+    return null;
+  }
+}
+
 const _edge = 480;
 
 Future<ui.Image> _firstFrame(Uint8List bytes) async {

@@ -71,6 +71,43 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('folded project activity aligns with the session menu and yields to actions', (t) async {
+    final session = await showChat(t, 'chat.activity');
+    final row = find.ancestor(of: find.text('Workspace'), matching: find.byType(TRNavigationRow));
+    final menu = find.descendant(of: row, matching: find.byType(TRMenu));
+    final audit = find.ancestor(of: find.text('Dependency audit'), matching: find.byType(TRNavigationRow));
+    final slot = t.getCenter(menu);
+    expect(slot.dx, t.getCenter(find.descendant(of: audit, matching: find.byType(TRMenu))).dx);
+    Finder marker(String label) => find.descendant(
+      of: row,
+      matching: find.byWidgetPredicate((w) => w is TRTooltip && w.message == label),
+    );
+    expect(t.getCenter(marker('Waiting for your response')), slot);
+    session.activity.seed([ConversationActivity(id: 'build', state: 'running')]);
+    await t.pump();
+    final spinner = find.descendant(of: row, matching: find.byType(TRSpinner));
+    expect(t.getCenter(spinner), slot);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer();
+    await mouse.moveTo(t.getCenter(row));
+    await t.pump();
+    double opacity(Finder child) => t
+        .widget<AnimatedOpacity>(find.ancestor(of: child, matching: find.byType(AnimatedOpacity)).first)
+        .opacity;
+    expect(opacity(spinner), 0);
+    await t.tap(menu);
+    await t.pump();
+    await mouse.moveTo(const Offset(700, 500));
+    await t.pump();
+    expect(opacity(menu), 1);
+    await t.tapAt(const Offset(700, 500));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 200));
+    expect(opacity(spinner), 1);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a folded project summarizes its chats, expanded rows show their own signals', (t) async {
     await showChat(t, 'chat.activity');
     Finder labels(String text) => find.byWidgetPredicate((w) => w is TRTooltip && w.message == text);

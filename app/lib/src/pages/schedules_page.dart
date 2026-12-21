@@ -104,6 +104,10 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
   ScheduleIndex? index;
   String filter = 'all';
   List<ScheduleRun> runs = [];
+  Query<List<ScheduleRun>> _history(String id) =>
+      widget.session.queries.key(('schedules', id), (api) => api.scheduleHistory(id, 0));
+  var _editor = GlobalKey<_EditorState>();
+  bool get _protectDraft => _editor.currentState?.dirty == true || _editor.currentState?.saving == true;
   bool more = false;
   ScheduledTask? get task => index?.tasks.where((t) => t.id == selected).firstOrNull;
   int _revision = 0;
@@ -113,13 +117,20 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
   void initState() {
     super.initState();
     if (widget.editor == ScheduleEditor.create) return;
-    // Do not initialize the editor with a stale cached revision and then
-    // silently substitute the new revision underneath its controllers.
-    if (!editing) index = widget.session.queries.peek(Queries.schedules);
+    final queries = widget.session.queries;
+    index = queries.peek(Queries.schedules);
+    if (!editing && selected != null) {
+      final cached = queries.peek(_history(selected!));
+      if (cached != null) {
+        historyReady = true;
+        runs = [...cached];
+        more = runs.length == 30;
+      }
+    }
     run(load);
     watchResources(widget.session, {'schedules'}, () async {
       if (busy) throw const RetryResource();
-      if (editing && task != null) return;
+      if (_protectDraft) throw const RetryResource();
       final revision = _revision;
       try {
         await load(background: true);
@@ -151,7 +162,13 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
         : await widget.session.queries.fetch(Queries.schedules);
     if (!mounted) return;
     check();
-    if (id != null && !next.tasks.any((t) => t.id == id)) {
+    // Never rebase a draft (including its revision) on a concurrent read.
+    if (_protectDraft) {
+      if (background) throw const RetryResource();
+      return;
+    }
+    final updated = next.tasks.where((t) => t.id == id).firstOrNull;
+    if (id != null && updated == null) {
       if (ModalRoute.of(context)!.isCurrent) {
         context.pop();
       } else if (background) {
@@ -163,7 +180,11 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
     var hasMore = false;
     if (!editing && id != null) {
       do {
-        final page = await api.scheduleHistory(id, history.length);
+        final page = history.isNotEmpty
+            ? await api.scheduleHistory(id, history.length)
+            : background
+            ? await widget.session.queries.fresh(_history(id))
+            : await widget.session.queries.fetch(_history(id));
         if (!mounted) return;
         check();
         history.addAll(page);
@@ -171,6 +192,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
       } while (hasMore && history.length < runs.length);
     }
     setState(() {
+      if (editing && updated?.revision != task?.revision) _editor = GlobalKey<_EditorState>();
       index = next;
       if (!_changing) error = null;
       historyReady = true;
@@ -198,6 +220,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
     final data = index;
     if (editing && (selected == null || t != null)) {
       return _Editor(
+        key: _editor,
         session: widget.session,
         task: t,
         duplicate: widget.editor == ScheduleEditor.duplicate,

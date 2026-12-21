@@ -35,9 +35,13 @@ class PreviewBody extends StatelessWidget {
     FileKind.image => _Picture(
       Image.memory(
         preview.data,
+        frameBuilder: (_, child, frame, _) => frame == null && gallery?.motion != null
+            ? gallery!.motion!.firstFrame(gallery!.index, child)
+            : child,
         fit: BoxFit.contain,
         errorBuilder: (c, _, _) => Center(child: Text(c.l10n.viewerBad)),
       ),
+      preview: preview,
       key: ObjectKey(preview.data),
       gallery: gallery,
       controlsVisible: controlsVisible,
@@ -58,7 +62,15 @@ class PreviewBody extends StatelessWidget {
 }
 
 class _Picture extends StatefulWidget {
-  const _Picture(this.image, {super.key, this.gallery, this.controlsVisible = true, this.toggleControls});
+  const _Picture(
+    this.image, {
+    this.preview,
+    super.key,
+    this.gallery,
+    this.controlsVisible = true,
+    this.toggleControls,
+  });
+  final Preview? preview;
   final Widget image;
   final ViewerGallery? gallery;
   final bool controlsVisible;
@@ -106,37 +118,37 @@ class _PictureState extends State<_Picture> with SingleTickerProviderStateMixin 
         turns.isOdd ? pixels?.flipped : pixels,
         MediaQuery.disableAnimationsOf(context),
       );
+      final picture = Listener(
+        onPointerDown: gestures.down,
+        onPointerMove: gestures.move,
+        onPointerCancel: gestures.release,
+        onPointerUp: gestures.release,
+        child: GestureDetector(
+          onTap: widget.toggleControls,
+          onDoubleTapDown: (details) => doubleTap = details.localPosition,
+          onDoubleTap: () => gestures.zoom(gestures.fitted ? 2.5 : 1, focal: doubleTap),
+          child: InteractiveViewer(
+            transformationController: gestures.transform,
+            // Keep the native gesture arena and wheel/trackpad handling,
+            // but constrain the actual picture, not the enclosing box.
+            panEnabled: false,
+            scaleEnabled: false,
+            onInteractionStart: gestures.start,
+            onInteractionUpdate: gestures.update,
+            onInteractionEnd: gestures.end,
+            minScale: 1,
+            maxScale: PictureGestures.maxScale,
+            trackpadScrollCausesScale: true,
+            child: RotatedBox(quarterTurns: turns, child: widget.image),
+          ),
+        ),
+      );
+      final gallery = widget.gallery;
       return Stack(
         fit: StackFit.expand,
         children: [
-          Listener(
-            onPointerDown: gestures.down,
-            onPointerMove: gestures.move,
-            onPointerCancel: gestures.release,
-            onPointerUp: (event) {
-              final delta = gestures.release(event);
-              if (delta != null) widget.gallery?.swipe(delta);
-            },
-            child: GestureDetector(
-              onTap: widget.toggleControls,
-              onDoubleTapDown: (details) => doubleTap = details.localPosition,
-              onDoubleTap: () => gestures.zoom(gestures.fitted ? 2.5 : 1, focal: doubleTap),
-              child: InteractiveViewer(
-                transformationController: gestures.transform,
-                // Keep the native gesture arena and wheel/trackpad handling,
-                // but constrain the actual picture, not the enclosing box.
-                panEnabled: false,
-                scaleEnabled: false,
-                onInteractionStart: gestures.start,
-                onInteractionUpdate: gestures.update,
-                onInteractionEnd: gestures.end,
-                minScale: 1,
-                maxScale: PictureGestures.maxScale,
-                trackpadScrollCausesScale: true,
-                child: RotatedBox(quarterTurns: turns, child: widget.image),
-              ),
-            ),
-          ),
+          gallery?.motion?.viewport(gallery.index, widget.preview, picture, fitted: () => gestures.fitted) ??
+              picture,
           if (widget.controlsVisible)
             Align(
               alignment: Alignment.bottomCenter,

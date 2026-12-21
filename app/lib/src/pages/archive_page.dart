@@ -9,6 +9,7 @@ import '../files/viewer.dart';
 import '../l10n/localization.dart';
 import '../live_resources.dart';
 import '../loading.dart';
+import '../queries.dart';
 import '../session.dart';
 import '../settings_framework.dart';
 import 'settings_page.dart' show SettingsCategory, SettingsUp;
@@ -32,6 +33,7 @@ class ArchiveSettings extends StatefulWidget {
 class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
+  static final _archive = Query((api) => api.archiveList());
   ArchiveList? archive;
   final search = TextEditingController();
   String query = '';
@@ -42,6 +44,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
   @override
   void initState() {
     super.initState();
+    archive = widget.session.queries.peek(_archive);
     watchResources(widget.session, {'conversations', 'projects', 'settings'}, () async {
       if (busy) throw const RetryResource();
       await refresh();
@@ -63,7 +66,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
       pendingReload = true;
     }
     if (!mounted) return;
-    archive = await widget.session.api.archiveList();
+    archive = await widget.session.queries.fetch(_archive);
     pendingReload = false;
   });
 
@@ -251,18 +254,37 @@ class ArchiveViewer extends StatefulWidget {
   State<ArchiveViewer> createState() => _ArchiveViewerState();
 }
 
-class _ArchiveViewerState extends State<ArchiveViewer> with SettingsAsyncAction {
+class _ArchiveViewerState extends State<ArchiveViewer> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   List<TranscriptItem>? items;
+  Query<List<TranscriptItem>> get _transcript {
+    final id = widget.id;
+    return widget.session.queries.key(('conversations', ('archive', id)), (api) => api.archivedItems(id));
+  }
+
   @override
   void initState() {
     super.initState();
+    items = widget.session.queries.peek(_transcript);
+    watchResources(widget.session, {'conversations'}, () async {
+      if (busy) throw const RetryResource();
+      await load();
+      if (_retryRead) throw const RetryResource();
+    });
     load();
   }
 
+  bool _retryRead = false;
   Future<void> load() => run(() async {
-    items = await widget.session.api.archivedItems(widget.id);
+    _retryRead = false;
+    try {
+      items = await widget.session.queries.fetch(_transcript);
+    } on ApiException catch (e) {
+      _retryRead = e.connectionFailure || e.status == 429;
+      if (e.status == 404) items = null;
+      rethrow;
+    }
   });
 
   @override
@@ -290,9 +312,10 @@ class _ArchiveViewerState extends State<ArchiveViewer> with SettingsAsyncAction 
               final snapshot = items;
               if (snapshot != null && (snapshot.isNotEmpty || error != null)) {
                 return ReadOnlyTranscript(
+                  key: ObjectKey(snapshot),
                   session: widget.session,
                   items: snapshot,
-                  leading: error == null ? null : SettingsErrorState(error!),
+                  leading: error == null ? null : SettingsErrorState(error!, retry: load),
                 );
               }
               return Padding(

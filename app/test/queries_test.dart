@@ -97,6 +97,57 @@ void main() {
     expect(mutations, ['/api/notes']);
   });
 
+  test('idle invalidation bypasses freshness and superseded responses cannot roll back a snapshot', () async {
+    final api = _Api();
+    final q = SessionQueries(api);
+    addTearDown(q.dispose);
+    final key = Queries.fileTimeline;
+    final initial = q.fetch(key);
+    api.requests.single.complete(old);
+    await initial;
+    expect(await q.fetch(key, staleTime: const Duration(minutes: 1)), old);
+    expect(api.requests, hasLength(1));
+    final slow = q.fetch(key);
+    q.changed('files');
+    expect(q.peek(key), old);
+    final next = q.fetch(key, staleTime: const Duration(minutes: 1));
+    expect(api.requests, hasLength(3));
+    api.requests.last.complete(fresh);
+    await next;
+    api.requests[1].complete(old);
+    await slow;
+    expect(q.peek(key), fresh);
+  });
+
+  test('failed refresh keeps a snapshot only while access remains valid', () async {
+    final api = _Api();
+    final q = SessionQueries(api);
+    addTearDown(q.dispose);
+    final key = Queries.fileTimeline;
+    final initial = q.fresh(key);
+    api.requests.single.complete(old);
+    await initial;
+    for (final code in [503, 403]) {
+      final pending = q.fetch(key);
+      api.requests.last.completeError(ApiException(code, 'test'));
+      await expectLater(pending, throwsA(isA<ApiException>()));
+      expect(q.peek(key), code == 503 ? old : null);
+    }
+  });
+
+  test('detail keys have a bounded least-recently-used window', () async {
+    final q = SessionQueries(_Api());
+    addTearDown(q.dispose);
+    Query<int> key(int i) => q.key(('notes', i), (_) async => i);
+    for (var i = 0; i < 64; i++) {
+      await q.fetch(key(i));
+    }
+    expect(q.peek(key(0)), 0);
+    await q.fetch(key(64));
+    expect(q.peek(key(0)), 0);
+    expect(q.peek(key(1)), isNull);
+  });
+
   test('mutation invalidates matching keys, not unrelated reads', () async {
     final api = _Api();
     final q = SessionQueries(api);

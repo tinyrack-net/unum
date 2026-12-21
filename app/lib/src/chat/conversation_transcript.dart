@@ -249,6 +249,10 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     final progress = live && items.lastOrNull is! _ToolItem
         ? _TurnProgress(widget.activity, responding: items.lastOrNull is _AssistantItem)
         : null;
+    final padding = EdgeInsets.only(
+      top: TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge,
+      bottom: TRSpacing.extraLarge,
+    );
     int? anchorIndex;
     var split = 0;
     var turn = widget.turnStart - 1;
@@ -262,9 +266,15 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         answer.add(item.text);
       }
       final prev = i > 0 ? items[i - 1] : null;
-      if (prev != null) children.add(SizedBox(height: _gap(prev, item)));
+      final anchored = identical(item, widget.anchor);
+      if (prev != null) {
+        // The floating header is transparent. Keep the previous turn outside
+        // the viewport while the new prompt rests at the normal top inset.
+        final gap = _gap(prev, item);
+        children.add(SizedBox(height: anchored && gap < padding.top ? padding.top : gap));
+      }
       if (identical(item, widget.snapshotStart)) split = children.length;
-      if (identical(item, widget.anchor)) anchorIndex = children.length;
+      if (anchored) anchorIndex = children.length;
       sources[children.length] = item;
       if (item is _RunItem) {
         children.add(_batchCard(batches[item.run.batch]!));
@@ -331,8 +341,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     if (items.isEmpty && progress != null) children.add(TRChatResponse(footer: progress));
     // A drag that starts on an activity button must not extend a selection
     // into unrelated messages. Keep each message and result selectable.
-    final padding = const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge)
-        .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context)));
     final rows = <Widget>[
       for (final c in children)
         _centered(
@@ -396,7 +404,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         // coordinates even for unmeasured, variable-height pages and live deltas.
         const center = ValueKey('snapshot');
         final size = secondaryActionSize(context);
-        final inset = padding.resolve(Directionality.of(context));
+        final inset = padding;
         final control = TRControlMetrics.heightOf(size);
         final header = inset.top + control + TRSpacing.large;
         _checkHistory();

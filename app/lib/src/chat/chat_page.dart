@@ -52,6 +52,7 @@ import 'model_picker.dart';
 
 part 'subagent_inspector.dart';
 part 'transcript_items.dart';
+part 'recent_transcripts.dart';
 part 'conversation_transcript.dart';
 
 enum _Link { connecting, online, offline }
@@ -79,6 +80,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   final _items = <_Item>[];
   int _itemStart = 0, _turnStart = 0;
   _Item? _snapshotStart;
+  // The socket page is cached in full, independently of its layout origin.
+  int? _origin;
+  _Item? get _layoutStart {
+    if (_origin case final index?) {
+      final start = _snapshotStart == null ? 0 : _items.indexOf(_snapshotStart!);
+      if (start >= 0 && start + index < _items.length) return _items[start + index];
+    }
+    return _snapshotStart;
+  }
+
   Object? _olderRequest;
   bool _olderFailed = false;
   _Link _link = _Link.connecting;
@@ -277,6 +288,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   void initState() {
     super.initState();
+    _cacheSession = widget.session.config;
     _providerRevision.addListener(_onProvidersChanged);
     _checkProviders();
     _bindDraft(widget.conversationId, initial: true);
@@ -370,11 +382,38 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
+  final _recent = _RecentTranscripts();
+  late final CoreConfig? _cacheSession;
+
+  void _rememberTranscript() {
+    final id = _open;
+    if (id == null || widget.session.conversationRemoved(id) || _sending?.draft == _current) return;
+    // Keep only the socket page, not arbitrarily many prepended pages. The
+    // centered viewport already measures offsets relative to this page.
+    final split = _snapshotStart == null ? 0 : _items.indexOf(_snapshotStart!);
+    if (split < 0 || _items.length - split > _RecentTranscripts.maxRows) return;
+    final pixels = !_following.value && _scroll.positions.length == 1 ? _scroll.offset : null;
+    _recent.remember(
+      id,
+      split == 0 ? _items : _items.sublist(split),
+      _itemStart + split,
+      _turnStart + _items.take(split).whereType<_UserItem>().length,
+      _running,
+      _origin,
+      pixels != null && pixels.isFinite ? pixels : null,
+    );
+  }
+
   /// Follows [id] on the socket. Focus is left alone: re-requesting it while
   /// the user is already typing restarts the text input connection on the web
   /// and drops the keystroke in flight.
   void _switchTo(String? id) {
     _frameBuffer.flush();
+    final sameSession = _cacheSession != null && identical(widget.session.config, _cacheSession);
+    final preview = sameSession && id != null && !widget.session.conversationRemoved(id)
+        ? _recent.take(id)
+        : null;
+    if (sameSession) _rememberTranscript();
     // Leaving before recovery means the pending turn cannot be checked.
     if (!_synced && _sending?.draft == _current) _finishSend(accepted: false);
     _bindDraft(id);
@@ -384,13 +423,20 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     setState(() {
       _anchor = null;
       _items.clear();
-      _itemStart = _turnStart = 0;
+      if (preview != null) _items.addAll(preview.items);
+      _itemStart = preview?.itemStart ?? 0;
+      _turnStart = preview?.turnStart ?? 0;
       _snapshotStart = null;
+      _origin = preview?.origin;
+      _olderFailed = false;
       _approvalNeeded.value = false;
       _activity = null;
-      _running = false;
+      _running = preview?.running ?? false;
+      // A preview is not an acknowledgement: sends, paging, model selection
+      // and unread receipts still wait for the matching Opened frame.
       _loading = id != null;
-      _following.value = true;
+      _scroll.restoreOffset = preview?.offset;
+      _following.value = preview?.offset == null;
     });
     _openChat();
   }
@@ -530,18 +576,26 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           };
           _olderRequest = null;
           _olderFailed = false;
+          // A shifted page has a different origin; the old pixel offset is
+          // meaningless. Otherwise let the existing viewport stay put.
+          if (_loading && (_itemStart != e.itemStart || _turnStart != e.turnStart)) {
+            _following.value = true;
+            _scroll.restoreOffset = null;
+          }
           _itemStart = e.itemStart;
           _turnStart = e.turnStart;
+          _snapshotStart = null;
           _savedModel = ModelSelection.restore(items);
           if (running) _pendingModel = null;
           _items
             ..clear()
             ..addAll(items.map(_fromTranscript));
-          // Start layout at the newest turn. Older turns can grow upward on
-          // demand just like prepended pages, without laying out the entire
-          // snapshot to reach the bottom. Keep this boundary fixed on send.
-          final newest = _items.reversed.whereType<_UserItem>().firstOrNull;
-          _snapshotStart = identical(newest, _items.firstOrNull) ? null : newest;
+          // Lay out the newest turn first. Keep the same origin while reading
+          // a cached page, even if its refresh appends another turn.
+          if (_following.value || _origin == null || _origin! >= _items.length) {
+            final newest = _items.lastIndexWhere((item) => item is _UserItem);
+            _origin = newest > 0 ? newest : null;
+          }
           // A still-pending form may be submitted manually again; never
           // retain the old form's submitted flag or replay its values.
           if (forms.isNotEmpty) {
@@ -659,6 +713,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           final otherDraft = _sending != null && _sending!.draft != _current;
           _finishSend(accepted: false);
           if (otherDraft) return;
+          if (_loading) {
+            _items.clear();
+            _origin = null;
+            _snapshotStart = null;
+            _itemStart = _turnStart = 0;
+            _following.value = true;
+            _scroll.restoreOffset = null;
+          }
           if (_activity == null) {
             _running = false;
             if (!_meter.opening && _refreshPending) _previewUsage();
@@ -784,6 +846,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       FileWorkspace(key: ValueKey(widget.conversationId), child: _conversation(context));
 
   Widget _conversation(BuildContext context) {
+    final waiting = _loading && _items.isEmpty;
     final empty = _items.isEmpty && !_loading && !_running;
     final secureEntry = _items.whereType<_RequestItem>().any(
       (item) =>
@@ -802,7 +865,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         ? suggestions(_input.text)
         : const <ChatCommand>[];
     return WindowPane(
-      key: ValueKey(_loading || empty),
+      key: ValueKey(waiting || empty),
       keepTitle: _link != _Link.online,
       header: TRPaneHeader(
         leadingAlignment: WindowPane.integrated(context)
@@ -815,7 +878,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       ),
       body: Builder(
         builder: (context) => Padding(
-          padding: _loading || empty
+          padding: waiting || empty
               ? EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))
               : EdgeInsets.zero,
           child: ChatFileDrop(
@@ -829,11 +892,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: _loading && _link == _Link.offline
+                  child: waiting && _link == _Link.offline
                       ? Center(
                           child: TRButton(onPressed: _monitor.start, child: Text(context.l10n.routerRetry)),
                         )
-                      : _loading
+                      : waiting
                       ? const _DelayedReveal(delay: Duration(milliseconds: 150), child: TranscriptLoading())
                       : empty
                       ? _needsModel
@@ -863,7 +926,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                 items: _items,
                                 itemStart: _itemStart,
                                 turnStart: _turnStart,
-                                snapshotStart: _snapshotStart,
+                                snapshotStart: _layoutStart,
                                 loadingOlder: _olderRequest != null,
                                 olderFailed: _olderFailed,
                                 loadOlder: _loadOlder,

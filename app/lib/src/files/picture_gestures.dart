@@ -15,7 +15,6 @@ class PictureGestures {
   Size _viewport = Size.zero, _image = Size.zero;
   bool _reduceMotion = false;
   final _touches = <int, Offset>{};
-  Offset? _swipeStart;
   late Offset _anchor;
   late double _initialScale;
   double? _span;
@@ -105,18 +104,14 @@ class PictureGestures {
   void down(PointerDownEvent event) {
     motion.stop();
     _touches[event.pointer] = event.localPosition;
-    _swipeStart = _touches.length == 1 && fitted ? event.localPosition : null;
     _rebase();
   }
 
   void move(PointerMoveEvent event) => _touches[event.pointer] = event.localPosition;
 
-  Offset? release(PointerEvent event) {
-    final start = _swipeStart;
-    _swipeStart = null;
+  void release(PointerEvent event) {
     _touches.remove(event.pointer);
     _rebase();
-    return event is PointerUpEvent && start != null && fitted ? event.localPosition - start : null;
   }
 
   // Sample before the recognizer crosses touch slop, and again whenever a
