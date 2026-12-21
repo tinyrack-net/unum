@@ -208,6 +208,22 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     },
   );
 
+  Widget _selectable(Widget child) {
+    Widget wrap(Widget content) => SelectionArea(
+      onSelectionChanged: (selection) {
+        if (selection != null && selection.plainText.isNotEmpty) widget.following.value = false;
+      },
+      child: content,
+    );
+    // Flutter does not use the browser menu on Android or iOS.
+    if (!kIsWeb ||
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS) {
+      return wrap(child);
+    }
+    return _WebSelection(wrap: wrap, child: child);
+  }
+
   Widget _transcript(BuildContext context, bool grouped) {
     final children = <Widget>[
       if (widget.leading case final leading?) ...[leading, const SizedBox(height: TRSpacing.medium)],
@@ -342,19 +358,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     // A drag that starts on an activity button must not extend a selection
     // into unrelated messages. Keep each message and result selectable.
     final rows = <Widget>[
-      for (final c in children)
-        _centered(
-          _hPad(
-            c is _Activity || c is SizedBox
-                ? c
-                : SelectionArea(
-                    onSelectionChanged: (selection) {
-                      if (selection != null && selection.plainText.isNotEmpty) widget.following.value = false;
-                    },
-                    child: c,
-                  ),
-          ),
-        ),
+      for (final c in children) _centered(_hPad(c is _Activity || c is SizedBox ? c : _selectable(c))),
     ];
     widget.scroll.reduceMotion = MediaQuery.disableAnimationsOf(context);
     final start = anchorIndex;
@@ -590,6 +594,36 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       icon: LucideIcons.circleStop,
     ),
   };
+}
+
+// A scroll correction can evict a row in the same frame it was measured.
+// Flutter web skips disposal of an HtmlElementView while create is pending.
+// Mount the browser selection menu only for rows that survive layout.
+class _WebSelection extends StatefulWidget {
+  const _WebSelection({required this.child, required this.wrap});
+  final Widget child;
+  final Widget Function(Widget) wrap;
+  @override
+  State<_WebSelection> createState() => _WebSelectionState();
+}
+
+class _WebSelectionState extends State<_WebSelection> {
+  // Preserve live reply, form and disclosure state when inserting the wrapper.
+  final _content = GlobalKey();
+  bool _ready = false;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _ready = true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final child = KeyedSubtree(key: _content, child: widget.child);
+    return _ready ? widget.wrap(child) : child;
+  }
 }
 
 /// Centers a column at the chat reading width and makes [child] fill it,

@@ -8,6 +8,8 @@ Use an existing Flutter JS profile build. JSON lines measure browser callbacks,
 Flutter submissions (not presented frames), and logical pixels at submission.
 --mode open measures socket snapshot delivery to the first transcript submission.
 Use --turns 5, 15 or 25 to compare increasing history lengths.
+--mode retention also accepts release builds. It checks for detached browser
+selection menus after repeatedly opening the same two long conversations.
 """
 
 import argparse
@@ -93,6 +95,41 @@ def report(sample, mode, chunks):
                 abs_step_px=stats([abs(d) for _, d in steps]))
 
 
+async def retention(page, opened, errors):
+    cdp = await page.context.new_cdp_session(page)
+    # A row can be discarded during initial scroll correction before its HTML
+    # menu ever reaches the DOM. Track creation, not just attached elements.
+    await page.add_init_script("""
+        window.menus = [];
+        const add = EventTarget.prototype.addEventListener;
+        EventTarget.prototype.addEventListener = function(type, ...args) {
+            if (type === 'mousedown' && this.classList?.contains('web-selectable-region-context-menu'))
+                menus.push(new WeakRef(this));
+            return add.call(this, type, ...args);
+        };
+    """)
+    await page.goto('http://127.0.0.1/c/example')
+    samples = []
+    for index in range(13):
+        cid = 'other' if index % 2 else 'example'
+        if index:
+            await page.evaluate('''id => {
+                history.pushState(null, '', '/c/' + id);
+                dispatchEvent(new PopStateEvent('popstate'));
+            }''', cid)
+        if await asyncio.wait_for(opened.get(), 30) != cid:
+            raise RuntimeError(f"Unexpected conversation while opening {cid}")
+        await page.evaluate('''() => new Promise(resolve => requestAnimationFrame(() =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))''')
+        if index in (2, 12):
+            await cdp.send('HeapProfiler.collectGarbage')
+            samples.append(await page.evaluate('menus.filter(r => r.deref()?.isConnected === false).length'))
+    created = await page.evaluate('menus.length')
+    print(json.dumps(dict(mode='retention', created=created, detached=samples)), flush=True)
+    if errors or created < 12 or samples[1] > samples[0] + 1:
+        raise RuntimeError(f'Browser selection menu retention: {samples}, {errors}')
+
+
 async def run(browser, web, js, client, doc, mode, args):
     live = mode in ('follow', 'stream-scroll')
     manual = mode in ('scroll', 'stream-scroll')
@@ -105,6 +142,9 @@ async def run(browser, web, js, client, doc, mode, args):
         if url.netloc != '127.0.0.1':
             return await r.abort()
         if url.path.startswith('/api/'):
+            if mode == 'retention' and url.path == '/api/conversations/page':
+                return await r.fulfill(json=dict(items=[dict(id=i, title=i, created_at=0, updated_at=0)
+                                                       for i in ('example', 'other')]))
             return await r.fulfill(json=API.get(url.path, []))
         if url.path == '/main.dart.js':
             return await r.fulfill(body=js, content_type='application/javascript')
@@ -115,14 +155,20 @@ async def run(browser, web, js, client, doc, mode, args):
         await r.fulfill(status=404)
 
     opened = asyncio.get_running_loop().create_future()
+    visits = asyncio.Queue()
 
     def socket(ws):
         def send(kind, **fields):
             ws.send(json.dumps(dict(type=kind, **fields)))
 
         def receive(msg):
-            if json.loads(msg)['type'] == 'open':
-                if not opened.done():
+            request = json.loads(msg)
+            if request['type'] == 'open':
+                if mode == 'retention':
+                    send('opened', id=request['id'], running=False, items=[
+                        dict(type='user', text='Report'), dict(type='assistant', text=doc * 2)])
+                    visits.put_nowait(request['id'])
+                elif not opened.done():
                     opened.set_result(send)
         ws.on_message(receive)
 
@@ -149,6 +195,8 @@ async def run(browser, web, js, client, doc, mode, args):
     ''')
     task = None
     try:
+        if mode == 'retention':
+            return await retention(page, visits, errors)
         await page.goto('http://127.0.0.1/c/example')
         send = await asyncio.wait_for(opened, 30)
         if mode == 'open':
@@ -216,12 +264,12 @@ async def main():
     parser.add_argument('--height', type=int, default=800)
     parser.add_argument('--turns', type=int, default=25)
     parser.add_argument('--headed', action='store_true')
-    parser.add_argument('--mode', choices=MODES, action='append')
+    parser.add_argument('--mode', choices=(*MODES, 'retention'), action='append')
     args = parser.parse_args()
     if args.turns < 1:
         parser.error('--turns must be positive')
     web = args.web.resolve()
-    js = instrument(web)
+    js = (web / 'main.dart.js').read_bytes() if set(args.mode or []) == {'retention'} else instrument(web)
     class StreamServer(mock_llm.Server):
         def handle_error(self, request, client_address):
             # A sample ends before the fixture finishes sending all 800 words.
@@ -240,7 +288,7 @@ async def main():
                                                headless=not args.headed)
             print(f'{sys.platform} Chromium {browser.version} headed={args.headed}', file=sys.stderr)
             for mode in args.mode or MODES:
-                await run(browser, web, js, client, answer if mode == 'open' else doc, mode, args)
+                await run(browser, web, js, client, answer if mode in ('open', 'retention') else doc, mode, args)
             await browser.close()
         server.shutdown()
 
