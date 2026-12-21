@@ -100,7 +100,7 @@ class _PdfBodyState extends State<PdfBody> {
         child: LayoutBuilder(
           builder: (context, box) {
             final side = box.maxWidth >= TRBreakpoints.compact || box.maxHeight < TRMeasurements.measureLg;
-            return Flex(
+            final page = Flex(
               direction: side ? Axis.horizontal : Axis.vertical,
               verticalDirection: side ? VerticalDirection.down : VerticalDirection.up,
               children: [
@@ -131,6 +131,8 @@ class _PdfBodyState extends State<PdfBody> {
                 ),
               ],
             );
+            final gallery = widget.gallery;
+            return gallery?.motion?.viewport(gallery.index, widget.file, page) ?? page;
           },
         ),
       ),

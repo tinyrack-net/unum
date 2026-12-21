@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
+import 'gallery_motion.dart';
 
 /// Navigation is scoped to the calling collection, never the entire workspace.
 class ViewerGallery {
@@ -10,9 +11,11 @@ class ViewerGallery {
     this.index,
     this.count,
     this.select, {
+    this.motion,
     this.toggleFilmstrip,
     this.filmstripVisible = false,
   });
+  final GalleryMotion? motion;
   final VoidCallback? toggleFilmstrip;
   final bool filmstripVisible;
   final int index, count;
@@ -20,11 +23,6 @@ class ViewerGallery {
 
   VoidCallback? get previous => index > 0 ? () => select(index - 1) : null;
   VoidCallback? get next => index + 1 < count ? () => select(index + 1) : null;
-
-  void swipe(Offset delta) {
-    if (delta.dx.abs() < 56 || delta.dx.abs() < delta.dy.abs() * 1.5) return;
-    (delta.dx < 0 ? next : previous)?.call();
-  }
 }
 
 /// Keep each set of related commands together when the controls wrap on phones.
