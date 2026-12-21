@@ -112,6 +112,50 @@ class _Session extends AppSession {
 }
 
 void main() {
+  testWidgets('scrolled phone sidebar hides the brand from the first swipe frame', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final session = _Session()
+      ..stage = AppStage.ready
+      ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
+      ..projects = []
+      ..conversations = [
+        for (var i = 0; i < 30; i++)
+          ConversationSummary.fromJson({'id': '$i', 'title': 'Chat $i', 'created_at': 1, 'updated_at': 1}),
+      ];
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: HomeShell(session: session, location: Routes.chat, child: HomeShell.menuButton),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byType(TRAppShellTrigger));
+    await t.pumpAndSettle();
+    double brandOpacity() =>
+        t.widget<Opacity>(find.ancestor(of: find.text('Unum'), matching: find.byType(Opacity)).first).opacity;
+    expect(brandOpacity(), 1);
+    final list = find.byKey(const PageStorageKey('sidebar'));
+    final position = t
+        .state<ScrollableState>(find.descendant(of: list, matching: find.byType(Scrollable)).first)
+        .position;
+    position.jumpTo(position.maxScrollExtent);
+    await t.pumpAndSettle();
+    expect(brandOpacity(), 0);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    final swipe = await t.startGesture(const Offset(60, 400));
+    await swipe.moveBy(const Offset(300, 0));
+    await t.pump();
+    expect(brandOpacity(), 0);
+    await swipe.up();
+    await t.pumpAndSettle();
+    expect(brandOpacity(), 0);
+  });
+
   testWidgets('phone navigation opens by header tap with IME or deliberate right swipe', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);

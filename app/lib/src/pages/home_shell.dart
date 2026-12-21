@@ -107,6 +107,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
   final _shell = TRAppShellController();
   // The drawer route is disposed between visits. Keep list and fold state here.
   final _sidebarStorage = PageStorageBucket();
+  final _sidebarScroll = ScrollController();
   Widget? _leavingSettings;
   int _unread = 0, _unreadRevision = 0;
   String _returnLocation = Routes.chat;
@@ -207,6 +208,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
   @override
   void dispose() {
     widget.session.removeListener(_checkOpenChat);
+    _sidebarScroll.dispose();
     _shell.dispose();
     super.dispose();
   }
@@ -255,6 +257,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
           child: ListenableBuilder(
             listenable: Listenable.merge([widget.session, widget.session.activity]),
             builder: (context, _) => _Sidebar(
+              scrollController: _sidebarScroll,
               onSearch: _searchFromSidebar,
               onArchive: _archive,
               unread: _unread,
@@ -325,7 +328,9 @@ class _Sidebar extends StatelessWidget {
   final VoidCallback onSearch;
   final int unread;
   final ValueChanged<ConversationSummary> onArchive;
+  final ScrollController scrollController;
   const _Sidebar({
+    required this.scrollController,
     required this.onSearch,
     required this.onArchive,
     required this.unread,
@@ -491,6 +496,7 @@ class _Sidebar extends StatelessWidget {
       children: [
         Expanded(
           child: WindowPane(
+            scrollController: scrollController,
             header: TRPaneHeader.standard(
               leadingAlignment: TRPaneHeaderLeadingAlignment.box,
               leading: WindowPane.integrated(context)
@@ -546,6 +552,7 @@ class _Sidebar extends StatelessWidget {
             body: Builder(
               builder: (context) => ListView(
                 key: const PageStorageKey('sidebar'),
+                controller: scrollController,
                 padding: EdgeInsets.fromLTRB(inset, TRFloatingPane.topInsetOf(context), inset, inset),
                 children: [
                   _LibraryNavigation(location: location, unread: unread, onGo: onGo, onSearch: onSearch),

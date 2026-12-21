@@ -173,9 +173,16 @@ class _MacFrame extends InheritedWidget {
 
 /// Pin the header on macOS: scrolling content must not cross AppKit's buttons.
 class WindowPane extends StatelessWidget {
-  const WindowPane({required this.header, required this.body, this.keepTitle = false, super.key});
+  const WindowPane({
+    required this.header,
+    required this.body,
+    this.keepTitle = false,
+    this.scrollController,
+    super.key,
+  });
   final Widget header, body;
   final bool keepTitle;
+  final ScrollController? scrollController;
 
   static bool integrated(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_MacFrame>()?.controls ?? false;
@@ -195,7 +202,14 @@ class WindowPane extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!_mac) return TRFloatingPane(header: header, body: body, keepTitle: keepTitle);
+    if (!_mac) {
+      return TRFloatingPane(
+        header: header,
+        body: body,
+        keepTitle: keepTitle,
+        scrollController: scrollController,
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
