@@ -281,7 +281,20 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     );
     int? anchorIndex;
     var split = 0;
+    // Once Unum has produced output, only the response footer offers regeneration.
+    // Errors and command markers alone can accumulate across repeated retries.
     final newestUser = items.lastIndexWhere((i) => i is _UserItem);
+    final unanswered = !items
+        .skip(newestUser + 1)
+        .any(
+          (item) =>
+              item is _AssistantItem ||
+              item is _ToolItem ||
+              item is _RequestItem ||
+              item is _RunItem ||
+              item is _ImageItem ||
+              item is _AttachmentItem,
+        );
     var turn = widget.turnStart - 1;
     final answer = <String>[];
     for (var i = 0; i < items.length; i++) {
@@ -337,7 +350,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         children.add(
           _buildItem(
             item,
-            userActions: item is _UserItem ? widget.userActions?.call(turn, item, i == newestUser) : null,
+            userActions: item is _UserItem
+                ? widget.userActions?.call(turn, item, i == newestUser && unanswered)
+                : null,
             endsTurn: endsTurn,
             latest: next == null,
             streaming: next == null && live,
