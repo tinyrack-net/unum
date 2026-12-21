@@ -41,6 +41,22 @@ impl Db {
     }
 
     pub async fn connect(url: &str) -> Result<Self> {
+        Self::connect_to(url, None).await
+    }
+
+    /// Migrates only up to `version` so tests can seed pre-migration rows.
+    #[cfg(test)]
+    pub async fn connect_until(url: &str, version: i64) -> Result<Self> {
+        Self::connect_to(url, Some(version)).await
+    }
+
+    #[cfg(test)]
+    pub async fn migrate(&self) -> Result<()> {
+        let sqlite = self.pool.connect_options().database_url.scheme() == "sqlite";
+        Ok((if sqlite { &SQLITE } else { &POSTGRES }).run(&self.pool).await?)
+    }
+
+    async fn connect_to(url: &str, target: Option<i64>) -> Result<Self> {
         install_default_drivers();
         let sqlite = url.starts_with("sqlite:");
         let url = if sqlite && !url.contains("mode=") {
@@ -68,7 +84,11 @@ impl Db {
             sqlx::query("PRAGMA foreign_keys = ON").execute(&pool).await?;
         }
         let migrator = if sqlite { &SQLITE } else { &POSTGRES };
-        migrator.run(&pool).await.context("database migration failed")?;
+        match target {
+            None => migrator.run(&pool).await,
+            Some(version) => migrator.run_to(version, &pool).await,
+        }
+        .context("database migration failed")?;
         info!(backend = if sqlite { "sqlite" } else { "postgres" }, "database ready");
         Ok(Self { pool, sidebar: Default::default() })
     }

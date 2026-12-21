@@ -58,7 +58,7 @@ curl -fsS "${user[@]}" --json '{"name":"desktop","provider":"node"}' "$core/api/
 curl -fsS "${user[@]}" -X DELETE "$core/api/envs/sandbox-1"
 probe=$(curl -fsS "${user[@]}" --data-binary 'round-trip' "$core/api/attachments?name=probe.txt" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
 pg() { "${compose[@]}" exec -T postgres psql -U unum -d unum -At -v ON_ERROR_STOP=1 -c "$1"; }
-pg "INSERT INTO conversations(id,title,created_at,updated_at,history,items,running) VALUES ('00000000-0000-4000-8000-000000000000','test',1,1,'[]','[]',1)"
+pg "INSERT INTO conversations(id,title,created_at,updated_at,running) VALUES ('00000000-0000-4000-8000-000000000000','test',1,1,1)"
 # Restore the three databases into new databases; retain the external bucket and key.
 "${compose[@]}" stop -t 1 core
 for db in unum hub vault; do

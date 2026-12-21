@@ -63,7 +63,7 @@ impl Entry {
 
 impl Progress {
     // The retained prefix is already on disk. Rewrite just the prompt unless
-    // there are unsaved edits or a legacy conversation still needs migration.
+    // there are unsaved edits.
     pub(super) fn replacement(&self, stored: &Stored) -> Self {
         let mut progress = Self { replacing: true, ..Self::default() };
         if self.dirty.is_empty() && self.items >= stored.items.len() && self.history >= stored.history.len() {
@@ -134,7 +134,7 @@ impl Delta {
     }
 
     pub async fn write(&self, conn: &mut AnyConnection, id: Uuid) -> Result<()> {
-        // Bound parameters per statement even when branching or importing a long legacy chat.
+        // Bound parameters per statement even when branching a long chat.
         let id = id.to_string();
         // Remove stale tool, checkpoint and turn indexes in the same transaction.
         if self.replacing {
@@ -192,32 +192,23 @@ pub(super) async fn range<T: serde::de::DeserializeOwned>(
 pub(super) async fn decode(conn: &mut AnyConnection, row: &AnyRow) -> Result<(Stored, Progress)> {
     let mut stored = stored_from(row)?;
     let mut progress = Progress::default();
-    match (row.try_get::<Option<i64>, _>("history_count")?, row.try_get::<Option<i64>, _>("item_count")?) {
-        (None, None) => (),
-        (Some(history), Some(items)) => {
-            anyhow::ensure!(
-                stored.history.is_empty() && stored.items.is_empty(),
-                "mixed conversation formats"
-            );
-            let id = stored.summary.id;
-            progress.history = history.try_into()?;
-            progress.items = items.try_into()?;
-            let (start, turn) = boundary(conn, id, progress.items.saturating_sub(PAGE)).await?;
-            progress.item_base = start;
-            progress.turn_base = turn;
-            if let Some(row)=sqlx::query("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND checkpoint_offset IS NOT NULL AND checkpoint_offset <= $2 ORDER BY position DESC LIMIT 1")
-                .bind(id.to_string()).bind(history).fetch_optional(&mut *conn).await? {
-                let TranscriptItem::Compacted{checkpoint}=serde_json::from_str(&row.try_get::<String,_>("payload")?)? else {bail!("invalid checkpoint")};
-                anyhow::ensure!(checkpoint.covered_until<=progress.history,"invalid checkpoint offset");
-                progress.history_base=checkpoint.covered_until;
-                progress.handoff=Some((checkpoint.covered_until,checkpoint.summary));
-            }
-            stored.history = range(conn, id, "history", progress.history_base, progress.history).await?;
-            stored.items = range(conn, id, "items", start, progress.items).await?;
-            progress.turns = turn + users(&stored.items);
-        }
-        _ => bail!("incomplete conversation counts"),
+    let history: i64 = row.try_get("history_count")?;
+    let id = stored.summary.id;
+    progress.history = history.try_into()?;
+    progress.items = row.try_get::<i64, _>("item_count")?.try_into()?;
+    let (start, turn) = boundary(conn, id, progress.items.saturating_sub(PAGE)).await?;
+    progress.item_base = start;
+    progress.turn_base = turn;
+    if let Some(row)=sqlx::query("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND checkpoint_offset IS NOT NULL AND checkpoint_offset <= $2 ORDER BY position DESC LIMIT 1")
+        .bind(id.to_string()).bind(history).fetch_optional(&mut *conn).await? {
+        let TranscriptItem::Compacted{checkpoint}=serde_json::from_str(&row.try_get::<String,_>("payload")?)? else {bail!("invalid checkpoint")};
+        anyhow::ensure!(checkpoint.covered_until<=progress.history,"invalid checkpoint offset");
+        progress.history_base=checkpoint.covered_until;
+        progress.handoff=Some((checkpoint.covered_until,checkpoint.summary));
     }
+    stored.history = range(conn, id, "history", progress.history_base, progress.history).await?;
+    stored.items = range(conn, id, "items", start, progress.items).await?;
+    progress.turns = turn + users(&stored.items);
     Ok((stored, progress))
 }
 
@@ -258,17 +249,10 @@ impl ConversationRepository {
         limit: usize,
     ) -> Result<Option<(usize, Vec<TranscriptItem>)>> {
         let mut tx = self.0.pool.begin().await?;
-        let Some(row) = sqlx::query("SELECT items,item_count FROM conversations WHERE id=$1 AND (($2=0 AND archived_at IS NULL) OR ($2<>0 AND archived_at IS NOT NULL))")
+        let Some(count) = sqlx::query_scalar::<_, i64>("SELECT item_count FROM conversations WHERE id=$1 AND (($2=0 AND archived_at IS NULL) OR ($2<>0 AND archived_at IS NOT NULL))")
             .bind(id.to_string()).bind(i64::from(archived)).fetch_optional(&mut *tx).await? else { return Ok(None) };
-        let page = if let Some(count) = row.try_get::<Option<i64>, _>("item_count")? {
-            let window = bounds(count.try_into()?, before, limit);
-            (window.start, range(&mut tx, id, "items", window.start, window.end).await?)
-        } else {
-            let mut items: Vec<TranscriptItem> = serde_json::from_str(&row.try_get::<String, _>("items")?)?;
-            let window = bounds(items.len(), before, limit);
-            items.truncate(window.end);
-            (window.start, items.split_off(window.start))
-        };
+        let window = bounds(count.try_into()?, before, limit);
+        let page = (window.start, range(&mut tx, id, "items", window.start, window.end).await?);
         tx.commit().await?;
         Ok(Some(page))
     }
@@ -308,36 +292,23 @@ impl Conversations {
         use unum_proto::client::TranscriptPage;
         let _slot = self.runtimes.lock(id).await;
         let mut tx = self.db.pool.begin().await?;
-        let Some(row) =
-            sqlx::query("SELECT item_count,items FROM conversations WHERE id=$1 AND archived_at IS NULL")
-                .bind(id.to_string())
-                .fetch_optional(&mut *tx)
-                .await?
+        let Some(len) = sqlx::query_scalar::<_, i64>(
+            "SELECT item_count FROM conversations WHERE id=$1 AND archived_at IS NULL",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&mut *tx)
+        .await?
         else {
             return Ok(None);
         };
-        let page = if let Some(len) = row.try_get::<Option<i64>, _>("item_count")? {
-            if before > usize::try_from(len)? {
-                return Ok(None);
-            }
-            let (item_start, turn_start) = boundary(&mut tx, id, before.saturating_sub(limit)).await?;
-            TranscriptPage {
-                item_start,
-                turn_start,
-                items: range(&mut tx, id, "items", item_start, before).await?,
-            }
-        } else {
-            let mut items: Vec<TranscriptItem> = serde_json::from_str(&row.try_get::<String, _>("items")?)?;
-            if before > items.len() {
-                return Ok(None);
-            }
-            items.truncate(before);
-            let item_start = start(&items, limit);
-            TranscriptPage {
-                item_start,
-                turn_start: users(&items[..item_start]),
-                items: items.split_off(item_start),
-            }
+        if before > usize::try_from(len)? {
+            return Ok(None);
+        }
+        let (item_start, turn_start) = boundary(&mut tx, id, before.saturating_sub(limit)).await?;
+        let page = TranscriptPage {
+            item_start,
+            turn_start,
+            items: range(&mut tx, id, "items", item_start, before).await?,
         };
         tx.commit().await?;
         Ok(Some(page))
@@ -415,17 +386,7 @@ mod tests {
                 st.stored.items.push(TranscriptItem::User { text, attachments: vec![], route: None });
                 st.stored.items.push(TranscriptItem::Assistant { text: "answer".into() });
                 if i == 60 {
-                    st.stored.items.push(TranscriptItem::Compacted {
-                        checkpoint: unum_proto::client::Checkpoint {
-                            covered_until: 60,
-                            summary: "checkpoint".into(),
-                            model: "test".into(),
-                            before: 1,
-                            after: 1,
-                            created_at: 1,
-                            trigger: "manual".into(),
-                        },
-                    });
+                    st.stored.items.push(checkpoint(60));
                 }
             }
         });
@@ -456,69 +417,125 @@ mod tests {
         Ok(())
     }
 
+    fn checkpoint(covered_until: usize) -> TranscriptItem {
+        TranscriptItem::Compacted {
+            checkpoint: unum_proto::client::Checkpoint {
+                covered_until,
+                summary: "checkpoint".into(),
+                model: "test".into(),
+                before: 1,
+                after: 1,
+                created_at: 1,
+                trigger: "manual".into(),
+            },
+        }
+    }
+
+    async fn rows(
+        db: &Db,
+        id: Uuid,
+    ) -> Result<Vec<(String, i64, String, Option<i64>, Option<i64>, Option<String>)>> {
+        let rows = sqlx::query(
+            "SELECT stream,position,payload,turn_number,checkpoint_offset,run_id FROM conversation_entries \
+             WHERE conversation_id=$1 ORDER BY stream,position",
+        )
+        .bind(id.to_string())
+        .fetch_all(&db.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok((
+                    r.try_get("stream")?,
+                    r.try_get("position")?,
+                    r.try_get("payload")?,
+                    r.try_get("turn_number")?,
+                    r.try_get("checkpoint_offset")?,
+                    r.try_get("run_id")?,
+                ))
+            })
+            .collect()
+    }
+
     #[tokio::test]
-    async fn legacy_first_write_is_atomic_and_pages_are_indexed() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
-        let id = Uuid::new_v4();
-        let items: Vec<_> = (0..402).map(|seconds| TranscriptItem::Thought { seconds }).collect();
-        let legacy = serde_json::to_string(&items)?;
-        sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at,history,items) VALUES ($1,'legacy',1,1,$2,$3)")
-            .bind(id.to_string()).bind(serde_json::to_string(&[Message::user("old")])?).bind(&legacy).execute(&db.pool).await?;
+    async fn migration_moves_json_arrays_into_indexed_entries() -> Result<()> {
+        let db = Db::connect_until("sqlite::memory:", 19).await?;
+        let mut items = vec![];
+        for i in 0..201 {
+            items.push(TranscriptItem::User { text: format!("q{i}"), attachments: vec![], route: None });
+            items.push(TranscriptItem::Thought { seconds: i });
+            if i == 150 {
+                items.push(checkpoint(3));
+                items.push(TranscriptItem::Subagent { run: run(Uuid::new_v4()) });
+            }
+        }
+        let history =
+            vec![Message::user("old"), Message::assistant("a"), Message::user("b"), Message::user("c")];
+        let (legacy, empty, current) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        for (id, history, items) in [
+            (legacy, serde_json::to_string(&history)?, serde_json::to_string(&items)?),
+            (empty, "[]".into(), "[]".into()),
+        ] {
+            sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at,history,items) VALUES ($1,'legacy',1,1,$2,$3)")
+                .bind(id.to_string()).bind(history).bind(items).execute(&db.pool).await?;
+        }
+        // Rows already in entry form keep their counts and entries.
+        sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at,history,items,history_count,item_count) VALUES ($1,'current',1,1,'[]','[]',0,1)")
+            .bind(current.to_string()).execute(&db.pool).await?;
+        sqlx::query(r#"INSERT INTO conversation_entries(conversation_id,stream,position,payload,turn_number) VALUES ($1,'items',0,'{"type":"user","text":"kept"}',0)"#)
+            .bind(current.to_string()).execute(&db.pool).await?;
+        db.migrate().await?;
+
+        // The same items written by the current save path produce identical rows.
         let chats = Conversations::load(db.clone()).await?;
-        let (start, page) = chats.item_page(id, 201, 2).await?.unwrap();
-        assert_eq!(start, 199);
-        assert!(matches!(
-            page.as_slice(),
-            [TranscriptItem::Thought { seconds: 199 }, TranscriptItem::Thought { seconds: 200 }]
-        ));
-        assert!(chats.current(id).is_none());
-        let c = chats.get(id).await?.unwrap();
-        sqlx::query("CREATE TRIGGER fail_entry BEFORE INSERT ON conversation_entries WHEN NEW.position=350 BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
-        assert!(chats.archive(id).await.is_err());
-        assert_eq!(
-            sqlx::query_scalar::<_, String>(
-                "SELECT items FROM conversations WHERE archived_at IS NULL AND item_count IS NULL"
-            )
+        let reference = chats.create("reference", None).await?;
+        reference.with(|st| {
+            st.stored.history = history.clone();
+            st.stored.items = items.clone();
+        });
+        reference.persist().await?;
+        assert_eq!(rows(&db, legacy).await?, rows(&db, reference.id).await?);
+        assert_eq!(rows(&db, empty).await?, vec![]);
+        assert_eq!(rows(&db, current).await?.len(), 1);
+        let counts = sqlx::query("SELECT history_count,item_count FROM conversations WHERE id=$1")
+            .bind(legacy.to_string())
             .fetch_one(&db.pool)
-            .await?,
-            legacy
-        );
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM conversation_entries")
-                .fetch_one(&db.pool)
-                .await?,
-            0
-        );
-        sqlx::query("DROP TRIGGER fail_entry").execute(&db.pool).await?;
-        c.persist().await?;
+            .await?;
+        assert_eq!((counts.try_get::<i64, _>(0)?, counts.try_get::<i64, _>(1)?), (4, items.len() as i64));
+        assert!(sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at,item_count) VALUES ('x','x',1,1,NULL)").execute(&db.pool).await.is_err());
+        assert!(sqlx::query("SELECT items FROM conversations").execute(&db.pool).await.is_err());
+
+        let c = chats.get(legacy).await?.unwrap();
+        assert_eq!(c.active_history().1, "checkpoint");
+        assert_eq!(c.active_history().2.len(), 1);
+        assert_eq!(chats.get(empty).await?.unwrap().open().items.len(), 0);
+        let mut tail = c.open_socket(true).await?;
+        while tail.item_start > 0 {
+            let mut page = chats.transcript(legacy, tail.item_start, 50).await?.unwrap();
+            assert_eq!(page.turn_start + users(&page.items), tail.turn_start);
+            tail.item_start = page.item_start;
+            tail.turn_start = page.turn_start;
+            page.items.append(&mut tail.items);
+            tail.items = page.items;
+        }
+        assert_eq!(serde_json::to_value(tail.items)?, serde_json::to_value(&items)?);
         drop(c);
-        let c = chats.get(id).await?.unwrap();
-        assert_eq!(c.active_history().2[0].content.as_deref(), Some("old"));
-        assert_eq!(serde_json::to_string(&c.open().items)?, legacy);
-        assert!(chats.archive(id).await?);
-        assert!(chats.item_page(id, 1, 1).await?.is_none());
-        assert_eq!(serde_json::to_string(&chats.archived_items(id).await?.unwrap())?, legacy);
-        assert!(chats.restore(id).await?);
+        assert!(chats.archive(legacy).await?);
+        assert_eq!(
+            serde_json::to_value(chats.archived_items(legacy).await?.unwrap())?,
+            serde_json::to_value(&items)?
+        );
+        assert!(chats.restore(legacy).await?);
         // Corrupt an unrelated position: a cold page must not decode the prefix.
         sqlx::query("UPDATE conversation_entries SET payload='bad' WHERE stream='items' AND position=0")
             .execute(&db.pool)
             .await?;
-        let (start, page) = chats.item_page(id, usize::MAX, 2).await?.unwrap();
-        assert_eq!(start, 400);
-        assert!(matches!(
-            page.as_slice(),
-            [TranscriptItem::Thought { seconds: 400 }, TranscriptItem::Thought { seconds: 401 }]
-        ));
-        assert!(chats.item_page(id, 0, 5).await?.unwrap().1.is_empty());
-        assert!(chats.item_page(id, 3, 0).await?.unwrap().1.is_empty());
-        assert!(chats.delete(id).await?);
-        assert!(chats.item_page(id, 1, 1).await?.is_none());
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM conversation_entries")
-                .fetch_one(&db.pool)
-                .await?,
-            0
-        );
+        let (start, page) = chats.item_page(legacy, usize::MAX, 2).await?.unwrap();
+        assert_eq!(start, items.len() - 2);
+        assert_eq!(serde_json::to_value(page)?, serde_json::to_value(&items[items.len() - 2..])?);
+        assert!(chats.item_page(legacy, 0, 5).await?.unwrap().1.is_empty());
+        assert!(chats.delete(legacy).await?);
+        assert!(chats.item_page(legacy, 1, 1).await?.is_none());
+        assert!(rows(&db, legacy).await?.is_empty());
         Ok(())
     }
 

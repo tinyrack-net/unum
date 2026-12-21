@@ -308,7 +308,7 @@ async fn documents(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
-// Minimal projection of stored items, including pre-entry-array transcripts.
+// Minimal projection of stored items.
 #[derive(serde::Deserialize)]
 struct MessageText {
     #[serde(rename = "type")]
@@ -354,9 +354,8 @@ async fn chats(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
     // One ordered stream, one hit per chat. Do not load entire conversations
     // (or touch the live runtime cache). A left join preserves title-only hits.
     let mut rows = sqlx::query(
-        "SELECT c.id,c.title,c.project_id,CASE WHEN c.item_count IS NULL THEN c.items END AS legacy,
-        e.position,e.payload FROM conversations c LEFT JOIN conversation_entries e
-        ON e.conversation_id=c.id AND e.stream='items' AND c.item_count IS NOT NULL
+        "SELECT c.id,c.title,c.project_id,e.position,e.payload FROM conversations c
+        LEFT JOIN conversation_entries e ON e.conversation_id=c.id AND e.stream='items'
         WHERE c.archived_at IS NULL AND c.scheduled=0
         ORDER BY c.updated_at DESC,c.created_at DESC,c.id,e.position DESC",
     )
@@ -370,14 +369,7 @@ async fn chats(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
             {
                 return Ok(());
             }
-            let mut hit = page.item(id, row.try_get("title")?, String::new(), project(&row)?);
-            if let Some(json) = row.try_get::<Option<String>, _>("legacy")? {
-                let items: Vec<MessageText> = serde_json::from_str(&json)?;
-                for (i, item) in items.into_iter().enumerate().rev() {
-                    item.record(&mut hit, i, &page.terms);
-                }
-            }
-            current = Some(hit);
+            current = Some(page.item(id, row.try_get("title")?, String::new(), project(&row)?));
         }
         if let Some(position) = row.try_get::<Option<i64>, _>("position")? {
             let item: MessageText = serde_json::from_str(&row.try_get::<String, _>("payload")?)?;
@@ -502,20 +494,20 @@ mod tests {
             {"type":"user","text":"north"},
             {"type":"assistant","text":"south"}
         ]);
-        for id in ["legacy", "modern", "archived", "scheduled"] {
-            sqlx::query("INSERT INTO conversations(id,title,project_id,created_at,updated_at,history,items,item_count,archived_at,scheduled)
-                VALUES ($1,'週末',$2,1,1,'secret',$3,$4,$5,$6)")
-                .bind(id).bind(project.to_string()).bind(if id=="modern" {"[]".to_owned()} else {items.to_string()})
-                .bind((id=="modern").then_some(7_i64)).bind((id=="archived").then_some(2_i64)).bind(i64::from(id=="scheduled"))
+        for id in ["first", "second", "archived", "scheduled"] {
+            sqlx::query("INSERT INTO conversations(id,title,project_id,created_at,updated_at,history_count,item_count,archived_at,scheduled)
+                VALUES ($1,'週末',$2,1,1,1,7,$3,$4)")
+                .bind(id).bind(project.to_string())
+                .bind((id=="archived").then_some(2_i64)).bind(i64::from(id=="scheduled"))
                 .execute(&db.pool).await?;
             sqlx::query("INSERT INTO attachments(id,conversation_id,name,mime,size,created_at) VALUES ($1,$1,'résumé.pdf','application/pdf',20,1)")
                 .bind(id).execute(&db.pool).await?;
+            for (i, item) in items.as_array().unwrap().iter().enumerate() {
+                sqlx::query("INSERT INTO conversation_entries(conversation_id,stream,position,payload) VALUES ($1,'items',$2,$3)")
+                    .bind(id).bind(i as i64).bind(item.to_string()).execute(&db.pool).await?;
+            }
+            sqlx::query(r#"INSERT INTO conversation_entries(conversation_id,stream,position,payload) VALUES ($1,'history',0,'{"type":"assistant","text":"secret"}')"#).bind(id).execute(&db.pool).await?;
         }
-        for (i, item) in items.as_array().unwrap().iter().enumerate() {
-            sqlx::query("INSERT INTO conversation_entries(conversation_id,stream,position,payload) VALUES ('modern','items',$1,$2)")
-                .bind(i as i64).bind(item.to_string()).execute(&db.pool).await?;
-        }
-        sqlx::query(r#"INSERT INTO conversation_entries(conversation_id,stream,position,payload) VALUES ('modern','history',0,'{"type":"assistant","text":"secret"}')"#).execute(&db.pool).await?;
         assert!(find(&db, Chat, "secret").await?.is_empty());
         assert!(find(&db, Chat, "north south").await?.is_empty());
         assert!(find(&db, Chat, "north 週末").await?.is_empty());
@@ -529,7 +521,7 @@ mod tests {
         assert_eq!(titles.len(), 2);
         assert!(titles.iter().all(|h| h.index.is_none() && h.count == 0));
         assert_eq!(find(&db, File, "résumé").await?.len(), 2);
-        sqlx::query("UPDATE attachments SET removal='deleted' WHERE id='modern'").execute(&db.pool).await?;
+        sqlx::query("UPDATE attachments SET removal='deleted' WHERE id='second'").execute(&db.pool).await?;
         assert_eq!(find(&db, File, "résumé").await?.len(), 1);
         Ok(())
     }

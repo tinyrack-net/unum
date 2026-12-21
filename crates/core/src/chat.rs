@@ -604,7 +604,7 @@ impl Conversations {
         })?;
         let mut tx = self.db.pool.begin().await?;
         let result = sqlx::query(
-            "UPDATE conversations SET archived_at=$1, updated_at=$2, history='[]', items='[]', history_count=$3, item_count=$4, usage=$5, running=0, activity=$7 \
+            "UPDATE conversations SET archived_at=$1, updated_at=$2, history_count=$3, item_count=$4, usage=$5, running=0, activity=$7 \
              WHERE id=$6 AND archived_at IS NULL AND scheduled=0",
         )
         .bind(now() as i64)
@@ -807,8 +807,8 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
     Ok(Stored {
         scheduled: row.try_get::<i64, _>("scheduled")? != 0,
         summary: summary_from(row)?,
-        history: serde_json::from_str(&row.get::<String, _>("history"))?,
-        items: serde_json::from_str(&row.get::<String, _>("items"))?,
+        history: Vec::new(),
+        items: Vec::new(),
         observation: saved.as_ref().and_then(|p| p.observation.clone()),
         usage: saved.map(|p| p.usage),
     })
@@ -1101,10 +1101,10 @@ impl Conversation {
             crate::attachments::Attachments::publish(&mut tx, self.id, file.id).await?;
         }
         sqlx::query(
-            "INSERT INTO conversations (id, title, created_at, updated_at, history, items, history_count, item_count, project_id, scheduled, running, usage, activity, unread) \
-             VALUES ($1, $2, $3, $4, '[]', '[]', $5, $6, $7, $8, $9, $10, $11, $12) \
+            "INSERT INTO conversations (id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, unread) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
              ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
-             history='[]', items='[]', history_count=excluded.history_count, item_count=excluded.item_count, scheduled = excluded.scheduled, running = excluded.running, \
+             history_count=excluded.history_count, item_count=excluded.item_count, scheduled = excluded.scheduled, running = excluded.running, \
              usage = excluded.usage, activity = excluded.activity, unread=excluded.unread",
         )
         .bind(summary.id.to_string())
