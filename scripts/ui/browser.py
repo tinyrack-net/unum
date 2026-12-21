@@ -10,8 +10,8 @@ Plays an agent signing in on the test site step by step: the sign-in card,
 a passkey page it steps past, its own question about how to verify (with
 options read from the page), and the code card. Checks the cards carry no
 explanation, only the site and a short reassurance, that the screenshot
-shows in the chat and that the Vault page lists the sign-in and the saved
-browser state. Screenshots at desktop and phone width
+shows in the chat and that the Vault page lists the sign-in without exposing
+browser state. Reset browser data separately. Screenshots at desktop and phone width
 in dark and light.
 """
 
@@ -227,8 +227,19 @@ async def main():
         await page.wait_for_timeout(2500)
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
         await page.wait_for_timeout(800)
-        check(await wait(page, r"Saved browser sign-in", 5) or 'Saved browser sign-in' in await sem(page).aria_snapshot(), "the Vault lists the saved browser sign-in")
+        check(await wait(page, r"host\.docker\.internal", 8), "Vault lists the login")
+        check('Saved browser sign-in' not in await sem(page).aria_snapshot(), 'no browser state in Vault')
         await shots(page, "04-vault")
+        await page.goto(BASE + "/settings/browser")
+        await page.wait_for_function("document.querySelector('flt-semantics-placeholder,flt-semantics-host') != null")
+        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+        assert await wait(page, r"Reset browser data", 8), (await labels(page))[-12:]
+        action = sem(page).get_by_role('button', name='Reset browser data', exact=True)
+        await action.first.click()
+        check(await wait(page, r"Credentials in Vault are kept", 5), 'reset explains scope before deletion')
+        async with page.expect_response(lambda r: r.url.endswith('/api/browser/reset') and r.request.method == 'POST') as response:
+            await action.last.click()
+        check((await response.value).status == 204, 'confirmed reset reaches the server')
         check(not errors, f"no page errors {errors[:3]}")
         await b.close()
     print(f"{len(fails)} failure(s)")

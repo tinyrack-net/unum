@@ -915,9 +915,16 @@ class CoreApi {
   Future<List<String>> providerModels(String id) async =>
       (await _json(_http.get(_providers('/$id/models'), headers: _headers)) as List).cast<String>();
 
+  Future<void> resetBrowser() => _json(_http.post(config.http('/api/browser/reset'), headers: _headers));
+
   Future<List<SecretInfo>> secrets() async {
     final body = await _json(_metadata(config.http('/api/vault/secrets')));
-    return (body as List).map((e) => SecretInfo.fromJson(e as Map<String, dynamic>)).toList();
+    // Older servers also return browser storage in the Vault listing.
+    return (body as List)
+        .cast<Map<String, dynamic>>()
+        .where((e) => e['kind'] != 'browser_state')
+        .map(SecretInfo.fromJson)
+        .toList();
   }
 
   /// Stores new values for a secret. Nothing comes back but metadata.

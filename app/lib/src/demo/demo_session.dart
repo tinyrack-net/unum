@@ -482,6 +482,8 @@ class DemoBackend implements LocalBackend {
     }
     if (method == 'POST') {
       switch (path) {
+        case '/api/browser/reset':
+          return http.Response('', 204, request: request);
         case '/api/auth/login':
         case '/api/setup':
           return reply({'token': 'demo'});

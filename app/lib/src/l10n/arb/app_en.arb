@@ -173,7 +173,12 @@
   "settingsThisDeviceDescription": "Set the language and features shared with Unum. Only this device is affected.",
   "settingsAboutDescription": "Check Unum’s version and server address. Select the address to copy it.",
   "settingsDeveloperDescription": "Inspect how Unum works. Preview the system instructions for a new chat.",
-  "vaultBrowserDelete": "Deleting this saved sign-in signs you out of the site.",
+  "settingsBrowser": "Browser",
+  "settingsBrowserDescription": "Reset cookies and site data in the browser Unum uses.",
+  "browserResetAction": "Reset browser data",
+  "browserResetTitle": "Reset browser data?",
+  "browserResetWarning": "This closes all active Unum browser sessions and deletes cookies and site data for all sites. Credentials in Vault are kept.",
+  "browserResetDone": "Browser data reset.",
   "capsulesPermissionsHint": "Your Unum permissions also apply when a capsule runs.",
   "capsulesCreateHint": "Ask Unum to create and test a capsule.",
   "settingsModel": "Language model",
@@ -1304,7 +1309,10 @@
       }
     }
   },
-  "skillsImport": "Import",
+  "skillsImport": "Import ZIP",
+  "skillsReferences": "Reference files",
+  "skillsAddReference": "Add reference file",
+  "skillsEditTitle": "Edit skill",
   "skillsNewSkill": "New skill",
   "skillsLetUnumManageSkills": "Let Unum manage skills",
   "skillsCreateUpdateOrDeleteSkillsYourApproval": "Create, update or delete skills. Your approval preferences still apply.",
@@ -1330,9 +1338,6 @@
   "skillsTheSkillAndItsFilesAreDeleted": "The skill and its files are deleted. This cannot be undone.",
   "skillsSystemSkillReadOnly": "System skill · Read only",
   "skillsSkill": "Skill",
-  "skillsRaw": "Edit SKILL.md source",
-  "skillsApply": "Apply to draft",
-  "skillsBadYaml": "Check the YAML, name, description and size limits. Use plain keys without tags or aliases.",
   "skillsFileName": "File name",
   "skillsCreateFolder": "Create",
   "skillsFolderLimit": "A skill can have up to 64 saved folders.",
@@ -1348,13 +1353,13 @@
   "skillsRoot": "Root folder",
   "skillsAbout": "About",
   "skillsLowercaseLettersDigitsAndDashes": "Lowercase letters, digits and dashes.",
-  "skillsWhenToUseIt": "When to use it",
-  "skillsUseWhenTheUserAsksForA": "Use when the user asks for a PDF report of …",
+  "skillsWhenToUseIt": "When should Unum use this?",
+  "skillsUseWhenTheUserAsksForA": "When writing or updating a PDF report",
   "skillsSelectionHint": "Unum picks skills by this line.",
   "skillsUseThisSkill": "Use this skill",
   "skillsInstructions": "Instructions",
   "skillsMarkdownHint": "Markdown. Unum reads this before following the skill.",
-  "skillsSteps": "# Steps\n1. …",
+  "skillsSteps": "Describe what Unum should do.",
   "skillsScriptsAndTemplatesTheInstructionsReferTo": "Use relative paths such as references/guide.md. Only text documents are supported.",
   "sourceRead": "Read files",
   "sourceWrite": "Write files",
@@ -1441,15 +1446,6 @@
   "vaultNothingStoredYet": "Nothing stored yet.",
   "vaultAPIToken": "API token",
   "vaultConnectedAccount": "Connected account",
-  "vaultSavedBrowserSignIn": "Saved browser sign-in",
-  "vaultUpdatedAt": "updated {time}",
-  "@vaultUpdatedAt": {
-    "placeholders": {
-      "time": {
-        "type": "String"
-      }
-    }
-  },
   "vaultNeverUsed": "never used",
   "vaultUsedAt": "used {time}",
   "@vaultUsedAt": {

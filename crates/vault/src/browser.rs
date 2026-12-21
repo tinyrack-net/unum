@@ -21,6 +21,10 @@ fn site_origin(site: &str) -> Result<String, ApiError> {
 }
 
 impl BrowserVault {
+    pub async fn reset(&self) -> Result<(), ApiError> {
+        Ok(self.0.store.reset_browser().await?)
+    }
+
     pub async fn fill(&self, req: FillRequest) -> Result<FillValues, ApiError> {
         let app = &self.0;
         let Some(secret) = app.store.open(req.secret).await? else { return Err(crate::not_found()) };

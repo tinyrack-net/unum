@@ -57,6 +57,7 @@ class Scenario {
     Scenario('model.create', '/settings/model', (l) => l.providerAdd),
     Scenario('model.edit', '/settings/model', (l) => l.providerEdit),
     Scenario('mcp.create', '/settings/mcp', (l) => l.mcpAddServer),
+    Scenario('browser.reset', '/settings/browser', (l) => l.browserResetAction),
     Scenario('vault.delete', '/settings/vault', (l) => '${l.settingsVault} · ${l.commonDelete}'),
     for (final entry in <String, String Function(AppLocalizations)>{
       'create': (l) => l.environmentsAdd,

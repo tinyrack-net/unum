@@ -20,6 +20,7 @@ pub(super) struct Lease {
 impl Session {
     pub(super) async fn agent_lock(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
         let lock = self.busy.lock().await;
+        ensure!(!*self.closed.borrow(), "browser closed");
         ensure!(self.viewer.lock().await.is_none(), "the user has browser control");
         self.touch();
         Ok(lock)
@@ -37,6 +38,7 @@ impl Session {
 
     pub async fn viewer(&self, device: Uuid, packet: ViewerPacket) -> Result<ViewerReply> {
         let _busy = self.busy.lock().await;
+        ensure!(!*self.closed.borrow(), "browser closed");
         let mut state = self.viewer.lock().await;
         let lease = state.as_mut().context("no active handoff")?;
         ensure!(lease.started.elapsed() < Duration::from_secs(600), "handoff expired");

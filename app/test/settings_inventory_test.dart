@@ -8,6 +8,7 @@ import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/queries.dart';
 import 'package:unum_app/src/activity.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
+import 'package:unum_app/src/pages/browser_page.dart';
 import 'package:unum_app/src/pages/subagents_page.dart';
 import 'package:unum_app/src/pages/environments_page.dart';
 import 'package:unum_app/src/router.dart';
@@ -27,6 +28,7 @@ const _destinations = {
   SettingsCategory.archive: 'archive',
   SettingsCategory.policy: 'policy',
   SettingsCategory.vault: 'vault',
+  SettingsCategory.browser: 'browser',
   SettingsCategory.account: 'account',
   SettingsCategory.thisDevice: 'this-device',
   SettingsCategory.about: 'about',
@@ -34,6 +36,12 @@ const _destinations = {
 };
 
 class _Api implements CoreApi {
+  int resets = 0;
+  @override
+  Future<void> resetBrowser() async {
+    if (++resets == 1) throw const ApiException(503, 'Reset unavailable');
+  }
+
   final revoked = <String>[];
   bool subagentsEnabled = true;
   final requests = <String>[];
@@ -116,6 +124,34 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('browser reset requires fresh consent after cancellation or failure', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.pumpWidget(
+      _app(
+        TRFeedbackRegion(
+          semanticLabel: 'Status',
+          child: BrowserSettings(session: session),
+        ),
+      ),
+    );
+    final l = t.element(find.byType(BrowserSettings)).l10n;
+    for (final cancel in [true, false, false]) {
+      await t.tap(find.text(l.browserResetAction));
+      await t.pumpAndSettle();
+      expect(find.text(l.browserResetWarning), findsOneWidget);
+      await t.tap(find.text(cancel ? l.commonCancel : l.browserResetAction).last);
+      await t.pumpAndSettle();
+      if (cancel) expect(session.api.resets, 0);
+      if (session.api.resets == 1) expect(find.text('Reset unavailable'), findsOneWidget);
+    }
+    expect(session.api.resets, 2);
+    expect(find.text('Reset unavailable'), findsNothing);
+    expect(find.text(l.browserResetDone), findsOneWidget);
+    await t.pump(const Duration(seconds: 6));
+    await t.pumpAndSettle();
+  });
+
   testWidgets('delegation can be disabled and re-enabled', (t) async {
     final session = _Session();
     addTearDown(session.dispose);

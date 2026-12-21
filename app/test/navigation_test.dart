@@ -431,6 +431,7 @@ void main() {
             SettingsCategory.account => Detail,
             SettingsCategory.thisDevice ||
             SettingsCategory.developer ||
+            SettingsCategory.browser ||
             SettingsCategory.policy ||
             SettingsCategory.notes ||
             SettingsCategory.scheduledTasks ||
@@ -596,6 +597,10 @@ void main() {
       await check('/');
       router.go('/settings/skills');
       await check('/settings/skills');
+      expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Import ZIP'), findsOneWidget);
+      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'New skill').last);
+      await check('/settings/skills/new');
+      await back('/settings/skills');
       await back('/settings');
       await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Back').last);
       await t.pump();

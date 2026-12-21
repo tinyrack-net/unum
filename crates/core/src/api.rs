@@ -97,6 +97,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}/conversation-count", get(project_conversation_count))
         .route("/projects/{id}", get(get_project).put(rename_project).delete(delete_project))
+        .route("/browser/reset", post(reset_browser))
         .route("/vault/secrets", get(list_secrets).post(create_secret))
         .route("/vault/secrets/{id}", delete(delete_secret).put(replace_secret))
         .merge(instructions::routes())
@@ -1882,6 +1883,14 @@ async fn delete_secret(
 
 // ---------------------------------------------------------------------------
 // Conversations
+
+async fn reset_browser(State(app): State<AppState>, _: Authed) -> Result<StatusCode, ApiError> {
+    // A disconnected client must not interrupt disposal or the final deletion.
+    tokio::spawn(async move { app.browsers.reset().await })
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "browser reset failed"))??;
+    Ok(StatusCode::NO_CONTENT)
+}
 
 async fn viewer(
     State(app): State<AppState>,

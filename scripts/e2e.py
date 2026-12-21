@@ -855,8 +855,13 @@ async def browser_checks(c: httpx.AsyncClient, token: str, h: dict):
           f"only the agent's question and the code card ({[r['kind'] for r in seen]})")
     check("Signed in as ••••" in done, "signed in through the method the user chose")
     kinds = sorted(s["kind"] for s in (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json())
-    check("login" in kinds and "browser_state" in kinds, f"the vault holds the sign-in and the saved state ({kinds})")
+    check("login" in kinds and "browser_state" not in kinds, f"the vault lists credentials only ({kinds})")
 
+    reset_url = f"{BASE}/api/browser/reset"
+    check((await c.post(reset_url)).status_code == 401, "browser reset requires authentication")
+    check((await c.post(reset_url, headers=h)).status_code == 204, "browser reset succeeds")
+    after = (await c.get(f"{BASE}/api/vault/secrets", headers=h)).json()
+    check(sorted(s["kind"] for s in after) == kinds, "browser reset keeps Vault credentials")
     _, events = await chat(token, script(call('browser_request_help'), '@say continued'))
     check(answer(events) == 'continued' and 'error:' in outputs(events), 'technical handoff failure does not cancel the turn')
     help_script = script(call("browser_open", {"url": f"{SITE}/help"}),

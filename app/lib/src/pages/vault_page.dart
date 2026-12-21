@@ -59,9 +59,7 @@ class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction,
       context,
       title: context.l10n.commonDeletePrompt(s.name.toString()),
       action: context.l10n.commonDelete,
-      description: s.kind == 'browser_state'
-          ? context.l10n.vaultBrowserDelete
-          : context.l10n.vaultDeleteConsequences(_host(s.origin).toString()),
+      description: context.l10n.vaultDeleteConsequences(_host(s.origin).toString()),
     );
     if (ok != true) return;
     await run(() async {
@@ -155,12 +153,9 @@ TRNavigationRow _secretRow(
     'login' => context.l10n.mcpSignIn,
     'api_token' => context.l10n.vaultAPIToken,
     'o_auth' => context.l10n.vaultConnectedAccount,
-    'browser_state' => context.l10n.vaultSavedBrowserSignIn,
     _ => s.kind,
   };
-  final used = s.kind == 'browser_state'
-      ? context.l10n.vaultUpdatedAt(context.l10n.relativeTime(s.updatedAt))
-      : s.lastUsedAt == null
+  final used = s.lastUsedAt == null
       ? context.l10n.vaultNeverUsed
       : context.l10n.vaultUsedAt(context.l10n.relativeTime(s.lastUsedAt!));
   return TRNavigationRow.staticContent(
@@ -169,14 +164,13 @@ TRNavigationRow _secretRow(
     leading: Icon(switch (s.kind) {
       'login' => LucideIcons.keyRound,
       'o_auth' => LucideIcons.link,
-      'browser_state' => LucideIcons.cookie,
       _ => LucideIcons.keySquare,
     }),
     trailing: TRMenu.icon(
       icon: const Icon(LucideIcons.ellipsis),
       label: context.l10n.commonOptions(s.name.toString()),
       menuChildren: [
-        if (s.kind != 'o_auth' && s.kind != 'browser_state')
+        if (s.kind != 'o_auth')
           TRMenuItem(
             leadingIcon: const Icon(LucideIcons.refreshCw),
             onPressed: onReplace,

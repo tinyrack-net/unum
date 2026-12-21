@@ -36,7 +36,7 @@ class ModelSelect extends StatefulWidget {
   final ValueChanged<ModelChoice> onChanged;
   final bool enabled;
 
-  /// The composer's toolbar button instead of a form field.
+  /// The chat header icon instead of a form field.
   final TRSelectController? controller;
   final bool compact;
   final String? label;
@@ -111,7 +111,14 @@ class _ModelSelectState extends State<ModelSelect> {
     if (loading) {
       return LoadingRegion(
         child: widget.compact
-            ? LoadingSlot(TRButton(onPressed: null, child: Text(label)))
+            ? LoadingSlot(
+                TRIconButton(
+                  label: label,
+                  icon: const Icon(LucideIcons.cpu),
+                  appearance: TRAppearance.ghost,
+                  onPressed: null,
+                ),
+              )
             : TRSettingsGroup(
                 children: [
                   TRNavigationRow.staticContent(label: Text(label), description: const LoadingLine(.5)),
@@ -120,8 +127,16 @@ class _ModelSelectState extends State<ModelSelect> {
       );
     }
     if (data == null) {
+      if (widget.compact) {
+        return TRIconButton(
+          label: '${l.modelFailed} · ${l.routerRetry}',
+          icon: const Icon(LucideIcons.refreshCw),
+          appearance: TRAppearance.ghost,
+          onPressed: widget.enabled ? _reload : null,
+        );
+      }
       return TRButton(
-        appearance: widget.compact ? TRAppearance.ghost : TRAppearance.outline,
+        appearance: TRAppearance.outline,
         onPressed: _reload,
         child: Text('${l.modelFailed} · ${l.routerRetry}'),
       );
@@ -146,12 +161,12 @@ class _ModelSelectState extends State<ModelSelect> {
       label: widget.compact ? null : label,
       width: widget.compact ? null : double.infinity,
       appearance: widget.compact ? TRFieldAppearance.ghost : TRFieldAppearance.solid,
-      leading: widget.compact ? const Icon(LucideIcons.cpu) : null,
+      iconTrigger: widget.compact ? (icon: LucideIcons.cpu, label: label) : null,
       presentation: TRSelectPresentation.adaptive(
         context,
         layer: widget.compact
             ? const TRSelectLayerPresentation(
-                placement: TRLayerPlacement.topStart,
+                placement: TRLayerPlacement.bottomEnd,
                 width: TRLayerWidth.fixed(TRMeasurements.measureXl),
               )
             : const TRSelectLayerPresentation(),
@@ -194,14 +209,6 @@ class _ModelSelectState extends State<ModelSelect> {
         ],
       );
     }
-    return Row(
-      mainAxisSize: widget.compact ? MainAxisSize.min : MainAxisSize.max,
-      crossAxisAlignment: widget.compact ? CrossAxisAlignment.center : CrossAxisAlignment.end,
-      spacing: TRSpacing.extraSmall,
-      children: [
-        widget.compact ? Flexible(child: select) : Expanded(child: select),
-        retry,
-      ],
-    );
+    return Row(mainAxisSize: MainAxisSize.min, spacing: TRSpacing.extraSmall, children: [retry, select]);
   }
 }

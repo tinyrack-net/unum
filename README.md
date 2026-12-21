@@ -153,8 +153,10 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox o
   (Compose sets http://browser:9222; unset disables browser tools). Never publish this unauthenticated port.
   Each chat gets a disposable context, not a separate security sandbox.
   Closing the session or losing the hub connection disposes its context.
-  Sign-ins deliberately persist across sessions through Vault. Runtime scripts
-  cannot use the browser.
+  Cookies and local storage persist across sessions, sealed separately from
+  the credentials shown in Vault. Settings → Browser → Reset browser data
+  closes all Unum browser sessions and clears their saved data without
+  deleting credentials. Runtime scripts cannot use the browser.
 * Compose requires Linux user namespaces and a Chromium-compatible seccomp
   profile (BROWSER_SECCOMP_PROFILE, default /usr/share/containers/seccomp.json
   from containers-common). Keep Chromium sandboxing enabled. Restrict browser
