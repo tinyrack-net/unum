@@ -5,6 +5,7 @@
 """Long transcript, oversized Markdown and reading during a growing reply."""
 import asyncio
 import json
+import re
 from pathlib import Path
 import sys
 import time
@@ -101,7 +102,7 @@ async def inspect(browser, token, cid, device, width, height):
         middle = await frame()
         if device == 'mobile':
             await host.get_by_role('button', name='Open navigation').click()
-        await host.get_by_role('button', name='Settings', exact=True).click()
+        await host.get_by_role('button', name=re.compile(r'^Settings(?:\s|$)')).click()
         await page.wait_for_url('**/settings')
         await host.get_by_role('button', name='Back', exact=True).click()
         await page.wait_for_url(BASE + '/c/' + cid)
