@@ -9,6 +9,47 @@ import 'package:unum_app/src/pages/skills_page.dart';
 import 'package:unum_app/src/session.dart';
 
 void main() {
+  testWidgets('asset header Back handles clean and dirty drafts on the first tap with IME open', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetViewInsets);
+    final draft = AssetDocuments({'a.md': 'body'}, selected: 'a.md');
+    addTearDown(draft.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: const Text('Home'),
+      ),
+    );
+    for (final dirty in [false, true]) {
+      if (dirty) draft.put('new.md', rename: false);
+      expect(draft.dirty, dirty);
+      final closed = openAssetEditor(
+        t.element(find.text('Home')),
+        draft,
+        'Editor',
+        () async {},
+        confirmExit: true,
+      );
+      await t.pumpAndSettle();
+      t.view.viewInsets = const FakeViewPadding(bottom: 280);
+      await t.pumpAndSettle();
+      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Back'));
+      await t.pumpAndSettle();
+      if (dirty) {
+        expect(find.text('Discard changes?'), findsOneWidget);
+        await t.tap(find.text('Discard'));
+        await t.pumpAndSettle();
+      }
+      expect(find.text('Home'), findsOneWidget);
+      await closed;
+      t.view.resetViewInsets();
+    }
+  });
+
   test('instructions stay outside the path namespace and cannot be moved', () {
     final draft = AssetDocuments({'': 'body', 'docs/a.md': 'content'}, selected: '', fixed: {''});
     addTearDown(draft.dispose);
