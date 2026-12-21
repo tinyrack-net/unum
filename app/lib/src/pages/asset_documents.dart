@@ -711,13 +711,9 @@ class _AssetPageState extends State<_AssetPage> with SettingsEditorController {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.draft,
     builder: (context, _) => PopScope<void>(
-      canPop: MediaQuery.viewInsetsOf(context).bottom == 0 && !busy && !dirty,
+      canPop: !busy && !dirty,
       onPopInvokedWithResult: (popped, _) async {
         if (popped || busy) return;
-        if (MediaQuery.viewInsetsOf(context).bottom > 0) {
-          FocusScope.of(context).unfocus();
-          return;
-        }
         if (await confirmExit() && context.mounted) Navigator.pop(context);
       },
       child: TRSurface.page(
