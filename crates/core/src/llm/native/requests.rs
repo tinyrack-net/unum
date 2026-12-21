@@ -142,7 +142,7 @@ impl LlmClient {
             ),
             Protocol::Messages => (
                 "messages".to_owned(),
-                json!({"model":self.model,"system":system,"messages":history,"max_tokens":4096,"stream":true}),
+                json!({"model":self.model,"system":system,"messages":history,"stream":true}),
             ),
             Protocol::Gemini => {
                 let model = self.model.strip_prefix("models/").unwrap_or(&self.model);

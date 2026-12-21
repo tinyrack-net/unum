@@ -420,12 +420,11 @@ async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
         .await
         .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("could not list models: {e:#}")))?;
-    // Remember reported windows across restarts; a failed write only
-    // loses the hint.
-    let windows: Vec<(String, usize)> =
-        models.iter().filter_map(|(id, n)| n.map(|n| (client.window_key(id), n))).collect();
-    let _ = app.models.record_windows(windows).await;
-    Ok(Json(models.into_iter().map(|(id, _)| id).collect()))
+    // Discovery metadata is a hint; failure to persist it must not hide models.
+    let limits: Vec<_> =
+        models.iter().map(|(id, window, output)| (client.window_key(id), *window, *output)).collect();
+    let _ = app.models.record_limits(limits).await;
+    Ok(Json(models.into_iter().map(|(id, _, _)| id).collect()))
 }
 
 async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<AuthResponse> {

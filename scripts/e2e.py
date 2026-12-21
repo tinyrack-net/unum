@@ -188,6 +188,11 @@ async def provider_checks(c, token, h, llm):
             check("PRIVATE_" not in json.dumps([events, replay]), f"{vendor} hides private continuation data")
             switched = await ch.turn("@say switched", selection={"mode":"pinned", "provider":initial, "model":llm["model"]})
             check(answer(switched) == "switched", f"{vendor} can switch back to chat completions")
+        if vendor == 'anthropic':
+            async with Chat(token) as ch:
+                await ch.open()
+                ev = await ch.turn('manual model', selection={'mode':'pinned','provider':native_id,'model':'manual'})
+                check(answer(ev) == 'manual OK', 'Messages uses model detail output limit for unlisted ID')
         await c.delete(f"{root}/{native_id}", headers=h)
     pin = {"mode": "pinned", "provider": pid, "model": "mock-other"}
     async with Chat(token) as ch:

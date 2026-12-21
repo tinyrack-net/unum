@@ -361,6 +361,13 @@ replacing credentials replaces the entire set. The server preset can use the
 environment key at setup only for the configured endpoint. Bifrost requests an
 empty gateway MCP selection so Unum owns its tools.
 
+For normal responses Unum omits optional output limits. Anthropic Messages
+requires `max_tokens`: use the output ceiling from Models API discovery (cached
+per provider, endpoint and model), or look up a manually entered ID on demand.
+If unavailable, use a known family ceiling or the legacy 4,096 compatibility
+fallback. This is separate from the input window. Explicit smaller budgets,
+such as context compaction, still apply. Provider limits are never disabled.
+
 Settings → Language model lists the providers and one default model. New chats
 start with the default model. Each chat keeps the model it last used, so
 changing the default model does not change existing chats. A chat moves to the
