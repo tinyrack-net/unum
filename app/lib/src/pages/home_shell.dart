@@ -484,8 +484,7 @@ class _Sidebar extends StatelessWidget {
     final unmatched = _Signal.highest(session.activity.all.where((a) => !known.contains(a.id)));
     final projects = session.projects ?? const <Project>[];
     final open = _openConversation;
-    final projectId = _openProject ?? conversations?.where((c) => c.id == open).firstOrNull?.project;
-    void newChat() => onGo(projectId == null ? Routes.chat : Routes.project(projectId));
+    void newChat() => onGo(Routes.chat);
     final inSettings = location == Routes.settings || location.startsWith('${Routes.settings}/');
     // One inset for every block, so the brand, the rows, the section label
     // and the footer share a left edge. The brand bar stands at the pane
