@@ -74,6 +74,7 @@ void main() {
 
       final running = run(second, 'running');
       await show([queued, running]);
+      expect(find.byType(TRSpinner), findsOneWidget);
       expect(find.text('Subagents · 0/2'), findsOneWidget);
       expect(tester.getTopLeft(find.text(first)).dy, lessThan(tester.getTopLeft(find.text(second)).dy));
       final multiple = geometry();

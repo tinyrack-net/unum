@@ -210,25 +210,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             (items.last is _SummaryItem && (items.last as _SummaryItem).checkpoint == null))) {
       items.add(_NoticeItem(context.l10n.chatEmptyAnswer));
     }
-    final busyRow = current.any(
-      (i) => i is _ToolItem && i.status == TRChatToolStatus.running || i is _RunItem && i.run.active,
-    );
     final live = widget.running && widget.online && !waiting;
-    final progress = widget.responder != null && live && !busyRow && items.lastOrNull is! _AssistantItem
-        ? _DelayedReveal(
-            delay: const Duration(milliseconds: 300),
-            child: _Ticker(
-              builder: (now) {
-                final duration = elapsed(widget.activity, now, messages: context.l10n);
-                final label = progressLabel(widget.activity, now, messages: context.l10n);
-                return TRChatStatusRow(
-                  label: duration.isEmpty ? label : '$label · $duration',
-                  status: TRChatToolStatus.running,
-                );
-              },
-            ),
-          )
-        : null;
     int? anchorIndex;
     var split = 0;
     var turn = widget.turnStart - 1;
@@ -252,7 +234,14 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         while (i + 1 < items.length && items[i + 1] is _ToolItem) {
           steps.add(items[++i] as _ToolItem);
         }
-        children.add(_Activity(steps: steps, onInspect: _inspectActivity, activity: widget.activity));
+        children.add(
+          _Activity(
+            steps: steps,
+            liveTail: live && i == items.length - 1,
+            onInspect: _inspectActivity,
+            activity: widget.activity,
+          ),
+        );
       } else {
         final next = i + 1 < items.length ? items[i + 1] : null;
         final endsTurn = item is _AssistantItem && item.report != null
@@ -271,19 +260,20 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           ),
         );
       }
+      final latest = i + 1 == items.length;
       if (turn >= 0 &&
           (widget.responder != null || answer.isNotEmpty) &&
           item is! _AssistantItem &&
-          (i + 1 == items.length ? !widget.running : items[i + 1] is _UserItem)) {
+          (latest || items[i + 1] is _UserItem)) {
         children.add(
-          TRChatResponse(footer: _actions(turn, answer.join('\n\n'), latest: i + 1 == items.length)),
+          TRChatResponse(
+            footer: ReplyActions(
+              key: ValueKey(turn),
+              child: latest && widget.running ? null : _actions(turn, answer.join('\n\n'), latest: latest),
+            ),
+          ),
         );
       }
-    }
-    // Before the first token, use the same response slot and gap as the answer.
-    if (progress != null) {
-      if (items.isNotEmpty) children.add(SizedBox(height: _gap(items.last, null)));
-      children.add(TRChatResponse(footer: progress));
     }
     // A drag that starts on an activity button must not extend a selection
     // into unrelated messages. Keep each message and result selectable.
@@ -514,7 +504,13 @@ class _TickerState extends State<_Ticker> {
 /// Only adjacent calls share a line. Requests, answers and screenshots
 /// stay in transcript order and are never hidden inside a disclosure.
 class _Activity extends StatefulWidget {
-  const _Activity({required this.steps, required this.onInspect, required this.activity});
+  final bool liveTail;
+  const _Activity({
+    this.liveTail = false,
+    required this.steps,
+    required this.onInspect,
+    required this.activity,
+  });
   final TurnActivity? activity;
   final VoidCallback onInspect;
   final List<_ToolItem> steps;
@@ -528,7 +524,9 @@ class _ActivityState extends State<_Activity> {
   Widget build(BuildContext context) {
     final steps = widget.steps;
     final active = steps.where((s) => s.status == TRChatToolStatus.running).firstOrNull;
-    if (active == null) return _rows('');
+    if (active == null || (steps.length > 1 && !(steps.first.groupOpen ?? steps.first.detailsOpen))) {
+      return _rows('');
+    }
     return _Ticker(builder: (now) => _rows(elapsed(widget.activity, now, messages: context.l10n)));
   }
 
@@ -556,7 +554,10 @@ class _ActivityState extends State<_Activity> {
       if (denied > 0) context.l10n.chatDeniedCount(denied.toString()),
       if (cancelled > 0) context.l10n.chatCancelledCount(cancelled.toString()),
     ];
-    final status = active != null
+    // Keep the last group active between calls, without changing the status
+    // of the individual operations in its details.
+    final running = widget.liveTail || active != null;
+    final status = running
         ? TRChatToolStatus.running
         : failed > 0
         ? TRChatToolStatus.failed
@@ -565,22 +566,17 @@ class _ActivityState extends State<_Activity> {
         : TRChatToolStatus.succeeded;
     final count = context.l10n.chatActionCount(steps.length.toString());
     final succeeded = steps.where((s) => s.status == TRChatToolStatus.succeeded);
-    final last = succeeded.lastOrNull;
     String title(_ToolItem s) => describeAction(s.name, s.arguments, messages: context.l10n).label;
     final current = active ?? steps.last;
-    final history = [
-      if (issues.isNotEmpty) ...issues,
-      if (active != null && last != null) '✓ ${title(last)}',
-    ];
     return TRChatToolDisclosure(
       compact: true,
       icon: LucideIcons.layers,
       label: active == null
           ? '$count · ${title(current)}'
           : '${succeeded.length}/${steps.length} · ${title(current)}',
-      secondaryLabel: history.isEmpty ? null : '· ${history.join(' · ')}',
+      secondaryLabel: issues.isEmpty ? null : '· ${issues.join(' · ')}',
       status: status,
-      statusLabel: active != null
+      statusLabel: running
           ? context.l10n.chatRunning
           : issues.isEmpty
           ? context.l10n.chatDone

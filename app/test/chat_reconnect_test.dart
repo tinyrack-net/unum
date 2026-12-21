@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/request_card.dart';
+import 'package:unum_app/src/chat/streaming_reply.dart';
 import 'package:unum_app/src/chat/transcript_scroll.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/demo/demo_session.dart';
@@ -101,6 +102,93 @@ void _resume(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('tool gaps keep the same group, transcript extent and stop ring', (tester) async {
+    final backend = await _mount(tester);
+    final socket = backend.sockets.single;
+    socket.snapshot(const [
+      UserItem('inspect'),
+      ToolItem('a', 'env_list_dir', {}, ok: true),
+      ToolItem('b', 'env_read_file', {}),
+    ], running: true);
+    Future<void> frame() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+    }
+
+    await frame();
+    final group = find.byType(TRChatToolDisclosure);
+    final ring = find.descendant(of: find.byType(TRChatComposer), matching: find.byType(TRSpinner));
+    final stop = tester.element(ring);
+    final spinner = find.descendant(of: group, matching: find.byType(TRSpinner));
+    final leading = tester.element(spinner);
+    final rect = tester.getRect(group);
+    final scroll = tester
+        .widgetList<Scrollable>(find.byType(Scrollable))
+        .map((w) => w.controller)
+        .whereType<TranscriptController>()
+        .single;
+    final extent = scroll.position.maxScrollExtent;
+    for (final event in const [
+      ToolResultEvent('b', true, 'ok'),
+      ToolCallEvent('c', 'env_exec', {}),
+      ToolResultEvent('c', true, 'ok'),
+    ]) {
+      socket.frames.add(event);
+      await frame();
+      expect(tester.getRect(group), rect);
+      expect(tester.widget<TRChatToolDisclosure>(group).status, TRChatToolStatus.running);
+      expect(tester.element(ring), same(stop));
+      expect(tester.element(spinner), same(leading));
+      expect(scroll.position.maxScrollExtent, extent);
+      expect(find.byType(TRChatStatusRow), findsNothing);
+    }
+    socket.frames.add(const AssistantDelta('All done'));
+    await frame();
+    expect(tester.widget<TRChatToolDisclosure>(group).status, TRChatToolStatus.succeeded);
+    expect(tester.element(ring), same(stop));
+    expect(spinner, findsNothing);
+    socket.frames.add(const TurnDone());
+    await frame();
+    expect(ring, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('tool-only ending reveals actions without shifting the last row', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot([
+      for (var i = 0; i < 10; i++) ...[UserItem('question $i'), AssistantItem('previous $i')],
+      const UserItem('inspect'),
+      const AssistantItem('Checking'),
+      const ToolItem('a', 'env_list_dir', {}, ok: true),
+      const ToolItem('b', 'env_read_file', {}, ok: true),
+    ], running: true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    final scroll = tester
+        .widgetList<Scrollable>(find.byType(Scrollable))
+        .map((w) => w.controller)
+        .whereType<TranscriptController>()
+        .single;
+    final extent = scroll.position.maxScrollExtent;
+    expect(extent, greaterThan(0));
+    final group = find.byType(TRChatToolDisclosure);
+    final rect = tester.getRect(group);
+    final fade = find.descendant(of: find.byType(ReplyActions).last, matching: find.byType(Opacity)).first;
+    socket.frames.add(const TurnDone());
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(TRMotion.slow ~/ 2);
+    expect(tester.widget<Opacity>(fade).opacity, inExclusiveRange(0, 1));
+    expect(tester.getRect(group), rect);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Opacity>(fade).opacity, 1);
+    expect(scroll.position.maxScrollExtent, extent);
+    expect(tester.getRect(group), rect);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('sending glides from the previous position to the new turn', (tester) async {
     final backend = await _mount(tester);
     backend.sockets.single.snapshot([
@@ -177,6 +265,7 @@ void main() {
     );
     first.snapshot(const [UserItem('original'), request], running: true);
     await tester.pumpAndSettle();
+    expect(_composer(tester).showStopProgress, isFalse);
     final responder = tester.widget<RequestCard>(find.byType(RequestCard)).responder;
     final stop = _composer(tester).onStop!;
     responder.choose('r', 0);

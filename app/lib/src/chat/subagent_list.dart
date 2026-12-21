@@ -18,20 +18,31 @@ class SubagentList extends StatelessWidget {
     if (runs.isEmpty) return const SizedBox.shrink();
     final l = context.l10n;
     final active = runs.any((run) => run.active);
+    final working = runs.any((run) => run.active && run.status != 'waiting_for_approval');
     return TRListCard(
       header: TRSectionHeader(
         title: l.agentsSummary('${runs.where((r) => !r.active).length}/${runs.length}'),
-        trailing: Visibility(
-          maintainState: true,
-          maintainAnimation: true,
-          maintainSize: true,
-          visible: active && onStopAll != null,
-          child: TRIconButton(
-            appearance: TRAppearance.ghost,
-            icon: const Icon(LucideIcons.square),
-            label: l.agentsStopAll,
-            onPressed: active ? onStopAll : null,
-          ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: TRSpacing.small,
+          children: [
+            Visibility.maintain(
+              visible: working,
+              child: TickerMode(enabled: working, child: const TRSpinner()),
+            ),
+            Visibility(
+              maintainState: true,
+              maintainAnimation: true,
+              maintainSize: true,
+              visible: active && onStopAll != null,
+              child: TRIconButton(
+                appearance: TRAppearance.ghost,
+                icon: const Icon(LucideIcons.square),
+                label: l.agentsStopAll,
+                onPressed: active ? onStopAll : null,
+              ),
+            ),
+          ],
         ),
       ),
       children: [

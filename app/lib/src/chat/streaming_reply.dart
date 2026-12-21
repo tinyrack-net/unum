@@ -4,8 +4,35 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../widgets.dart' show secondaryActionSize;
 import 'chat_markdown.dart';
 import 'reply_fade.dart';
+
+/// Keep the action rail mounted while the live turn finishes. Restored turns
+/// start opaque; a pending turn reserves space without mounting any controls.
+class ReplyActions extends StatelessWidget {
+  const ReplyActions({required this.child, this.fresh = false, super.key});
+
+  final Widget? child;
+  final bool fresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = child ?? SizedBox(height: TRControlMetrics.heightOf(secondaryActionSize(context)));
+    if (MediaQuery.disableAnimationsOf(context)) return content;
+    final target = child == null ? 0.0 : 1.0;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: fresh ? 0.0 : target, end: target),
+      duration: TRMotion.slow,
+      curve: TRMotion.easeOut,
+      builder: (_, value, child) => IgnorePointer(
+        ignoring: value == 0,
+        child: Opacity(opacity: value, child: child),
+      ),
+      child: content,
+    );
+  }
+}
 
 /// Pace only the live tail. History and the canonical text used for copying
 /// never depend on animation frames or network chunk boundaries.
@@ -69,15 +96,13 @@ class _StreamingReplyState extends State<StreamingReply> {
       body: !reduceMotion && (live || (_finishing && widget.text.length <= 512))
           ? ReplyFade(added: _added, child: body)
           : body,
-      footer: widget.complete
-          ? TweenAnimationBuilder<double>(
-              tween: Tween(begin: _finishing && !reduceMotion ? 0 : 1, end: 1),
-              duration: reduceMotion ? Duration.zero : TRMotion.fast,
-              builder: (_, value, child) => Opacity(opacity: value, child: child),
-              child: widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage),
+      footer: widget.complete || widget.streaming
+          ? ReplyActions(
+              fresh: _finishing,
+              child: widget.complete
+                  ? widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage)
+                  : null,
             )
-          : widget.streaming
-          ? const SizedBox.shrink()
           : null,
     );
   }
