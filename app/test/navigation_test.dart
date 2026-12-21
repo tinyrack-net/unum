@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/model_picker.dart';
@@ -516,7 +517,10 @@ void main() {
         router.go(list);
         await check(list);
         if (slug == 'notes') {
-          expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isFalse);
+          expect(find.byType(EditableText), findsNothing);
+          await t.tap(find.byIcon(LucideIcons.search).last);
+          await t.pumpAndSettle();
+          expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
           await t.enterText(find.byType(EditableText), 'Example');
           await t.pump(const Duration(milliseconds: 350));
         }

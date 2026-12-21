@@ -101,7 +101,10 @@ void main() {
       expect(session.api.reads, 2);
       if (page.key != 'envs') {
         final viewer = page.key.endsWith('viewer');
-        expect(find.byType(SettingsSearch), viewer ? findsOneWidget : findsNothing);
+        expect(
+          find.byType(SettingsSearch),
+          viewer && !page.key.startsWith('files') ? findsOneWidget : findsNothing,
+        );
         expect(find.byType(TRSelect<int>), viewer ? findsNothing : findsOneWidget);
         if (page.key.startsWith('files')) {
           expect(find.byIcon(LucideIcons.listFilter), viewer ? findsOneWidget : findsNothing);

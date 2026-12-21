@@ -77,12 +77,126 @@ final class Editing extends SettingsPattern {
 /// Category titles and introductions are an inseparable pair. Search,
 /// viewers and editors instead supply a title specific to their own task.
 class SettingsHeading {
-  const SettingsHeading.category(SettingsCategory category) : _category = category, _title = null;
-  SettingsHeading.secondary(String title) : this._custom(TRPaneTitle.text(title));
-  const SettingsHeading._custom(TRPaneTitle title) : _title = title, _category = null;
+  const SettingsHeading.category(SettingsCategory category)
+    : _text = null,
+      _category = category,
+      _title = null;
+  const SettingsHeading.secondary(String title) : _text = title, _category = null, _title = null;
+  const SettingsHeading._custom(TRPaneTitle title) : _text = null, _title = title, _category = null;
 
   final SettingsCategory? _category;
+  final String? _text;
   final TRPaneTitle? _title;
+}
+
+/// Browsers share the existing pane and scroll surface; search replaces only
+/// its heading. The page owns the query so switching views never drops it.
+class BrowseTools {
+  const BrowseTools({
+    required this.controller,
+    required this.placeholder,
+    required this.changed,
+    required this.searching,
+    required this.toggle,
+    this.filter,
+    this.view,
+  });
+  final TextEditingController controller;
+  final String placeholder;
+  final ValueChanged<String> changed;
+  final bool searching;
+  final VoidCallback toggle;
+  final Widget? filter, view;
+
+  Widget header(BuildContext context, String title, Widget? leading, SettingsPattern pattern) {
+    void close() {
+      if (controller.text.isNotEmpty) {
+        controller.clear();
+        changed('');
+      }
+      toggle();
+    }
+
+    final actions = <Widget>[
+      if (!searching)
+        TRIconButton(
+          appearance: TRAppearance.ghost,
+          label: context.l10n.commonSearch,
+          icon: const Icon(LucideIcons.search),
+          onPressed: toggle,
+        ),
+      ?filter,
+      ?view,
+      if (pattern case Collection(create: final add?) when !searching)
+        TRIconButton(
+          label: add.label,
+          icon: const Icon(LucideIcons.plus),
+          appearance: TRAppearance.ghost,
+          onPressed: add.invoke,
+        ),
+    ];
+    final start = searching
+        ? TRIconButton(
+            appearance: TRAppearance.ghost,
+            label: context.l10n.commonBack,
+            icon: const Icon(LucideIcons.arrowLeft),
+            onPressed: close,
+          )
+        : leading;
+    // Keep the same trailing rail and hit targets when the title becomes a field.
+    final header = TRPaneHeader.standard(
+      title: TRPaneTitle.custom(
+        Row(
+          spacing: TRSpacing.small,
+          children: [
+            Expanded(
+              child: searching
+                  ? SettingsSearch.live(
+                      controller: controller,
+                      placeholder: placeholder,
+                      onChanged: changed,
+                      autofocus: true,
+                      showIcon: false,
+                    )
+                  : Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+            ...actions,
+          ],
+        ),
+      ),
+      contentMaxWidth: pageMaxWidth,
+      leading: start == null ? null : TRPaneLeading.custom(start),
+    );
+    return searching
+        ? CallbackShortcuts(
+            bindings: {const SingleActivator(LogicalKeyboardKey.escape): close},
+            child: header,
+          )
+        : header;
+  }
+
+  static Widget choices({
+    required String label,
+    required Map<String, String> items,
+    required String value,
+    required ValueChanged<String?> change,
+    bool enabled = true,
+  }) => TRMenu.icon(
+    enabled: enabled,
+    label: '$label: ${items[value] ?? value}',
+    icon: const Icon(LucideIcons.listFilter),
+    menuChildren: [
+      TRMenuGroupLabel(child: Text(label)),
+      for (final item in items.entries)
+        TRMenuRadioItem<String>(
+          groupValue: value,
+          value: item.key,
+          closeOnActivate: true,
+          onChanged: change,
+          child: Text(item.value),
+        ),
+    ],
+  );
 }
 
 class SettingsPage extends StatelessWidget {
@@ -92,6 +206,7 @@ class SettingsPage extends StatelessWidget {
     required this.children,
     this.leading,
     this.searchBar,
+    this.tools,
     this.error,
     this.retry,
     super.key,
@@ -101,12 +216,13 @@ class SettingsPage extends StatelessWidget {
   /// A lazy workspace supplies its own scrolling body, including inline errors.
   SettingsPage.workspace({
     required Workspace this.pattern,
-    required TRPaneTitle title,
+    required String title,
     required Widget this.viewport,
+    this.tools,
     this.leading,
     super.key,
   }) : document = false,
-       heading = SettingsHeading._custom(title),
+       heading = SettingsHeading.secondary(title),
        children = const [],
        searchBar = null,
        error = null,
@@ -122,10 +238,12 @@ class SettingsPage extends StatelessWidget {
     this.error,
     this.retry,
     super.key,
-  }) : document = true,
+  }) : tools = null,
+       document = true,
        heading = SettingsHeading._custom(title),
        viewport = null,
        searchBar = null;
+  final BrowseTools? tools;
   final bool document;
   final SettingsPattern pattern;
   final SettingsHeading heading;
@@ -137,12 +255,15 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final category = heading._category;
-    final header = TRPaneHeader.standard(
-      title: category == null ? heading._title! : TRPaneTitle.text(category.label(context.l10n)),
-      leading: leading == null ? null : TRPaneLeading.custom(leading!),
-      contentMaxWidth: document ? null : pageMaxWidth,
-      paneActions: pattern.actions,
-    );
+    final title = category?.label(context.l10n) ?? heading._text;
+    final header =
+        tools?.header(context, title!, leading, pattern) ??
+        TRPaneHeader.standard(
+          title: heading._title ?? TRPaneTitle.text(title!),
+          leading: leading == null ? null : TRPaneLeading.custom(leading!),
+          contentMaxWidth: document ? null : pageMaxWidth,
+          paneActions: pattern.actions,
+        );
     final compact =
         (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass ??
             TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
@@ -176,7 +297,7 @@ class SettingsPage extends StatelessWidget {
           )
         : PageBody(
             pinned: searchBar,
-            keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
+            keepTitle: tools != null || pattern is Editing || pattern is Workspace || pattern is Detail,
             header: header,
             children: [
               if (category != null)
@@ -323,12 +444,13 @@ class SettingsSearch extends StatelessWidget {
     required this.placeholder,
     required this.onChanged,
     this.autofocus = false,
+    this.showIcon = true,
     super.key,
   });
   final TextEditingController controller;
   final String placeholder;
   final ValueChanged<String> onChanged;
-  final bool autofocus;
+  final bool autofocus, showIcon;
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: controller,
@@ -336,7 +458,7 @@ class SettingsSearch extends StatelessWidget {
       controller: controller,
       placeholder: placeholder,
       autofocus: autofocus,
-      leadingIcon: LucideIcons.search,
+      leadingIcon: showIcon ? LucideIcons.search : null,
       onChanged: onChanged,
       trailingAction: value.text.isEmpty
           ? null

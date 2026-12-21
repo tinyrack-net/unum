@@ -122,6 +122,14 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
   late final api = widget.session.api;
   ScheduleIndex? index;
   String filter = 'all';
+  final search = TextEditingController();
+  bool searching = false;
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
   List<ScheduleRun> runs = [];
   Query<List<ScheduleRun>> _history(String id) =>
       widget.session.queries.key(('schedules', id), (api) => api.scheduleHistory(id, 0));
@@ -255,11 +263,34 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
       );
     }
     final policy = !widget.viewer && selected == null && !editing;
+    final term = search.text.trim().toLowerCase();
     final visible = widget.viewer
-        ? data?.tasks.where((x) => filter == 'all' || x.state == filter).toList() ?? []
+        ? data?.tasks
+                  .where((x) => (filter == 'all' || x.state == filter) && x.name.toLowerCase().contains(term))
+                  .toList() ??
+              []
         : const <ScheduledTask>[];
     return SettingsPage(
       key: ValueKey(selected),
+      tools: widget.viewer && selected == null
+          ? BrowseTools(
+              controller: search,
+              placeholder: context.l10n.commonSearch,
+              changed: (_) => setState(() {}),
+              searching: searching,
+              toggle: () => setState(() => searching = !searching),
+              filter: BrowseTools.choices(
+                label: context.l10n.schedulesTasks,
+                items: {
+                  for (final f in ['all', 'active', 'paused', 'completed', 'blocked']) f: _state(f),
+                },
+                value: filter,
+                change: (f) {
+                  if (f != null) setState(() => filter = f);
+                },
+              ),
+            )
+          : null,
       pattern: policy
           ? const Preferences()
           : selected == null
@@ -312,22 +343,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
             ],
           ),
         ] else if (widget.viewer && selected == null && (data != null || busy)) ...[
-          TRSettingsForm(
-            children: [
-              TRSelect<String>.controlled(
-                label: context.l10n.schedulesTasks,
-                presentation: TRSelectPresentation.adaptive(context),
-                value: filter,
-                items: [
-                  for (final f in ['all', 'active', 'paused', 'completed', 'blocked'])
-                    TRSelectItem(value: f, label: _state(f)),
-                ],
-                onValueChange: (f) {
-                  if (f != null) setState(() => filter = f);
-                },
-              ),
-            ],
-          ),
+          if (filter != 'all') TRText(_state(filter)),
           if (data == null)
             const LoadingRegion(
               child: TRSettingsGroup(
@@ -345,8 +361,16 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
             if (visible.isEmpty)
               SettingsEmptyState.action(
                 context.l10n.schedulesEmpty,
-                description: filter == "all" ? context.l10n.scheduleNew : _state("all"),
-                onPressed: busy ? null : () => filter == "all" ? edit() : setState(() => filter = "all"),
+                description: term.isNotEmpty
+                    ? context.l10n.filesClear
+                    : filter == "all"
+                    ? context.l10n.scheduleNew
+                    : _state("all"),
+                onPressed: busy
+                    ? null
+                    : term.isNotEmpty
+                    ? () => setState(search.clear)
+                    : () => filter == "all" ? edit() : setState(() => filter = "all"),
               )
             else
               TRSettingsGroup(
