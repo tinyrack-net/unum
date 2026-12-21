@@ -808,31 +808,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       keepTitle: _link != _Link.online,
       header: TRPaneHeader(
         leading: HomeShell.menuButton,
-        title: Row(
-          children: [
-            Expanded(
-              child: _loading && title == null
-                  ? const LoadingRegion(child: LoadingLine(.42))
-                  : Text(
-                      title ?? context.l10n.chatNewConversation,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-            ),
-            TRChatConnectionDot(
-              state: switch (_link) {
-                _Link.online => TRChatConnection.connected,
-                _Link.connecting => TRChatConnection.connecting,
-                _Link.offline => TRChatConnection.disconnected,
-              },
-              label: switch (_link) {
-                _Link.online => context.l10n.requestConnected,
-                _Link.offline => context.l10n.chatOfflineReconnecting,
-                _Link.connecting => context.l10n.chatConnecting,
-              },
-            ),
-          ],
-        ),
+        title: _loading && title == null
+            ? const LoadingRegion(child: LoadingLine(.42))
+            : Text(title ?? context.l10n.chatNewConversation, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
       body: Builder(
         builder: (context) => Padding(

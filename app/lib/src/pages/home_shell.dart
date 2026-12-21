@@ -59,7 +59,7 @@ class HomeShell extends StatefulWidget {
     builder: (context) => Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const _MenuTrigger(),
+        TRAppShellTrigger(icon: const Icon(LucideIcons.menu), label: context.l10n.homeOpenNavigation),
         TRAppShellSidebarToggle(icon: Icon(LucideIcons.panelLeft), label: context.l10n.homeToggleSidebar),
       ],
     ),
@@ -1110,41 +1110,6 @@ class _ActivityMarker extends StatelessWidget {
     return Semantics(
       label: label,
       child: TRTooltip(message: label, child: status.marker(context)),
-    );
-  }
-}
-
-class _MenuTrigger extends StatelessWidget {
-  const _MenuTrigger();
-  @override
-  Widget build(BuildContext context) {
-    final session = context.findAncestorWidgetOfExactType<HomeShell>()?.session;
-    final label = context.l10n.homeOpenNavigation;
-    const icon = Icon(LucideIcons.menu);
-    if (session == null || !_mobile(context)) return TRAppShellTrigger(icon: icon, label: label);
-    return ListenableBuilder(
-      listenable: session.activity,
-      builder: (context, _) {
-        final signal = _Signal.highest(session.activity.all);
-        if (signal == null) return TRAppShellTrigger(icon: icon, label: label);
-        return TRAppShellTrigger(
-          label: '$label · ${signal.label(context.l10n)}',
-          icon: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              icon,
-              PositionedDirectional(
-                top: -TRSpacing.small,
-                end: -TRSpacing.small,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(shape: BoxShape.circle, color: context.tinyrackTheme.surface),
-                  child: signal.marker(context),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
     );
   }
 }
