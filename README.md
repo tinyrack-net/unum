@@ -387,8 +387,27 @@ text projection, not a browser. SVG supports passive vector primitives only.
 No document is sent to an external conversion service.
 
 New image uploads retain their original bytes, including metadata, when saved
-or copied to a project. Only model inputs are oriented, scaled and re-encoded.
+or copied to a project. Model inputs and gallery thumbnails are separate
+oriented, scaled and re-encoded derivatives.
 Old uploads remain available as stored; discarded originals cannot be restored.
+
+Chat attachments and the date-grouped Files gallery share a preview pipeline.
+Pinch the grid or use its size menu; long-press to select files. Bulk actions
+apply once per underlying file even when it appears in several transfers.
+The viewer navigates the originating message or filtered results. Its thumbnail
+strip, original conversation and retention details, and document search are
+available without closing it. Multi-page PDFs have a separate page strip.
+
+Authenticated image and audio thumbnails are generated on demand and cached in the
+configured object store under `unum/thumbnails/`. The original attachment
+record governs access and cleanup. PNG derivatives are at most 320 pixels
+on the long edge, without source metadata. Older servers and unsupported
+images fall back to bounded client reads. MP3, FLAC and AAC (ADTS or M4A) waveforms use actual samples from a bounded
+opening excerpt (up to 4 MiB input and 480,000 frames), not the whole track.
+Other tiles use document excerpts,
+first pages, or inert media metadata from the client; embedded posters and
+PCM WAV waveforms do not require starting a player. Unavailable or oversized
+previews retain a type icon. No thumbnail is required for export.
 
 ## Conversation context
 

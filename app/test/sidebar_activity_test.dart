@@ -1,4 +1,4 @@
-import 'dart:ui' show ViewFocusEvent, ViewFocusState, ViewFocusDirection;
+import 'dart:ui' show PointerDeviceKind, ViewFocusEvent, ViewFocusState, ViewFocusDirection;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +29,47 @@ Future<DemoSession> showChat(WidgetTester t, String scenario, {bool mobile = fal
 }
 
 void main() {
+  testWidgets('desktop activity shares the menu slot and returns after dismissal', (t) async {
+    final session = await showChat(t, 'chat.activity');
+    final title = find.text('Dependency audit');
+    final row = find.ancestor(of: title, matching: find.byType(TRNavigationRow));
+    final menu = find.descendant(of: row, matching: find.byType(TRMenu));
+    final spinner = find.descendant(of: row, matching: find.byType(TRSpinner));
+    double opacity(Finder child) => t
+        .widget<AnimatedOpacity>(find.ancestor(of: child, matching: find.byType(AnimatedOpacity)).first)
+        .opacity;
+    final bounds = t.getRect(title);
+    expect(t.getCenter(spinner), t.getCenter(menu));
+    expect(opacity(menu), 0);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer();
+    await mouse.moveTo(bounds.center);
+    await t.pump();
+    expect(opacity(menu), 1);
+    expect(opacity(spinner), 0);
+    expect(t.getRect(title), bounds);
+    await t.tap(menu);
+    await t.pump();
+    await mouse.moveTo(const Offset(700, 500));
+    await t.pump();
+    expect(opacity(menu), 1);
+    session.activity.seed([ConversationActivity(id: 'audit', outcome: 'completed', resultSeq: 1)]);
+    await t.pump();
+    expect(find.text('Delete'), findsOneWidget);
+    await t.tapAt(const Offset(700, 500));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 200));
+    expect(opacity(menu), 0);
+    final dot = find.descendant(
+      of: row,
+      matching: find.byWidgetPredicate((w) => w is TRTooltip && w.message == 'Unread result'),
+    );
+    expect(t.getCenter(dot), t.getCenter(menu));
+    expect(t.getRect(title), bounds);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('a folded project summarizes its chats, expanded rows show their own signals', (t) async {
     await showChat(t, 'chat.activity');
     Finder labels(String text) => find.byWidgetPredicate((w) => w is TRTooltip && w.message == text);

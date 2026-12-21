@@ -10,6 +10,7 @@ import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/loading.dart';
+import 'package:unum_app/src/files/thumbnail.dart';
 import 'package:unum_app/src/pages/files_page.dart';
 import 'package:unum_app/src/pages/notes_page.dart';
 import 'package:unum_app/src/pages/home_shell.dart';
@@ -202,16 +203,18 @@ void main() {
     expect(api.projectsPending, hasLength(1));
     expect(find.text('No saved notes.'), findsOneWidget);
   });
-  testWidgets('pending files reserve the real rows; refresh keeps data until empty response', (tester) async {
+  testWidgets('pending files reserve gallery squares; refresh keeps data until empty response', (
+    tester,
+  ) async {
     final session = _Session();
     await tester.pumpWidget(_app(FilesSettings(session: session, viewer: true)));
     expect(find.byType(TRSpinner), findsNothing);
     expect(find.bySemanticsLabel('Loading page'), findsOneWidget);
-    final rows = find.descendant(of: find.byType(TRSettingsGroup), matching: find.byType(TRNavigationRow));
-    expect(rows, findsNWidgets(3));
-    final bounds = tester.getRect(rows.first);
-    final next = tester.getRect(rows.at(1));
-    expect(next.top, greaterThan(bounds.bottom));
+    final squares = find.descendant(of: find.byType(LoadingRegion), matching: find.byType(AspectRatio));
+    final bounds = tester.getRect(squares.first);
+    final next = tester.getRect(squares.at(1));
+    expect(bounds.height, bounds.width);
+    expect(next.left, greaterThan(bounds.right));
     FileTimeline timeline(List<String> names) => FileTimeline(0, names.length, names.length, [
       for (final name in names)
         FileTransfer.fromJson({
@@ -226,8 +229,9 @@ void main() {
     session.api.files.single.complete(timeline(['demo.txt', 'second.txt']));
     await tester.pumpAndSettle();
     expect(find.byType(TRSkeleton), findsNothing);
-    expect(tester.getRect(rows.first), bounds);
-    expect(tester.getRect(rows.at(1)), next);
+    final previews = find.byType(FileThumbnail);
+    expect(tester.getRect(previews.first), bounds);
+    expect(tester.getRect(previews.at(1)), next);
     // A route remount must show cached rows before the new request settles.
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(_app(FilesSettings(session: session, viewer: true)));

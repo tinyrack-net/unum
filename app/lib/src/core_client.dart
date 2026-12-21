@@ -2,6 +2,7 @@ import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -961,6 +962,54 @@ class CoreApi {
       throw ApiException(response.statusCode, currentMessages.coreDownloadFailed);
     }
     return response;
+  }
+
+  Future<Uint8List?> attachmentThumbnail(String id) async {
+    if (config.backend != null) return null;
+    const maxBytes = 512 * 1024;
+    final abort = Completer<void>();
+    final deadline = Timer(const Duration(seconds: 15), abort.complete);
+    try {
+      final request =
+          http.AbortableRequest(
+              'GET',
+              config.http('/api/attachments/${Uri.encodeComponent(id)}/thumbnail'),
+              abortTrigger: abort.future,
+            )
+            ..followRedirects = false
+            ..headers.addAll(_headers);
+      final response = await _http.send(request);
+      final data = BytesBuilder(copy: false);
+      await for (final chunk in response.stream) {
+        if (response.statusCode != 200 ||
+            response.headers['content-type'] != 'image/png' ||
+            data.length + chunk.length > maxBytes) {
+          return null;
+        }
+        data.add(chunk);
+      }
+      final bytes = data.takeBytes();
+      if (bytes.length < 33 || (response.contentLength != null && response.contentLength != bytes.length)) {
+        return null;
+      }
+      final header = ByteData.sublistView(bytes);
+      if (header.getUint32(0) != 0x89504e47 ||
+          header.getUint32(4) != 0x0d0a1a0a ||
+          header.getUint32(8) != 13 ||
+          header.getUint32(12) != 0x49484452 ||
+          header.getUint32(16) == 0 ||
+          header.getUint32(16) > 320 ||
+          header.getUint32(20) == 0 ||
+          header.getUint32(20) > 320) {
+        return null;
+      }
+      return bytes;
+    } catch (_) {
+      // Older servers and removed or unsupported files have no preview.
+      return null;
+    } finally {
+      deadline.cancel();
+    }
   }
 
   Future<List<int>> attachmentBytes(String id) async {

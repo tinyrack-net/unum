@@ -78,10 +78,11 @@ final class Editing extends SettingsPattern {
 /// viewers and editors instead supply a title specific to their own task.
 class SettingsHeading {
   const SettingsHeading.category(SettingsCategory category) : _category = category, _title = null;
-  const SettingsHeading.secondary(String title) : _title = title, _category = null;
+  SettingsHeading.secondary(String title) : this._custom(Text(title));
+  const SettingsHeading._custom(Widget title) : _title = title, _category = null;
 
   final SettingsCategory? _category;
-  final String? _title;
+  final Widget? _title;
 }
 
 class SettingsPage extends StatelessWidget {
@@ -94,7 +95,21 @@ class SettingsPage extends StatelessWidget {
     this.error,
     this.retry,
     super.key,
-  });
+  }) : viewport = null;
+
+  /// A lazy workspace supplies its own scrolling body, including inline errors.
+  SettingsPage.workspace({
+    required Workspace this.pattern,
+    required Widget title,
+    required Widget this.viewport,
+    this.leading,
+    super.key,
+  }) : heading = SettingsHeading._custom(title),
+       children = const [],
+       searchBar = null,
+       error = null,
+       retry = null;
+  final Widget? viewport;
   final SettingsPattern pattern;
   final SettingsHeading heading;
   final Widget? leading, searchBar;
@@ -105,15 +120,21 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final category = heading._category;
+    final header = TRPaneHeader(
+      title: category == null ? heading._title! : Text(category.label(context.l10n)),
+      leading: leading,
+      contentMaxWidth: pageMaxWidth,
+      paneActions: pattern.actions,
+    );
+    if (viewport case final content?) {
+      final pane = TRFloatingPane(keepTitle: true, header: header, body: content);
+      final compact = TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact;
+      return compact ? pane : TRUiDensityScope(controlSize: TRUiSize.lg, child: pane);
+    }
     final body = PageBody(
       pinned: searchBar,
       keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
-      header: TRPaneHeader(
-        title: Text(category?.label(context.l10n) ?? heading._title!),
-        leading: leading,
-        contentMaxWidth: pageMaxWidth,
-        paneActions: pattern.actions,
-      ),
+      header: header,
       children: [
         if (category != null)
           TRText(category.description(context.l10n), variant: TRTextVariant.bodySm, color: TRTextColor.muted),

@@ -1,0 +1,180 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/attachments.dart';
+import 'package:unum_app/src/chat/chat_page.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/files/actions.dart';
+import 'package:unum_app/src/files/thumbnail.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/session.dart';
+
+const first = ChatAttachment('a', 'one.txt', 'text/plain', 1, null, null);
+const second = ChatAttachment('b', 'two.txt', 'text/plain', 1, null, null);
+const expired = ChatAttachment('c', 'expired.txt', 'text/plain', 1, null, null, 'expired');
+const removed = ChatAttachment('d', 'removed.txt', 'text/plain', 1, null, null, 'deleted');
+
+class _Api extends CoreApi {
+  _Api() : super(const CoreConfig(baseUrl: 'http://localhost'));
+  final reads = <String>[];
+  final discarded = <String>[];
+
+  @override
+  Future<Uint8List?> attachmentThumbnail(String id) async => null;
+
+  @override
+  Future<List<int>> attachmentBytes(String id) async {
+    reads.add(id);
+    return utf8.encode(id);
+  }
+
+  @override
+  Future<void> discardAttachment(String id) async => discarded.add(id);
+}
+
+class _Session extends AppSession {
+  _Session() : super.demo();
+  @override
+  final api = _Api();
+}
+
+Widget _app(Widget child) => MaterialApp(
+  localizationsDelegates: appDelegates,
+  theme: TinyrackTheme.light(),
+  home: Scaffold(body: child),
+);
+
+void main() {
+  testWidgets('user files and adjacent assistant files form separate galleries across text', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    await t.binding.setSurfaceSize(const Size(900, 1300));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(
+      _app(
+        ReadOnlyTranscript(
+          session: session,
+          items: const [
+            UserItem('question', attachments: [first, second]),
+            AssistantAttachmentItem(second),
+            AssistantAttachmentItem(first),
+            AssistantItem('break'),
+            AssistantAttachmentItem(second),
+          ],
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final grids = t.widgetList<AttachmentGrid>(find.byType(AttachmentGrid)).toList();
+    expect(grids.map((g) => g.files), [
+      [first, second],
+      [second, first],
+      [second],
+    ]);
+    expect(grids.map((g) => g.alignment), [WrapAlignment.end, WrapAlignment.start, WrapAlignment.start]);
+    expect(find.text('question'), findsOneWidget);
+    expect(
+      t.getTopLeft(find.text(first.name).first).dx,
+      greaterThan(t.getTopLeft(find.text(second.name).at(1)).dx),
+    );
+  });
+
+  testWidgets('grid wraps, retains sources, and skips unavailable files in preview and download', (t) async {
+    final api = _Api();
+    Widget grid(double width, List<ChatAttachment> files) =>
+        _app(SizedBox(width: width, child: AttachmentGrid(api, files)));
+    await t.pumpWidget(grid(272, [first, expired, second]));
+    await t.pumpAndSettle();
+    final thumbnails = find.byType(FileThumbnail);
+    final original = t.widget<FileThumbnail>(thumbnails.first).source;
+    expect(t.getTopLeft(find.text(first.name)).dy, t.getTopLeft(find.text(currentMessages.filesExpired)).dy);
+    expect(t.getTopLeft(thumbnails.last).dy, greaterThan(t.getBottomLeft(thumbnails.first).dy));
+    await t.pumpWidget(grid(720, [first, expired, second, removed]));
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(thumbnails.last).dy, t.getTopLeft(thumbnails.first).dy);
+    expect(t.widget<FileThumbnail>(thumbnails.first).source, same(original));
+    expect(thumbnails, findsNWidgets(2));
+    expect(find.byType(TRContextMenu), findsNWidgets(2));
+    expect(find.byIcon(LucideIcons.download), findsNothing);
+    expect(find.text(currentMessages.filesExpired), findsOneWidget);
+    expect(find.text(currentMessages.filesRemoved), findsOneWidget);
+    await t.tapAt(t.getCenter(thumbnails.last));
+    await t.pumpAndSettle();
+    expect(find.text(second.name), findsOneWidget);
+    expect(find.text('2 / 2'), findsOneWidget);
+    await t.tap(find.byIcon(LucideIcons.chevronLeft));
+    await t.pumpAndSettle();
+    expect(find.text(first.name), findsOneWidget);
+    expect(api.reads, isNot(contains(expired.id)));
+    expect(api.reads, isNot(contains(removed.id)));
+  });
+
+  testWidgets('six files balance across two rows instead of leaving a single orphan', (t) async {
+    final files = [for (var i = 0; i < 6; i++) ChatAttachment('$i', '$i.txt', 'text/plain', 1, null, null)];
+    await t.pumpWidget(_app(SizedBox(width: 580, child: AttachmentGrid(_Api(), files))));
+    await t.pumpAndSettle();
+    final tiles = find.byType(TRCard);
+    expect(t.getRect(tiles.at(2)).top, t.getRect(tiles.first).top);
+    expect(t.getRect(tiles.at(3)).top, t.getRect(tiles.last).top);
+    expect(t.getRect(tiles.at(3)).top - t.getRect(tiles.first).bottom, TRSpacing.small);
+  });
+
+  testWidgets('image trio has no visible labels but supports long press and accessible names', (t) async {
+    const photos = [
+      ChatAttachment('a', 'cover.png', 'image/png', 1, 160, 96),
+      ChatAttachment('b', 'chart.png', 'image/png', 1, 160, 96),
+      ChatAttachment('c', 'map.png', 'image/png', 1, 160, 96),
+    ];
+    await t.pumpWidget(_app(SizedBox(width: 340, child: AttachmentGrid(_Api(), photos))));
+    await t.pumpAndSettle();
+    final cards = find.byType(TRCard);
+    expect(t.getTopLeft(cards.first).dy, t.getTopLeft(cards.last).dy);
+    expect(t.getRect(cards.last).right, closeTo(340, .01));
+    for (final photo in photos) {
+      expect(find.text(photo.name), findsNothing);
+      expect(find.bySemanticsLabel(photo.name), findsOneWidget);
+    }
+    expect(find.text('1 B'), findsNothing);
+    await t.longPress(cards.first);
+    await t.pumpAndSettle();
+    expect(
+      find.text(mobileShare ? currentMessages.viewerShare : currentMessages.chatDownload),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('same names retain distinct identities across reorder but not a session change', (t) async {
+    const other = ChatAttachment('other', 'one.txt', 'text/plain', 1, null, null);
+    final api = _Api();
+    final thumbnails = find.byType(FileThumbnail);
+    await t.pumpWidget(_app(AttachmentGrid(api, const [first, other])));
+    final original = t.widget<FileThumbnail>(thumbnails.first).source;
+    expect(t.widget<FileThumbnail>(thumbnails.last).source, isNot(same(original)));
+    await t.pumpWidget(_app(AttachmentGrid(api, const [other, first])));
+    expect(t.widget<FileThumbnail>(thumbnails.last).source, same(original));
+    await t.pumpWidget(_app(AttachmentGrid(_Api(), const [other, first])));
+    expect(t.widget<FileThumbnail>(thumbnails.last).source, isNot(same(original)));
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+  });
+
+  testWidgets('ready draft chips open as a gallery without consuming the draft', (t) async {
+    final api = _Api();
+    final draft = DraftAttachments(api)..putBack([first, second]);
+    addTearDown(draft.detach);
+    await t.pumpWidget(_app(Builder(builder: (context) => Row(children: draft.chips(context)))));
+    await t.tap(find.text(first.name));
+    await t.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    expect(draft.take(), [first, second]);
+    expect(api.discarded, isEmpty);
+  });
+}

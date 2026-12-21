@@ -1,0 +1,390 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/files/thumbnail.dart';
+import 'package:unum_app/src/files/viewer.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+
+class _InfoApi implements CoreApi {
+  @override
+  CoreConfig get config => const CoreConfig(baseUrl: 'test');
+  int lookups = 0;
+  List<FileTransfer>? transfers;
+  @override
+  Future<FileTimeline> fileTimeline() async {
+    lookups++;
+    if (transfers == null) throw const ApiException(503, 'private');
+    return FileTimeline(30, 1, 1, transfers!);
+  }
+
+  @override
+  Future<List<int>> attachmentBytes(String id) async => [65];
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
+}
+
+FileTransfer _transfer(String? title, {String id = 'a', bool kept = false}) => FileTransfer.fromJson({
+  'file': {'name': 'a.txt', 'id': id, 'mime': 'text/plain', 'size': 1},
+  'sent_at': 1,
+  'received': true,
+  'conversation': 'origin',
+  'title': title,
+  'kept': kept,
+  if (!kept) 'expires_at': 2000000000,
+});
+
+FileSource photo(String name) => FileSource.memory(
+  name,
+  base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  ),
+);
+
+Future<void> open(
+  WidgetTester tester,
+  FileSource file,
+  List<FileSource> gallery, {
+  double width = 390,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = Size(width, 800);
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(
+    MaterialApp(
+      localizationsDelegates: appDelegates,
+      theme: TinyrackTheme.light(),
+      home: Scaffold(
+        body: FileWorkspace(
+          child: Builder(
+            builder: (context) => Center(
+              child: TRButton(
+                onPressed: () => viewFile(context, file, gallery: gallery),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.tap(find.text('open'));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  for (final width in [390.0, 1800.0]) {
+    testWidgets('chat info resolves by id on demand and opens the original conversation at $width', (
+      t,
+    ) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 800);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final original = _transfer('Original');
+      final api = _InfoApi()..transfers = [_transfer('Resend'), original, _transfer('Other', id: 'b')];
+      final source = FileSource.attachment(api, original.file);
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (_, _) => Scaffold(
+              body: FileWorkspace(
+                child: Builder(
+                  builder: (context) =>
+                      TRButton(onPressed: () => viewFile(context, source), child: const Text('open')),
+                ),
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/c/origin',
+            builder: (_, _) => const Scaffold(body: Text('At origin')),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await t.pumpWidget(
+        MaterialApp.router(
+          routerConfig: router,
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('open'));
+      await t.pumpAndSettle();
+      expect(api.lookups, 0);
+      await t.tap(find.byIcon(LucideIcons.info));
+      await t.pumpAndSettle();
+      expect(api.lookups, 1);
+      expect(find.textContaining('Auto-delete:'), findsOneWidget);
+      await t.tap(find.text('Original'));
+      await t.pumpAndSettle();
+      expect(find.text('At origin'), findsOneWidget);
+      expect(find.byIcon(LucideIcons.info), findsNothing);
+    });
+  }
+
+  testWidgets('gallery metadata survives a deleted chat without a lookup or link', (t) async {
+    final api = _InfoApi();
+    final deleted = _transfer(null, kept: true);
+    final source = FileSource.attachment(api, deleted.file, transfer: deleted);
+    await open(t, source, [source]);
+    await t.tap(find.byIcon(LucideIcons.info));
+    await t.pumpAndSettle();
+    expect(api.lookups, 0);
+    expect(find.text('Keep forever'), findsOneWidget);
+    final row = find.ancestor(of: find.text('Deleted chat'), matching: find.byType(TRNavigationRow));
+    expect(t.widget<TRNavigationRow>(row).onPressed, isNull);
+  });
+
+  testWidgets('failed and missing timeline entries leave local details visible', (t) async {
+    final api = _InfoApi();
+    final source = FileSource.attachment(api, _transfer('Gone').file);
+    await open(t, source, [source]);
+    for (final data in [null, <FileTransfer>[]]) {
+      api.transfers = data;
+      await t.tap(find.byIcon(LucideIcons.info));
+      await t.pumpAndSettle();
+      expect(find.text('Unavailable'), findsOneWidget);
+      expect(find.text('TXT · text/plain'), findsOneWidget);
+      expect(find.textContaining('private'), findsNothing);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+    }
+    expect(api.lookups, 2);
+  });
+
+  final canvas = find.byType(InteractiveViewer);
+  TransformationController transform(WidgetTester t) =>
+      t.widget<InteractiveViewer>(canvas).transformationController!;
+  Future<void> doubleTap(WidgetTester t, Offset point) async {
+    await t.tapAt(point);
+    await t.pump(const Duration(milliseconds: 80));
+    await t.tapAt(point);
+    await t.pumpAndSettle();
+  }
+
+  for (final width in [320.0, 1280.0]) {
+    testWidgets('gallery opens by identity, respects edges and closes at $width', (t) async {
+      final files = [photo('same.png'), photo('same.png'), photo('last.png')];
+      await open(t, files[1], files, width: width);
+      expect(find.text('2 / 3'), findsOneWidget);
+      files.clear();
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pumpAndSettle();
+      expect(find.text('last.png'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pumpAndSettle();
+      expect(find.text('3 / 3'), findsOneWidget);
+      await t.tap(find.byIcon(LucideIcons.chevronLeft));
+      await t.pumpAndSettle();
+      expect(find.text('2 / 3'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await t.pumpAndSettle();
+      expect(find.text('1 / 3'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(canvas, findsNothing);
+    });
+  }
+
+  testWidgets('double tap anchors zoom; pan does not page; fit swipe resets image', (t) async {
+    final files = [photo('one.png'), photo('two.png')];
+    await open(t, files.first, files);
+    final point = t.getCenter(canvas) + const Offset(40, -60);
+    await doubleTap(t, point);
+    final controller = transform(t);
+    expect(controller.value.getMaxScaleOnAxis(), greaterThan(1));
+    expect((controller.toScene(point) - point).distance, lessThan(.01));
+    final before = controller.value.getTranslation().x;
+    await t.drag(canvas, const Offset(-110, 0));
+    await t.pumpAndSettle();
+    expect(controller.value.getTranslation().x, lessThan(before));
+    expect(find.text('one.png'), findsOneWidget);
+    await doubleTap(t, point);
+    expect(controller.value.isIdentity(), isTrue);
+    await t.drag(canvas, const Offset(-110, 0));
+    await t.pumpAndSettle();
+    expect(find.text('two.png'), findsOneWidget);
+    expect(transform(t).value.isIdentity(), isTrue);
+    await t.tap(canvas);
+    await t.pumpAndSettle(const Duration(milliseconds: 400));
+    expect(find.byType(TRToolbar), findsNothing);
+    expect(find.byType(TRPaneHeader), findsNothing);
+    await t.tap(canvas);
+    await t.pumpAndSettle(const Duration(milliseconds: 400));
+    expect(find.text('two.png'), findsOneWidget);
+  });
+
+  testWidgets('pinch zooms without paging, rotate resets and zoom controls work', (t) async {
+    final files = [photo('one.png'), photo('two.png')];
+    await open(t, files.first, files);
+    final center = t.getCenter(canvas);
+    final a = await t.startGesture(center - const Offset(25, 0));
+    final b = await t.startGesture(center + const Offset(25, 0));
+    for (var i = 1; i <= 5; i++) {
+      await a.moveBy(const Offset(-15, 0));
+      await b.moveBy(const Offset(15, 0));
+      await t.pump(const Duration(milliseconds: 40));
+    }
+    await a.up();
+    await b.up();
+    await t.pumpAndSettle();
+    expect(find.text('one.png'), findsOneWidget);
+    expect(transform(t).value.getMaxScaleOnAxis(), greaterThan(1));
+    await t.tap(find.byIcon(LucideIcons.rotateCw));
+    await t.pumpAndSettle();
+    expect(transform(t).value.isIdentity(), isTrue);
+    await t.tap(find.byIcon(LucideIcons.plus));
+    await t.pumpAndSettle();
+    expect(find.text('125%'), findsOneWidget);
+    await t.tap(find.text('125%'));
+    await t.pumpAndSettle();
+    expect(transform(t).value.isIdentity(), isTrue);
+  });
+
+  testWidgets('late preview cannot replace the selected file', (t) async {
+    final delayed = Completer<List<int>>();
+    final files = [photo('one.png'), FileSource('slow.txt', () => delayed.future), photo('three.png')];
+    await open(t, files.first, files);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await t.pump();
+    expect(canvas, findsNothing);
+    expect(find.text('slow.txt'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await t.pumpAndSettle();
+    delayed.complete(utf8.encode('late'));
+    await t.pumpAndSettle();
+    expect(find.text('three.png'), findsOneWidget);
+    expect(canvas, findsOneWidget);
+    expect(find.byType(TRCodeBlock), findsNothing);
+  });
+
+  final strip = find.byIcon(LucideIcons.galleryHorizontal);
+  Finder thumbnail(FileSource file) => find.ancestor(
+    of: find.byWidgetPredicate((w) => w is FileThumbnail && w.source == file),
+    matching: find.byType(TRPressTarget),
+  );
+  testWidgets('lazy strip starts at selection, scrolls independently, reveals after navigation', (t) async {
+    final reads = <int>[];
+    final files = List.generate(
+      120,
+      (i) => FileSource('doc$i.txt', () async {
+        reads.add(i);
+        return utf8.encode('abc');
+      }, size: 3),
+    );
+    await open(t, files[80], files, width: 320);
+    expect(reads, [80]);
+    expect(find.byType(FileThumbnail), findsNothing);
+    await t.tap(strip);
+    await t.pumpAndSettle();
+    expect(thumbnail(files[80]).hitTestable(), findsOneWidget);
+    expect(reads, everyElement(inInclusiveRange(78, 82)));
+    expect(reads.length, greaterThan(1));
+    expect(find.byType(FileThumbnail).evaluate().length, lessThan(20));
+    await t.tap(thumbnail(files[81]));
+    await t.pumpAndSettle();
+    expect(find.text('82 / 120'), findsOneWidget);
+    expect(reads.where((i) => i == 80), hasLength(2));
+    await t.drag(thumbnail(files[81]), const Offset(-600, 0));
+    await t.pumpAndSettle();
+    expect(find.text('82 / 120'), findsOneWidget);
+    expect(thumbnail(files[81]).hitTestable(), findsNothing);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await t.pumpAndSettle();
+    expect(thumbnail(files[80]).hitTestable(), findsOneWidget);
+    expect(find.text('81 / 120'), findsOneWidget);
+    await t.tap(strip);
+    await t.pumpAndSettle();
+    expect(find.byType(FileThumbnail), findsNothing);
+  });
+
+  testWidgets('strip toggle preserves zoom; canvas tap hides and restores the strip', (t) async {
+    final files = [photo('one.png'), photo('two.png')];
+    await open(t, files.first, files, width: 320);
+    await t.tap(find.byIcon(LucideIcons.plus));
+    await t.pumpAndSettle();
+    await t.tap(strip);
+    await t.pumpAndSettle();
+    expect(find.text('125%'), findsOneWidget);
+    expect(thumbnail(files.first).hitTestable(), findsOneWidget);
+    await t.tap(canvas);
+    await t.pumpAndSettle(const Duration(milliseconds: 400));
+    expect(find.byType(FileThumbnail), findsNothing);
+    await t.tap(canvas);
+    await t.pumpAndSettle(const Duration(milliseconds: 400));
+    await t.tap(thumbnail(files.last));
+    await t.pumpAndSettle();
+    expect(find.text('two.png'), findsOneWidget);
+    expect(transform(t).value.isIdentity(), isTrue);
+    await t.drag(canvas, const Offset(110, 0));
+    await t.pumpAndSettle();
+    expect(find.text('one.png'), findsOneWidget);
+    final labels = t.widgetList<TRIconButton>(find.byType(TRIconButton)).map((b) => b.label);
+    expect(labels, containsAll(['Next file', 'Previous file']));
+  });
+
+  testWidgets('compact info shows original image metadata and keeps primary actions visible', (t) async {
+    var reads = 0;
+    final bytes = await photo('original.png').read();
+    // Native codecs complete outside the widget test's fake clock.
+    await t.runAsync(() async {
+      final stream = MemoryImage(bytes).resolve(ImageConfiguration.empty);
+      final decoded = Completer<void>();
+      final listener = ImageStreamListener((info, _) {
+        info.dispose();
+        decoded.complete();
+      }, onError: decoded.completeError);
+      stream.addListener(listener);
+      await decoded.future;
+      stream.removeListener(listener);
+    });
+    final file = FileSource('original.png', () async {
+      reads++;
+      return bytes;
+    }, mime: 'image/png');
+    await open(t, file, [file], width: 320);
+    expect(strip, findsNothing);
+    expect(find.byIcon(mobileShare ? LucideIcons.share : LucideIcons.download), findsOneWidget);
+    expect(find.byIcon(LucideIcons.externalLink), findsNothing);
+    await t.tap(find.byIcon(LucideIcons.info));
+    await t.pumpAndSettle();
+    expect(find.byType(TRDrawer), findsOneWidget);
+    expect(find.text('File information'), findsOneWidget);
+    expect(find.text('PNG · image/png'), findsOneWidget);
+    expect(find.text(byteLabel(bytes.length)), findsOneWidget);
+    expect(find.text('1 × 1 px'), findsOneWidget);
+    expect(find.text('Open in another app'), findsOneWidget);
+    expect(reads, 1);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.byType(TRDrawer), findsNothing);
+    expect(canvas, findsOneWidget);
+  });
+
+  testWidgets('info works without a preview or export capability', (t) async {
+    final file = FileSource(
+      'report.txt',
+      () async => throw StateError('private'),
+      size: 999,
+      canExport: false,
+    );
+    await open(t, file, [file]);
+    expect(find.byIcon(mobileShare ? LucideIcons.share : LucideIcons.download), findsNothing);
+    await t.tap(find.byIcon(LucideIcons.info));
+    await t.pumpAndSettle();
+    expect(find.text('999 B'), findsOneWidget);
+    expect(find.text('Open in another app'), findsNothing);
+    expect(find.textContaining('private'), findsNothing);
+  });
+}

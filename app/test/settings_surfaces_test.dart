@@ -76,10 +76,10 @@ void main() {
       );
       // The signed-in user always has at least the current session.
       if (slug != 'account') {
-        final viewer = slug == 'notes' || slug == 'files';
+        final browse = slug == 'notes' || slug == 'files';
         expect(
           Scenario.find(slug == 'environments' ? 'env.empty' : '$id.empty')?.route,
-          viewer ? '/settings/$slug/browse' : '/settings/$slug',
+          browse ? '/settings/$slug/browse' : '/settings/$slug',
         );
       }
     }
@@ -93,7 +93,7 @@ void main() {
       'capsules_page': 'Zone',
       'document_toolbar': 'Menu Dialog Menu',
       'environments_page': 'Danger Editor Viewer Editor Danger Menu',
-      'files_page': 'Drawer Popover Danger Menu Select',
+      'files_page': 'Drawer Popover Menu Danger Menu Select',
       'instructions_page': 'Danger',
       'llm_fields': 'Select',
       'local_mcp': 'Editor Danger Menu Select',
@@ -109,6 +109,7 @@ void main() {
       '../settings_framework': 'AlertDialog',
       '../device/updates': 'AlertDialog',
       '../files/viewer': 'Viewer',
+      '../files/viewer_info': 'Drawer Dialog',
       '../chat/model_picker': 'Select',
       '../l10n/localization': 'Select',
     };
