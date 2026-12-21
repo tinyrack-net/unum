@@ -107,17 +107,15 @@ class _StreamingReplyState extends State<StreamingReply> {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final live = widget.latest && (widget.streaming || (_draining && !reduceMotion));
     final document = live || (widget.latest && _finishing && widget.text.length <= 512);
-    final body = document ? _LiveDocument(widget.text) : ChatMarkdown(widget.text, transcript: true);
+    final body = document
+        ? _LiveDocument(widget.text, reduceMotion ? 0 : _added)
+        : ChatMarkdown(widget.text, transcript: true);
     final actions = widget.complete
         ? widget.actions ?? CopyIconButton(text: widget.text, label: context.l10n.chatCopyMessage)
         : null;
     if (!widget.latest) return TRChatResponse(body: body, footer: actions);
     return TRChatResponse(
-      body: document
-          ? ReplySelectionScope(
-              child: ReplyFade(added: reduceMotion ? 0 : _added, child: body),
-            )
-          : body,
+      body: document ? ReplySelectionScope(child: body) : body,
       footer:
           widget.progress ??
           (widget.complete || widget.streaming ? ReplyActions(fresh: _finishing, child: actions) : null),
@@ -130,7 +128,8 @@ class _StreamingReplyState extends State<StreamingReply> {
 /// and HTML require document-wide context; leave those to the full parser.
 /// On completion the ordinary renderer always receives the original source.
 class _LiveDocument extends StatefulWidget {
-  const _LiveDocument(this.source);
+  const _LiveDocument(this.source, this.added);
+  final int added;
   final String source;
   @override
   State<_LiveDocument> createState() => _LiveDocumentState();
@@ -233,14 +232,19 @@ class _LiveDocumentState extends State<_LiveDocument> {
   @override
   Widget build(BuildContext context) {
     final text = widget.source;
-    final added = context.dependOnInheritedWidgetOfExactType<ReplyFade>()?.added ?? 0;
+    final added = widget.added;
     if (_fullDocument) {
       return ReplyFade(added: _invalidated ? 0 : added, child: ChatMarkdown(text, transcript: true));
     }
     if (_plain && text.length >= 16000) {
-      return ReplyFade.paragraph(
-        context,
-        Text(text.trimRight(), style: TRChatTypography.body.copyWith(color: context.tinyrackTheme.text)),
+      return ReplyFade(
+        added: added,
+        child: Builder(
+          builder: (context) => ReplyFade.paragraph(
+            context,
+            Text(text.trimRight(), style: TRChatTypography.body.copyWith(color: context.tinyrackTheme.text)),
+          ),
+        ),
       );
     }
     return Column(
