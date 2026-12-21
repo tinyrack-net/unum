@@ -8,10 +8,14 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 
 import '../l10n/localization.dart';
+import 'pdf_thumbnails.dart';
 import 'preview.dart';
+import 'viewer_controls.dart';
+import 'viewer_find.dart';
 
 class PdfBody extends StatefulWidget {
-  const PdfBody(this.file, {super.key});
+  const PdfBody(this.file, {this.gallery, super.key});
+  final ViewerGallery? gallery;
   final Preview file;
   @override
   State<PdfBody> createState() => _PdfBodyState();
@@ -21,48 +25,156 @@ class _PdfBodyState extends State<PdfBody> {
   final controller = PdfViewerController();
   static int nextDocument = 0;
   final source = 'unum-preview-${nextDocument++}';
+  late final search = PdfTextSearchSession(
+    controller,
+    contextLength: 0,
+    useCompactText: true,
+    onNavigateToMatch: (viewer, match) {
+      final hit = viewer.calcRectForRectInsidePage(pageNumber: match.pageNumber, rect: match.bounds);
+      return viewer.goToPosition(documentOffset: hit.center - viewer.visibleRect.size.center(Offset.zero));
+    },
+  );
+  bool finding = false, paging = false, thumbnails = false;
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  void close() {
+    search.resetTextSearch();
+    setState(() => finding = paging = false);
+  }
+
+  Widget findBar(BuildContext context) => ListenableBuilder(
+    listenable: search,
+    builder: (context, _) => Column(
+      children: [
+        ViewerFindBar(
+          changed: (query) {
+            search.resetTextSearch();
+            if (query.isNotEmpty) search.startTextSearch(query, maxResults: 10000);
+          },
+          close: close,
+          select: search.goToMatchOfIndex,
+          index: search.currentIndex ?? 0,
+          count: search.matches.length,
+          partial: !search.isSearchComplete,
+        ),
+        if (search.searchError != null)
+          TRText(context.l10n.viewerBad)
+        else if (search.isSearching)
+          const TRSpinner()
+        else if (search.pattern != null && search.matches.isEmpty)
+          TRText(context.l10n.viewerNoMatches, color: TRTextColor.muted),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => Column(
     children: [
+      if (finding || paging)
+        Padding(
+          padding: const EdgeInsets.all(TRSpacing.large),
+          child: finding
+              ? findBar(context)
+              : ViewerPageField(
+                  count: controller.pageCount,
+                  close: close,
+                  go: (page) {
+                    close();
+                    // Closing the field restores the toolbar and thumbnail rail.
+                    // Navigate against the resulting viewport, not the old one.
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && controller.isReady) {
+                        controller.goToPage(pageNumber: page, duration: Duration.zero);
+                      }
+                    });
+                  },
+                ),
+        ),
       Expanded(
-        child: PdfViewer.data(
-          widget.file.data,
-          sourceName: source,
-          controller: controller,
-          params: PdfViewerParams(
-            backgroundColor: context.tinyrackTheme.surfaceMuted,
-            errorBannerBuilder: (context, _, _, _) => Center(child: Text(context.l10n.viewerBad)),
-          ),
+        key: const ValueKey('pdf'),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final side = box.maxWidth >= TRBreakpoints.compact || box.maxHeight < TRMeasurements.measureLg;
+            return Flex(
+              direction: side ? Axis.horizontal : Axis.vertical,
+              verticalDirection: side ? VerticalDirection.down : VerticalDirection.up,
+              children: [
+                if (thumbnails && !finding && !paging)
+                  ListenableBuilder(
+                    listenable: controller,
+                    builder: (context, _) => controller.isReady
+                        ? PdfThumbnails(
+                            document: controller.document,
+                            page: controller.pageNumber ?? 1,
+                            axis: side ? Axis.vertical : Axis.horizontal,
+                            go: (number) => controller.goToPage(pageNumber: number, duration: Duration.zero),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                Expanded(
+                  key: const ValueKey('document'),
+                  child: PdfViewer.data(
+                    widget.file.data,
+                    sourceName: source,
+                    controller: controller,
+                    params: PdfViewerParams(
+                      backgroundColor: context.tinyrackTheme.surfaceMuted,
+                      pagePaintCallbacks: [search.pageTextMatchPaintCallback],
+                      errorBannerBuilder: (context, _, _, _) => Center(child: Text(context.l10n.viewerBad)),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
-      ListenableBuilder(
-        listenable: controller,
-        builder: (context, _) => controller.isReady
-            ? Padding(
-                padding: const EdgeInsets.all(TRSpacing.large),
-                child: TRToolbar(
-                  children: [
-                    TRIconButton(
-                      appearance: TRAppearance.ghost,
-                      label: context.l10n.viewerZoomOut,
-                      icon: const Icon(LucideIcons.minus),
-                      onPressed: () => controller.zoomDown(),
-                    ),
-                    TRText(
-                      '${controller.pageNumber ?? 1} / ${controller.pageCount}',
-                      variant: TRTextVariant.label,
-                    ),
-                    TRIconButton(
-                      appearance: TRAppearance.ghost,
-                      label: context.l10n.viewerZoomIn,
-                      icon: const Icon(LucideIcons.plus),
-                      onPressed: () => controller.zoomUp(),
-                    ),
+      if (!finding && !paging)
+        ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) => controller.isReady || widget.gallery != null
+              ? ViewerControls(
+                  gallery: widget.gallery,
+                  commands: [
+                    if (controller.isReady) ...[
+                      if (controller.pageCount > 1)
+                        Semantics(
+                          toggled: thumbnails,
+                          child: TRIconButton(
+                            appearance: thumbnails ? TRAppearance.solid : TRAppearance.ghost,
+                            label: context.l10n.viewerPageThumbnails,
+                            icon: const Icon(LucideIcons.galleryVertical),
+                            onPressed: () => setState(() => thumbnails = !thumbnails),
+                          ),
+                        ),
+                      ViewerZoom(
+                        out: () => controller.zoomDown(),
+                        indicator: TRButton(
+                          appearance: TRAppearance.ghost,
+                          onPressed: () => setState(() => paging = true),
+                          child: Semantics(
+                            label: context.l10n.viewerGoToPage,
+                            child: Text('${controller.pageNumber ?? 1} / ${controller.pageCount}'),
+                          ),
+                        ),
+                        zoomIn: () => controller.zoomUp(),
+                      ),
+                      TRIconButton(
+                        appearance: TRAppearance.ghost,
+                        label: context.l10n.viewerSearch,
+                        icon: const Icon(LucideIcons.search),
+                        onPressed: () => setState(() => finding = true),
+                      ),
+                    ],
                   ],
-                ),
-              )
-            : const SizedBox.shrink(),
-      ),
+                )
+              : const SizedBox.shrink(),
+        ),
     ],
   );
 }

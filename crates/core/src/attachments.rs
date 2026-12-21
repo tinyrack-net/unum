@@ -5,8 +5,11 @@
 //! that conversation for agent access. Files outlive the chat. Pending
 //! uploads older than [`PENDING_TTL`] are removed.
 //!
-//! Store one authoritative original. Decode uploads to validate them, but
-//! derive bounded, oriented model input only at the inference boundary.
+//! Store one authoritative original. Derive bounded, oriented model input
+//! at inference and cache a separate, disposable thumbnail for the client.
+mod thumbnail;
+mod waveform;
+
 use crate::db::Db;
 use anyhow::{Context, Result, bail, ensure};
 use object_store::{ObjectStore, path::Path};
@@ -26,6 +29,7 @@ pub const MAX_READ_CHARS: usize = 24_000;
 pub struct Attachments {
     db: Db,
     store: Arc<dyn ObjectStore>,
+    thumbnails: thumbnail::Cache,
 }
 
 pub(crate) fn key(id: Uuid) -> Path {
@@ -115,7 +119,7 @@ fn row_to(r: &sqlx::any::AnyRow) -> Result<Attachment> {
 
 impl Attachments {
     pub fn new(db: Db, store: Arc<dyn ObjectStore>) -> Self {
-        Self { db, store }
+        Self { db, store, thumbnails: thumbnail::Cache::new() }
     }
 
     pub async fn model_image(&self, id: Uuid) -> Result<(Vec<u8>, &'static str, u32, u32)> {
@@ -221,7 +225,7 @@ impl Attachments {
         let mut tx = self.db.pool.begin().await?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            let row = sqlx::query("UPDATE attachments SET conversation_id = $1, created_at = $3 WHERE id = $2 AND conversation_id IS NULL AND origin='user' RETURNING *")
+            let row = sqlx::query("UPDATE attachments SET conversation_id = $1, created_at = $3 WHERE id = $2 AND conversation_id IS NULL AND origin='user' AND removal='' RETURNING *")
                 .bind(conversation.to_string()).bind(id.to_string()).bind(crate::chat::now() as i64).fetch_optional(&mut *tx).await?
                 .context("An attachment is no longer available. Attach it again.")?;
             out.push(row_to(&row)?);
@@ -286,37 +290,30 @@ impl Attachments {
 
     /// Removes a pending upload (the user took it off the message).
     pub async fn discard(&self, id: Uuid) -> Result<bool> {
-        let done = sqlx::query("DELETE FROM attachments WHERE id = $1 AND conversation_id IS NULL")
+        let done = sqlx::query("UPDATE attachments SET removal='discarded' WHERE id=$1 AND conversation_id IS NULL AND removal=''")
             .bind(id.to_string())
             .execute(&self.db.pool)
             .await?
-            .rows_affected()
-            > 0;
+            .rows_affected() > 0;
         if done {
-            let _ = self.store.delete(&key(id)).await;
+            self.purge(id).await?;
         }
         Ok(done)
     }
 
     /// Roll back copies made for a failed branch, never normal chat deletion.
     pub async fn delete_conversation(&self, conversation: Uuid) -> Result<()> {
-        let rows = sqlx::query("SELECT id FROM attachments WHERE conversation_id = $1")
-            .bind(conversation.to_string())
-            .fetch_all(&self.db.pool)
-            .await?;
-        if sqlx::query("DELETE FROM attachments WHERE conversation_id = $1")
-            .bind(conversation.to_string())
-            .execute(&self.db.pool)
-            .await?
-            .rows_affected()
-            > 0
-        {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "UPDATE attachments SET removal='discarded',purged=0 WHERE conversation_id=$1 RETURNING id",
+        )
+        .bind(conversation.to_string())
+        .fetch_all(&self.db.pool)
+        .await?;
+        if !ids.is_empty() {
             self.db.changed("files");
         }
-        for r in rows {
-            if let Ok(id) = r.get::<String, _>("id").parse() {
-                let _ = self.store.delete(&key(id)).await;
-            }
+        for id in ids {
+            self.purge(id.parse()?).await?;
         }
         Ok(())
     }
@@ -448,11 +445,21 @@ impl Attachments {
     }
 
     async fn purge(&self, id: Uuid) -> Result<()> {
-        match self.store.delete(&key(id)).await {
-            Ok(()) | Err(object_store::Error::NotFound { .. }) => (),
-            Err(e) => return Err(e.into()),
+        // A disconnected request may still be writing a thumbnail. Serialize
+        // deletion with publication, and retry both objects on any failure.
+        let _guard = self.thumbnails.writer.lock().await;
+        for path in [key(id), thumbnail::key(id)] {
+            match self.store.delete(&path).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => (),
+                Err(e) => return Err(e.into()),
+            }
         }
-        sqlx::query("UPDATE attachments SET purged=1 WHERE id=$1")
+        // Pending and rolled-back files have no transcript references.
+        sqlx::query("DELETE FROM attachments WHERE id=$1 AND removal='discarded'")
+            .bind(id.to_string())
+            .execute(&self.db.pool)
+            .await?;
+        sqlx::query("UPDATE attachments SET purged=1 WHERE id=$1 AND removal IN ('deleted','expired')")
             .bind(id.to_string())
             .execute(&self.db.pool)
             .await?;
@@ -493,11 +500,12 @@ impl Attachments {
     pub async fn expire(&self) -> Result<usize> {
         self.expire_sent().await?;
         let cutoff = crate::chat::now().saturating_sub(PENDING_TTL) as i64;
-        let rows =
-            sqlx::query("SELECT id FROM attachments WHERE conversation_id IS NULL AND created_at < $1")
-                .bind(cutoff)
-                .fetch_all(&self.db.pool)
-                .await?;
+        let rows = sqlx::query(
+            "SELECT id FROM attachments WHERE conversation_id IS NULL AND removal='' AND created_at < $1",
+        )
+        .bind(cutoff)
+        .fetch_all(&self.db.pool)
+        .await?;
         for r in &rows {
             if let Ok(id) = r.get::<String, _>("id").parse::<Uuid>() {
                 self.discard(id).await?;
@@ -562,6 +570,96 @@ mod tests {
         let db = Db::connect(&unum_proto::sqlite::url(&dir.join("core.db"))).await?;
         let store = Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir.join("objects"))?);
         Ok((Attachments::new(db, store), dir))
+    }
+
+    #[tokio::test]
+    async fn thumbnail_survives_reopen_but_never_outlives_access() -> Result<()> {
+        let (a, dir) = store().await?;
+        let original = png(640, 240, true);
+        let file = a.upload("file.txt", original.clone()).await?;
+        let id = file.id;
+        let (first, second) = tokio::try_join!(a.thumbnail(id), a.thumbnail(id))?;
+        assert_eq!(first, second);
+        let decoded = image::load_from_memory(&first)?;
+        assert_eq!((decoded.width(), decoded.height()), (320, 120));
+        assert_eq!(decoded.to_rgba8().get_pixel(0, 0)[3], 0);
+        assert_eq!(a.bytes(id).await?, original);
+        assert_eq!(a.store.get(&thumbnail::key(id)).await?.bytes().await?, first);
+        // Simulate a missing original to prove a freshly opened store hits the cache.
+        a.store.delete(&key(id)).await?;
+        a.db.pool.close().await;
+        drop(a);
+        let db = Db::connect(&unum_proto::sqlite::url(&dir.join("core.db"))).await?;
+        let a = Attachments::new(
+            db,
+            Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir.join("objects"))?),
+        );
+        assert_eq!(a.thumbnail(id).await?, first);
+        assert!(a.discard(id).await?);
+        assert!(a.store.head(&thumbnail::key(id)).await.is_err());
+        // An orphaned cache key alone never grants access.
+        a.store.put(&thumbnail::key(id), first.into()).await?;
+        assert!(a.thumbnail(id).await.is_err());
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn thumbnail_cleanup_covers_retention_branch_and_removed_files() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
+        let chat = Uuid::new_v4();
+        let branch = Uuid::new_v4();
+        let image = png(18, 12, false);
+        let pending = a.upload("pending.png", image.clone()).await?.id;
+        let sent = a.deliver(chat, "sent.png", image.clone()).await?.id;
+        let kept = a.deliver(chat, "kept.png", image).await?.id;
+        let copy = a.duplicate(chat, branch, sent).await?.id;
+        for id in [pending, sent, kept, copy] {
+            let png = a.thumbnail(id).await?;
+            assert_eq!(image::load_from_memory(&png)?.width(), 18);
+        }
+        a.delete_conversation(branch).await?;
+        assert!(a.store.head(&thumbnail::key(copy)).await.is_err());
+        a.keep(kept, true).await?;
+        a.set_days(7).await?;
+        sqlx::query("UPDATE attachments SET created_at=0").execute(&a.db.pool).await?;
+        assert_eq!(a.expire().await?, 1);
+        assert!(a.store.head(&thumbnail::key(kept)).await.is_ok());
+        a.remove(kept).await?;
+        for id in [pending, sent, kept, copy] {
+            assert!(a.thumbnail(id).await.is_err());
+            assert!(a.store.head(&thumbnail::key(id)).await.is_err());
+            assert!(a.store.head(&key(id)).await.is_err());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn thumbnail_purge_retries_and_blocks_claim_while_discarding() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
+        let id = a.upload("pending.png", png(16, 16, false)).await?.id;
+        a.thumbnail(id).await?;
+        let guard = a.thumbnails.writer.lock().await;
+        // Stop at the purge boundary. Discard should first revoke access,
+        // even when the cleanup operation is subsequently cancelled.
+        let discard = async {
+            let pending = a.discard(id);
+            tokio::pin!(pending);
+            tokio::select! {
+                _ = &mut pending => panic!("purge should wait for publication"),
+                _ = async { while a.find(id).await.unwrap().is_some() { tokio::task::yield_now().await; } } => (),
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), discard).await?;
+        drop(guard);
+        assert!(a.thumbnail(id).await.is_err());
+        assert!(a.claim(Uuid::new_v4(), &[id]).await.is_err());
+        a.expire().await?;
+        assert!(a.store.head(&thumbnail::key(id)).await.is_err());
+        assert!(a.store.head(&key(id)).await.is_err());
+        Ok(())
     }
 
     #[tokio::test]

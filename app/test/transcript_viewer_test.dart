@@ -73,10 +73,16 @@ void main() {
     }
 
     checkHeader();
-    final cards = find.byType(SentAttachment);
+    final grid = find.byType(AttachmentGrid);
+    final cards = find.descendant(of: grid, matching: find.byType(TRCard));
+    expect(cards, findsNWidgets(2));
     expect(t.getRect(cards.first).top, greaterThan(t.getRect(find.byType(TRPaneHeader)).bottom));
-    expect(t.getRect(cards.last).top - t.getRect(cards.first).bottom, TRSpacing.small);
-    expect(t.getRect(find.text('Review')).top - t.getRect(cards.last).bottom, TRSpacing.medium);
+    expect(t.getRect(cards.last).top, t.getRect(cards.first).top);
+    expect(t.getRect(cards.last).left - t.getRect(cards.first).right, TRSpacing.small);
+    expect(
+      t.getRect(find.byType(TRChatUserBubble).first).top - t.getRect(cards.last).bottom,
+      TRSpacing.small,
+    );
     await t.drag(find.byType(ListView), const Offset(0, -125));
     await t.pumpAndSettle();
     checkHeader();

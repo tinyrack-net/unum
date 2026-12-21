@@ -9,21 +9,41 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../chat/chat_markdown.dart';
 import '../l10n/localization.dart';
 import 'documents.dart';
+import 'picture_gestures.dart';
 import 'players.dart';
 import 'preview.dart';
 import 'source.dart';
+import 'viewer_controls.dart';
+import 'viewer_find.dart';
 
 /// Exhaustive dispatch keeps adding a detected format without a renderer a
 /// compile-time error. Renderers only see a bounded snapshot, never CoreApi.
 class PreviewBody extends StatelessWidget {
-  const PreviewBody({required this.preview, super.key});
+  const PreviewBody({
+    required this.preview,
+    this.gallery,
+    this.controlsVisible = true,
+    this.toggleControls,
+    super.key,
+  });
+  final ViewerGallery? gallery;
+  final bool controlsVisible;
+  final VoidCallback? toggleControls;
   final Preview preview;
   @override
   Widget build(BuildContext context) => switch (preview.kind) {
     FileKind.image => _Picture(
-      Image.memory(preview.data, fit: BoxFit.contain, errorBuilder: (c, _, _) => Text(c.l10n.viewerBad)),
+      Image.memory(
+        preview.data,
+        fit: BoxFit.contain,
+        errorBuilder: (c, _, _) => Center(child: Text(c.l10n.viewerBad)),
+      ),
+      key: ObjectKey(preview.data),
+      gallery: gallery,
+      controlsVisible: controlsVisible,
+      toggleControls: toggleControls,
     ),
-    FileKind.pdf => PdfBody(preview),
+    FileKind.pdf => PdfBody(preview, gallery: gallery),
     FileKind.video || FileKind.audio => MediaBody(preview),
     FileKind.archive => _Archive(preview),
     FileKind.unknown => Center(child: Text(context.l10n.viewerUnsupported)),
@@ -38,75 +58,121 @@ class PreviewBody extends StatelessWidget {
 }
 
 class _Picture extends StatefulWidget {
-  const _Picture(this.image);
+  const _Picture(this.image, {super.key, this.gallery, this.controlsVisible = true, this.toggleControls});
   final Widget image;
+  final ViewerGallery? gallery;
+  final bool controlsVisible;
+  final VoidCallback? toggleControls;
   @override
   State<_Picture> createState() => _PictureState();
 }
 
-class _PictureState extends State<_Picture> {
-  final transform = TransformationController();
+class _PictureState extends State<_Picture> with SingleTickerProviderStateMixin {
+  late final gestures = PictureGestures(this);
   int turns = 0;
+  Offset doubleTap = Offset.zero;
+  Size? pixels;
+  ImageStream? stream;
+  late final ImageStreamListener dimensions = ImageStreamListener((info, synchronous) {
+    stream?.removeListener(dimensions);
+    final image = info.image;
+    final size = Size(image.width.toDouble(), image.height.toDouble());
+    info.dispose();
+    setState(() => pixels = size);
+  }, onError: (_, _) => stream?.removeListener(dimensions));
+
+  @override
+  void initState() {
+    super.initState();
+    // Share the Image widget's decode; only retain the first frame's size.
+    if (widget.image case Image(:final image)) {
+      stream = image.resolve(ImageConfiguration.empty);
+      stream!.addListener(dimensions);
+    }
+  }
+
   @override
   void dispose() {
-    transform.dispose();
+    stream?.removeListener(dimensions);
+    gestures.dispose();
     super.dispose();
   }
 
-  void zoom(double factor) {
-    final scale = (transform.value.getMaxScaleOnAxis() * factor).clamp(1.0, 8.0);
-    transform.value = Matrix4.diagonal3Values(scale, scale, 1);
-  }
-
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Expanded(
-        child: InteractiveViewer(
-          alignment: Alignment.center,
-          transformationController: transform,
-          maxScale: 8,
-          child: Center(
-            child: RotatedBox(quarterTurns: turns, child: widget.image),
-          ),
-        ),
-      ),
-      Padding(
-        padding: const EdgeInsets.all(TRSpacing.large),
-        child: TRToolbar(
-          wrap: true,
-          children: [
-            TRIconButton(
-              appearance: TRAppearance.ghost,
-              label: context.l10n.viewerZoomOut,
-              icon: const Icon(LucideIcons.minus),
-              onPressed: () => zoom(.8),
-            ),
-            ValueListenableBuilder(
-              valueListenable: transform,
-              builder: (context, m, _) => TRButton(
-                appearance: TRAppearance.ghost,
-                onPressed: () => transform.value = Matrix4.identity(),
-                child: Text('${(m.getMaxScaleOnAxis() * 100).round()}%'),
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      gestures.layout(
+        box.biggest,
+        turns.isOdd ? pixels?.flipped : pixels,
+        MediaQuery.disableAnimationsOf(context),
+      );
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Listener(
+            onPointerDown: gestures.down,
+            onPointerMove: gestures.move,
+            onPointerCancel: gestures.release,
+            onPointerUp: (event) {
+              final delta = gestures.release(event);
+              if (delta != null) widget.gallery?.swipe(delta);
+            },
+            child: GestureDetector(
+              onTap: widget.toggleControls,
+              onDoubleTapDown: (details) => doubleTap = details.localPosition,
+              onDoubleTap: () => gestures.zoom(gestures.fitted ? 2.5 : 1, focal: doubleTap),
+              child: InteractiveViewer(
+                transformationController: gestures.transform,
+                // Keep the native gesture arena and wheel/trackpad handling,
+                // but constrain the actual picture, not the enclosing box.
+                panEnabled: false,
+                scaleEnabled: false,
+                onInteractionStart: gestures.start,
+                onInteractionUpdate: gestures.update,
+                onInteractionEnd: gestures.end,
+                minScale: 1,
+                maxScale: PictureGestures.maxScale,
+                trackpadScrollCausesScale: true,
+                child: RotatedBox(quarterTurns: turns, child: widget.image),
               ),
             ),
-            TRIconButton(
-              appearance: TRAppearance.ghost,
-              label: context.l10n.viewerZoomIn,
-              icon: const Icon(LucideIcons.plus),
-              onPressed: () => zoom(1.25),
+          ),
+          if (widget.controlsVisible)
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: ValueListenableBuilder(
+                valueListenable: gestures.transform,
+                builder: (context, matrix, _) => ViewerControls(
+                  gallery: widget.gallery,
+                  commands: [
+                    ViewerZoom(
+                      out: gestures.fitted ? null : () => gestures.zoom(gestures.scale / 1.25),
+                      indicator: TRButton(
+                        appearance: TRAppearance.ghost,
+                        onPressed: () => gestures.zoom(1),
+                        child: Text('${(gestures.scale * 100).round()}%'),
+                      ),
+                      zoomIn: gestures.scale >= PictureGestures.maxScale
+                          ? null
+                          : () => gestures.zoom(gestures.scale * 1.25),
+                    ),
+                    const TRToolbarSeparator(),
+                    TRIconButton(
+                      appearance: TRAppearance.ghost,
+                      label: context.l10n.viewerRotate,
+                      icon: const Icon(LucideIcons.rotateCw),
+                      onPressed: () {
+                        gestures.reset();
+                        setState(() => turns++);
+                      },
+                    ),
+                  ],
+                ),
+              ),
             ),
-            const TRToolbarSeparator(),
-            TRIconButton(
-              appearance: TRAppearance.ghost,
-              label: context.l10n.viewerRotate,
-              icon: const Icon(LucideIcons.rotateCw),
-              onPressed: () => setState(() => turns++),
-            ),
-          ],
-        ),
-      ),
-    ],
+        ],
+      );
+    },
   );
 }
 
@@ -183,7 +249,6 @@ class _Document extends StatefulWidget {
 
 class _DocumentState extends State<_Document> {
   bool raw = false, wrap = true, search = false;
-  String query = '';
   Preview get p => widget.preview;
   String get source => p.text!;
   late final rows = tableRows(source, p.file.extension);
@@ -262,25 +327,6 @@ class _DocumentState extends State<_Document> {
 
   Widget document(BuildContext context) {
     final l = context.l10n;
-    if (search) {
-      final lines = source
-          .split('\n')
-          .indexed
-          .where((line) => line.$2.toLowerCase().contains(query.toLowerCase()))
-          .toList();
-      if (lines.isEmpty) return Center(child: TRText(l.viewerNoMatch, color: TRTextColor.muted));
-      return ListView.builder(
-        itemCount: lines.length,
-        itemBuilder: (context, i) => Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: TRSpacing.medium,
-          children: [
-            TRText('${lines[i].$1 + 1}', color: TRTextColor.muted, variant: TRTextVariant.code),
-            Expanded(child: TRText.selectable(lines[i].$2)),
-          ],
-        ),
-      );
-    }
     if (raw || source.length > 512 * 1024) return code(source);
     switch (p.kind) {
       case FileKind.markdown:
@@ -335,6 +381,13 @@ class _DocumentState extends State<_Document> {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final alternate = p.kind != FileKind.code && p.kind != FileKind.text;
+    if (search) {
+      return DocumentFind(
+        source: source,
+        truncated: p.truncated || alternate && source.length > 512 * 1024,
+        close: () => setState(() => search = false),
+      );
+    }
     Widget body;
     try {
       body = document(context);
@@ -347,7 +400,7 @@ class _DocumentState extends State<_Document> {
       );
     }
     final hasPreview = alternate && source.length <= 512 * 1024;
-    final prose = !search && !raw && (p.kind == FileKind.html || p.kind == FileKind.markdown);
+    final prose = !raw && (p.kind == FileKind.html || p.kind == FileKind.markdown);
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
@@ -363,34 +416,24 @@ class _DocumentState extends State<_Document> {
               Row(
                 spacing: TRSpacing.small,
                 children: [
-                  if (search)
-                    Expanded(
-                      child: TRTextField(
-                        autofocus: true,
-                        placeholder: l.commonSearch,
-                        leadingIcon: LucideIcons.search,
-                        onChanged: (v) => setState(() => query = v),
-                      ),
-                    )
-                  else
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: hasPreview
-                            ? TRButton(
-                                appearance: TRAppearance.outline,
-                                leading: Icon(raw ? LucideIcons.eye : LucideIcons.code),
-                                onPressed: () => setState(() => raw = !raw),
-                                child: Text(raw ? l.viewerPreview : l.viewerSource),
-                              )
-                            : TRText(
-                                languages[p.file.extension]?.toUpperCase() ?? 'UTF-8',
-                                color: TRTextColor.muted,
-                                variant: TRTextVariant.label,
-                              ),
-                      ),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: hasPreview
+                          ? TRButton(
+                              appearance: TRAppearance.outline,
+                              leading: Icon(raw ? LucideIcons.eye : LucideIcons.code),
+                              onPressed: () => setState(() => raw = !raw),
+                              child: Text(raw ? l.viewerPreview : l.viewerSource),
+                            )
+                          : TRText(
+                              languages[p.file.extension]?.toUpperCase() ?? 'UTF-8',
+                              color: TRTextColor.muted,
+                              variant: TRTextVariant.label,
+                            ),
                     ),
-                  if (!search && (raw || !alternate || p.kind == FileKind.json) && source.length <= 65536)
+                  ),
+                  if ((raw || !alternate || p.kind == FileKind.json) && source.length <= 65536)
                     TRIconButton(
                       appearance: wrap ? TRAppearance.solid : TRAppearance.ghost,
                       label: l.viewerWrap,
@@ -399,20 +442,16 @@ class _DocumentState extends State<_Document> {
                     ),
                   TRIconButton(
                     appearance: TRAppearance.ghost,
-                    label: search ? l.commonCancel : l.commonSearch,
-                    icon: Icon(search ? LucideIcons.x : LucideIcons.search),
-                    onPressed: () => setState(() {
-                      search = !search;
-                      query = '';
-                    }),
+                    label: l.viewerSearch,
+                    icon: const Icon(LucideIcons.search),
+                    onPressed: () => setState(() => search = true),
                   ),
-                  if (!search)
-                    TRCopyButton(
-                      appearance: TRAppearance.ghost,
-                      value: source,
-                      idleLabel: l.commonCopy,
-                      copiedLabel: l.chatCopied,
-                    ),
+                  TRCopyButton(
+                    appearance: TRAppearance.ghost,
+                    value: source,
+                    idleLabel: l.commonCopy,
+                    copiedLabel: l.chatCopied,
+                  ),
                 ],
               ),
               if (p.truncated || alternate && !hasPreview)

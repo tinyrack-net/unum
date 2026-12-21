@@ -10,14 +10,26 @@ import 'actions.dart';
 import 'source.dart';
 import 'preview.dart';
 import 'renderers.dart';
+import 'viewer_controls.dart';
+import 'viewer_filmstrip.dart';
+import 'viewer_info.dart';
 export 'source.dart';
 export 'actions.dart';
 
-void viewFile(BuildContext context, FileSource file) {
+void viewFile(BuildContext context, FileSource file, {List<FileSource>? gallery}) {
+  final index = gallery?.indexWhere((item) => identical(item, file)) ?? -1;
+  final files = index < 0 ? [file] : List<FileSource>.unmodifiable(gallery!);
+  final key = UniqueKey();
   showWorkspacePanel(
     context,
-    (close, toggle, expanded) =>
-        _Viewer(key: ObjectKey(file), file: file, close: close, toggle: toggle, expanded: expanded),
+    (close, toggle, expanded) => _Viewer(
+      key: key,
+      files: files,
+      initialIndex: index < 0 ? 0 : index,
+      close: close,
+      toggle: toggle,
+      expanded: expanded,
+    ),
   );
 }
 
@@ -114,8 +126,16 @@ class _FileWorkspaceState extends State<FileWorkspace> {
 }
 
 class _Viewer extends StatefulWidget {
-  const _Viewer({required this.file, required this.close, this.toggle, this.expanded = false, super.key});
-  final FileSource file;
+  const _Viewer({
+    required this.files,
+    required this.initialIndex,
+    required this.close,
+    this.toggle,
+    this.expanded = false,
+    super.key,
+  });
+  final List<FileSource> files;
+  final int initialIndex;
   final VoidCallback close;
   final VoidCallback? toggle;
   final bool expanded;
@@ -124,136 +144,266 @@ class _Viewer extends StatefulWidget {
 }
 
 class _ViewerState extends State<_Viewer> {
-  late Future<Preview> future = loadPreview(widget.file);
-  bool busy = false;
-  @override
-  Widget build(BuildContext context) => FutureBuilder<Preview>(
-    future: future,
-    builder: (context, snapshot) {
-      final file = widget.file;
-      final preview = snapshot.data;
-      final l = context.l10n;
-      final external = file.canExport && !kIsWeb && canHandOff(file.name);
-      Future<void> save([bool open = false]) async {
-        if (busy) return;
-        setState(() => busy = true);
-        try {
-          await exportFile(context, file, external: open, original: preview?.original);
-        } finally {
-          if (mounted) setState(() => busy = false);
-        }
-      }
+  late int index = widget.initialIndex;
+  FileSource get file => widget.files[index];
+  late Future<Preview> future = loadPreview(file);
+  bool busy = false, controlsVisible = true;
+  bool filmstrip = false;
+  int direction = 0;
+  final focus = FocusNode();
 
-      final saveLabel = mobileShare ? l.viewerShare : l.chatDownload;
-      final size = file.size ?? preview?.original?.length;
-      final error = snapshot.error;
-      final colors = context.tinyrackTheme;
-      final (icon, tint) = switch (preview?.kind) {
-        FileKind.image || FileKind.svg => (LucideIcons.fileImage, colors.info),
-        FileKind.table => (LucideIcons.fileSpreadsheet, colors.success),
-        FileKind.pdf => (LucideIcons.fileText, colors.danger),
-        FileKind.audio => (LucideIcons.audioLines, colors.info),
-        FileKind.video => (LucideIcons.fileVideoCamera, colors.info),
-        FileKind.archive => (LucideIcons.fileArchive, colors.warning),
-        FileKind.code || FileKind.json || FileKind.html => (LucideIcons.fileCode, colors.info),
-        _ => (LucideIcons.fileText, colors.textMuted),
-      };
-      final details = [
-        if (file.name.contains('.') && file.extension.length <= 10) file.extension.toUpperCase(),
-        if (size != null) byteLabel(size),
-      ].join('  ·  ');
-      final header = TRPaneHeader(
-        divider: false,
-        leadingAlignment: TRPaneHeaderLeadingAlignment.box,
-        leading: Icon(icon, color: tint),
-        title: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        description: details.isEmpty ? null : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
-        actions: [
-          if (widget.toggle != null)
-            TRIconButton(
-              appearance: TRAppearance.ghost,
-              label: widget.expanded ? l.viewerRestore : l.viewerExpand,
-              icon: Icon(widget.expanded ? LucideIcons.minimize : LucideIcons.maximize),
-              onPressed: widget.toggle,
+  @override
+  void initState() {
+    super.initState();
+    // A split viewer can open while the chat composer still owns focus.
+    focus.requestFocus();
+  }
+
+  @override
+  void dispose() {
+    focus.dispose();
+    super.dispose();
+  }
+
+  void select(int target) {
+    focus.requestFocus();
+    if (target == index) return;
+    setState(() {
+      controlsVisible = true;
+      direction = (target - index).sign;
+      index = target;
+      future = loadPreview(file);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final gallery = widget.files.length > 1
+        ? ViewerGallery(
+            index,
+            widget.files.length,
+            select,
+            filmstripVisible: filmstrip,
+            toggleFilmstrip: () => setState(() => filmstrip = !filmstrip),
+          )
+        : null;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): widget.close,
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): ?gallery?.previous,
+        const SingleActivator(LogicalKeyboardKey.arrowRight): ?gallery?.next,
+      },
+      child: Focus(
+        focusNode: focus,
+        child: Column(
+          children: [
+            Expanded(
+              child: FutureBuilder<Preview>(
+                // A new snapshot must not retain the previous file's bytes or player.
+                key: ObjectKey(future),
+                future: future,
+                builder: (context, snapshot) => panel(context, snapshot, gallery),
+              ),
             ),
-          if (external)
-            TRIconButton(
-              appearance: TRAppearance.ghost,
-              label: l.viewerOpen,
-              icon: const Icon(LucideIcons.externalLink),
-              onPressed: busy ? null : () => save(true),
-            ),
-          TRIconButton(
-            appearance: TRAppearance.ghost,
-            label: saveLabel,
-            icon: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
-            onPressed: busy || !file.canExport ? null : () => save(),
-          ),
-          TRIconButton(
-            appearance: TRAppearance.ghost,
-            label: l.windowClose,
-            icon: const Icon(LucideIcons.x),
-            onPressed: widget.close,
-          ),
-        ],
-      );
-      final body = ColoredBox(
-        color: colors.surfaceMuted,
-        child: error != null
-            ? Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: TRSpacing.large,
-                  children: [
-                    Icon(LucideIcons.fileWarning, color: colors.textMuted),
-                    Text(switch (error) {
-                      ApiException(status: 404) => l.viewerDeleted,
-                      ApiException(status: 401 || 403) => l.viewerDenied,
-                      _ => l.coreDownloadFailed,
-                    }),
-                    TRButton(
-                      onPressed: () => setState(() => future = loadPreview(file)),
-                      child: Text(l.routerRetry),
-                    ),
-                  ],
-                ),
-              )
-            : preview == null
-            ? const Center(child: TRSpinner())
-            : preview.kind == FileKind.unknown
-            ? Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: TRSpacing.medium,
-                  children: [
-                    Icon(
-                      LucideIcons.fileQuestion,
-                      color: colors.textMuted,
-                      size: TRControlMetrics.heightOf(TRUiSize.xl),
-                    ),
-                    Text(preview.truncated ? l.viewerLarge : l.viewerUnsupported),
-                    if (external)
-                      TRButton(onPressed: busy ? null : () => save(true), child: Text(l.viewerOpen)),
-                    TRButton(
-                      intent: TRIntent.primary,
-                      leading: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
-                      onPressed: busy || !file.canExport ? null : () => save(),
-                      child: Text(saveLabel),
-                    ),
-                  ],
-                ),
-              )
-            : PreviewBody(preview: preview),
-      );
-      if (preview?.kind == FileKind.image || preview?.kind == FileKind.video) {
-        return TRFloatingPane(alwaysFloating: true, header: header, body: body);
+            if (gallery != null && filmstrip && controlsVisible)
+              ViewerFilmstrip(files: widget.files, gallery: gallery),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget panel(BuildContext context, AsyncSnapshot<Preview> snapshot, ViewerGallery? gallery) {
+    final file = this.file;
+    final preview = snapshot.data;
+    final l = context.l10n;
+    final external = file.canExport && !kIsWeb && canHandOff(file.name);
+    Future<void> save([bool open = false]) async {
+      if (busy) return;
+      setState(() => busy = true);
+      try {
+        await exportFile(context, file, external: open, original: preview?.original);
+      } finally {
+        if (mounted) setState(() => busy = false);
       }
-      return Column(
-        children: [
-          header,
-          Expanded(child: body),
-        ],
+    }
+
+    final saveLabel = mobileShare ? l.viewerShare : l.chatDownload;
+    final size = file.size ?? preview?.original?.length;
+    final error = snapshot.error;
+    final colors = context.tinyrackTheme;
+    final (icon, tint) = switch (preview?.kind) {
+      FileKind.image || FileKind.svg => (LucideIcons.fileImage, colors.info),
+      FileKind.table => (LucideIcons.fileSpreadsheet, colors.success),
+      FileKind.pdf => (LucideIcons.fileText, colors.danger),
+      FileKind.audio => (LucideIcons.audioLines, colors.info),
+      FileKind.video => (LucideIcons.fileVideoCamera, colors.info),
+      FileKind.archive => (LucideIcons.fileArchive, colors.warning),
+      FileKind.code || FileKind.json || FileKind.html => (LucideIcons.fileCode, colors.info),
+      _ => (LucideIcons.fileText, colors.textMuted),
+    };
+    final details = [
+      if (file.name.contains('.') && file.extension.length <= 10) file.extension.toUpperCase(),
+      if (size != null) byteLabel(size),
+    ].join('  ·  ');
+    final image = preview?.kind == FileKind.image;
+    final immersive = image || preview?.kind == FileKind.video;
+    final compact =
+        TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
+    final header = TRPaneHeader(
+      leadingAlignment: compact ? TRPaneHeaderLeadingAlignment.glyph : TRPaneHeaderLeadingAlignment.box,
+      leading: compact
+          ? TRIconButton(
+              appearance: TRAppearance.ghost,
+              label: l.windowClose,
+              icon: const Icon(LucideIcons.x),
+              onPressed: widget.close,
+            )
+          : immersive
+          ? null
+          : Icon(icon, color: tint),
+      title: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      description: compact || details.isEmpty
+          ? null
+          : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
+      paneActions: [
+        if (widget.toggle != null)
+          TRPaneAction(
+            iconOnly: true,
+            label: widget.expanded ? l.viewerRestore : l.viewerExpand,
+            icon: widget.expanded ? LucideIcons.minimize : LucideIcons.maximize,
+            onPressed: widget.toggle,
+          ),
+        TRPaneAction(
+          iconOnly: true,
+          label: l.viewerFileInfo,
+          icon: LucideIcons.info,
+          onPressed: () async {
+            final open = await showViewerInfo(context, file, future, canOpen: compact && external && !busy);
+            if (open && context.mounted) await save(true);
+          },
+        ),
+        if (!compact && external)
+          TRPaneAction(
+            iconOnly: true,
+            label: l.viewerOpen,
+            icon: LucideIcons.externalLink,
+            onPressed: busy ? null : () => save(true),
+          ),
+        if (file.canExport)
+          TRPaneAction(
+            iconOnly: true,
+            label: saveLabel,
+            icon: mobileShare ? LucideIcons.share : LucideIcons.download,
+            loading: busy,
+            onPressed: busy ? null : () => save(),
+          ),
+        if (!compact)
+          TRPaneAction(iconOnly: true, label: l.windowClose, icon: LucideIcons.x, onPressed: widget.close),
+      ],
+    );
+    Widget body = ColoredBox(
+      color: colors.surfaceMuted,
+      child: error != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                spacing: TRSpacing.large,
+                children: [
+                  Icon(LucideIcons.fileWarning, color: colors.textMuted),
+                  Text(switch (error) {
+                    ApiException(status: 404) => l.viewerDeleted,
+                    ApiException(status: 401 || 403) => l.viewerDenied,
+                    _ => l.coreDownloadFailed,
+                  }),
+                  TRButton(
+                    onPressed: () => setState(() => future = loadPreview(file)),
+                    child: Text(l.routerRetry),
+                  ),
+                ],
+              ),
+            )
+          : preview == null
+          ? const Center(child: TRSpinner())
+          : preview.kind == FileKind.unknown
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                spacing: TRSpacing.medium,
+                children: [
+                  Icon(
+                    LucideIcons.fileQuestion,
+                    color: colors.textMuted,
+                    size: TRControlMetrics.heightOf(TRUiSize.xl),
+                  ),
+                  Text(preview.truncated ? l.viewerLarge : l.viewerUnsupported),
+                  if (external)
+                    TRButton(onPressed: busy ? null : () => save(true), child: Text(l.viewerOpen)),
+                  TRButton(
+                    intent: TRIntent.primary,
+                    leading: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
+                    onPressed: busy || !file.canExport ? null : () => save(),
+                    child: Text(saveLabel),
+                  ),
+                ],
+              ),
+            )
+          : PreviewBody(
+              preview: preview,
+              gallery: gallery,
+              controlsVisible: controlsVisible,
+              toggleControls: () => setState(() => controlsVisible = !controlsVisible),
+            ),
+    );
+    // Animate only the new, resolved preview. An outgoing subtree would keep
+    // stale bytes, controls and even a playing media session alive.
+    if (direction != 0 && preview != null) {
+      final reduced = MediaQuery.disableAnimationsOf(context);
+      final travel = Offset(TRSpacing.twoExtraLarge / MediaQuery.sizeOf(context).width, 0);
+      final slide = Tween<Offset>(begin: direction > 0 ? travel : -travel, end: Offset.zero);
+      body = ClipRect(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: reduced ? 1.0 : 0.0, end: 1.0),
+          duration: reduced ? Duration.zero : TRMotion.slow,
+          curve: TRMotion.easeOut,
+          builder: (_, value, child) => reduced
+              ? child!
+              : SlideTransition(
+                  position: AlwaysStoppedAnimation(slide.transform(value)),
+                  child: Opacity(opacity: value, child: child),
+                ),
+          child: body,
+        ),
       );
-    },
-  );
+    }
+    if (gallery != null && !image) {
+      var distance = 0.0;
+      body = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: (_) => distance = 0,
+        onHorizontalDragUpdate: (details) => distance += details.delta.dx,
+        onHorizontalDragEnd: (_) => gallery.swipe(Offset(distance, 0)),
+        child: Column(
+          children: [
+            Expanded(child: body),
+            if (preview?.kind != FileKind.pdf) ViewerControls(gallery: gallery),
+          ],
+        ),
+      );
+    }
+    if (immersive) {
+      return TRFloatingPane(
+        alwaysFloating: true,
+        keepTitle: true,
+        header: image && !controlsVisible ? const SizedBox.shrink() : header,
+        body: body,
+      );
+    }
+    return Column(
+      children: [
+        header,
+        Expanded(child: body),
+      ],
+    );
+  }
 }

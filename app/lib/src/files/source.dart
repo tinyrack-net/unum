@@ -3,26 +3,51 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../core_client.dart';
+import 'thumbnail_media.dart';
 
 /// A capability, not a URL. No global name-based cache: shared names may be
 /// replaced and identical IDs can belong to different accounts or servers.
 class FileSource {
-  FileSource(this.name, this._read, {this.size, this.mime, this.prefix, this.canExport = true});
-  factory FileSource.attachment(CoreApi api, ChatAttachment file) => FileSource(
+  FileSource(
+    this.name,
+    this._read, {
+    this.size,
+    this.mime,
+    this.prefix,
+    this.thumbnail,
+    this.attachmentInfo,
+    this.canExport = true,
+  });
+  factory FileSource.attachment(CoreApi api, ChatAttachment file, {FileTransfer? transfer}) => FileSource(
     file.name,
     () => api.attachmentBytes(file.id),
+    attachmentInfo: (api: api, file: file, transfer: transfer),
     canExport: api.config.backend == null,
     size: file.size,
     mime: file.mime,
+    thumbnail:
+        api.config.backend == null &&
+            file.removal == null &&
+            (const {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}.contains(file.mime) ||
+                supportsAudioWaveform(file.name, file.mime))
+        ? () => api.attachmentThumbnail(file.id)
+        : null,
     prefix: (end) => api.fileRange(attachment: file.id, end: end),
   );
   factory FileSource.memory(String name, Uint8List data) =>
       FileSource(name, () async => data, size: data.length);
+
+  /// The gallery has the exact transfer. Chat items only carry a file ID;
+  /// resolve their metadata lazily when the info panel opens.
+  final ({CoreApi api, ChatAttachment file, FileTransfer? transfer})? attachmentInfo;
   final String name;
   final bool canExport;
   final String? mime;
   final int? size;
   final Future<List<int>> Function() _read;
+
+  /// Authenticated, bounded server preview. Never falls back to the original.
+  final Future<Uint8List?> Function()? thumbnail;
   final Future<http.Response> Function(int end)? prefix;
   String get extension => name.split('.').last.toLowerCase();
 
