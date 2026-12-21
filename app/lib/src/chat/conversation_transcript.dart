@@ -40,6 +40,7 @@ class _ConversationTranscript extends StatefulWidget {
     required this.items,
     required this.scroll,
     required this.following,
+    this.bottomInset = 0,
     this.itemStart = 0,
     this.turnStart = 0,
     this.snapshotStart,
@@ -62,6 +63,7 @@ class _ConversationTranscript extends StatefulWidget {
   final TranscriptController scroll;
   final ValueNotifier<bool> following;
   final bool running, online;
+  final double bottomInset;
   final int itemStart, turnStart;
   final _Item? snapshotStart;
   final bool loadingOlder, olderFailed;
@@ -267,7 +269,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         : null;
     final padding = EdgeInsets.only(
       top: TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge,
-      bottom: TRSpacing.extraLarge,
+      bottom: widget.bottomInset + TRSpacing.extraLarge,
     );
     int? anchorIndex;
     var split = 0;

@@ -28,6 +28,9 @@ pub enum ClientToCore {
     /// one; it is created on the first message. The server answers with
     /// `Opened` and, for an existing conversation, its transcript.
     Open {
+        /// Opt in to an initial queue snapshot after Opened.
+        #[serde(default)]
+        queue: bool,
         #[serde(default)]
         request_id: Option<u64>,
         #[serde(default)]
@@ -37,6 +40,21 @@ pub enum ClientToCore {
         /// For a new conversation (`id: None`): the project it belongs to.
         #[serde(default)]
         project: Option<Uuid>,
+    },
+    QueueAdd {
+        id: Uuid,
+        text: String,
+        #[serde(default)]
+        attachments: Vec<Uuid>,
+        #[serde(default)]
+        steer: bool,
+    },
+    QueueChange {
+        revision: u64,
+        action: QueueAction,
+        id: Option<Uuid>,
+        text: Option<String>,
+        index: Option<usize>,
     },
     UserMessage {
         text: String,
@@ -69,6 +87,25 @@ pub enum ClientToCore {
 }
 
 // ---------------------------------------------------------------------------
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueAction {
+    Remove,
+    Edit,
+    Move,
+    Steer,
+    Pause,
+    Resume,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingMessage {
+    pub id: Uuid,
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+    pub steer: bool,
+}
+
 // Context management and slash commands
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "snake_case")]
@@ -331,6 +368,24 @@ pub struct TranscriptPage {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreToClient {
     Pong,
+    QueueChanged {
+        revision: u64,
+        paused: bool,
+        pending: Vec<PendingMessage>,
+    },
+    QueueAck {
+        id: Uuid,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    QueueError {
+        message: String,
+    },
+    QueueApplied {
+        id: Uuid,
+        item: TranscriptItem,
+        steer: bool,
+    },
     SubagentBatch {
         runs: Vec<crate::subagents::Run>,
     },
@@ -952,4 +1007,25 @@ fn conversation_invalidation_has_no_payload() {
         serde_json::to_value(CoreToClient::ConversationsChanged {}).unwrap(),
         serde_json::json!({"type": "conversations_changed"})
     );
+}
+
+#[test]
+fn queue_wire_contract() {
+    use serde_json::{from_value, json, to_value};
+    let id = Uuid::nil();
+    let change = json!({"type":"queue_change","revision":3,"action":"move","id":id,"index":0});
+    assert!(matches!(
+        from_value::<ClientToCore>(change).unwrap(),
+        ClientToCore::QueueChange { action: QueueAction::Move, index: Some(0), text: None, .. }
+    ));
+    let add = json!({"type":"queue_add","id":id,"text":"message","attachments":[],"steer":true});
+    assert_eq!(to_value(from_value::<ClientToCore>(add.clone()).unwrap()).unwrap(), add);
+    assert_eq!(
+        to_value(CoreToClient::QueueAck { id, message: None }).unwrap(),
+        json!({"type":"queue_ack","id":id})
+    );
+    let item = TranscriptItem::User { text: "hello".into(), route: None, attachments: vec![] };
+    let applied = to_value(CoreToClient::QueueApplied { id, item, steer: true }).unwrap();
+    assert_eq!(applied["type"], "queue_applied");
+    assert_eq!(applied["item"]["type"], "user");
 }

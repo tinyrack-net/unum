@@ -206,7 +206,7 @@ class DemoBackend implements LocalBackend {
         )
       else if (scenario == 'chat.error')
         const ErrorItem('429 · Too many requests')
-      else if (scenario == 'chat.streaming')
+      else if (scenario == 'chat.streaming' || scenario == 'chat.queue')
         const AssistantItem('Checking **release notes**…')
       else if (!const {'chat.waiting', 'chat.running'}.contains(scenario))
         const AssistantItem(
@@ -214,7 +214,23 @@ class DemoBackend implements LocalBackend {
         ),
     ],
   };
+  late final queues = <String?, QueueChanged>{
+    if (scenario == 'chat.queue')
+      'demo': const QueueChanged(2, false, [
+        QueuedMessage(
+          'notes',
+          'Compare with last week’s notes.',
+          attachments: [ChatAttachment('notes-file', 'notes.md', 'text/markdown', 128, null, null)],
+        ),
+        QueuedMessage('steps', 'List the next steps.'),
+        QueuedMessage('changes', 'Summarize the changes for the release announcement.'),
+        QueuedMessage('risks', 'Flag the remaining risks.'),
+        QueuedMessage('tests', 'Check the mobile test results.'),
+        QueuedMessage('docs', 'Draft a short update for the team.'),
+      ]),
+  };
   late bool running = const {
+    'chat.queue',
     'chat.waiting',
     'chat.running',
     'chat.streaming',
@@ -524,7 +540,45 @@ class _DemoChat extends ChatConnection {
         requestId: requestId,
       ),
     );
+    _stream.add(_queue);
     usage(requestId: requestId, selection: selection);
+  }
+
+  QueueChanged get _queue => store.queues[id] ?? const QueueChanged(0, false, []);
+  void _publish(List<QueuedMessage> items, bool paused) {
+    _stream.add(store.queues[id] = QueueChanged(_queue.revision + 1, paused, items));
+  }
+
+  @override
+  void queueAdd(QueuedMessage message) {
+    _publish([..._queue.pending, message], _queue.paused);
+    _stream.add(QueueAck(message.id));
+  }
+
+  @override
+  void queueChange(QueueChange change) {
+    final items = [..._queue.pending];
+    var paused = _queue.paused;
+    final index = items.indexWhere((item) => item.id == change.id);
+    switch (change.action) {
+      case QueueAction.pause:
+        paused = true;
+      case QueueAction.resume:
+        paused = false;
+      case QueueAction.remove:
+        items.removeAt(index);
+      case QueueAction.move:
+        items.insert(change.index!, items.removeAt(index));
+      case QueueAction.edit || QueueAction.steer:
+        final old = items[index];
+        items[index] = QueuedMessage(
+          old.id,
+          change.text ?? old.text,
+          attachments: old.attachments,
+          steer: old.steer || change.action == QueueAction.steer,
+        );
+    }
+    _publish(items, paused && items.isNotEmpty);
   }
 
   @override
@@ -576,7 +630,11 @@ class _DemoChat extends ChatConnection {
   @override
   void deny(String request) => _resolve(const RequestDenied());
   @override
-  void stop() => _resolve(const RequestCancelled());
+  void stop() {
+    if (_queue.pending.isNotEmpty) _publish(_queue.pending, true);
+    _resolve(const RequestCancelled());
+  }
+
   @override
   void execute(ChatCommand command, String instructions, ModelSelection? selection) =>
       _stream.add(CommandResult('Demo · ${command.name}'));

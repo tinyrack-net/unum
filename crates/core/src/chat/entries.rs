@@ -104,6 +104,19 @@ impl Progress {
 }
 
 impl Delta {
+    pub(super) fn stage_user(&mut self, message: &Message) -> Result<()> {
+        self.rows.push(Entry {
+            stream: "history",
+            position: self.history,
+            payload: serde_json::to_string(message)?,
+            turn: None,
+            checkpoint: None,
+            run: None,
+        });
+        self.history += 1;
+        Ok(())
+    }
+
     pub async fn write(&self, conn: &mut AnyConnection, id: Uuid) -> Result<()> {
         // Bound parameters per statement even when branching or importing a long legacy chat.
         let id = id.to_string();

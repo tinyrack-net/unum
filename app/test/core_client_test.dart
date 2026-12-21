@@ -4,6 +4,44 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('queued drafts carry file IDs, snapshots and promotions carry full attachments', () {
+    final file = {'id': 'file', 'name': 'notes.md', 'size': 10, 'mime': 'text/markdown'};
+    final entry = {
+      'id': 'm',
+      'text': '',
+      'attachments': [file],
+      'steer': true,
+    };
+    final snapshot = CoreEvent.fromJson({
+      'type': 'queue_changed',
+      'revision': 4,
+      'paused': true,
+      'pending': [entry],
+    }) as QueueChanged;
+    expect(snapshot.paused, isTrue);
+    expect(snapshot.pending.single.toJson(), {
+      ...entry,
+      'type': 'queue_add',
+      'attachments': ['file'],
+    });
+    expect(QueueChange(snapshot.revision, QueueAction.move, id: 'm', index: 0).toJson(), {
+      'type': 'queue_change',
+      'revision': 4,
+      'action': 'move',
+      'id': 'm',
+      'index': 0,
+    });
+    final applied = CoreEvent.fromJson({
+      'type': 'queue_applied',
+      'id': 'm',
+      'steer': true,
+      'item': {...entry, 'type': 'user'},
+    }) as QueueApplied;
+    expect(applied.item.attachments.single.name, 'notes.md');
+    expect(applied.steer, isTrue);
+    expect(CoreEvent.fromJson({'type': 'queue_ack', 'id': 'm'}), isA<QueueAck>());
+    expect(CoreEvent.fromJson({'type': 'queue_error', 'message': 'conflict'}), isA<QueueError>());
+  });
   test('device wire format and authenticated queue acknowledgement', () async {
     expect(DeviceUpdateWire.requestUpdate, 'request_update');
     expect(DeviceUpdateWire.updateState('checking'), {'type': 'update_state', 'update_state': 'checking'});

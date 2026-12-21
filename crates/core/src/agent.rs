@@ -339,6 +339,7 @@ impl Runner<'_> {
         let mut stop = conv.stop_signal();
         // Progress is telemetry, not a budget. Stop on completion, cancellation or error.
         let mut step = 0_u32;
+        let mut steered = false;
         loop {
             // Freeze one consistent view for the request and its entire batch of calls.
             let instructions;
@@ -397,6 +398,12 @@ impl Runner<'_> {
             let mut recovered = false;
             let mut overflow = false;
             let mut emitted = false;
+            // Pick up input received during preparation as well. Consume at most
+            // one steering message per generation, including final-answer extensions.
+            if !steered && worker.is_none() && command.is_none() {
+                conv.apply_steering().await?;
+            }
+            steered = false;
             let mut manager = crate::context::Manager::for_chat(Some(conv), turn.llm, system, specs)?;
             let reply = loop {
                 let vision = turn.server.models.get(&key).vision != Some(false);
@@ -499,6 +506,11 @@ impl Runner<'_> {
             }
             conv.commit_reply(&reply).await?;
             if reply.tool_calls.is_empty() {
+                // A steer submitted during streaming extends this run, not the next one.
+                if worker.is_none() && conv.apply_steering().await? {
+                    steered = true;
+                    continue;
+                }
                 return Ok(Outcome::Completed(reply.content.unwrap_or_default()));
             }
             let mut calls = reply.tool_calls.iter();
@@ -585,6 +597,7 @@ impl Runner<'_> {
                 }
                 conv.tool_finished(id, &call.id, ok, output).await;
             }
+            // The next iteration can now steer without splitting a tool-call batch.
         }
     }
 }
