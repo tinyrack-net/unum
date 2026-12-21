@@ -70,26 +70,31 @@ class _QueuePanelState extends State<QueuePanel> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: QueuePanel.gap,
         children: [
-          Row(
-            spacing: QueuePanel.gap,
-            children: [
-              if (paused) ...[
-                toggle,
-                Expanded(
-                  child: TRButton(
-                    uiSize: size,
-                    multiline: true,
-                    onPressed: onChange == null
-                        ? null
-                        : () => onChange(QueueChange(queue.revision, QueueAction.resume)),
-                    child: Text(l.chatQueueResume),
+          if (paused)
+            // Keep both pills flush even when the translated action wraps.
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: QueuePanel.gap,
+                children: [
+                  toggle,
+                  Expanded(
+                    child: TRButton(
+                      uiSize: size,
+                      multiline: true,
+                      onPressed: onChange == null
+                          ? null
+                          : () => onChange(QueueChange(queue.revision, QueueAction.resume)),
+                      child: Text(l.chatQueueResume, textAlign: TextAlign.center),
+                    ),
                   ),
-                ),
-              ] else
-                Expanded(child: toggle),
-            ],
-          ),
+                ],
+              ),
+            )
+          else
+            toggle,
           if (_expanded && items.isNotEmpty)
             TRUiDensityScope(
               controlSize: narrow ? TRUiSize.lg : TRUiSize.md,

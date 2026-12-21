@@ -437,6 +437,52 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final (width, language) in [(390.0, 'ko'), (320.0, 'en'), (320.0, 'ja'), (720.0, 'ko')]) {
+    testWidgets('paused queue aligns both buttons and the first row ($width, $language)', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: TinyrackTheme.dark(),
+          locale: Locale(language),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: appDelegates,
+          home: Scaffold(
+            body: TRUiDensityScope(
+              density: width < 600 ? TRUiDensity.comfortable : TRUiDensity.standard,
+              child: Center(
+                child: SizedBox(
+                  width: width - 2 * TRSpacing.extraLarge,
+                  child: QueuePanel(
+                    queue: const QueueChanged(3, true, [QueuedMessage('q', '변경 사항을 표로 정리해 줘')]),
+                    running: false,
+                    onChange: (_) {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final buttons = find.descendant(of: find.byType(QueuePanel), matching: find.byType(FilledButton));
+      await tester.tap(buttons.first);
+      await tester.pumpAndSettle();
+      final left = tester.getRect(buttons.first);
+      final right = tester.getRect(buttons.at(1));
+      final row = tester.getRect(find.byKey(const ValueKey('q')));
+      expect(left.top, right.top);
+      expect(left.bottom, right.bottom);
+      expect(right.left - left.right, QueuePanel.gap);
+      expect(row.top - left.bottom, right.left - left.right);
+      expect(row.left, left.left);
+      expect(row.right, right.right);
+      if (width == 390) expect(left.height, TRControlMetrics.heightOf(TRUiSize.xl));
+    });
+  }
+
   testWidgets('short paused queue opens above the editor and removes the selected message', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
@@ -525,7 +571,10 @@ void main() {
     expect(last.hitTestable(), findsOneWidget);
     final bar = tester.getRect(panel);
     expect(tester.getBottomRight(last).dy, lessThanOrEqualTo(bar.bottom + 1));
-    expect(bar.height, lessThanOrEqualTo(TRControlMetrics.heightOf(TRUiSize.sm) + TRMeasurements.measureSm));
+    expect(
+      bar.height,
+      lessThanOrEqualTo(TRControlMetrics.heightOf(TRUiSize.sm) + QueuePanel.gap + TRMeasurements.measureSm),
+    );
     expect(anchor.top - bar.bottom, QueuePanel.gap);
     await tester.tap(find.text('Queued · 30'));
     await tester.pump();
