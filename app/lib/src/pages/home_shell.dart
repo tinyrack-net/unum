@@ -774,6 +774,12 @@ class _ProjectGroup extends StatefulWidget {
 
 class _ProjectGroupState extends State<_ProjectGroup> {
   bool _expanded = false;
+  bool _menuOpen = false;
+
+  void _setMenuOpen(bool open) {
+    if (mounted && _menuOpen != open) setState(() => _menuOpen = open);
+  }
+
   bool get _active => widget.newChatOpen || widget.conversations.any((c) => c.id == widget.openConversation);
 
   @override
@@ -822,6 +828,9 @@ class _ProjectGroupState extends State<_ProjectGroup> {
     final mobile = _mobile(context);
     final l = context.l10n;
     void newChat() => widget.onGo(Routes.project(p.id));
+    final signal = _expanded
+        ? null
+        : _Signal.highest(widget.conversations.map((c) => widget.session.activity[c.id]));
     final actions = [
       TRMenuItem(
         leadingIcon: const Icon(LucideIcons.pencil),
@@ -838,6 +847,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
       children: [
         _ItemActions(
           label: l.projectOptions(p.name),
+          onMenuChanged: _setMenuOpen,
           actions: [
             TRMenuItem(
               leadingIcon: const Icon(LucideIcons.plus),
@@ -851,12 +861,20 @@ class _ProjectGroupState extends State<_ProjectGroup> {
             revealActions: !mobile,
             uiSize: mobile ? TRUiSize.xl : TRUiSize.lg,
             leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
-            label: _ActivityTitle(
-              p.name,
-              _expanded
-                  ? null
-                  : _Signal.highest(widget.conversations.map((c) => widget.session.activity[c.id])),
-            ),
+            keepActionsVisible: _menuOpen,
+            // The folder has two actions. Use only the end (menu) slot for activity.
+            actionPlaceholder: mobile
+                ? null
+                : signal == null
+                ? const SizedBox.shrink()
+                : Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: SizedBox.square(
+                      dimension: TRControlMetrics.heightOf(TRUiSize.sm),
+                      child: Center(child: _ActivityMarker(signal)),
+                    ),
+                  ),
+            label: _ActivityTitle(p.name, mobile ? signal : null),
             description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
             disclosure: false,
             onPressed: _toggle,
@@ -878,6 +896,8 @@ class _ProjectGroupState extends State<_ProjectGroup> {
                         label: l.projectOptions(p.name),
                         uiSize: TRUiSize.sm,
                         menuChildren: actions,
+                        onOpen: () => _setMenuOpen(true),
+                        onClose: () => _setMenuOpen(false),
                       ),
                     ],
                   ),
