@@ -161,19 +161,21 @@ class _SettingsIndex extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = context.l10n;
     return WindowPane(
-      header: TRPaneHeader(
+      header: TRPaneHeader.standard(
         leadingAlignment: WindowPane.integrated(context)
             ? TRPaneHeaderLeadingAlignment.box
             : TRPaneHeaderLeadingAlignment.glyph,
-        leading: WindowPane.integrated(context)
-            ? WindowPane.leading(const _SettingsBack(), paneWidth: TRMeasurements.measureLg)
-            : const _SettingsBack(),
-        title: Text(l.settingsTitle),
-        actions: [
-          TRIconButton(
-            appearance: TRAppearance.ghost,
+        leading: TRPaneLeading.custom(
+          WindowPane.integrated(context)
+              ? WindowPane.leading(const _SettingsBack(), paneWidth: TRMeasurements.measureLg)
+              : const _SettingsBack(),
+        ),
+        title: TRPaneTitle.text(l.settingsTitle),
+        paneActions: [
+          TRPaneAction(
+            iconOnly: true,
             label: l.settingsSearch,
-            icon: const Icon(LucideIcons.search),
+            icon: LucideIcons.search,
             onPressed: () => context.go(Routes.settingsSearch),
           ),
         ],

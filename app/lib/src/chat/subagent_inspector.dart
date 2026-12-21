@@ -97,25 +97,26 @@ class _InspectorState extends State<_Inspector> {
 
     return TRFloatingPane(
       keepTitle: widget.runs.length > 1,
-      header: TRPaneHeader(
-        leading: TRIconButton(
-          appearance: TRAppearance.ghost,
+      header: TRPaneHeader.standard(
+        leading: TRPaneLeading.icon(
           label: l.commonBack,
-          icon: Icon(widget.toggle == null ? LucideIcons.arrowLeft : LucideIcons.x),
+          icon: widget.toggle == null ? LucideIcons.arrowLeft : LucideIcons.x,
           onPressed: widget.close,
         ),
         title: widget.runs.length == 1
-            ? Text(run.title, maxLines: 1, overflow: TextOverflow.ellipsis)
-            : TRSelect<String>.controlled(
-                appearance: TRFieldAppearance.ghost,
-                value: run.id,
-                placeholder: l.settingsSubagents,
-                items: [for (final r in widget.runs) TRSelectItem(value: r.id, label: r.title)],
-                onValueChange: (id) {
-                  if (id != null && id != run.id) {
-                    setState(() => select(widget.runs.firstWhere((r) => r.id == id)));
-                  }
-                },
+            ? TRPaneTitle.text(run.title)
+            : TRPaneTitle.custom(
+                TRSelect<String>.controlled(
+                  appearance: TRFieldAppearance.ghost,
+                  value: run.id,
+                  placeholder: l.settingsSubagents,
+                  items: [for (final r in widget.runs) TRSelectItem(value: r.id, label: r.title)],
+                  onValueChange: (id) {
+                    if (id != null && id != run.id) {
+                      setState(() => select(widget.runs.firstWhere((r) => r.id == id)));
+                    }
+                  },
+                ),
               ),
         paneActions: [
           if (widget.toggle != null)

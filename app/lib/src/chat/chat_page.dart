@@ -886,14 +886,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     return WindowPane(
       key: ValueKey(waiting || empty),
       keepTitle: _link != _Link.online,
-      header: TRPaneHeader(
+      header: TRPaneHeader.standard(
         leadingAlignment: WindowPane.integrated(context)
             ? TRPaneHeaderLeadingAlignment.box
             : TRPaneHeaderLeadingAlignment.glyph,
-        leading: HomeShell.menuButton,
+        leading: TRPaneLeading.custom(HomeShell.menuButton),
         title: _loading && title == null
-            ? const LoadingRegion(child: LoadingLine(.42))
-            : Text(title ?? context.l10n.chatNewConversation, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ? const TRPaneTitle.custom(LoadingRegion(child: LoadingLine(.42)))
+            : TRPaneTitle.text(title ?? context.l10n.chatNewConversation),
       ),
       body: Builder(
         builder: (context) => Padding(
@@ -1294,13 +1294,15 @@ class ChatBootLoading extends StatelessWidget {
   Widget build(BuildContext context) => LoadingRegion(
     child: Column(
       children: [
-        TRPaneHeader(
+        TRPaneHeader.standard(
           leadingAlignment: WindowPane.integrated(context)
               ? TRPaneHeaderLeadingAlignment.box
               : TRPaneHeaderLeadingAlignment.glyph,
-          leading: HomeShell.menuButton,
+          leading: TRPaneLeading.custom(HomeShell.menuButton),
           divider: false,
-          title: conversation ? const LoadingLine(.38) : Text(context.l10n.chatNewConversation),
+          title: conversation
+              ? const TRPaneTitle.custom(LoadingLine(.38))
+              : TRPaneTitle.text(context.l10n.chatNewConversation),
         ),
         Expanded(
           child: conversation

@@ -141,7 +141,10 @@ void main() {
           location: Routes.chat,
           child: Column(
             children: [
-              TRPaneHeader(leading: HomeShell.menuButton, title: const Text('Chat')),
+              TRPaneHeader.standard(
+                leading: TRPaneLeading.custom(HomeShell.menuButton),
+                title: const TRPaneTitle.text('Chat'),
+              ),
               const SizedBox(
                 height: 120,
                 child: SingleChildScrollView(

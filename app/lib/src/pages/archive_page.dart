@@ -292,9 +292,9 @@ class _ArchiveViewerState extends State<ArchiveViewer> with SettingsAsyncAction,
     child: SafeArea(
       child: FileWorkspace(
         child: TRFloatingPane(
-          header: TRPaneHeader(
-            leading: const SettingsUp(),
-            title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          header: TRPaneHeader.standard(
+            leading: const TRPaneLeading.custom(SettingsUp()),
+            title: TRPaneTitle.text(widget.title),
             paneActions: [
               TRPaneAction(
                 label: context.l10n.archiveRestore,

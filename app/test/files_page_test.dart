@@ -92,6 +92,51 @@ Future<_Api> _showFiles(WidgetTester t, List<FileTransfer> transfers, {double wi
 
 void main() {
   final thumbnails = find.byType(FileThumbnail);
+  testWidgets('floating grid, list and selection share the Back surface', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final session = _Session(_Api([for (var i = 0; i < 100; i++) transfer(i)]));
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.dark(),
+        home: Scaffold(
+          body: TRUiDensityScope(
+            density: TRUiDensity.comfortable,
+            child: FilesSettings(
+              session: session,
+              viewer: true,
+              leading: TRIconButton(label: 'Back', icon: const Icon(LucideIcons.arrowLeft), onPressed: () {}),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    Rect? initial;
+    for (final action in [null, LucideIcons.list, LucideIcons.squareCheck]) {
+      if (action != null) {
+        await t.tap(find.byIcon(action));
+        await t.pumpAndSettle();
+      }
+      await t.drag(find.byType(CustomScrollView), const Offset(0, -180));
+      await t.pumpAndSettle();
+      final surfaces = find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(BackdropFilter));
+      expect(surfaces, findsNWidgets(3));
+      final back = t.getRect(surfaces.first);
+      initial ??= back;
+      expect(back, initial);
+      expect(back.height, TRControlMetrics.heightOf(TRUiSize.xl));
+      for (final i in [1, 2]) {
+        final rect = t.getRect(surfaces.at(i));
+        expect(rect.top, back.top);
+        expect(rect.bottom, back.bottom);
+      }
+    }
+  });
+
   testWidgets('gallery reflows with pane width and lazily builds across dates', (t) async {
     final api = await _showFiles(t, [
       for (var i = 0; i < 150; i++) transfer(i, daysAgo: i < 60 ? 0 : i - 59),

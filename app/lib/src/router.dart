@@ -152,12 +152,12 @@ class _BootLoading extends StatelessWidget {
             children: [
               Expanded(
                 child: TRFloatingPane(
-                  header: TRPaneHeader(
-                    title: const Brand(),
-                    actions: [
-                      TRIconButton(
-                        appearance: TRAppearance.ghost,
-                        icon: const Icon(LucideIcons.squarePen),
+                  header: TRPaneHeader.standard(
+                    title: const TRPaneTitle.custom(Brand()),
+                    paneActions: [
+                      TRPaneAction(
+                        iconOnly: true,
+                        icon: LucideIcons.squarePen,
                         label: context.l10n.chatNewConversation,
                         onPressed: null,
                       ),

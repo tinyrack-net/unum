@@ -222,12 +222,12 @@ void main() {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Expanded(
+                Expanded(
                   child: TRUiDensityScope(
                     controlSize: TRUiSize.lg,
                     child: TRFloatingPane(
-                      header: TRPaneHeader(title: Text('Settings')),
-                      body: SizedBox.shrink(),
+                      header: TRPaneHeader.standard(title: TRPaneTitle.text('Settings')),
+                      body: const SizedBox.shrink(),
                     ),
                   ),
                 ),
