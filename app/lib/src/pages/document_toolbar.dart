@@ -9,23 +9,27 @@ class _DocumentHeader extends StatelessWidget {
     required this.move,
     required this.duplicate,
     required this.remove,
-    required this.expand,
     required this.toggle,
+    required this.extra,
+    required this.alongside,
+    required this.onSplit,
   });
   final AssetDocuments draft;
   final bool split;
   final VoidCallback choose, add, move, duplicate, remove;
-  final VoidCallback? expand, toggle;
+  final VoidCallback? toggle, onSplit;
+  final List<TRMenuItem> extra;
+  final bool alongside;
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
     final path = draft.selected;
-    final name = path.isEmpty ? l.skillsInstructions : path.split('/').last;
+    final name = path.isEmpty ? 'SKILL.md' : path.split('/').last;
     final locked = draft.locked.contains(path);
-    final preview = draft._current.preview;
+    final preview = draft.preview;
     final changed = draft.changed(path);
-    final picker = !split && draft.docs.length > 1;
+    final picker = !split && draft.showFiles;
     final editablePath = draft.allowFiles && !draft.fixed.contains(path) && !locked;
     Future<void> copy(String value) async {
       await Clipboard.setData(ClipboardData(text: value));
@@ -43,11 +47,17 @@ class _DocumentHeader extends StatelessWidget {
           icon: const Icon(LucideIcons.ellipsis),
           label: l.filesActions,
           menuChildren: [
-            if (!wide && expand != null) item(LucideIcons.maximize2, l.viewerExpand, expand!),
             if (draft.allowFiles && !split) item(LucideIcons.filePlus, l.skillsAddFile, add),
-            if (path.isNotEmpty) item(LucideIcons.link, l.editorCopyPath, () => copy(path)),
-            item(LucideIcons.copy, l.editorCopyText, () => copy(draft._current.text)),
-            if (editablePath) ...[
+            ...extra,
+            if (!wide && onSplit != null)
+              item(
+                LucideIcons.columns2,
+                alongside ? l.commonEdit : l.skillsSplit,
+                alongside ? () => draft.setSplit(false) : onSplit!,
+              ),
+            if (!draft.isSkill && path.isNotEmpty) item(LucideIcons.link, l.editorCopyPath, () => copy(path)),
+            if (!draft.isSkill) item(LucideIcons.copy, l.editorCopyText, () => copy(draft._current.text)),
+            if (!draft.isSkill && editablePath) ...[
               item(LucideIcons.filePen, l.draftMove, move),
               item(LucideIcons.copyPlus, l.commonDuplicate, duplicate),
               item(LucideIcons.trash2, l.skillsRemoveFile, remove),
@@ -111,13 +121,27 @@ class _DocumentHeader extends StatelessWidget {
               if (toggle != null)
                 if (wide)
                   TRToggleGroup(
-                    value: [preview ? 'preview' : 'edit'],
+                    value: [
+                      alongside
+                          ? 'split'
+                          : preview
+                          ? 'preview'
+                          : 'edit',
+                    ],
                     onValueChange: (values) {
-                      if (values.isNotEmpty && (values.first == 'preview') != preview) toggle!();
+                      if (values.isEmpty) return;
+                      if (values.first == 'split') {
+                        onSplit?.call();
+                      } else if (values.first == 'edit' && alongside) {
+                        draft.setSplit(false);
+                      } else if ((values.first == 'preview') != preview) {
+                        toggle!();
+                      }
                     },
                     children: [
                       TRToggle(value: 'edit', child: Text(l.commonEdit)),
                       TRToggle(value: 'preview', child: Text(l.commonPreview)),
+                      if (onSplit != null) TRToggle(value: 'split', child: Text(l.skillsSplit)),
                     ],
                   )
                 else
@@ -135,13 +159,6 @@ class _DocumentHeader extends StatelessWidget {
                   onPressed: draft._current.find.findMode,
                 ),
               menu,
-              if (wide && expand != null)
-                TRIconButton(
-                  appearance: TRAppearance.ghost,
-                  label: l.viewerExpand,
-                  icon: const Icon(LucideIcons.maximize2),
-                  onPressed: expand,
-                ),
             ],
           ),
         );

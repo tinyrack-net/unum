@@ -318,12 +318,14 @@ class SkillDetail {
     : summary = SkillSummary.fromJson(j),
       metadata = j['metadata'] as String? ?? '',
       body = j['body'] as String,
+      directories = List<String>.from(j['directories'] as List? ?? const []),
       files = [for (final f in j['files'] as List) SkillFileData.fromJson(f as Map<String, dynamic>)];
 
   final SkillSummary summary;
   final String metadata;
   final String body;
   final List<SkillFileData> files;
+  final List<String> directories;
 }
 
 /// Mirrors `proto::mcp::McpServer`.
@@ -986,6 +988,7 @@ class CoreApi {
     required String body,
     required bool enabled,
     required List<SkillFileData> files,
+    List<String>? directories,
   }) async {
     final payload = jsonEncode({
       'name': name,
@@ -993,6 +996,7 @@ class CoreApi {
       'body': body,
       'enabled': enabled,
       'files': [for (final f in files) f.toJson()],
+      'directories': ?directories,
       'revision': ?revision,
       'metadata': ?metadata,
     });

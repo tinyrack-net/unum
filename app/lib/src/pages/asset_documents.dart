@@ -1,7 +1,8 @@
+import 'dart:convert';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
-
-import '../settings_framework.dart';
-
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:re_editor/re_editor.dart';
@@ -13,11 +14,14 @@ import 'package:re_highlight/languages/yaml.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
-
+import '../files/actions.dart';
+import '../files/source.dart';
+import '../settings_framework.dart';
 import '../l10n/localization.dart';
 import 'document_commands.dart';
 
 part 'document_toolbar.dart';
+part 'skill_files.dart';
 
 /// The empty path is the skill body, never a file or serialized front matter.
 class AssetDocuments extends ChangeNotifier {
@@ -27,19 +31,90 @@ class AssetDocuments extends ChangeNotifier {
     this.fixed = const {},
     this.locked = const {},
     this.allowFiles = true,
+    Iterable<String> directories = const [],
   }) {
     for (final entry in files.entries) {
       docs[entry.key] = _Document(entry.value, preview: entry.value.isNotEmpty);
     }
     saved = Map.of(files);
+    _directories.addAll(directories);
+    _savedDirectories = Set.of(_directories);
+    treeController = TRTreeNavController<String>(expanded: [for (final dir in folders) 'dir:$dir']);
   }
+  // Explicit directories survive even when their last file is removed. File
+  // paths also imply parents in skills imported without directory records.
+  final _directories = <String>{};
+  late Set<String> _savedDirectories;
+  late final TRTreeNavController<String> treeController;
+  List<String> get directories => _directories.toList()..sort();
+  Set<String> get folders => {
+    for (final path in [...docs.keys, for (final dir in _directories) '$dir/'])
+      for (final slash in '/'.allMatches(path)) path.substring(0, slash.end),
+  };
+  void _reveal(String path) {
+    for (final slash in '/'.allMatches(path)) {
+      treeController.setExpanded('dir:${path.substring(0, slash.end)}', true);
+    }
+  }
+
+  bool createFolder(String path) {
+    if (!isSkill || !allowFiles || _directories.length >= 64 || !valid(path, rename: false)) return false;
+    _directories.add(path);
+    _reveal('$path/');
+    notifyListeners();
+    return true;
+  }
+
+  bool emptyFolder(String path) =>
+      _directories.contains(path) &&
+      !docs.keys.any((key) => key.startsWith('$path/')) &&
+      !_directories.any((dir) => dir.startsWith('$path/'));
+  void removeEmptyFolder(String path) {
+    if (!allowFiles || !emptyFolder(path)) return;
+    _directories.remove(path);
+    _retainParent(path);
+    treeController.setExpanded('dir:$path/', false);
+    notifyListeners();
+  }
+
   final Set<String> fixed, locked;
   final bool allowFiles;
+  bool get isSkill => docs.containsKey('');
+  bool get showFiles => isSkill || docs.length > 1;
+  bool _skillPreview = false;
+  bool _sideBySide = false;
+  double previewRatio = .5;
+  void setSplit(bool value) {
+    _sideBySide = value;
+    _skillPreview = false;
+    notifyListeners();
+  }
+
+  void replaceBody(String body) {
+    if (!isSkill || docs['']!.text == body) return;
+    final old = docs['']!;
+    docs[''] = _Document(body, preview: false);
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    notifyListeners();
+  }
+
+  bool get preview => isSkill ? _skillPreview : _current.preview;
+  void togglePreview() {
+    if (isSkill) {
+      _sideBySide = false;
+      _skillPreview = !_skillPreview;
+    } else {
+      _current.preview = !_current.preview;
+    }
+    notifyListeners();
+  }
+
   final docs = <String, _Document>{};
   late Map<String, String> saved;
   String selected;
   double ratio = .31;
   void _edited(_Document document) {
+    if (document != _current) return;
     final changedNow = changed(selected);
     if (document.wasChanged == changedNow) return;
     document.wasChanged = changedNow;
@@ -49,8 +124,14 @@ class AssetDocuments extends ChangeNotifier {
   _Document get _current => docs[selected]!;
   Map<String, String> get files => {for (final e in docs.entries) e.key: e.value.text};
   bool changed(String path) => saved[path] != docs[path]?.text;
-  bool get dirty => saved.length != docs.length || docs.keys.any(changed);
-  void markSaved(Map<String, String> snapshot) {
+  String get body => docs['']!.text;
+  bool get dirty =>
+      saved.length != docs.length ||
+      docs.keys.any(changed) ||
+      _savedDirectories.length != _directories.length ||
+      !_savedDirectories.containsAll(_directories);
+  void markSaved(Map<String, String> snapshot, {List<String>? directories}) {
+    _savedDirectories = Set.of(directories ?? _directories);
     saved = snapshot;
     for (final e in docs.entries) {
       e.value.wasChanged = changed(e.key);
@@ -60,40 +141,66 @@ class AssetDocuments extends ChangeNotifier {
 
   void select(String path) {
     selected = path;
+    _reveal(path);
     notifyListeners();
   }
 
-  bool valid(String path, {required bool rename}) {
+  bool valid(String path, {required bool rename, String? from}) {
+    if (isSkill && (utf8.encode(path).length > 1024 || RegExp(r'[:\x00-\x1f\x7f-\x9f]').hasMatch(path))) {
+      return false;
+    }
     if (path.isEmpty ||
         path.contains('\\') ||
         path.split('/').any((s) => s.isEmpty || s == '.' || s == '..')) {
       return false;
     }
     if (docs.containsKey('') && path.split('/').first.toLowerCase() == 'skill.md') return false;
+    if (isSkill &&
+        rename &&
+        ((from ?? selected).startsWith('$path/') || path.startsWith('${from ?? selected}/'))) {
+      return false;
+    }
+    if (_directories.any((dir) => dir == path || dir.startsWith('$path/'))) return false;
     return !docs.keys.any(
       (p) =>
           p.isNotEmpty &&
-          !(rename && p == selected) &&
+          !(rename && p == (from ?? selected)) &&
           (p == path || p.startsWith('$path/') || path.startsWith('$p/')),
     );
   }
 
-  void put(String path, {required bool rename, String content = ''}) {
-    if (!valid(path, rename: rename) || !allowFiles || (rename && fixed.contains(selected))) return;
-    docs[path] = rename ? docs.remove(selected)! : _Document(content, preview: false);
+  // Moving or deleting the last child must not remove its parent as a side effect.
+  void _retainParent(String path) {
+    if (!isSkill || !path.contains('/')) return;
+    final parent = path.substring(0, path.lastIndexOf('/'));
+    if (_directories.length < 64 && !folders.contains('$parent/')) _directories.add(parent);
+  }
+
+  void put(String path, {required bool rename, String? from, String content = ''}) {
+    final origin = from ?? selected;
+    if (rename && !docs.containsKey(origin)) return;
+    if (!valid(path, rename: rename, from: origin) || !allowFiles || (rename && fixed.contains(origin))) {
+      return;
+    }
+    if (!rename) _skillPreview = false;
+    docs[path] = rename ? docs.remove(origin)! : _Document(content, preview: false);
+    if (rename) _retainParent(origin);
     select(path);
   }
 
-  void remove() {
-    if (!allowFiles || fixed.contains(selected)) return;
-    if (docs.length == 1) return;
-    final removed = docs.remove(selected)!;
+  void remove([String? target]) {
+    final path = target ?? selected;
+    if (!allowFiles || fixed.contains(path) || docs.length == 1) return;
+    final removed = docs.remove(path);
+    if (removed == null) return;
+    _retainParent(path);
     WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
-    select(docs.keys.first);
+    select(path == selected ? docs.keys.first : selected);
   }
 
   @override
   void dispose() {
+    treeController.dispose();
     for (final d in docs.values) {
       d.dispose();
     }
@@ -135,18 +242,23 @@ class _Document {
 }
 
 class AssetContent extends StatefulWidget {
-  const AssetContent(this.draft, {this.expand, super.key});
+  const AssetContent(this.draft, {this.metadata, this.source, this.editSource, this.downloadZip, super.key});
   final AssetDocuments draft;
-  final VoidCallback? expand;
+  final Widget? metadata;
+  final String Function()? source;
+  final VoidCallback? editSource, downloadZip;
   @override
   State<AssetContent> createState() => _AssetContentState();
 }
 
 class _AssetContentState extends State<AssetContent> {
   AssetDocuments get draft => widget.draft;
-  String label(String path) => path.isEmpty ? context.l10n.skillsInstructions : path;
+  String label(String path) => path.isEmpty ? 'SKILL.md' : path;
   Future<void> pathDialog({required bool rename, bool duplicate = false}) async {
     final l = context.l10n;
+    if (draft.isSkill) {
+      return skillDialog(path: draft.selected, rename: rename, duplicate: duplicate);
+    }
     final initial = duplicate ? draft._current.text : '';
     var value = rename || duplicate ? draft.selected : '';
     var invalid = false;
@@ -216,29 +328,32 @@ class _AssetContentState extends State<AssetContent> {
     if (mounted && result != null) draft.put(result, rename: rename, content: initial);
   }
 
-  Future<void> remove() async {
+  Future<void> remove([String? target]) async {
+    final path = target ?? draft.selected;
     final l = context.l10n;
     final yes = await confirmSettingsDanger(
       context,
-      title: l.commonDeletePrompt(draft.selected),
+      title: l.commonDeletePrompt(path),
       action: l.commonDelete,
     );
-    if (mounted && yes == true) draft.remove();
+    if (mounted && yes == true) draft.remove(path);
   }
 
-  List<TRTreeNavItem<String>> nodes(String prefix, List<String> paths) {
+  List<TRTreeNavItem<String>> nodes(String prefix, List<String> paths, ValueChanged<String> select) {
     final folders = <String, List<String>>{};
     final leaves = <TRTreeNavItem<String>>[];
     for (final p in paths) {
       final name = p.substring(prefix.length);
       final slash = name.indexOf('/');
-      if (slash >= 0 && prefix.split('/').length <= 12) {
-        (folders[name.substring(0, slash + 1)] ??= []).add(p);
+      if (slash >= 0 && (prefix.split('/').length <= 12 || name.endsWith('/'))) {
+        final part = prefix.split('/').length <= 12 ? name.substring(0, slash + 1) : name;
+        final nested = folders[part] ??= [];
+        if (name != part) nested.add(p);
       } else {
         leaves.add(
           TRTreeNavLeaf(
             value: 'file:$p',
-            label: Text(label(name), overflow: TextOverflow.ellipsis),
+            label: treeLabel(p, label(name), onTap: () => select(p)),
             leading: Icon(
               p.isEmpty
                   ? LucideIcons.bookOpen
@@ -248,7 +363,7 @@ class _AssetContentState extends State<AssetContent> {
                   ? LucideIcons.fileCode
                   : LucideIcons.fileText,
             ),
-            trailing: draft.changed(p) ? Text('●', semanticsLabel: context.l10n.draftChanged) : null,
+            trailing: treeActions(p),
           ),
         );
       }
@@ -258,29 +373,66 @@ class _AssetContentState extends State<AssetContent> {
       for (final f in folders.entries)
         TRTreeNavGroup(
           value: 'dir:$prefix${f.key}',
-          label: Text(f.key, overflow: TextOverflow.ellipsis),
+          label: treeLabel(
+            prefix + f.key,
+            f.key.substring(0, f.key.length - 1),
+            onTap: f.value.isEmpty ? null : () => draft.treeController.toggle('dir:$prefix${f.key}'),
+          ),
           initiallyExpanded: true,
           leading: const Icon(LucideIcons.folder),
-          children: nodes(prefix + f.key, f.value),
+          trailing: draft.isSkill ? folderMenu(prefix + f.key) : null,
+          children: nodes(prefix + f.key, f.value, select),
         ),
       ...leaves,
     ];
   }
 
   Widget tree(ValueChanged<String> select) => TRTreeNav<String>.controlled(
-    key: ValueKey(draft.docs.keys.join('\u0000')),
-    items: nodes('', draft.docs.keys.toList()..sort()),
+    explorer: true,
+    controller: draft.treeController,
+    items: nodes('', [...draft.docs.keys, for (final dir in draft.directories) '$dir/']..sort(), select),
     value: 'file:${draft.selected}',
     onValueChange: (v) {
-      if (v != null && v.startsWith('file:')) select(v.substring(5));
+      if (v == null) return;
+      if (v.startsWith('file:')) select(v.substring(5));
     },
   );
   Future<void> choose() async {
-    final path = await showTRDrawer<String>(
+    final choice = await showTRDrawer<({String? path})>(
       context: context,
-      builder: (c) => TRDrawer(title: Text(c.l10n.settingsFiles), content: tree((p) => Navigator.pop(c, p))),
+      builder: (c) => TRDrawer(
+        title: Text(c.l10n.settingsFiles),
+        content: ListenableBuilder(
+          listenable: draft,
+          builder: (_, _) => tree((p) => Navigator.pop(c, (path: p))),
+        ),
+        actions: draft.isSkill && draft.allowFiles
+            ? Wrap(
+                spacing: TRSpacing.small,
+                runSpacing: TRSpacing.small,
+                children: [
+                  TRButton(
+                    appearance: TRAppearance.ghost,
+                    leading: const Icon(LucideIcons.folderPlus),
+                    onPressed: () => skillDialog(folder: true),
+                    child: Text(c.l10n.projectNewFolder),
+                  ),
+                  TRButton(
+                    leading: const Icon(LucideIcons.filePlus),
+                    onPressed: () => Navigator.pop(c, (path: null)),
+                    child: Text(c.l10n.skillsAddFile),
+                  ),
+                ],
+              )
+            : null,
+      ),
     );
-    if (mounted && path != null) draft.select(path);
+    if (!mounted || choice == null) return;
+    if (choice.path case final path?) {
+      draft.select(path);
+    } else {
+      await pathDialog(rename: false);
+    }
   }
 
   @override
@@ -292,41 +444,49 @@ class _AssetContentState extends State<AssetContent> {
         final path = draft.selected;
         final d = draft._current;
         final locked = draft.locked.contains(path);
-        final multi = draft.docs.length > 1;
-        final split = multi && box.maxWidth >= TRBreakpoints.compact;
+        final split = draft.showFiles && box.maxWidth >= TRBreakpoints.compact;
         final ext = path.isEmpty ? 'md' : path.split('.').last.toLowerCase();
         final markdown = ext == 'md' || ext == 'markdown';
-        final preview = markdown && d.preview;
+        final preview = markdown && draft.preview;
         TRPaneAction action(String title, IconData icon, VoidCallback press) =>
             TRPaneAction(label: title, icon: icon, iconOnly: true, onPressed: press);
         Widget button(String title, IconData icon, VoidCallback press) =>
             TRIconButton(appearance: TRAppearance.ghost, label: title, icon: Icon(icon), onPressed: press);
+        final canSplit =
+            draft.isSkill &&
+            markdown &&
+            split &&
+            box.maxWidth * (1 - draft.ratio) >= TRMeasurements.splitPaneMinExtent * 2 + TRSpacing.large;
+        final alongside = canSplit && draft._sideBySide;
         final toolbar = _DocumentHeader(
+          extra: draft.isSkill ? skillActions(path) : const [],
+          alongside: alongside,
+          onSplit: canSplit ? () => draft.setSplit(true) : null,
           draft: draft,
           split: split,
           choose: choose,
-          expand: widget.expand,
           add: () => pathDialog(rename: false),
           move: () => pathDialog(rename: true),
           duplicate: () => pathDialog(rename: false, duplicate: true),
           remove: remove,
-          toggle: markdown && !locked ? () => setState(() => d.preview = !d.preview) : null,
+          toggle: markdown && !locked ? draft.togglePreview : null,
         );
-        Widget layout(Widget? search) => TRDocumentLayout(
-          toolbar: toolbar,
-          child: preview
-              ? SingleChildScrollView(
-                  key: PageStorageKey(d),
-                  child: SelectionArea(
-                    child: ChatMarkdown(
-                      d.text,
-                      onRelativeLink: (href) {
-                        final target = resolveReference(path, href);
-                        if (target != null && draft.docs.containsKey(target)) draft.select(target);
-                      },
-                    ),
-                  ),
-                )
+        Widget layout(Widget? search) {
+          Widget rendered() => SingleChildScrollView(
+            key: PageStorageKey(d),
+            child: SelectionArea(
+              child: ChatMarkdown(
+                d.text,
+                onRelativeLink: (href) {
+                  final link = resolveReference(path, href);
+                  final target = draft.isSkill && link == 'SKILL.md' ? '' : link;
+                  if (target != null && draft.docs.containsKey(target)) draft.select(target);
+                },
+              ),
+            ),
+          );
+          final editor = preview
+              ? rendered()
               : _DocumentSource(
                   key: ObjectKey(d),
                   draft: draft,
@@ -336,8 +496,45 @@ class _AssetContentState extends State<AssetContent> {
                   search: search,
                   toggleWrap: () => setState(() => d.wrap = !d.wrap),
                   child: _source(d, ext, locked),
-                ),
-        );
+                );
+          final primary = path.isEmpty && !preview && widget.metadata != null
+              ? LayoutBuilder(
+                  builder: (context, bounds) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: TRSpacing.small,
+                    children: [
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: (bounds.maxHeight - TRSpacing.small - TRMeasurements.splitPaneMinExtent)
+                              .clamp(TRMeasurements.headerHeight, double.infinity),
+                        ),
+                        child: SingleChildScrollView(child: widget.metadata),
+                      ),
+                      Expanded(child: editor),
+                    ],
+                  ),
+                )
+              : editor;
+          return TRDocumentLayout(
+            toolbar: toolbar,
+            child: alongside
+                ? TRSplitView(
+                    insetDivider: true,
+                    first: primary,
+                    second: ValueListenableBuilder(
+                      valueListenable: d.edits,
+                      builder: (_, _, _) => rendered(),
+                    ),
+                    ratio: draft.previewRatio,
+                    minFirstExtent: TRMeasurements.splitPaneMinExtent,
+                    minSecondExtent: TRMeasurements.splitPaneMinExtent,
+                    separatorLabel: l.viewerResize,
+                    onRatioChanged: (v) => setState(() => draft.previewRatio = v),
+                  )
+                : primary,
+          );
+        }
+
         final content = preview
             ? layout(null)
             : ValueListenableBuilder(
@@ -371,29 +568,15 @@ class _AssetContentState extends State<AssetContent> {
                         ),
                 ),
               );
-        if (!split) {
-          if (widget.expand == null) return content;
-          // The inline skill editor is nested in the settings form. Once the
-          // document reaches an edge, continue the same drag on the form.
-          return NotificationListener<OverscrollNotification>(
-            onNotification: (event) {
-              if (event.dragDetails == null || event.metrics.axis != Axis.vertical) return false;
-              final form = Scrollable.maybeOf(context, axis: Axis.vertical)?.position;
-              if (form == null) return false;
-              final next = (form.pixels + event.overscroll).clamp(form.minScrollExtent, form.maxScrollExtent);
-              if (next == form.pixels) return false;
-              form.jumpTo(next);
-              return true;
-            },
-            child: content,
-          );
-        }
+        if (!split) return content;
         return TRSplitView(
           insetDivider: true,
           first: TRDocumentLayout(
             toolbar: TRDocumentToolbar(
               title: TRText(l.settingsFiles, color: TRTextColor.muted),
               actions: [
+                if (draft.isSkill)
+                  action(l.projectNewFolder, LucideIcons.folderPlus, () => skillDialog(folder: true)),
                 if (draft.allowFiles)
                   action(l.skillsAddFile, LucideIcons.filePlus, () => pathDialog(rename: false)),
               ],
@@ -462,6 +645,9 @@ class _AssetContentState extends State<AssetContent> {
         focusedTextStyle: TRTypography.code.copyWith(color: colors.text),
       ),
       onChanged: (value) {
+        // Reattaching the editor when a split opens or closes can fire a
+        // synchronous selection notification while its sibling is building.
+        if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) return;
         d.edits.value++;
         if (value.codeLines != d.code.preValue?.codeLines) draft._edited(d);
       },

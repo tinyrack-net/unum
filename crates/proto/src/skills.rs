@@ -45,6 +45,9 @@ pub struct Skill {
     /// Instructions (the body of SKILL.md, markdown).
     pub body: String,
     pub files: Vec<SkillFile>,
+    /// Explicit relative directory paths without trailing slashes.
+    #[serde(default)]
+    pub directories: Vec<String>,
 }
 
 /// `POST /api/skills`, `PUT /api/skills/{id}`.
@@ -61,6 +64,9 @@ pub struct PutSkill {
     pub enabled: bool,
     #[serde(default)]
     pub files: Vec<SkillFile>,
+    /// Omitted or null preserves existing directories; an empty list clears them.
+    #[serde(default)]
+    pub directories: Option<Vec<String>>,
 }
 
 fn yes() -> bool {

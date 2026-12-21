@@ -78,7 +78,19 @@ class SettingsPage extends StatelessWidget {
     this.error,
     this.retry,
     super.key,
-  });
+  }) : document = false;
+
+  /// A bounded document owns its scrolling and uses the entire settings pane.
+  const SettingsPage.document({
+    required this.pattern,
+    required this.title,
+    required this.children,
+    this.leading,
+    this.error,
+    this.retry,
+    super.key,
+  }) : document = true;
+  final bool document;
   final SettingsPattern pattern;
   final Widget title;
   final Widget? leading;
@@ -88,19 +100,44 @@ class SettingsPage extends StatelessWidget {
   final List<Widget> children;
   @override
   Widget build(BuildContext context) {
-    final body = PageBody(
-      keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
-      header: TRPaneHeader(
-        title: title,
-        leading: leading,
-        contentMaxWidth: pageMaxWidth,
-        paneActions: pattern.actions,
-      ),
-      children: [
-        if (error case final message?) SettingsErrorState(message, retry: retry),
-        ...children,
-      ],
+    final header = TRPaneHeader(
+      title: title,
+      leading: leading,
+      contentMaxWidth: document ? null : pageMaxWidth,
+      paneActions: pattern.actions,
     );
+    final compact = TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact;
+    final body = document
+        ? Column(
+            children: [
+              if (compact) header else TRUiDensityScope(controlSize: TRUiSize.lg, child: header),
+              Expanded(
+                child: TRDocumentLayout(
+                  page: true,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: TRSpacing.small,
+                    children: [
+                      if (error case final message?)
+                        Flexible(
+                          fit: FlexFit.loose,
+                          child: SingleChildScrollView(child: SettingsErrorState(message, retry: retry)),
+                        ),
+                      ...children,
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          )
+        : PageBody(
+            keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
+            header: header,
+            children: [
+              if (error case final message?) SettingsErrorState(message, retry: retry),
+              ...children,
+            ],
+          );
     if (pattern case final Editing edit) {
       return SaveBindings(
         save: edit.busy ? null : edit.save,

@@ -94,6 +94,7 @@ void main() {
       'provider_dialog': 'Select Select',
       'schedules_page': 'Select Select Zone',
       'settings_page': 'Editor Danger Menu Danger Danger Editor Menu',
+      'skill_files': 'Menu Menu Danger Dialog Select',
       'skills_page': 'Danger',
       'vault_page': 'Danger Editor Menu',
       '../editor': 'AlertDialog',

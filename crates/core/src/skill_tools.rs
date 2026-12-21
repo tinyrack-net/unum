@@ -165,6 +165,7 @@ pub async fn call(skills: &Skills, access: SkillAccess, tool: &str, args: &Value
         description: String::new(),
         body: String::new(),
         files: vec![],
+        directories: None,
     };
     if let Some(s) = existing {
         req.description = s.summary.description;
