@@ -337,13 +337,11 @@ class _NotesPageState extends State<NotesPage>
               create: (label: l.notesNew, invoke: () => open(null)),
             ),
       leading: widget.leading,
-      title: Text(
-        !editing
-            ? (viewing ? l.manageNotes : l.notesTitle)
-            : widget.id == 'new'
-            ? context.l10n.notesNew
-            : context.l10n.notesSingle,
-      ),
+      heading: editing
+          ? SettingsHeading.secondary(widget.id == 'new' ? l.notesNew : l.notesSingle)
+          : viewing
+          ? SettingsHeading.secondary(l.manageNotes)
+          : const SettingsHeading.category(SettingsCategory.notes),
       error: error,
       retry: viewing
           ? _request
@@ -390,11 +388,13 @@ class _NotesPageState extends State<NotesPage>
                 if (!initialized && busy)
                   TRNavigationRow.staticContent(
                     label: Text(context.l10n.notesAccess),
-                    description: const LoadingLine(.4),
+                    description: Text(l.notesAccessHint),
+                    trailing: const LoadingSlot(Icon(LucideIcons.chevronDown)),
                   )
                 else if (initialized)
                   TRSelect<String>.controlled(
                     label: context.l10n.notesAccess,
+                    helperText: l.notesAccessHint,
                     presentation: TRSelectPresentation.adaptive(context),
                     enabled: !busy,
                     value: access,
@@ -415,7 +415,6 @@ class _NotesPageState extends State<NotesPage>
                   ),
               ],
             ),
-            TRText(context.l10n.notesAccessHint, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
           ],
           viewerLink(context, l.manageNotes, SettingsCategory.notes),
         ] else if (viewing) ...[

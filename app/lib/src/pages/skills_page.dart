@@ -2,6 +2,7 @@ import 'package:unum_app/src/l10n/localization.dart';
 
 import '../live_resources.dart';
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:go_router/go_router.dart';
@@ -166,7 +167,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, Li
         ],
       ),
       leading: widget.leading,
-      title: Text(context.l10n.settingsSkills),
+      heading: const SettingsHeading.category(SettingsCategory.skills),
       error: _error,
       retry: _load,
       children: [
@@ -215,8 +216,6 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, Li
                   ),
               ],
             ),
-            if (skills.any((s) => s.source != 'system'))
-              TRText(context.l10n.skillsTurnedOffSkillsAreKeptButThe, color: TRTextColor.muted),
           ],
         ),
       ],
@@ -497,7 +496,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       return SettingsPage(
         pattern: const Detail(),
         leading: widget.leading,
-        title: Text(_name.text),
+        heading: SettingsHeading.secondary(_name.text),
         children: [
           Section(
             title: context.l10n.skillsSystemSkillReadOnly,

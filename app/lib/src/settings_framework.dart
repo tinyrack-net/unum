@@ -74,10 +74,21 @@ final class Editing extends SettingsPattern {
   ];
 }
 
+/// Category titles and introductions are an inseparable pair. Search,
+/// viewers and editors instead supply a title specific to their own task.
+class SettingsHeading {
+  const SettingsHeading.category(SettingsCategory category) : _category = category, _title = null;
+  SettingsHeading.secondary(String title) : this._custom(Text(title));
+  const SettingsHeading._custom(Widget title) : _title = title, _category = null;
+
+  final SettingsCategory? _category;
+  final Widget? _title;
+}
+
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     required this.pattern,
-    required this.title,
+    required this.heading,
     required this.children,
     this.leading,
     this.searchBar,
@@ -88,13 +99,14 @@ class SettingsPage extends StatelessWidget {
        viewport = null;
 
   /// A lazy workspace supplies its own scrolling body, including inline errors.
-  const SettingsPage.workspace({
+  SettingsPage.workspace({
     required Workspace this.pattern,
-    required this.title,
+    required Widget title,
     required Widget this.viewport,
     this.leading,
     super.key,
   }) : document = false,
+       heading = SettingsHeading._custom(title),
        children = const [],
        searchBar = null,
        error = null,
@@ -102,20 +114,21 @@ class SettingsPage extends StatelessWidget {
   final Widget? viewport;
 
   /// A bounded document owns its scrolling and uses the entire settings pane.
-  const SettingsPage.document({
+  SettingsPage.document({
     required this.pattern,
-    required this.title,
+    required Widget title,
     required this.children,
     this.leading,
     this.error,
     this.retry,
     super.key,
   }) : document = true,
+       heading = SettingsHeading._custom(title),
        viewport = null,
        searchBar = null;
   final bool document;
   final SettingsPattern pattern;
-  final Widget title;
+  final SettingsHeading heading;
   final Widget? leading, searchBar;
   final String? error;
   // Only pass a read operation. Failed mutations must not be replayed.
@@ -123,8 +136,9 @@ class SettingsPage extends StatelessWidget {
   final List<Widget> children;
   @override
   Widget build(BuildContext context) {
+    final category = heading._category;
     final header = TRPaneHeader(
-      title: title,
+      title: category == null ? heading._title! : Text(category.label(context.l10n)),
       leading: leading,
       contentMaxWidth: document ? null : pageMaxWidth,
       paneActions: pattern.actions,
@@ -162,6 +176,12 @@ class SettingsPage extends StatelessWidget {
             keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
             header: header,
             children: [
+              if (category != null)
+                TRText(
+                  category.description(context.l10n),
+                  variant: TRTextVariant.bodySm,
+                  color: TRTextColor.muted,
+                ),
               if (error case final message?) SettingsErrorState(message, retry: retry),
               ...children,
             ],
