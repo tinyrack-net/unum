@@ -64,16 +64,31 @@ enum _Link { connecting, online, offline }
 /// `open` on the same socket; the server replays the transcript and, when a
 /// turn is still running, keeps streaming it.
 class ChatPage extends StatefulWidget {
-  const ChatPage({required this.session, required this.conversationId, this.projectId, super.key});
+  const ChatPage({
+    required this.session,
+    required this.conversationId,
+    this.projectId,
+    this.searchIndex,
+    this.fromSearch = false,
+    super.key,
+  });
 
   final AppSession session;
   final String? conversationId;
+
+  /// Zero-based item index in the full transcript, before grouping or filtering.
+  final int? searchIndex;
+  final bool fromSearch;
 
   /// For a new chat: the project it starts in (null for a global chat).
   final String? projectId;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
+}
+
+class _ModelMenu extends TRSelectController {
+  bool get ready => hasListeners;
 }
 
 class _ChatPageState extends State<ChatPage> implements RequestResponder {
@@ -89,6 +104,28 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       if (start >= 0 && start + index < _items.length) return _items[start + index];
     }
     return _snapshotStart;
+  }
+
+  _Item? _match;
+  bool _seeking = false;
+
+  void _seekMatch() {
+    _match = null;
+    _seeking = false;
+    final index = widget.searchIndex;
+    if (index == null || index < 0 || !_synced || _open == null) return;
+    if (index < _itemStart) {
+      _seeking = true;
+      return;
+    }
+    final item = _items.elementAtOrNull(index - _itemStart);
+    if (item is! _UserItem && !(item is _AssistantItem && item.visible)) return;
+    // Rebase the centered slivers at the match, not an estimated pixel offset.
+    // The row need not have been laid out (or even built) before navigation.
+    _match = item;
+    _anchor = null;
+    _following.value = false;
+    _scroll.restoreOffset = null;
   }
 
   Object? _olderRequest;
@@ -174,6 +211,31 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
+  final _modelMenu = _ModelMenu();
+  VoidCallback? _unbindChat;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    _unbindChat?.call();
+    _unbindChat = HomeShell.bindChat(context, () {
+      if (!mounted ||
+          route?.isCurrent != true ||
+          _inputFocus.context == null ||
+          _approvalNeeded.value ||
+          _modelMenu.isOpen) {
+        return null;
+      }
+      return (
+        focus: _inputFocus.requestFocus,
+        attach: widget.session.isDemo ? null : _draft.pickFiles,
+        model: !_running && !_loading && _modelMenu.ready ? _modelMenu.open : null,
+        stop: _running && _synced && !_stopping && !_commands.isOpen ? _stop : null,
+      );
+    });
+  }
+
   final _composerKey = GlobalKey();
   bool _loading = false;
 
@@ -331,6 +393,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         }
       }
       _switchTo(id);
+    } else if (old.searchIndex != widget.searchIndex) {
+      if (_match != null) _following.value = true;
+      _olderFailed = false;
+      _seekMatch();
     }
   }
 
@@ -346,6 +412,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _conn?.close();
     _commands.dispose();
     _input.dispose();
+    _unbindChat?.call();
+    _modelMenu.dispose();
     _inputFocus.dispose();
     _frameBuffer.dispose();
     _scroll.dispose();
@@ -393,7 +461,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     // centered viewport already measures offsets relative to this page.
     final split = _snapshotStart == null ? 0 : _items.indexOf(_snapshotStart!);
     if (split < 0 || _items.length - split > _RecentTranscripts.maxRows) return;
-    final pixels = !_following.value && _scroll.positions.length == 1 ? _scroll.offset : null;
+    final pixels = _match == null && !_following.value && _scroll.positions.length == 1
+        ? _scroll.offset
+        : null;
     _recent.remember(
       id,
       split == 0 ? _items : _items.sublist(split),
@@ -423,6 +493,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _resultSeq = 0;
     setState(() {
       _anchor = null;
+      _match = null;
+      _seeking = false;
       _items.clear();
       if (preview != null) _items.addAll(preview.items);
       _itemStart = preview?.itemStart ?? 0;
@@ -488,6 +560,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _items.insertAll(0, older);
       _itemStart = page.itemStart;
       _turnStart = page.turnStart;
+      if (_seeking) _seekMatch();
     } on ApiException catch (e) {
       if (current() && e.unauthorized) await widget.session.unauthorized();
       if (current()) _olderFailed = true;
@@ -609,6 +682,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _running = running;
           _activity = e.activity;
           _loading = false;
+          _seekMatch();
         case ContextChanged():
           _refreshPending = true;
           if (!_running) _previewUsage();
@@ -772,6 +846,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final item = _UserItem(text, files);
     _sending = (draft: _current, item: item, turn: _turnStart + _items.whereType<_UserItem>().length);
     setState(() {
+      _seeking = false;
       _anchor = item;
       _items.add(item);
       _activity = null;
@@ -872,7 +947,23 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         leadingAlignment: WindowPane.integrated(context)
             ? TRPaneHeaderLeadingAlignment.box
             : TRPaneHeaderLeadingAlignment.glyph,
-        leading: HomeShell.menuButton,
+        leading: widget.fromSearch
+            ? TRIconButton(
+                appearance: TRAppearance.ghost,
+                label: context.l10n.commonBack,
+                icon: const Icon(LucideIcons.arrowLeft),
+                onPressed: () => Navigator.of(context, rootNavigator: true).maybePop(),
+              )
+            : HomeShell.menuButton,
+        actions: [
+          if (!widget.fromSearch && TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width))
+            TRIconButton(
+              appearance: TRAppearance.ghost,
+              label: context.l10n.commonSearch,
+              icon: const Icon(LucideIcons.search),
+              onPressed: () => HomeShell.search(context),
+            ),
+        ],
         title: _loading && title == null
             ? const LoadingRegion(child: LoadingLine(.42))
             : Text(title ?? context.l10n.chatNewConversation, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -923,11 +1014,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                             // Evicting a focused SelectionArea must not restore focus to the composer.
                             FocusScope(
                               child: _ConversationTranscript(
+                                key: ObjectKey(_match),
+                                match: _match,
+                                seeking: _seeking,
                                 session: widget.session,
                                 items: _items,
                                 itemStart: _itemStart,
                                 turnStart: _turnStart,
-                                snapshotStart: _layoutStart,
+                                snapshotStart: _match ?? _layoutStart,
                                 loadingOlder: _olderRequest != null,
                                 olderFailed: _olderFailed,
                                 loadOlder: _loadOlder,
@@ -1057,6 +1151,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                               : context.l10n.chatUseTheSecureFormAbove)
                                         : context.l10n.chatMessageUnum,
                                     toolbar: ModelSelect(
+                                      controller: _modelMenu,
                                       key: ValueKey(_providerRevision.value),
                                       session: widget.session,
                                       compact: true,

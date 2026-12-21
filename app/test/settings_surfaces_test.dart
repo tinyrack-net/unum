@@ -91,6 +91,7 @@ void main() {
       'archive_page': 'Danger Danger Menu Select',
       'asset_documents': 'Dialog Danger Drawer',
       'capsules_page': 'Zone',
+      'command_center': 'Dialog Menu',
       'document_toolbar': 'Menu Dialog Menu',
       'environments_page': 'Danger Editor Viewer Editor Danger Menu',
       'files_page': 'Drawer Popover Menu Danger Menu Select',

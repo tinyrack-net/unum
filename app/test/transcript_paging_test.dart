@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/chat_markdown.dart';
+import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/chat/transcript_scroll.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/demo/demo_session.dart';
@@ -101,6 +102,59 @@ Future<_Backend> _mount(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('search loads pages to an absolute message and rebases the same virtual viewport', (t) async {
+    final session = DemoSession('chat.markdown', Routes.conversation('demo'), AppStage.ready);
+    final b = _Backend(session.backend);
+    session.config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: b);
+    addTearDown(session.dispose);
+    addTearDown(b.client.close);
+    final index = ValueNotifier<int?>(21);
+    addTearDown(index.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: TinyrackTheme.light(),
+        localizationsDelegates: appDelegates,
+        builder: (_, child) => Material(
+          child: TRAppShell(main: TRAppShellMain(child: child!)),
+        ),
+        home: ValueListenableBuilder<int?>(
+          valueListenable: index,
+          builder: (_, value, _) => ChatPage(session: session, conversationId: 'demo', searchIndex: value),
+        ),
+      ),
+    );
+    await t.pump(const Duration(milliseconds: 300));
+    b.socket.snapshot(50, 75);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump();
+    expect(b.requests, [100]);
+    b.responses.single.complete(http.Response(jsonEncode(_page(25, 50)), 200));
+    await t.pump();
+    await t.pump();
+    expect(b.requests, [100, 50]);
+    final page = _page(0, 25);
+    (page['items'] as List)[3]['text'] = ' ';
+    b.responses.last.complete(http.Response(jsonEncode(page), 200));
+    await t.pumpAndSettle();
+    final match = find.byKey(const ValueKey('transcript-match'));
+    expect(
+      find.descendant(
+        of: match,
+        matching: find.byWidgetPredicate((w) => w is ChatMarkdown && w.data == 'Answer 10'),
+      ),
+      findsOneWidget,
+    );
+    expect(match.hitTestable(), findsOneWidget);
+    expect(find.text('Question 70'), findsNothing);
+    index.value = 140;
+    await t.pumpAndSettle();
+    expect(find.descendant(of: match, matching: find.text('Question 70')).hitTestable(), findsOneWidget);
+    index.value = null;
+    await t.pumpAndSettle();
+    expect(match, findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('opening a page skips building offscreen answers before the latest turn', (t) async {
     final b = await _mount(t);
     final built = <String>{};

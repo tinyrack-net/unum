@@ -1,0 +1,757 @@
+part of 'home_shell.dart';
+
+/// Resolve on demand: a covered route or a pending user request must not
+/// expose the underlying chat's controls to the shell.
+typedef ChatCommands =
+    ({VoidCallback focus, VoidCallback? attach, VoidCallback? model, VoidCallback? stop})? Function();
+
+enum _Group { command, settings }
+
+bool get _apple =>
+    defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
+
+class _Binding {
+  const _Binding(this.key, {this.shift = false, this.mod = true});
+  final LogicalKeyboardKey key;
+  final bool shift, mod;
+
+  String get label => [
+    if (mod) _apple ? '⌘' : 'Ctrl',
+    if (shift && mod) _apple ? '⇧' : 'Shift',
+    if (!mod && shift) '?' else if (key == LogicalKeyboardKey.escape) 'Esc' else key.keyLabel.toUpperCase(),
+  ].join(_apple ? ' ' : '+');
+
+  bool matches(KeyEvent event) {
+    final h = HardwareKeyboard.instance;
+    return event.logicalKey == key &&
+        !h.isAltPressed &&
+        h.isShiftPressed == shift &&
+        h.isControlPressed == (mod && !_apple) &&
+        h.isMetaPressed == (mod && _apple);
+  }
+}
+
+const _newChatKey = kIsWeb
+    ? _Binding(LogicalKeyboardKey.keyU, shift: true)
+    : _Binding(LogicalKeyboardKey.keyN);
+const _settingsKey = _Binding(LogicalKeyboardKey.comma);
+const _paletteKey = _Binding(LogicalKeyboardKey.keyK);
+const _helpKey = _Binding(LogicalKeyboardKey.slash, shift: true, mod: false);
+
+class _Command {
+  const _Command(
+    this.title,
+    this.icon,
+    this.run, {
+    this.binding,
+    this.group = _Group.command,
+    this.prefix,
+    this.category,
+  });
+  final String title;
+  final IconData icon;
+  final VoidCallback run;
+  final _Binding? binding;
+  final _Group group;
+  final String? prefix;
+  final SettingsCategory? category;
+}
+
+extension _CommandCenter on _HomeShellState {
+  List<_Command> _actions() {
+    final l = context.l10n;
+    final path = Uri.parse(widget.location).pathSegments;
+    final session = widget.session;
+    final project = switch (path) {
+      ['p', final id] => id,
+      ['c', final id] => session.conversations?.where((c) => c.id == id).firstOrNull?.project,
+      _ => null,
+    };
+    final resolve = widget.settings == null ? _chats.where((read) => read() != null).firstOrNull : null;
+    final chat = resolve?.call();
+    return [
+      _Command(l.commonSearch, LucideIcons.search, _showCenter, binding: _paletteKey),
+      _Command(
+        l.chatNewConversation,
+        LucideIcons.squarePen,
+        () => _go(project == null ? Routes.chat : Routes.project(project)),
+        binding: _newChatKey,
+      ),
+      _Command(
+        l.commandGlobal,
+        LucideIcons.messageSquare,
+        () => _go(Routes.chat),
+        binding: kIsWeb ? null : const _Binding(LogicalKeyboardKey.keyN, shift: true),
+      ),
+      _Command(
+        l.commandChat,
+        LucideIcons.messagesSquare,
+        () => _showCenter('#'),
+        prefix: '#',
+        binding: kIsWeb ? null : const _Binding(LogicalKeyboardKey.keyP),
+      ),
+      _Command(
+        l.commandProject,
+        LucideIcons.folderOpen,
+        () => _showCenter('@'),
+        prefix: '@',
+        binding: kIsWeb ? null : const _Binding(LogicalKeyboardKey.keyO),
+      ),
+      if (chat != null)
+        _Command(
+          l.commandFocus,
+          LucideIcons.textCursorInput,
+          () => resolve?.call()?.focus(),
+          binding: kIsWeb
+              ? const _Binding(LogicalKeyboardKey.keyL, shift: true)
+              : const _Binding(LogicalKeyboardKey.keyL),
+        ),
+      if (chat?.attach != null)
+        _Command(
+          l.chatAttach,
+          LucideIcons.paperclip,
+          () => resolve?.call()?.attach?.call(),
+          binding: kIsWeb ? null : const _Binding(LogicalKeyboardKey.keyU, shift: true),
+        ),
+      if (chat?.model != null)
+        _Command(
+          l.modelChoose,
+          LucideIcons.cpu,
+          () => resolve?.call()?.model?.call(),
+          binding: const _Binding(LogicalKeyboardKey.slash),
+        ),
+      if (chat?.stop != null)
+        _Command(
+          l.chatStop,
+          LucideIcons.square,
+          () => resolve?.call()?.stop?.call(),
+          binding: const _Binding(LogicalKeyboardKey.escape, mod: false),
+        ),
+      if (widget.settings == null)
+        _Command(
+          l.homeToggleSidebar,
+          LucideIcons.panelLeft,
+          _mobile(context) ? _shell.toggleMobileNavigation : _shell.toggleSidebar,
+          binding: const _Binding(LogicalKeyboardKey.keyB),
+        ),
+      _Command(l.settingsTitle, LucideIcons.settings, () => _go(Routes.settings), binding: _settingsKey),
+      _Command(
+        l.commandShortcuts,
+        LucideIcons.keyboard,
+        () => _showCenter('?'),
+        prefix: '?',
+        binding: _helpKey,
+      ),
+      for (final (route, icon, title) in [
+        (Routes.notes, LucideIcons.notebook, l.notesTitle),
+        (Routes.files, LucideIcons.folder, l.settingsFiles),
+        (Routes.schedules, LucideIcons.calendarClock, l.schedulesTitle),
+      ])
+        _Command(
+          title,
+          icon,
+          () => _go(route),
+          binding: kIsWeb
+              ? null
+              : _Binding(switch (route) {
+                  Routes.notes => LogicalKeyboardKey.digit1,
+                  Routes.files => LogicalKeyboardKey.digit2,
+                  _ => LogicalKeyboardKey.digit3,
+                }),
+        ),
+      for (final category in SettingsCategory.values)
+        if (category != SettingsCategory.developer || session.developer)
+          _Command(
+            category.label(l),
+            category.icon,
+            () => _go(
+              category == SettingsCategory.archive
+                  ? Routes.viewer(category)
+                  : Routes.settingsCategory(category),
+            ),
+            group: _Group.settings,
+            category: category,
+
+            binding: category == SettingsCategory.archive && !kIsWeb
+                ? const _Binding(LogicalKeyboardKey.keyY)
+                : null,
+          ),
+    ];
+  }
+
+  KeyEventResult _dispatchKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent || _shell.mobileOpen || ModalRoute.of(context)?.isCurrent == false) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final h = HardwareKeyboard.instance;
+    if (!h.isControlPressed &&
+        !h.isMetaPressed &&
+        key != LogicalKeyboardKey.escape &&
+        !_helpKey.matches(event)) {
+      return KeyEventResult.ignored;
+    }
+    final editor = FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>();
+    if (editor != null && (editor.widget.controller.value.composing.isValid || _helpKey.matches(event))) {
+      return KeyEventResult.ignored;
+    }
+    for (final action in _actions()) {
+      if (action.binding?.matches(event) == true) {
+        action.run();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _searchFromSidebar() {
+    if (!_shell.mobileOpen) {
+      _showCenter();
+      return;
+    }
+    final nav = Navigator.of(context, rootNavigator: true);
+    nav.pop();
+    afterOverlayPop(nav, () {
+      if (mounted) _showCenter();
+    });
+  }
+
+  Future<void> _showCenter([String prefix = '']) async {
+    final session = widget.session;
+    final config = session.config;
+    final location = widget.location;
+    final nav = Navigator.of(context, rootNavigator: true);
+    final args = _SearchArgs(_actions(), prefix);
+    final selected = _mobile(context)
+        ? await context.push<_Command>(Routes.search, extra: args)
+        : await showTRDialog<_Command>(
+            context: context,
+            builder: (_) => _SearchCommands(session, args, mobile: false),
+          );
+    if (!mounted || selected == null) return;
+    afterOverlayPop(nav, () {
+      if (mounted && widget.session == session && session.config == config && widget.location == location) {
+        selected.run();
+      }
+    });
+  }
+}
+
+class _SearchArgs {
+  const _SearchArgs(this.actions, this.prefix);
+  final List<_Command> actions;
+  final String prefix;
+}
+
+// Query text stays in the page, never in browser history or a deep link.
+Widget searchPage(AppSession session, Object? extra) =>
+    _SearchCommands(session, extra is _SearchArgs ? extra : const _SearchArgs([], ''), mobile: true);
+
+class _SearchCommands extends StatefulWidget {
+  const _SearchCommands(this.session, this.args, {required this.mobile});
+  final AppSession session;
+  final _SearchArgs args;
+  final bool mobile;
+  @override
+  State<_SearchCommands> createState() => _SearchCommandsState();
+}
+
+const _prefixes = {'@': 'project', '#': 'chat', '>': 'command', ':': 'settings', '?': 'help'};
+const _icons = {
+  'chat': LucideIcons.messageSquare,
+  'note': LucideIcons.notebook,
+  'file': LucideIcons.file,
+  'project': LucideIcons.folder,
+  'capsule': LucideIcons.blocks,
+  'skill': LucideIcons.bookOpenText,
+  'schedule': LucideIcons.calendarClock,
+  'env': LucideIcons.server,
+  'mcp': LucideIcons.plug,
+};
+
+class _SearchCommandsState extends State<_SearchCommands> {
+  late final _query = TextEditingController(text: widget.args.prefix);
+  final _focus = FocusNode();
+  final _highlight = GlobalKey();
+  final _scroll = ScrollController();
+  String _scope = 'all', _term = '';
+  int _index = 0, _epoch = 0;
+  Timer? _timer;
+  bool _busy = false, _failed = false, _opening = false;
+  SearchPage _page = const SearchPage(items: [], more: []);
+  bool get _home => _scope == 'all' && _term.isEmpty;
+  AppSession get session => widget.session;
+  late final _store = session.drafts;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh(immediate: true);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _focus.dispose();
+    _query.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _refresh({String? tab, bool immediate = false}) {
+    _timer?.cancel();
+    _epoch++;
+    final text = _query.text.trim();
+    final prefix = text.isEmpty ? null : _prefixes[text[0]];
+    _scope = tab ?? prefix ?? (_prefixes.containsKey(_previousPrefix) ? 'all' : _scope);
+    _previousPrefix = prefix == null ? '' : text[0];
+    _term = prefix == null ? text : text.substring(1).trim();
+    _index = 0;
+    _page = const SearchPage(items: [], more: []);
+    _failed = false;
+    _busy = !_home && (_scope == 'all' || _icons.containsKey(_scope));
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    if (!widget.mobile && mounted) {
+      final row = _highlight.currentContext;
+      if (row != null) Scrollable.maybeOf(row)?.position.jumpTo(0);
+    }
+    if (_busy) _timer = Timer(immediate ? Duration.zero : const Duration(milliseconds: 200), _fetch);
+  }
+
+  String _previousPrefix = '';
+
+  Future<void> _fetch() async {
+    final version = ++_epoch;
+    final config = session.config;
+    setState(() {
+      _busy = true;
+      _failed = false;
+    });
+    try {
+      final page = await session.api.search(_term, scope: _scope, offset: _page.items.length);
+      if (!mounted || version != _epoch || session.config != config) return;
+      setState(() {
+        _busy = false;
+        _page = SearchPage(items: [..._page.items, ...page.items], more: page.more);
+      });
+    } catch (_) {
+      if (mounted && version == _epoch) {
+        setState(() {
+          _busy = false;
+          _failed = true;
+        });
+      }
+    }
+  }
+
+  void _setText(String value, {String? tab}) {
+    _query.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    setState(() => _refresh(tab: tab, immediate: true));
+    _focus.requestFocus();
+  }
+
+  void _selectScope(String scope) => _setText(_term, tab: scope);
+  void _close([_Command? action]) {
+    if (widget.mobile) {
+      if (context.canPop()) {
+        context.pop(action);
+      } else {
+        context.go(Routes.chat);
+      }
+    } else {
+      Navigator.pop(context, action);
+    }
+  }
+
+  void _remember() {
+    if (_term.isEmpty || _term.runes.length > 256) return;
+    _store.saveSearches([_term, ..._store.recentSearches.where((s) => s != _term)]);
+  }
+
+  Future<void> _open(SearchHit hit) async {
+    if (_opening) return;
+    _remember();
+    _focus.unfocus();
+    if (hit.kind == 'file') {
+      _opening = true;
+      try {
+        final files = await session.queries.fetch(Queries.fileTimeline);
+        final t = files.transfers.firstWhere((t) => t.file.id == hit.id);
+        if (mounted) viewFile(context, FileSource.attachment(session.api, t.file, transfer: t));
+      } catch (_) {
+        if (mounted) {
+          TRToast.show(context, message: context.l10n.searchFailure, variant: TRStatusVariant.danger);
+        }
+      } finally {
+        _opening = false;
+      }
+      return;
+    }
+    final route = switch (hit.kind) {
+      'chat' => Routes.conversation(hit.id) + (hit.index == null ? '' : '?match=${hit.index}'),
+      'project' => Routes.project(hit.id),
+      'note' => Routes.note(hit.id, hit.project),
+      'skill' => Routes.skill(hit.id),
+      'schedule' => Routes.schedule(hit.id),
+      'capsule' => Routes.detail(SettingsCategory.capsules, hit.id),
+      'env' => Routes.settingsCategory(SettingsCategory.environments),
+      'mcp' => Routes.settingsCategory(SettingsCategory.mcp),
+      _ => null,
+    };
+    if (route == null) return;
+    final router = GoRouter.of(context);
+    if (widget.mobile) {
+      _opening = true;
+      try {
+        await router.push<void>('${Routes.search}$route');
+      } finally {
+        _opening = false;
+      }
+    } else {
+      _close(_Command(hit.title, _icons[hit.kind]!, () => router.go(route)));
+    }
+  }
+
+  void _run(_Command entry) {
+    if (entry.prefix case final prefix?) {
+      _setText(prefix);
+      return;
+    }
+    if (entry.binding == _paletteKey) {
+      _setText('', tab: 'all');
+      return;
+    }
+    _remember();
+    if (widget.mobile && entry.category != null) {
+      _focus.unfocus();
+      context.push('${Routes.search}${Routes.settingsCategory(entry.category!)}');
+      return;
+    }
+    _close(entry);
+  }
+
+  void _move(int index) {
+    setState(() => _index = index);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final row = _highlight.currentContext;
+      if (row != null) Scrollable.ensureVisible(row, alignment: .5);
+    });
+  }
+
+  // Keep headings and emphasis from leaking Markdown punctuation into rows.
+  String _excerpt(String raw) => raw
+      .replaceAll(RegExp(r'^\s*#{1,6}\s+', multiLine: true), '')
+      .replaceAllMapped(RegExp(r'\*\*([^*\n]+)\*\*'), (m) => m[1]!)
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  Widget _marked(String text, int lines) {
+    final match = _term.isEmpty || _term.runes.length > 256
+        ? null
+        : RegExp(
+            _term.split(RegExp(r'\s+')).map(RegExp.escape).join('|'),
+            caseSensitive: false,
+            unicode: true,
+          ).firstMatch(text);
+    if (match == null) return Text(text, maxLines: lines, overflow: TextOverflow.ellipsis);
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: text.substring(0, match.start)),
+          TextSpan(
+            text: match.group(0),
+            style: const TextStyle(fontWeight: TRTypography.bold),
+          ),
+          TextSpan(text: text.substring(match.end)),
+        ],
+      ),
+      maxLines: lines,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final names = {
+      'all': l.statusAll,
+      'chat': l.searchChats,
+      'note': l.notesTitle,
+      'file': l.settingsFiles,
+      'project': l.homeProjects,
+      'capsule': l.settingsCapsules,
+      'skill': l.settingsSkills,
+      'schedule': l.schedulesTitle,
+      'env': l.settingsEnvironments,
+      'mcp': l.settingsMcp,
+      'settings': l.settingsTitle,
+      'command': l.searchCommands,
+      'help': l.commandShortcuts,
+    };
+    final activate = <VoidCallback>[];
+    final sections = <Widget>[];
+    TRNavigationRow row(String title, IconData icon, VoidCallback open, {String? detail, Widget? trailing}) {
+      final index = activate.length;
+      activate.add(open);
+      return TRNavigationRow(
+        key: index == _index ? _highlight : null,
+        leading: Icon(icon),
+        label: _marked(title, 1),
+        description: detail == null || detail.isEmpty ? null : _marked(detail, 2),
+        selected: index == _index && !widget.mobile,
+        disclosure: false,
+        trailing: trailing,
+        onPressed: open,
+      );
+    }
+
+    void section(String title, List<TRNavigationRow> rows, {String? action, VoidCallback? onAction}) {
+      if (rows.isEmpty) return;
+      sections.add(
+        _SectionLabel(
+          title,
+          action: action == null
+              ? null
+              : TRButton(
+                  appearance: TRAppearance.ghost,
+                  uiSize: TRUiSize.sm,
+                  onPressed: onAction,
+                  child: Text(action),
+                ),
+        ),
+      );
+      sections.add(TRNavigationGroup(children: rows));
+    }
+
+    TRNavigationRow command(_Command e) => row(
+      e.title,
+      e.icon,
+      () => _run(e),
+      trailing: e.binding == null || widget.mobile ? null : TRBadge(child: Text(e.binding!.label)),
+    );
+    TRNavigationRow hitRow(SearchHit h) {
+      final project = session.project(h.project)?.name;
+      final detail = [
+        if (h.snippet.isNotEmpty) _excerpt(h.snippet),
+        if (h.detail.isNotEmpty) h.detail,
+        ?project,
+        if (h.count > 1) l.searchMatches(h.count),
+      ].join(' · ');
+      return row(h.title, _icons[h.kind]!, () => _open(h), detail: detail);
+    }
+
+    if (_home) {
+      final history = _store.recentSearches;
+      section(
+        l.searchRecent,
+        [
+          for (final q in history)
+            row(
+              q,
+              LucideIcons.history,
+              () => _setText(q),
+              trailing: TRIconButton(
+                appearance: TRAppearance.ghost,
+                icon: const Icon(LucideIcons.x),
+                label: l.commonRemove,
+                onPressed: () => setState(() => _store.saveSearches(history.where((e) => e != q))),
+              ),
+            ),
+        ],
+        action: l.searchClear,
+        onAction: () => setState(() => _store.saveSearches([])),
+      );
+      final recent = [...?session.conversations]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      section(
+        l.searchRecentChats,
+        [
+          for (final c in recent.take(4))
+            hitRow(SearchHit(id: c.id, title: c.title, kind: 'chat', project: c.project)),
+        ],
+        action: l.searchAllResults,
+        onAction: () => _selectScope('chat'),
+      );
+      section(l.searchQuick, [
+        for (final e in widget.args.actions.where(
+          (e) => [
+            l.chatNewConversation,
+            l.commandProject,
+            l.settingsTitle,
+            l.commandShortcuts,
+          ].contains(e.title),
+        ))
+          command(e),
+      ]);
+    } else {
+      for (final kind in _icons.keys) {
+        final more = _scope == 'all' && _page.more.contains(kind);
+        section(
+          names[kind]!,
+          [for (final h in _page.items.where((h) => h.kind == kind)) hitRow(h)],
+          action: more ? l.searchAllResults : null,
+          onAction: () => _selectScope(kind),
+        );
+      }
+      final filter = SettingsCategoryList(session: session, query: _term);
+      for (final kind in ['command', 'settings', 'help']) {
+        if (kind != _scope && !(_scope == 'all' && kind != 'help')) continue;
+        final actions = widget.args.actions.where((e) {
+          if (kind == 'help') return e.binding != null && e.title.toLowerCase().contains(_term.toLowerCase());
+          if (kind == 'settings') return e.category != null && filter.matches(e.category!, l);
+          return e.group == _Group.command &&
+              e.binding != _paletteKey &&
+              e.title.toLowerCase().contains(_term.toLowerCase());
+        }).toList();
+        final more = _scope == 'all' && actions.length > 4;
+        section(
+          names[kind]!,
+          [for (final e in actions.take(more ? 4 : actions.length)) command(e)],
+          action: more ? l.searchAllResults : null,
+          onAction: () => _selectScope(kind),
+        );
+      }
+    }
+    if (_busy) {
+      sections.add(const Center(child: TRSpinner()));
+    } else if (_failed) {
+      sections.add(
+        TRButton(
+          appearance: TRAppearance.ghost,
+          onPressed: _fetch,
+          child: Text('${l.searchFailure} · ${l.routerRetry}'),
+        ),
+      );
+    } else if (_page.more.contains(_scope)) {
+      sections.add(
+        TRButton(appearance: TRAppearance.ghost, onPressed: _fetch, child: Text(l.commonLoadMore)),
+      );
+    } else if (sections.isEmpty) {
+      sections.add(Center(child: Text(l.commandNone)));
+    }
+    void submit() {
+      if (!_busy && _index < activate.length) activate[_index]();
+    }
+
+    final search = Focus(
+      canRequestFocus: false,
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent || _query.value.composing.isValid) return KeyEventResult.ignored;
+        final key = event.logicalKey;
+        if (key == LogicalKeyboardKey.escape || _paletteKey.matches(event)) {
+          _close();
+        } else if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+          submit();
+        } else if (activate.isNotEmpty &&
+            (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp)) {
+          _move((_index + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)) % activate.length);
+        } else {
+          return KeyEventResult.ignored;
+        }
+        return KeyEventResult.handled;
+      },
+      child: TRTextField(
+        key: const ValueKey('unified-search'),
+        controller: _query,
+        focusNode: _focus,
+        autofocus: true,
+        leadingIcon: widget.mobile ? null : LucideIcons.search,
+        placeholder: l.commandHint,
+        onChanged: (_) => setState(() => _refresh()),
+        onSubmitted: (_) => submit(),
+        trailingAction: _query.text.isEmpty
+            ? null
+            : TRFieldAction(
+                icon: LucideIcons.x,
+                label: l.filesClear,
+                onPressed: () => _setText('', tab: 'all'),
+              ),
+      ),
+    );
+    // Keep infrequent scopes reachable without scrolling through a long strip.
+    // A selected secondary scope gets its own pill until the user switches.
+    final primary = ['all', 'chat', 'note', 'file', if (!widget.mobile) 'project'];
+    final size = widget.mobile ? TRUiSize.lg : TRUiSize.md;
+    final tabs = Row(
+      spacing: TRSpacing.small,
+      children: [
+        Expanded(
+          child: TRTabs.pills(
+            value: _scope,
+            uiSize: size,
+            semanticLabel: l.searchFilters,
+            onValueChange: _selectScope,
+            tabs: [
+              for (final key in <String>{...primary, _scope}) TRTabsTab(value: key, label: names[key]!),
+            ],
+          ),
+        ),
+        TRMenu.icon(
+          icon: const Icon(LucideIcons.ellipsis),
+          label: l.searchFilters,
+          uiSize: size,
+          menuChildren: [
+            for (final e in names.entries)
+              if (!primary.contains(e.key))
+                TRMenuRadioItem<String>(
+                  groupValue: _scope,
+                  value: e.key,
+                  onChanged: (_) => _selectScope(e.key),
+                  closeOnActivate: true,
+                  child: Text(e.value),
+                ),
+          ],
+        ),
+      ],
+    );
+    final results = Column(
+      key: ValueKey((_term, _scope)),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: sections,
+    );
+    if (widget.mobile) {
+      return TRSurface.page(
+        child: SafeArea(
+          child: Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+            child: Column(
+              children: [
+                TRPaneHeader(
+                  leading: TRIconButton(
+                    appearance: TRAppearance.ghost,
+                    label: l.commonBack,
+                    icon: const Icon(LucideIcons.arrowLeft),
+                    onPressed: _close,
+                  ),
+                  title: search,
+                  divider: false,
+                ),
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: TRPaneHeader.inlineInsetFor(MediaQuery.sizeOf(context).width),
+                  ),
+                  child: tabs,
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
+                    child: results,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return TRDialog(
+      title: Column(mainAxisSize: MainAxisSize.min, spacing: TRSpacing.medium, children: [search, tabs]),
+      content: results,
+      actions: TRText(l.commandKeys, variant: TRTextVariant.label, color: TRTextColor.muted),
+    );
+  }
+}

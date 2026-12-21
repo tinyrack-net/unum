@@ -214,6 +214,7 @@ class _BootLoading extends StatelessWidget {
 /// * `/connect`, `/setup`, `/login` before sign-in
 abstract final class Routes {
   static const chat = '/';
+  static const search = '/search';
   static String conversation(String id) => '/c/$id';
   static String project(String id) => '/p/$id';
   static const notes = '/notes';
@@ -254,8 +255,13 @@ GoRoute _detail(
   path: path,
   onExit: draft == null ? null : (_, _) => session.settingsExits.check(draft),
   routes: routes,
-  pageBuilder: (context, state) =>
-      settingsPage(context, key: ValueKey(state.matchedLocation), child: build(state)),
+  pageBuilder: (context, state) => settingsPage(
+    context,
+    key: ValueKey(state.matchedLocation),
+    child: state.uri.path.startsWith('${Routes.search}/')
+        ? TRSurface.page(child: SafeArea(child: build(state)))
+        : build(state),
+  ),
 );
 
 List<GoRoute> _libraryRoutes(AppSession session) => [
@@ -439,7 +445,9 @@ GoRouter buildRouter(AppSession session) {
             )
             .toString();
       }
-      if (path == Routes.settingsCategory(SettingsCategory.developer) && !session.developer) {
+      if ((path == Routes.settingsCategory(SettingsCategory.developer) ||
+              path == '${Routes.search}${Routes.settingsCategory(SettingsCategory.developer)}') &&
+          !session.developer) {
         return Routes.settings;
       }
       // Signed in: the one-time setup parameters have done their job; drop
@@ -518,6 +526,76 @@ GoRouter buildRouter(AppSession session) {
           ),
         ),
       ),
+      GoRoute(
+        path: Routes.search,
+        pageBuilder: (context, state) =>
+            settingsPage(context, key: state.pageKey, child: searchPage(session, state.extra)),
+        // Results are children of search, not a second copy of the stateful shell.
+        routes: [
+          _detail(
+            session,
+            'c/:id',
+            (s) => ChatPage(
+              session: session,
+              conversationId: s.pathParameters['id'],
+              fromSearch: true,
+              searchIndex: int.tryParse(s.uri.queryParameters['match'] ?? ''),
+            ),
+          ),
+          _detail(
+            session,
+            'p/:project',
+            (s) => ChatPage(
+              session: session,
+              conversationId: null,
+              fromSearch: true,
+              projectId: s.pathParameters['project'],
+            ),
+          ),
+          _detail(
+            session,
+            'notes/:id',
+            (s) => NotesPage(
+              session: session,
+              id: s.pathParameters['id'],
+              project: s.uri.queryParameters['project'],
+              leading: const SettingsUp(),
+            ),
+            draft: SettingsDraft.note,
+          ),
+          _detail(
+            session,
+            'scheduled-tasks/:task',
+            (s) => SchedulesPage(session: session, id: s.pathParameters['task'], leading: const SettingsUp()),
+          ),
+          _detail(
+            session,
+            'settings/capsules/:name',
+            (s) => CapsulesSettings(
+              session: session,
+              name: s.pathParameters['name'],
+              leading: const SettingsUp(),
+            ),
+          ),
+          _detail(
+            session,
+            'settings/skills/:id',
+            (s) => SkillEditorPage(session: session, id: s.pathParameters['id']!),
+            draft: SettingsDraft.skill,
+          ),
+          for (final c in SettingsCategory.values)
+            _detail(
+              session,
+              'settings/${c.slug}',
+              (s) => SettingsCategoryPage(session: session, category: c),
+              draft: switch (c) {
+                SettingsCategory.instructions => SettingsDraft.instructions,
+                SettingsCategory.thisDevice => SettingsDraft.server,
+                _ => null,
+              },
+            ),
+        ],
+      ),
       StatefulShellRoute(
         pageBuilder: (context, state, shell) => NoTransitionPage(child: shell),
         // Keep the chat navigator and its entire chrome mounted behind settings.
@@ -565,7 +643,11 @@ GoRouter buildRouter(AppSession session) {
                   // One chat page for every conversation: switching reuses the
                   // socket and keeps the composer draft.
                   key: const ValueKey('chat'),
-                  child: ChatPage(session: session, conversationId: state.pathParameters['id']),
+                  child: ChatPage(
+                    session: session,
+                    conversationId: state.pathParameters['id'],
+                    searchIndex: int.tryParse(state.uri.queryParameters['match'] ?? ''),
+                  ),
                 ),
               ),
               ..._libraryRoutes(session),

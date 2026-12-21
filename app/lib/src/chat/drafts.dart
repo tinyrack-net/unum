@@ -38,10 +38,28 @@ class ChatDraftStore {
     return _version = now > _version ? now : _version + 1;
   }
 
+  // Reuse the encrypted, login-scoped local store; never send query history
+  // to the server or leave it in plaintext preferences.
+  static const _historyKey = 'search:recent';
+  List<String> _history = const [];
+  List<String> get recentSearches => _history;
+  void saveSearches(Iterable<String> values) {
+    _history = List.unmodifiable(values.take(5));
+    _write(_historyKey, _history.isEmpty ? null : {'key': _historyKey, 'values': _history}, _next);
+  }
+
   Future<void> load() async {
     try {
       final rows = await _db?.load();
-      if (!_closed && rows != null) _saved.addAll(rows);
+      if (!_closed && rows != null) {
+        _saved.addAll(rows);
+        final raw = _saved.remove(_historyKey);
+        if (raw != null) {
+          final data =
+              jsonDecode(utf8.decode(_box.decrypt(nacl.EncryptedMessage.fromList(base64Decode(raw))))) as Map;
+          if (data['key'] == _historyKey) _history = List<String>.unmodifiable(data['values'] as List);
+        }
+      }
     } catch (_) {
       /* Private browsing or unavailable storage: keep working in memory. */
     }
