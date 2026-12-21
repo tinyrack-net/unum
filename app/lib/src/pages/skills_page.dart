@@ -13,6 +13,9 @@ import '../chat/chat_markdown.dart';
 import '../core_client.dart';
 
 import 'asset_documents.dart';
+import 'skill_source.dart';
+import '../files/actions.dart';
+import '../files/source.dart';
 import '../queries.dart';
 import '../router.dart';
 import '../session.dart';
@@ -271,13 +274,13 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   final _description = TextEditingController();
   AssetDocuments _draft = AssetDocuments({'': ''}, selected: '', fixed: {''});
   String? _revision;
-  (String, String, bool) _initial = ('', '', true);
-  bool _expanded = false;
-  String? _created;
+  String _extra = '';
+  (String, String, bool, String) _initial = ('', '', true, '');
+  late bool _aboutOpen = _isNew;
   @override
   bool get saving => _saving;
   @override
-  bool get dirty => _draft.dirty || _initial != (_name.text, _description.text, _enabled);
+  bool get dirty => _draft.dirty || _initial != (_name.text, _description.text, _enabled, _extra);
 
   bool _system = false;
   bool _enabled = true;
@@ -332,8 +335,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
     }
   }
 
-  bool get _editing =>
-      _loading || _saving || _expanded || dirty || ModalRoute.of(context)?.isCurrent == false;
+  bool get _editing => _loading || _saving || dirty || ModalRoute.of(context)?.isCurrent == false;
 
   Future<void> _sync() async {
     if (_editing) throw const RetryResource();
@@ -361,6 +363,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       _error = null;
       _name.text = s.summary.name;
       _description.text = s.summary.description;
+      _extra = s.metadata;
       final old = _draft;
       final selected = old.selected;
       // Let the current editor detach from its controllers before disposal.
@@ -369,18 +372,21 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
         {'': s.body, for (final f in s.files) f.path: f.content},
         selected: s.files.any((file) => file.path == selected) ? selected : '',
         fixed: {''},
+        directories: s.directories,
       );
       _revision = s.summary.revision;
       _system = s.summary.source == 'system';
       _enabled = s.summary.enabled;
-      _initial = (_name.text, _description.text, _enabled);
+      _initial = (_name.text, _description.text, _enabled, _extra);
     });
   }
 
   Future<void> _save() async {
     if (_saving || _loading || _loadFailed || _system) return;
+    String? created;
     final files = _draft.files;
-    final info = (_name.text, _description.text, _enabled);
+    final directories = _draft.directories;
+    final info = (_name.text, _description.text, _enabled, _extra);
     setState(() {
       _saving = true;
       _error = null;
@@ -388,6 +394,8 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
     await _guard(context, widget.session, _fail, () async {
       final saved = await _api.saveSkill(
         revision: _revision,
+        directories: directories,
+        metadata: _extra == _initial.$4 ? null : _extra,
         id: _isNew ? null : widget.id,
         name: _name.text,
         description: _description.text,
@@ -399,7 +407,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
         ],
       );
       if (!mounted) return;
-      _draft.markSaved(files);
+      _draft.markSaved(files, directories: directories);
       _initial = info;
       _revision = saved.summary.revision;
       TRToast.show(
@@ -407,30 +415,14 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
         message: context.l10n.skillsSaved(saved.summary.name.toString()),
         variant: TRStatusVariant.success,
       );
-      if (_isNew) _created = saved.summary.id;
+      if (_isNew) created = saved.summary.id;
     });
     if (!mounted) return;
     setState(() {
       _saving = false;
       if (_error?.contains('skill changed') ?? false) _error = context.l10n.draftConflict;
     });
-    if (!_expanded && _created != null) context.go(Routes.skill(_created!));
-  }
-
-  Future<void> _expand() async {
-    setState(() => _expanded = true);
-    await openAssetEditor(
-      context,
-      _draft,
-      _name.text.isEmpty ? context.l10n.skillsNewSkill : _name.text,
-      () async {
-        await _save();
-        if (_error != null) throw _error!;
-      },
-    );
-    if (!mounted) return;
-    setState(() => _expanded = false);
-    if (_created != null) context.go(Routes.skill(_created!));
+    if (created != null) context.go(Routes.skill(created!));
   }
 
   Future<void> _delete() async {
@@ -451,6 +443,54 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
     if (mounted) setState(() => _saving = false);
   }
 
+  SkillSource get _source =>
+      SkillSource(name: _name.text, description: _description.text, metadata: _extra, body: _draft.body);
+
+  Future<void> _editSource() async {
+    final current = _draft;
+    final parsed = await editSkillSource(context, _source);
+    if (!mounted || parsed == null || current != _draft) return;
+    setState(() {
+      _name.text = parsed.name;
+      _description.text = parsed.description;
+      _extra = parsed.metadata;
+      _draft.replaceBody(parsed.body);
+    });
+  }
+
+  void _downloadZip() {
+    final id = widget.id;
+    exportFile(
+      context,
+      FileSource('${_initial.$1}.zip', () => _api.exportSkill(id), mime: 'application/zip'),
+    );
+  }
+
+  Widget _metadata(BuildContext context) {
+    final l = context.l10n;
+    return TRCollapsible(
+      open: _aboutOpen,
+      onOpenChange: (open) => setState(() => _aboutOpen = open),
+      trigger: Text(l.skillsAbout),
+      content: TRSettingsForm(
+        children: [
+          TRTextField(
+            label: l.commonName,
+            controller: _name,
+            placeholder: 'pdf-report',
+            helperText: l.skillsLowercaseLettersDigitsAndDashes,
+          ),
+          TRTextField(
+            label: l.skillsWhenToUseIt,
+            controller: _description,
+            placeholder: l.skillsUseWhenTheUserAsksForA,
+            helperText: l.skillsSelectionHint,
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_system) {
@@ -467,102 +507,73 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
         ],
       );
     }
-    return SettingsPage(
-      pattern: Editing(
-        label: context.l10n.commonSave,
-        busy: _saving,
-        save: _loading || _loadFailed ? null : _save,
-        remove: !_isNew && !_loading && !_loadFailed
-            ? TRPaneAction(
-                iconOnly: true,
-                label: context.l10n.requestDeleteSkill,
-                icon: LucideIcons.trash2,
-                onPressed: _saving ? null : _delete,
-              )
-            : null,
-      ),
+    final edit = Editing(
+      label: context.l10n.commonSave,
+      busy: _saving,
+      save: _loading || _loadFailed ? null : _save,
+      remove: !_isNew && !_loading && !_loadFailed
+          ? TRPaneAction(
+              iconOnly: true,
+              label: context.l10n.requestDeleteSkill,
+              icon: LucideIcons.trash2,
+              onPressed: _saving ? null : _delete,
+            )
+          : null,
+    );
+    final l = context.l10n;
+    return SettingsPage.document(
+      pattern: edit,
       leading: widget.leading,
-      title: Text(
-        _isNew ? context.l10n.skillsNewSkill : (_name.text.isEmpty ? context.l10n.skillsSkill : _name.text),
-      ),
       error: _error,
       retry: _loadFailed ? _load : null,
-      children: [
-        if (_loading) ...[
-          Section(
-            title: context.l10n.skillsAbout,
-            child: LoadingRegion(
-              child: TRSettingsForm(
-                children: [
-                  for (final (label, help) in [
-                    (context.l10n.commonName, context.l10n.skillsLowercaseLettersDigitsAndDashes),
-                    (context.l10n.skillsWhenToUseIt, context.l10n.skillsSelectionHint),
-                  ])
-                    Stack(
-                      children: [
-                        Visibility(
-                          visible: false,
-                          maintainSize: true,
-                          maintainState: true,
-                          maintainAnimation: true,
-                          child: TRTextField(label: label, helperText: help),
-                        ),
-                        Positioned.fill(child: LoadingField(label: label)),
-                      ],
-                    ),
-                  TRNavigationRow.staticContent(
-                    label: Text(context.l10n.skillsUseThisSkill),
-                    trailing: loadingSwitch,
-                  ),
-                ],
+      title: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: TRSpacing.small,
+        children: [
+          Flexible(
+            child: ValueListenableBuilder(
+              valueListenable: _name,
+              builder: (_, value, _) => Text(
+                value.text.isNotEmpty
+                    ? value.text
+                    : _isNew
+                    ? l.skillsNewSkill
+                    : l.skillsSkill,
               ),
             ),
           ),
-          Section(
-            title: context.l10n.draftContent,
-            child: const SizedBox(
-              height: TRMeasurements.inlinePanelWidth,
-              child: LoadingRegion(
-                child: TRDocumentLayout(
-                  toolbar: TRDocumentToolbar(title: LoadingLine(.3)),
-                  child: TRSkeleton(shape: TRSkeletonShape.rectangle),
-                ),
-              ),
-            ),
-          ),
-        ] else if (!_loadFailed) ...[
-          Section(
-            title: context.l10n.skillsAbout,
-            child: TRSettingsForm(
-              children: [
-                TRTextField(
-                  label: context.l10n.commonName,
-                  controller: _name,
-                  placeholder: 'pdf-report',
-                  helperText: context.l10n.skillsLowercaseLettersDigitsAndDashes,
-                ),
-                TRTextField(
-                  label: context.l10n.skillsWhenToUseIt,
-                  controller: _description,
-                  placeholder: context.l10n.skillsUseWhenTheUserAsksForA,
-                  helperText: context.l10n.skillsSelectionHint,
-                ),
-                TRNavigationRow.toggle(
-                  label: Text(context.l10n.skillsUseThisSkill),
-                  checked: _enabled,
-                  onChanged: _saving ? null : (v) => setState(() => _enabled = v),
-                ),
-              ],
-            ),
-          ),
-          Section(
-            title: context.l10n.draftContent,
-            child: SizedBox(
-              height: TRMeasurements.inlinePanelWidth,
-              child: _expanded ? null : AssetContent(_draft, key: ObjectKey(_draft), expand: _expand),
+          TRTooltip(
+            message: l.skillsUseThisSkill,
+            child: TRSwitch(
+              checked: _enabled,
+              semanticLabel: l.skillsUseThisSkill,
+              onCheckedChange: (v) => setState(() => _enabled = v),
             ),
           ),
         ],
+      ),
+      children: [
+        if (_loading)
+          const Expanded(
+            child: LoadingRegion(
+              child: TRDocumentLayout(
+                toolbar: TRDocumentToolbar(title: LoadingLine(.3)),
+                child: TRSkeleton(shape: TRSkeletonShape.rectangle),
+              ),
+            ),
+          )
+        else if (!_loadFailed)
+          Expanded(
+            flex: 4,
+            child: AssetContent(
+              _draft,
+              key: ObjectKey(_draft),
+              metadata: _metadata(context),
+              source: () => _source.encode(),
+              editSource: _editSource,
+              downloadZip: _isNew ? null : _downloadZip,
+            ),
+          ),
       ],
     );
   }

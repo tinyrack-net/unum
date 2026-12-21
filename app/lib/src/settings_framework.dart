@@ -84,7 +84,8 @@ class SettingsPage extends StatelessWidget {
     this.error,
     this.retry,
     super.key,
-  }) : viewport = null;
+  }) : document = false,
+       viewport = null;
 
   /// A lazy workspace supplies its own scrolling body, including inline errors.
   const SettingsPage.workspace({
@@ -93,11 +94,26 @@ class SettingsPage extends StatelessWidget {
     required Widget this.viewport,
     this.leading,
     super.key,
-  }) : children = const [],
+  }) : document = false,
+       children = const [],
        searchBar = null,
        error = null,
        retry = null;
   final Widget? viewport;
+
+  /// A bounded document owns its scrolling and uses the entire settings pane.
+  const SettingsPage.document({
+    required this.pattern,
+    required this.title,
+    required this.children,
+    this.leading,
+    this.error,
+    this.retry,
+    super.key,
+  }) : document = true,
+       viewport = null,
+       searchBar = null;
+  final bool document;
   final SettingsPattern pattern;
   final Widget title;
   final Widget? leading, searchBar;
@@ -110,23 +126,46 @@ class SettingsPage extends StatelessWidget {
     final header = TRPaneHeader(
       title: title,
       leading: leading,
-      contentMaxWidth: pageMaxWidth,
+      contentMaxWidth: document ? null : pageMaxWidth,
       paneActions: pattern.actions,
     );
+    final compact = TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact;
     if (viewport case final content?) {
       final pane = TRFloatingPane(keepTitle: true, header: header, body: content);
-      final compact = TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact;
       return compact ? pane : TRUiDensityScope(controlSize: TRUiSize.lg, child: pane);
     }
-    final body = PageBody(
-      pinned: searchBar,
-      keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
-      header: header,
-      children: [
-        if (error case final message?) SettingsErrorState(message, retry: retry),
-        ...children,
-      ],
-    );
+    final body = document
+        ? Column(
+            children: [
+              if (compact) header else TRUiDensityScope(controlSize: TRUiSize.lg, child: header),
+              Expanded(
+                child: TRDocumentLayout(
+                  page: true,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: TRSpacing.small,
+                    children: [
+                      if (error case final message?)
+                        Flexible(
+                          fit: FlexFit.loose,
+                          child: SingleChildScrollView(child: SettingsErrorState(message, retry: retry)),
+                        ),
+                      ...children,
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          )
+        : PageBody(
+            pinned: searchBar,
+            keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
+            header: header,
+            children: [
+              if (error case final message?) SettingsErrorState(message, retry: retry),
+              ...children,
+            ],
+          );
     if (pattern case final Editing edit) {
       return SaveBindings(
         save: edit.busy ? null : edit.save,
