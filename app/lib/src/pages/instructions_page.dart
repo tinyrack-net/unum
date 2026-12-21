@@ -30,7 +30,11 @@ class _InstructionsPageState extends State<InstructionsPage>
   @override
   bool get dirty => saved != null && (saved!.content != controller.text || saved!.enabled != enabled);
   @override
-  bool get saving => busy && saved != null;
+  bool get saving => busy && saved != null && !_initializing;
+  bool _initializing = true;
+
+  @override
+  void settled() => _initializing = false;
 
   @override
   void initState() {
@@ -75,7 +79,7 @@ class _InstructionsPageState extends State<InstructionsPage>
     final result = value == null
         ? await widget.session.queries.fetch(Queries.instructions)
         : await widget.session.queries.saveInstructions(value);
-    if (!mounted) return;
+    if (!mounted || (value == null && dirty)) return;
     saved = result;
     restore();
     confirmed = value != null;
@@ -99,8 +103,8 @@ class _InstructionsPageState extends State<InstructionsPage>
     return SettingsPage(
       pattern: Editing(
         label: l.commonSave,
-        busy: busy && saved != null,
-        save: invalid || !dirty
+        busy: saving,
+        save: busy || invalid || !dirty
             ? null
             : () => request(CustomInstructions(enabled: enabled, content: controller.text)),
       ),
@@ -129,7 +133,7 @@ class _InstructionsPageState extends State<InstructionsPage>
                 label: Text(l.instructionsEnable),
                 description: Text(l.instructionsHint),
                 checked: enabled,
-                onChanged: busy
+                onChanged: saving
                     ? null
                     : (v) => setState(() {
                         enabled = v;
@@ -142,7 +146,7 @@ class _InstructionsPageState extends State<InstructionsPage>
                 children: [
                   TRTextarea(
                     controller: controller,
-                    enabled: !busy,
+                    enabled: !saving,
                     placeholder: l.instructionsExample,
                     minLines: 8,
                     onChanged: (_) => setState(() => confirmed = false),

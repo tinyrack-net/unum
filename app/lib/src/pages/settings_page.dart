@@ -593,6 +593,7 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
   void initState() {
     super.initState();
     _sessions = widget.session.queries.peek(Queries.sessions);
+    _showDevices(widget.session.queries.peek(Queries.devices) ?? []);
     watchResources(widget.session, {'sessions'}, () async {
       if (_revoking.isNotEmpty || _loading) throw const RetryResource();
       await _load();
@@ -638,7 +639,7 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
             failed(e);
           },
           () async {
-            final devices = await _api.devices();
+            final devices = await widget.session.queries.fetch(Queries.devices);
             _showDevices(devices);
           },
         ),

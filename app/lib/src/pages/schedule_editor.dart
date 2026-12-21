@@ -2,6 +2,7 @@ part of 'schedules_page.dart';
 
 class _Editor extends StatefulWidget {
   const _Editor({
+    super.key,
     required this.session,
     required this.task,
     required this.duplicate,
@@ -17,7 +18,7 @@ class _Editor extends StatefulWidget {
   State<_Editor> createState() => _EditorState();
 }
 
-class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEditorController {
+class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEditorController, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   late final api = widget.session.api;
@@ -29,10 +30,12 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
   List<int> upcoming = [];
   List<String> capsules = [], tools = [];
   String tool = '';
+  Query<List<String>> _tools(String name) =>
+      widget.session.queries.key(('capsules', ('tools', name)), (api) => api.capsuleTools(name));
   Future<void> loadTools(String name) async {
     if (name.isEmpty) return;
     try {
-      final names = await api.capsuleTools(name);
+      final names = await widget.session.queries.fetch(_tools(name));
       if (mounted && capsule == name) setState(() => tools = names);
     } catch (e) {
       if (mounted && capsule == name) setState(() => error = e.toString());
@@ -94,7 +97,34 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
     _initialFields = fields.map((k, v) => MapEntry(k, v.text));
     _initialOptions = _options;
     protect(widget.session, SettingsDraft.schedule);
+    final queries = widget.session.queries;
+    projects = queries.peek(Queries.projects) ?? [];
+    capsules = queries.peek(Queries.capsules) ?? [];
+    if (capsule.isNotEmpty) tools = queries.peek(_tools(capsule)) ?? [];
+    watchResources(widget.session, {'projects', 'capsules'}, () async {
+      if (_loadingOptions) throw const RetryResource();
+      await _optionsRead();
+    });
     load();
+  }
+
+  bool _loadingOptions = false;
+  Future<void> _optionsRead() async {
+    _loadingOptions = true;
+    try {
+      final queries = widget.session.queries;
+      final folders = await queries.fetch(Queries.projects);
+      if (!mounted) return;
+      final names = await queries.fetch(Queries.capsules);
+      if (!mounted) return;
+      setState(() {
+        projects = folders;
+        capsules = names;
+      });
+      await loadTools(capsule);
+    } finally {
+      _loadingOptions = false;
+    }
   }
 
   Future<void> load() async {
@@ -110,9 +140,7 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
           /* The editable UTC fallback is explicit. */
         }
       }
-      projects = await widget.session.queries.fetch(Queries.projects);
-      capsules = await widget.session.queries.fetch(Queries.capsules);
-      if (mounted) await loadTools(capsule);
+      if (mounted && !_loadingOptions) await _optionsRead();
     } catch (e) {
       error = e.toString();
     }
@@ -276,7 +304,7 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
                   update(() {
                     capsule = v;
                     tool = '';
-                    tools = [];
+                    tools = v.isEmpty ? [] : widget.session.queries.peek(_tools(v)) ?? [];
                   });
                   loadTools(v);
                 },

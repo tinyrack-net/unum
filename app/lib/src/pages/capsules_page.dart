@@ -37,13 +37,19 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
   void reload() => load(name: widget.name);
   CoreApi get api => widget.session.api;
   List<String>? names;
+  Query<Map<String, dynamic>> _details(String name) =>
+      widget.session.queries.key(('capsules', name), (api) => api.capsuleInfo(name));
   String? opening;
   Map<String, dynamic>? selected;
 
   @override
   void initState() {
     super.initState();
-    names = widget.session.queries.peek(Queries.capsules);
+    if (widget.name case final name?) {
+      selected = widget.session.queries.peek(_details(name));
+    } else {
+      names = widget.session.queries.peek(Queries.capsules);
+    }
 
     reload();
     watchResources(widget.session, {'capsules'}, () async {
@@ -86,12 +92,10 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
   });
 
   Future<void> _read(String? name, {int? revision}) async {
-    final capsules = name != null
-        ? null
-        : revision == null
-        ? await widget.session.queries.fetch(Queries.capsules)
-        : await widget.session.queries.fresh(Queries.capsules);
-    final details = name == null ? null : await api.capsuleInfo(name);
+    final queries = widget.session.queries;
+    Future<T> read<T>(Query<T> key) => revision == null ? queries.fetch(key) : queries.fresh(key);
+    final capsules = name == null ? await read(Queries.capsules) : null;
+    final details = name == null ? null : await read(_details(name));
     if (!mounted) return;
     if (revision != null && (busy || _editing || revision != _revision || widget.name != name)) {
       throw const RetryResource();

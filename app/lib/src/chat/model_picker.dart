@@ -60,10 +60,10 @@ class _ModelSelectState extends State<ModelSelect> {
       }
     }
 
-    _load();
+    _load(reuseModels: true);
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool reuseModels = false}) async {
     partial = false;
     final queries = widget.session.queries;
     try {
@@ -75,7 +75,12 @@ class _ModelSelectState extends State<ModelSelect> {
       await Future.wait(
         data.providers.map((p) async {
           try {
-            models[p.id] = await queries.fetch(queries.models(p.id)).timeout(const Duration(seconds: 4));
+            models[p.id] = await queries
+                .fetch(
+                  queries.models(p.id),
+                  staleTime: reuseModels ? const Duration(minutes: 5) : Duration.zero,
+                )
+                .timeout(const Duration(seconds: 4));
           } on ApiException catch (e) {
             if (e.unauthorized) rethrow;
             partial = true;

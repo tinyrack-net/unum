@@ -57,7 +57,9 @@ class _NotesPageState extends State<NotesPage>
           title.text != (current?.title ?? '') ||
           body.text != (current?.content ?? ''));
   @override
-  bool get saving => busy && initialized;
+  bool get saving => busy && initialized && !_initializing;
+  bool _initializing = false;
+  bool _listReady = false;
 
   void _finish() {
     if (!mounted) return;
@@ -73,7 +75,25 @@ class _NotesPageState extends State<NotesPage>
   String appliedSearch = '';
   bool more = false;
   Note? current;
-  bool initialized = false, appending = false, fetching = false;
+  Query<Note> get _detail {
+    final id = widget.id!;
+    final scope = widget.project;
+    return widget.session.queries.key(('notes', (scope, id)), (api) => api.readNote(id, scope));
+  }
+
+  // Cache only the first, unfiltered page, never arbitrary search text.
+  Query<(List<Note>, bool)> _firstPage(String? scope) => scope == null
+      ? Queries.notes
+      : widget.session.queries.key(('notes', scope), (api) => api.searchNotes(scope, '', 0));
+
+  void _apply(Note note) {
+    current = note;
+    if (title.text != note.title) title.text = note.title;
+    if (body.text != note.content) body.text = note.content;
+    initialized = true;
+  }
+
+  bool initialized = false, appending = false;
   @override
   void initState() {
     super.initState();
@@ -86,15 +106,21 @@ class _NotesPageState extends State<NotesPage>
       access = queries.peek(Queries.noteAccess);
       initialized = access != null;
     }
+    if (editing && widget.id != 'new') {
+      final cached = queries.peek(_detail);
+      if (cached != null) _apply(cached);
+    }
     if (viewing) {
       search.addListener(_searchChanged);
-      final cached = queries.peek(Queries.notes);
-      if (project == null && cached != null) {
+      final cached = queries.peek(_firstPage(project));
+      if (cached != null) {
         initialized = true;
+        _listReady = true;
         notes = cached.$1;
         more = cached.$2;
       }
     }
+    _initializing = true;
     initialize();
     watchResources(widget.session, viewing || editing ? {'notes', 'projects'} : {'settings'}, _sync);
   }
@@ -140,15 +166,24 @@ class _NotesPageState extends State<NotesPage>
 
   Future<void> _sync() async {
     if (busy || _waiting || _queued) throw const RetryResource();
-    if (editing) {
-      if (!initialized) await initialize();
-      if (!initialized) throw const RetryResource();
-      return;
-    }
     final revision = _revision;
     _syncing = true;
     try {
-      if (viewing) {
+      if (editing) {
+        if (dirty) throw const RetryResource();
+        final queries = widget.session.queries;
+        final folders = await queries.fresh(Queries.projects);
+        if (!mounted) return;
+        final note = widget.id == 'new' ? null : await queries.fresh(_detail);
+        if (!mounted) return;
+        if (busy || dirty || revision != _revision) throw const RetryResource();
+        setState(() {
+          projects = folders;
+          if (note != null) _apply(note);
+          initialized = true;
+          error = null;
+        });
+      } else if (viewing) {
         await _readList(revision);
       } else {
         final permission = await widget.session.queries.fresh(Queries.noteAccess);
@@ -183,7 +218,9 @@ class _NotesPageState extends State<NotesPage>
     do {
       if (!mounted) return;
       if (revision != _revision) throw const RetryResource();
-      final page = await api.searchNotes(scope, appliedSearch, results.length);
+      final page = appliedSearch.isEmpty && results.isEmpty
+          ? await widget.session.queries.fresh(_firstPage(scope))
+          : await api.searchNotes(scope, appliedSearch, results.length);
       results.addAll(page.$1);
       hasMore = page.$2 && page.$1.isNotEmpty;
     } while (hasMore && results.length < notes.length);
@@ -192,6 +229,7 @@ class _NotesPageState extends State<NotesPage>
     setState(() {
       projects = folders;
       project = scope;
+      _listReady = true;
       notes = results;
       more = hasMore;
       initialized = true;
@@ -209,11 +247,12 @@ class _NotesPageState extends State<NotesPage>
     projects = await widget.session.queries.fetch(Queries.projects);
     if (!mounted) return;
     if (editing) {
-      if (widget.id != 'new') current = await api.readNote(widget.id!, project);
-      if (!mounted) return;
-      title.text = current?.title ?? '';
-      body.text = current?.content ?? '';
-      initialized = true;
+      if (widget.id == 'new') {
+        initialized = true;
+      } else {
+        final note = await widget.session.queries.fetch(_detail);
+        if (mounted && !dirty) _apply(note);
+      }
       return;
     }
     initialized = true;
@@ -231,24 +270,24 @@ class _NotesPageState extends State<NotesPage>
 
   @override
   void settled() {
+    _initializing = false;
     _revision++;
     appending = false;
-    fetching = false;
     if (_queued) scheduleMicrotask(_drain);
   }
 
   Future<void> load({bool append = false}) async {
     _syncFailed = false;
     appending = append;
-    fetching = true;
     final revision = _revision;
     final term = search.text.trim();
     try {
-      final (rows, hasMore) = project == null && term.isEmpty && !append
-          ? await widget.session.queries.fetch(Queries.notes)
+      final (rows, hasMore) = term.isEmpty && !append
+          ? await widget.session.queries.fetch(_firstPage(project))
           : await api.searchNotes(project, term, append ? notes.length : 0);
       if (!mounted || revision != _revision) return;
       appliedSearch = term;
+      _listReady = true;
       notes = append ? [...notes, ...rows] : rows;
       more = hasMore;
     } on Exception catch (e) {
@@ -296,8 +335,12 @@ class _NotesPageState extends State<NotesPage>
           project = v.isEmpty ? null : v;
           if (viewing) {
             _revision++;
-            notes = [];
-            more = false;
+            final cached = search.text.trim().isEmpty
+                ? widget.session.queries.peek(_firstPage(project))
+                : null;
+            _listReady = cached != null;
+            notes = cached?.$1 ?? [];
+            more = cached?.$2 ?? false;
           }
         });
         if (viewing) _request();
@@ -316,8 +359,8 @@ class _NotesPageState extends State<NotesPage>
       pattern: editing
           ? Editing(
               label: context.l10n.commonSave,
-              busy: busy && initialized,
-              save: !initialized
+              busy: saving,
+              save: !initialized || busy
                   ? null
                   : () => run(() async {
                       await api.saveNote(scope, current, title.text, body.text);
@@ -370,7 +413,7 @@ class _NotesPageState extends State<NotesPage>
             TRSettingsForm(
               children: [
                 if (widget.id == 'new' && hasScope) scopePicker(),
-                TRTextField(label: context.l10n.notesName, controller: title, enabled: !busy),
+                TRTextField(label: context.l10n.notesName, controller: title, enabled: !saving),
               ],
             ),
             MarkdownDraft(
@@ -378,7 +421,7 @@ class _NotesPageState extends State<NotesPage>
               initiallyPreview: current != null,
               minLines: 8,
               placeholder: context.l10n.notesPlaceholder,
-              enabled: !busy,
+              enabled: !saving,
             ),
           ],
         ] else if (!editing && !viewing) ...[
@@ -421,11 +464,15 @@ class _NotesPageState extends State<NotesPage>
           if (hasScope) ...[
             TRSettingsForm(children: [scopePicker()]),
           ],
-          if (notes.isEmpty && busy && (!initialized || fetching))
+          if (notes.isEmpty && busy && (!_listReady || appliedSearch != search.text.trim()))
             const LoadingRegion(
               child: LoadingRows(settings: true, description: true, trailing: Icon(LucideIcons.chevronRight)),
             ),
-          if (notes.isEmpty && !busy && !_waiting && !_queued && error == null)
+          if (notes.isEmpty &&
+              ((_listReady && appliedSearch == search.text.trim()) || !busy) &&
+              !_waiting &&
+              !_queued &&
+              error == null)
             SettingsEmptyState.action(
               appliedSearch.isEmpty ? l.notesNone : l.notesEmpty,
               description: appliedSearch.isEmpty ? context.l10n.notesNew : context.l10n.filesClear,

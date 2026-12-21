@@ -123,6 +123,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _archiving.clear();
     _removed.clear();
     _windows.clear();
+    _folded.clear();
     _links.clear();
     _refreshing = null;
     openSidebarChat = null;
@@ -150,6 +151,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _attempt++;
     device.link.onOffline = null;
     _config = null;
+    _loadingMore.clear();
+    _folded.clear();
     recovery.dispose();
     activity.dispose();
     mobilePreview.dispose();
@@ -332,6 +335,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         final rows = await _readConversations(q, folders);
         if (opening != _attempt) return;
         projects = folders;
+        _pruneFolders(folders);
         if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
         _applyConversations(rows);
       } on ApiException catch (e) {
@@ -672,6 +676,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       if (!valid()) return false;
       if (folders != null) {
         projects = folders;
+        _pruneFolders(folders);
         if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
       }
       if (rows != null) {
@@ -704,13 +709,56 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     return api.projectConversationCount(id);
   }
 
+  // Folded scopes don't participate in feed refreshes. Bound both the number
+  // of empty folders and the total retained depth (50 rows per page).
+  final _folded = <String, ({_Window window, List<ConversationSummary> rows})>{};
+  static const _pageBudget = 32;
+
+  void _pruneFolders(List<Project> folders) {
+    final ids = folders.map((p) => p.id).toSet();
+    _folded.removeWhere((id, _) => !ids.contains(id));
+    _loadingMore.removeWhere((id, _) => id != null && !ids.contains(id));
+  }
+
   Future<void> expandProject(String id) async {
-    if (_windows.containsKey(null) && !_windows.containsKey(id)) await _loadPage(id);
+    if (!_windows.containsKey(null) || _windows.containsKey(id)) return;
+    final cached = _folded.remove(id);
+    if (cached == null) return _loadPage(id);
+    _windows[id] = cached.window;
+    // Prefer current direct links and socket creations over old summaries.
+    final current = {for (final c in conversations!) c.id: c};
+    final restored = <String, ConversationSummary>{
+      for (final c in cached.rows)
+        if (!_removed.contains(c.id)) c.id: current[c.id] ?? c,
+    };
+    _links.removeAll(restored.keys);
+    conversations = [
+      for (final c in current.values)
+        if (!restored.containsKey(c.id) && !_links.contains(c.id)) c,
+      ...restored.values,
+      for (final c in current.values)
+        if (_links.contains(c.id)) c,
+    ];
+    await _loadPage(id, replay: true);
   }
 
   void collapseProject(String id) {
-    _loadingMore.remove(id);
-    if (_windows.remove(id) == null) return;
+    final pending = _loadingMore.remove(id);
+    final window = _windows.remove(id);
+    if (window == null) {
+      // Invalidate any concurrent feed read that included this pending scope.
+      if (pending != null) _conversationRevision++;
+      return;
+    }
+    if (window.depth <= _pageBudget) {
+      final rows = conversations!.where((c) => c.project == id && !_links.contains(c.id)).toList();
+      _folded[id] = (window: window, rows: rows);
+      int cost() =>
+          _folded.values.fold(0, (n, entry) => n + max(entry.window.depth, (entry.rows.length + 49) ~/ 50));
+      while (cost() > _pageBudget) {
+        _folded.remove(_folded.keys.first);
+      }
+    }
     conversations = conversations!.where((c) {
       if (c.project != id) return true;
       final keep = c.id == openSidebarChat || activity[c.id] != null;
@@ -738,26 +786,26 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     }
     final windows = <String?, _Window>{};
     final rows = <String, ConversationSummary>{};
-    // Only loaded scopes have windows. Replay their depth from fresh cursors,
+    // Include pending first pages so a watermark cannot skip an opening folder.
+    // Replay loaded depth from fresh cursors,
     // with at most four requests in flight regardless of the number of folders.
     final scopes = <String?>[
       null,
       for (final p in folders)
-        if (_windows.containsKey(p.id)) p.id,
+        if (_windows.containsKey(p.id) || _loadingMore.containsKey(p.id)) p.id,
     ].iterator;
     Future<void> worker() async {
       while (identical(current, config) && scopes.moveNext()) {
         final scope = scopes.current;
         final depth = _windows[scope]?.depth ?? 1;
-        var page = scope == null ? global : await q.api.conversationPage(project: scope);
-        for (var n = 1; ; n++) {
-          for (final c in page.items) {
-            rows[c.id] = c;
-          }
-          windows[scope] = (cursor: page.nextCursor, depth: n);
-          if (n >= depth || page.nextCursor == null || !identical(current, config)) break;
-          page = await q.api.conversationPage(project: scope, cursor: page.nextCursor);
-        }
+        windows[scope] = await _readWindow(
+          q.api,
+          scope,
+          depth,
+          rows,
+          () => identical(current, config),
+          first: scope == null ? global : null,
+        );
       }
     }
 
@@ -776,8 +824,30 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     return (rows: rows.values.toList(), windows: windows, link: null);
   }
 
+  Future<_Window> _readWindow(
+    CoreApi client,
+    String? project,
+    int depth,
+    Map<String, ConversationSummary> rows,
+    bool Function() current, {
+    ConversationPage? first,
+    String? cursor,
+  }) async {
+    var page = first ?? await client.conversationPage(project: project, cursor: cursor);
+    for (var n = 1; ; n++) {
+      for (final c in page.items) {
+        rows[c.id] = c;
+      }
+      if (n >= depth || page.nextCursor == null || !current()) return (cursor: page.nextCursor, depth: n);
+      page = await client.conversationPage(project: project, cursor: page.nextCursor);
+    }
+  }
+
   void _applyConversations(_SidebarData data) {
     _legacy = data.windows.isEmpty;
+    // Even identical cursors may represent a different server snapshot.
+    _loadingMore.removeWhere((scope, _) => _legacy || data.windows.containsKey(scope));
+    if (_legacy) _folded.clear();
     _windows
       ..clear()
       ..addAll(data.windows);
@@ -799,22 +869,52 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     if (hasMoreConversations(project)) await _loadPage(project);
   }
 
-  Future<void> _loadPage(String? project) async {
+  Future<void> _loadPage(String? project, {bool replay = false}) async {
     if (_loadingMore.containsKey(project)) return;
     final request = _loadingMore[project] = Object();
     final window = _windows[project];
     // A server page can prove an earlier removal was restored, but must not
     // undo a local deletion that completed while the request was in flight.
     final removedBefore = _removed.toSet();
+    bool current() => _loadingMore[project] == request && _windows[project] == window;
+    final changes = _localChanges;
+    if (replay) {
+      // Auto-expansion can run during widget build.
+      await Future<void>.value();
+      if (!current()) return;
+    }
     if (window != null) notifyListeners();
     try {
-      final page = await api.conversationPage(project: project, cursor: window?.cursor);
-      if (_loadingMore[project] != request || _windows[project] != window) return;
+      final items = <String, ConversationSummary>{};
+      final loaded = await _readWindow(
+        api,
+        project,
+        replay ? window!.depth : 1,
+        items,
+        current,
+        cursor: replay ? null : window?.cursor,
+      );
+      if (!current()) return;
+      if (replay) {
+        if (changes != _localChanges) {
+          unawaited(refreshConversations());
+          return;
+        }
+        for (final c in conversations!) {
+          if (c.project != project || items.containsKey(c.id)) continue;
+          if (loaded.cursor == null) {
+            _removed.add(c.id);
+            _links.remove(c.id);
+          } else if (c.id == openSidebarChat || activity[c.id] != null) {
+            _links.add(c.id);
+          }
+        }
+      }
       final rows = {
         for (final c in conversations!)
-          if (!_links.contains(c.id)) c.id: c,
+          if (!_links.contains(c.id) && (!replay || c.project != project)) c.id: c,
       };
-      for (final c in page.items) {
+      for (final c in items.values) {
         if (removedBefore.contains(c.id)) _removed.remove(c.id);
         if (_removed.contains(c.id)) continue;
         _links.remove(c.id);
@@ -825,11 +925,14 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         for (final c in conversations!)
           if (_links.contains(c.id)) c,
       ];
-      _windows[project] = (cursor: page.nextCursor, depth: (window?.depth ?? 0) + 1);
+      _windows[project] = replay ? loaded : (cursor: loaded.cursor, depth: (window?.depth ?? 0) + 1);
     } on ApiException catch (e) {
       if (_loadingMore[project] != request) return;
-      if (!e.unauthorized) rethrow;
-      await unauthorized();
+      if (e.unauthorized) {
+        await unauthorized();
+      } else if (!replay) {
+        rethrow;
+      }
     } finally {
       if (_loadingMore[project] == request) {
         _loadingMore.remove(project);
@@ -910,16 +1013,21 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       final folders = await q.fresh(Queries.projects);
       if (!identical(current, config)) return;
       final before = conversations;
+      final revision = _conversationRevision;
       final open = openSidebarChat;
       final rows = await _readConversations(q, folders);
       if (!identical(current, config)) return;
       // A socket creation, deep link or load-more completed during this read.
       // Never classify those newer rows as removed from an older response.
-      if (before != conversations || beforeProjects != projects || open != openSidebarChat) {
+      if (revision != _conversationRevision ||
+          before != conversations ||
+          beforeProjects != projects ||
+          open != openSidebarChat) {
         _refreshAgain = true;
         return;
       }
       projects = folders;
+      _pruneFolders(folders);
       if (folders.isNotEmpty) unawaited(_refreshEnvironmentNames());
       _checkingConversations = false;
       _applyConversations(rows);
@@ -1006,6 +1114,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         store.delete(c.id, null);
       }
     }
+    _folded.remove(id);
     _windows.remove(id);
     _loadingMore.remove(id);
     projects = projects?.where((p) => p.id != id).toList();

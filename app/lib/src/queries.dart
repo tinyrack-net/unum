@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core_client.dart';
 
@@ -12,6 +11,7 @@ class Query<T> {
 
 abstract final class Queries {
   static final providers = Query((a) => a.providers());
+  static final devices = Query((a) => a.devices());
   static final sessions = Query((a) => a.sessions());
   static final projects = Query((a) => a.projects());
   static final conversations = Query((a) => a.conversations());
@@ -32,52 +32,118 @@ abstract final class Queries {
   static final subagentSettings = Query((a) => a.subagentSettings());
 }
 
-/// A container is owned by exactly one authenticated session. Pages seed
-/// their first frame synchronously, then await the shared revalidation.
-/// No automatic retries: auth and explicit retry actions own error handling.
+class _Entry {
+  Object? data;
+  Future<Object?>? pending;
+  Duration updated = Duration.zero;
+  Duration touched = Duration.zero;
+  bool stale = true;
+}
+
+/// Per-login snapshots. Invalidating a read detaches its writer, not its
+/// awaiters. Versioned feed reads always start after their watermark.
 class SessionQueries {
   SessionQueries(this.api);
   final CoreApi api;
-  final _scope = ProviderContainer(retry: (_, _) => null);
-  late final _reads = FutureProvider.family<Object?, Query<Object?>>((ref, key) => key.load(api));
-  final _invalid = <Query<Object?>>{};
-  final _models = <String, Query<List<String>>>{};
-  Query<List<String>> models(String id) => _models.putIfAbsent(id, () => Query((a) => a.providerModels(id)));
+  final _clock = Stopwatch()..start();
+  final _entries = <Query<Object?>, _Entry>{};
+  final _keys = <(String, Object?), Query<Object?>>{};
+  static const _retention = Duration(minutes: 15);
   final providerRevision = ValueNotifier(0);
   bool _closed = false;
 
+  Query<T> key<T>((String, Object?) id, Future<T> Function(CoreApi) load) {
+    final existing = _keys.remove(id);
+    if (_keys.length >= 64) _entries.remove(_keys.remove(_keys.keys.first));
+    final query = existing as Query<T>? ?? Query(load);
+    if (!_closed) _keys[id] = query;
+    return query;
+  }
+
+  Query<List<String>> models(String id) => key(('providers', id), (a) => a.providerModels(id));
+
   T? peek<T>(Query<T> key) {
-    final provider = _reads(key);
-    if (_closed || _invalid.contains(key) || !_scope.read(provider.exists)) return null;
-    return _scope.read(provider).value as T?;
+    final entry = _entries[key];
+    if (_closed || entry == null) return null;
+    final now = _clock.elapsed;
+    if (now - entry.touched > _retention) entry.data = null;
+    entry.touched = now;
+    return entry.data as T?;
   }
 
-  Future<T> fetch<T>(Query<T> key) async {
+  Future<T> fetch<T>(Query<T> key, {Duration staleTime = Duration.zero}) {
     if (_closed) throw StateError('Session ended');
-    final provider = _reads(key);
-    // Do not orphan a pending FutureProvider.future on a remote event.
-    // A read after invalidation starts a new request; existing awaiters
-    // follow the replacement instead of hanging until the next page visit.
-    if (_invalid.remove(key) || (_scope.read(provider.exists) && !_scope.read(provider).isLoading)) {
-      _scope.invalidate(provider);
+    final entry = _entries[key];
+    if (entry != null) {
+      if (entry.pending case final pending?) return pending as Future<T>;
+      if (!entry.stale && _clock.elapsed - entry.updated < staleTime) {
+        final data = peek(key);
+        if (data != null) return Future.value(data);
+      }
     }
-    return await _scope.read(provider.future) as T;
+    return fresh(key);
   }
 
-  /// A versioned background read must not attach to a provider whose
-  /// in-flight future can be invalidated by a concurrent local mutation.
   Future<T> fresh<T>(Query<T> key) {
     if (_closed) throw StateError('Session ended');
-    invalidate([key]);
-    return key.load(api);
+    final now = _clock.elapsed;
+    _entries.removeWhere((_, e) => e.pending == null && now - e.touched > _retention);
+    final entry = _entries.putIfAbsent(key, _Entry.new);
+    entry.touched = now;
+    late final Future<T> request;
+    request = Future<T>.sync(() => key.load(api))
+        .then(
+          (value) {
+            if (identical(entry.pending, request)) {
+              entry.data = value;
+              entry.stale = false;
+              entry.updated = entry.touched = _clock.elapsed;
+            }
+            return value;
+          },
+          onError: (Object error, StackTrace stack) {
+            if (identical(entry.pending, request)) {
+              entry.stale = true;
+              if (error is ApiException && const {401, 403, 404, 410}.contains(error.status)) {
+                entry.data = null;
+              }
+            }
+            Error.throwWithStackTrace(error, stack);
+          },
+        )
+        .whenComplete(() {
+          if (identical(entry.pending, request)) entry.pending = null;
+        });
+    entry.pending = request;
+    return request;
   }
 
   void invalidate(Iterable<Query<Object?>> keys) {
-    if (_closed) return;
-    _invalid.addAll(keys);
+    for (final key in keys) {
+      final entry = _entries[key];
+      if (entry == null) continue;
+      entry.pending = null;
+      entry.stale = true;
+      if (key == Queries.secrets ||
+          key == Queries.policy ||
+          key == Queries.sessions ||
+          key == Queries.noteAccess ||
+          key == Queries.skillAccess ||
+          key == Queries.mcpAccess) {
+        entry.data = null;
+      }
+    }
   }
 
-  Future<CustomInstructions> saveInstructions(CustomInstructions value) => api.instructions(value);
+  Future<CustomInstructions> saveInstructions(CustomInstructions value) async {
+    final saved = await api.instructions(value);
+    if (!_closed) {
+      _entries[Queries.instructions] = _Entry()
+        ..data = saved
+        ..touched = _clock.elapsed;
+    }
+    return saved;
+  }
 
   void mutation(Uri uri) {
     final path = uri.pathSegments;
@@ -88,13 +154,14 @@ class SessionQueries {
   }
 
   void changed(String resource) {
+    if (_closed) return;
+    invalidate(_keys.entries.where((e) => e.key.$1 == resource).map((e) => e.value));
     switch (resource) {
       case 'providers':
         invalidate([Queries.providers]);
-        _models.clear();
         providerRevision.value++;
       case 'sessions':
-        invalidate([Queries.sessions]);
+        invalidate([Queries.sessions, Queries.devices]);
       case 'projects':
         invalidate([Queries.projects, Queries.conversations, Queries.notes]);
       case 'conversations':
@@ -129,7 +196,7 @@ class SessionQueries {
     if (_closed) return;
     _closed = true;
     providerRevision.dispose();
-    _scope.dispose();
-    _models.clear();
+    _entries.clear();
+    _keys.clear();
   }
 }

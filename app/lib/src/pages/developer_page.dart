@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import '../live_resources.dart';
+import '../queries.dart';
 import '../settings_framework.dart';
 import 'settings_page.dart' show SettingsCategory;
 
@@ -26,11 +27,13 @@ class DeveloperPage extends StatefulWidget {
 class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
+  static final _preview = Query((api) => api.previewPrompt());
   String? prompt;
   @override
   void initState() {
     super.initState();
     if (!widget.session.developer) return;
+    prompt = widget.session.queries.peek(_preview);
     watchResources(
       widget.session,
       {'instructions', 'skills', 'mcp', 'settings', 'envs', 'policy', 'capsules', 'schedules', 'providers'},
@@ -45,7 +48,7 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction,
   }
 
   Future<void> load() => run(() async {
-    prompt = await widget.session.api.previewPrompt();
+    prompt = await widget.session.queries.fetch(_preview);
   });
 
   Future<void> copy(String text) async {
@@ -122,8 +125,8 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction,
           child: TRSettingsForm(
             children: [
               if (error != null) SettingsErrorState(error!, retry: load),
-              if (busy) const Center(child: TRSpinner()),
-              if (text != null && error == null) SelectionArea(child: ChatMarkdown(text)),
+              if (busy && text == null) const Center(child: TRSpinner()),
+              if (text != null) SelectionArea(child: ChatMarkdown(text)),
             ],
           ),
         ),
