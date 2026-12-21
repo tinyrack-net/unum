@@ -31,6 +31,7 @@ Future<DemoSession> showChat(WidgetTester t, String scenario, {bool mobile = fal
 void main() {
   testWidgets('desktop activity shares the menu slot and returns after dismissal', (t) async {
     final session = await showChat(t, 'chat.activity');
+    expect(find.byType(TRChatConnectionDot), findsNothing);
     final title = find.text('Dependency audit');
     final row = find.ancestor(of: title, matching: find.byType(TRNavigationRow));
     final menu = find.descendant(of: row, matching: find.byType(TRMenu));
@@ -85,24 +86,19 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
-  testWidgets('phone menu updates priority without needing to open the drawer', (t) async {
-    final s = await showChat(t, 'chat.activity', mobile: true);
-    String label() => t.widget<TRAppShellTrigger>(find.byType(TRAppShellTrigger)).label;
-    expect(label(), contains('Waiting for your response'));
-    final failed = ConversationActivity(id: 'tests', outcome: 'interrupted', resultSeq: 2);
-    final done = ConversationActivity(id: 'report', outcome: 'completed', resultSeq: 1);
-    s.activity.seed([failed, done, ConversationActivity(id: 'audit', state: 'running')]);
+  testWidgets('phone menu stays plain as global activity changes', (t) async {
+    final session = await showChat(t, 'chat.activity', mobile: true);
+    void expectPlainHeader() {
+      final trigger = t.widget<TRAppShellTrigger>(find.byType(TRAppShellTrigger));
+      expect(trigger.label, 'Open navigation');
+      expect(trigger.icon, isA<Icon>());
+      expect(find.byType(TRChatConnectionDot), findsNothing);
+    }
+
+    expectPlainHeader();
+    session.activity.seed([ConversationActivity(id: 'audit', state: 'running')]);
     await t.pump();
-    expect(label(), contains('In progress'));
-    s.activity.seed([done, failed]);
-    await t.pump();
-    expect(label(), contains('Unread failure or interruption'));
-    s.activity.seed([done]);
-    await t.pump();
-    expect(label(), contains('Unread result'));
-    s.activity.seed([]);
-    await t.pump();
-    expect(label(), 'Open navigation');
+    expectPlainHeader();
     await t.pumpWidget(const SizedBox());
   });
 
