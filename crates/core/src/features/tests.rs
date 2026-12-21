@@ -2,6 +2,7 @@ use super::*;
 use crate::{db::Db, policy::Decision};
 use notes::Notes;
 use unum_proto::features::{Access, SearchNotes, WriteNote};
+use unum_proto::instructions::Instructions;
 use uuid::Uuid;
 
 #[test]
@@ -24,21 +25,79 @@ fn stored_delegation_settings_discard_obsolete_fields() {
     assert!(serde_json::from_str::<unum_proto::features::FeaturePatch>(old).is_err());
 }
 
+fn access<'a>(
+    settings: &'a FeatureSettings,
+    policy: &'a Policy,
+    instructions: &'a Instructions,
+) -> super::Access<'a> {
+    super::Access { settings, policy, instructions, unattended: false }
+}
+
 #[test]
 fn prompt_follows_policy() {
     let settings = FeatureSettings { notes: Access::ReadWrite, ..Default::default() };
     let mut p = Policy::default();
-    let writable = Prepared::prepare(&settings, &p).instructions();
+    let i = Instructions::default();
+    let writable = Prepared::prepare(&access(&settings, &p, &i)).instructions();
     assert!(writable.contains("Never store secrets"));
     assert!(!writable.contains("Save durable"));
     p.rules.insert("notes_write".into(), Decision::Deny);
-    let turn = Prepared::prepare(&settings, &p);
+    let turn = Prepared::prepare(&access(&settings, &p, &i));
     assert_eq!(turn.specs().count(), 2);
     assert!(!turn.instructions().contains("Never store secrets"));
     p.rules.insert("notes_*".into(), Decision::Deny);
-    let turn = Prepared::prepare(&settings, &p);
+    let turn = Prepared::prepare(&access(&settings, &p, &i));
     assert_eq!(turn.specs().count(), 0);
     assert!(turn.instructions().is_empty());
+}
+
+#[test]
+fn instruction_tools_need_enabled_instructions_and_agent_edit() {
+    let settings = FeatureSettings { notes: Access::Off, ..Default::default() };
+    let mut p = Policy::default();
+    let names =
+        |a: &super::Access<'_>| Prepared::prepare(a).specs().map(|s| s.function.name).collect::<Vec<_>>();
+    // Off by default: no tool and a byte-identical prompt.
+    let off = Instructions { content: "Be brief.".into(), ..Default::default() };
+    assert!(names(&access(&settings, &p, &off)).is_empty());
+    assert!(Prepared::prepare(&access(&settings, &p, &off)).instructions().is_empty());
+    let on = Instructions { agent_edit: true, ..off.clone() };
+    assert_eq!(names(&access(&settings, &p, &on)), ["instructions_read", "instructions_write"]);
+    assert!(Prepared::prepare(&access(&settings, &p, &on)).instructions().contains("explicitly asks"));
+    // Disabled instructions hide the tools even with editing allowed.
+    let disabled = Instructions { enabled: false, ..on.clone() };
+    assert!(names(&access(&settings, &p, &disabled)).is_empty());
+    // Scheduled runs cannot change them.
+    let unattended = super::Access { unattended: true, ..access(&settings, &p, &on) };
+    assert!(names(&unattended).is_empty());
+    p.rules.insert("instructions_write".into(), Decision::Deny);
+    let turn = Prepared::prepare(&access(&settings, &p, &on));
+    assert_eq!(turn.specs().map(|s| s.function.name).collect::<Vec<_>>(), ["instructions_read"]);
+    assert!(!turn.instructions().contains("instructions_write"));
+    // Smart mode reads freely and asks before writing.
+    let p = Policy { mode: crate::policy::Mode::Smart, ..Default::default() };
+    let decide = |name| crate::policy::decide(&p, name, None, false, false, &Value::Null);
+    assert_eq!(decide("instructions_read"), Decision::Auto);
+    assert_eq!(decide("instructions_write"), Decision::Ask);
+}
+
+#[tokio::test]
+async fn instruction_edits_compare_revisions() -> Result<()> {
+    use crate::store::{Store, instructions_revision};
+    let store = Store::new(Db::connect("sqlite::memory:").await?);
+    let initial = Instructions { content: "Be brief.".into(), agent_edit: true, ..Default::default() };
+    store.set_instructions(&initial).await?;
+    let stale = instructions_revision("Be brief.");
+    let saved = store.edit_instructions(&stale, |v| Ok(v.content.push_str("\nUse Korean."))).await?;
+    assert_eq!(saved.content, "Be brief.\nUse Korean.");
+    assert!(saved.enabled && saved.agent_edit);
+    assert!(store.edit_instructions(&stale, |v| Ok(v.content.clear())).await.is_err());
+    let current = instructions_revision(&saved.content);
+    let long = "x".repeat(unum_proto::instructions::MAX_CHARS + 1);
+    assert!(store.edit_instructions(&current, |v| Ok(v.content = long)).await.is_err());
+    assert!(store.edit_instructions(&current, |_| anyhow::bail!("rejected")).await.is_err());
+    assert_eq!(store.instructions().await?.content, saved.content);
+    Ok(())
 }
 
 #[tokio::test]

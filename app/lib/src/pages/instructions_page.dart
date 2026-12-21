@@ -27,9 +27,11 @@ class _InstructionsPageState extends State<InstructionsPage>
   final controller = TextEditingController();
   final _inputFocus = FocusNode();
   CustomInstructions? saved;
-  bool enabled = true, confirmed = false;
+  bool enabled = true, agentEdit = false, confirmed = false;
   @override
-  bool get dirty => saved != null && (saved!.content != controller.text || saved!.enabled != enabled);
+  bool get dirty =>
+      saved != null &&
+      (saved!.content != controller.text || saved!.enabled != enabled || saved!.agentEdit != agentEdit);
   @override
   bool get saving => busy && saved != null && !_initializing;
   bool _initializing = true;
@@ -53,7 +55,11 @@ class _InstructionsPageState extends State<InstructionsPage>
       if (busy || dirty || saved != previous || ModalRoute.isCurrentOf(context) == false) {
         throw const RetryResource();
       }
-      if (previous?.content == latest.content && previous?.enabled == latest.enabled) return;
+      if (previous?.content == latest.content &&
+          previous?.enabled == latest.enabled &&
+          previous?.agentEdit == latest.agentEdit) {
+        return;
+      }
       setState(() {
         saved = latest;
         restore();
@@ -72,6 +78,7 @@ class _InstructionsPageState extends State<InstructionsPage>
   void restore() {
     controller.text = saved!.content;
     enabled = saved!.enabled;
+    agentEdit = saved!.agentEdit;
     error = null;
     confirmed = false;
   }
@@ -109,7 +116,9 @@ class _InstructionsPageState extends State<InstructionsPage>
         busy: saving,
         save: busy || invalid || !dirty
             ? null
-            : () => request(CustomInstructions(enabled: enabled, content: controller.text)),
+            : () => request(
+                CustomInstructions(enabled: enabled, content: controller.text, agentEdit: agentEdit),
+              ),
       ),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.instructions),
@@ -123,6 +132,11 @@ class _InstructionsPageState extends State<InstructionsPage>
                 TRNavigationRow.staticContent(
                   label: Text(l.instructionsEnable),
                   description: Text(l.instructionsHint),
+                  trailing: loadingSwitch,
+                ),
+                TRNavigationRow.staticContent(
+                  label: Text(l.instructionsAgentEdit),
+                  description: Text(l.instructionsAgentEditHint),
                   trailing: loadingSwitch,
                 ),
                 const LoadingField(lines: 8),
@@ -140,6 +154,17 @@ class _InstructionsPageState extends State<InstructionsPage>
                     ? null
                     : (v) => setState(() {
                         enabled = v;
+                        confirmed = false;
+                      }),
+              ),
+              TRNavigationRow.toggle(
+                label: Text(l.instructionsAgentEdit),
+                description: Text(l.instructionsAgentEditHint),
+                checked: enabled && agentEdit,
+                onChanged: saving || !enabled
+                    ? null
+                    : (v) => setState(() {
+                        agentEdit = v;
                         confirmed = false;
                       }),
               ),

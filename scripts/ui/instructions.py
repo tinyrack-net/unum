@@ -30,8 +30,10 @@ async def main():
         key = 'settings/instructions'
         assert (await c.get(key)).status_code == 401
         c.headers['authorization'] = 'Bearer ' + token
-        default = {'enabled': True, 'content': ''}
+        default = {'enabled': True, 'content': '', 'agent_edit': False}
         assert (await c.get(key)).json() == default
+        # Older clients omit agent_edit; that turns agent editing off.
+        assert (await c.put(key, json={'enabled': True, 'content': ''})).json() == default
         for size, status in [(16000, 200), (16001, 400)]:
             assert (await c.put(key, json={**default, 'content': '🍎' * size})).status_code == status
         await c.put(key, json=default)
@@ -46,7 +48,7 @@ async def main():
         assert result.headers['cache-control'] == 'no-store'
         baseline = result.json()['text']
         assert baseline
-        value = {'enabled': True, 'content': 'Answer concisely.\n한글 日本語'}
+        value = {'enabled': True, 'content': 'Answer concisely.\n한글 日本語', 'agent_edit': False}
         await c.put(key, json=value)
         assert (await c.get(key, headers=second)).json() == value
         assert (await c.get(path)).json()['text'] == baseline
@@ -60,8 +62,8 @@ async def main():
         assert e2e.answer(reply) == baseline
         await c.post('auth/logout', headers=second)
         assert (await c.get(path, headers=second)).status_code == 401
-        # Replacing instructions while waiting for a tool affects the next model request.
-        await c.put(key, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
+        # A turn keeps the instructions it started with; a change applies from the next turn.
+        await c.put(key, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842', 'agent_edit': False})
         async with e2e.Chat(token) as chat:
             await chat.open(cid)
             script = e2e.script(e2e.call('ask_user', {'question': 'Continue?', 'options': ['Yes', 'No']}),
@@ -78,8 +80,35 @@ async def main():
                 if event['type'] == 'turn_done':
                     break
             assert any(event['type'] == 'request' for event in events)
-            assert e2e.answer(events) == 'absent'
+            assert e2e.answer(events) == 'present'
             assert e2e.answer(await chat.turn('@say CHECK_INSTRUCTIONS')) == 'absent'
+            # Agent editing: tools appear only with the toggle, writes ask by default
+            # and apply from the next turn without changing the running one.
+            assert 'instructions_' not in e2e.answer(await chat.turn('@say {{tools}} {{system}}'))
+            await c.put('settings/policy', json={**(await c.get('settings/policy')).json(), 'mode': 'smart'})
+            await c.put(key, json={'enabled': True, 'content': 'Be brief.', 'agent_edit': True})
+            read = e2e.execute('instructions_read')
+            replaced = {'name': 'instructions_write', 'arguments': {
+                'revision': '', 'old': 'Be brief.', 'new': 'TEST-INSTRUCTION-842'}}
+            approvals = []
+
+            def approve(event):
+                approvals.append(event['request'])
+                return {'type': 'approve'}
+            events = await chat.turn(e2e.script(read, '@say {{last}}'), approve)
+            revision = json.loads(e2e.answer(events))['revision']
+            replaced['arguments']['revision'] = revision
+            events = await chat.turn(e2e.script(e2e.call('tool_execute', replaced), '@say CHECK_INSTRUCTIONS'), approve)
+            assert [r['tool'] for r in approvals] == ['instructions_write'], approvals
+            assert 'next user message' in e2e.outputs(events)
+            assert e2e.answer(events) == 'absent'
+            assert (await c.get(key)).json() == {'enabled': True, 'content': 'TEST-INSTRUCTION-842', 'agent_edit': True}
+            assert e2e.answer(await chat.turn('@say CHECK_INSTRUCTIONS')) == 'present'
+            # A stale revision never overwrites a concurrent edit.
+            events = await chat.turn(e2e.script(e2e.call('tool_execute', replaced), '@say {{last}}'), approve)
+            assert 'changed since' in e2e.answer(events), e2e.answer(events)
+            await c.put('settings/policy', json={**(await c.get('settings/policy')).json(), 'mode': 'auto'})
+            await c.put(key, json=value)
         await c.put('diagnostics', json={'enabled': False})
         print('API, isolation, limits and byte parity OK', flush=True)
         async with async_playwright() as pw:

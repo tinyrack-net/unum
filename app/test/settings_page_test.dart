@@ -328,13 +328,41 @@ void main() {
     expect(find.text('Cancel'), findsNothing);
     expect(find.text('Reset'), findsNothing);
     await tester.enterText(field, 'original');
-    await tester.ensureVisible(find.byType(TRSwitch));
+    await tester.ensureVisible(find.byType(TRSwitch).first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Use custom instructions'));
     await tester.pumpAndSettle();
     await press('Save');
     expect(session.api.saved.enabled, isFalse);
     expect(session.api.saved.content, 'original');
+  });
+  testWidgets('agent editing is saved with the instructions and needs them enabled', (tester) async {
+    final session = _Session();
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: InstructionsPage(session: session)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    TRSwitch edit() => tester.widget<TRSwitch>(find.byType(TRSwitch).last);
+    expect(find.byType(TRSwitch), findsNWidgets(2));
+    expect(edit().checked, isFalse);
+    await tester.tap(find.text('Let Unum edit instructions'));
+    await tester.pumpAndSettle();
+    expect(edit().checked, isTrue);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(session.api.saved.agentEdit, isTrue);
+    expect(session.api.saved.toJson()['agent_edit'], isTrue);
+    // Turning instructions off also turns off and locks agent editing.
+    await tester.tap(find.text('Use custom instructions'));
+    await tester.pumpAndSettle();
+    expect(edit().checked, isFalse);
+    expect(edit().onCheckedChange == null || edit().disabled, isTrue);
+    // Older servers omit the field.
+    expect(CustomInstructions.fromJson({'enabled': true, 'content': ''}).agentEdit, isFalse);
   });
   testWidgets('phone model settings keep Add provider beside the title', (tester) async {
     tester.view.devicePixelRatio = 1;

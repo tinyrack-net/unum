@@ -73,7 +73,8 @@ impl Worker<'_> {
     }
     pub async fn recheck(&self, turn: &Turn<'_>, name: &str, mcp: &McpTurn) -> Result<()> {
         let s = turn.store.features().await?.subagents;
-        ensure!(s.enabled && name != "subagent_run", "Agent access revoked");
+        // Delegated tasks never change the user's instructions; only the main agent may, with review.
+        ensure!(s.enabled && !matches!(name, "subagent_run" | "instructions_write"), "Agent access revoked");
         let p = turn.store.policy().await?;
         let key = agent::service_key(mcp, name);
         ensure!(

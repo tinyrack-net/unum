@@ -389,12 +389,18 @@ enum ApprovalScope { once, chat, service }
 // REST client
 
 class CustomInstructions {
-  const CustomInstructions({this.enabled = true, this.content = ''});
-  CustomInstructions.fromJson(Map j) : enabled = j['enabled'] as bool, content = j['content'] as String;
+  const CustomInstructions({this.enabled = true, this.content = '', this.agentEdit = false});
+  CustomInstructions.fromJson(Map j)
+    : enabled = j['enabled'] as bool,
+      content = j['content'] as String,
+      agentEdit = j['agent_edit'] as bool? ?? false;
   static const limit = 16000;
   final bool enabled;
   final String content;
-  Map<String, dynamic> toJson() => {'enabled': enabled, 'content': content};
+
+  /// Unum may read and edit these instructions with tools.
+  final bool agentEdit;
+  Map<String, dynamic> toJson() => {'enabled': enabled, 'content': content, 'agent_edit': agentEdit};
 }
 
 class CoreApi {
