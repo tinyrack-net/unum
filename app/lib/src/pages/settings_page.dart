@@ -207,13 +207,13 @@ class _SettingsSearchPageState extends State<SettingsSearchPage> {
   @override
   Widget build(BuildContext context) => SettingsPage(
     pattern: const Workspace([]),
-    leading: const SettingsUp(),
     heading: SettingsHeading.secondary(context.l10n.settingsSearch),
-    searchBar: SettingsSearch.live(
+    tools: BrowseTools(
       controller: input,
-      autofocus: true,
+      searching: true,
+      toggle: () => Navigator.of(context).maybePop(),
       placeholder: context.l10n.settingsSearch,
-      onChanged: (_) => setState(() {}),
+      changed: (_) => setState(() {}),
     ),
     children: [SettingsCategoryList(session: widget.session, compact: true, query: input.text)],
   );

@@ -653,7 +653,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
       onKeyEvent: (_, event) {
         if (event is! KeyDownEvent || _query.value.composing.isValid) return KeyEventResult.ignored;
         final key = event.logicalKey;
-        if (key == LogicalKeyboardKey.escape || _paletteKey.matches(event)) {
+        if ((!widget.mobile && key == LogicalKeyboardKey.escape) || _paletteKey.matches(event)) {
           _close();
         } else if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
           submit();
@@ -665,22 +665,15 @@ class _SearchCommandsState extends State<_SearchCommands> {
         }
         return KeyEventResult.handled;
       },
-      child: TRTextField(
+      child: SearchInput(
         key: const ValueKey('unified-search'),
         controller: _query,
         focusNode: _focus,
-        autofocus: true,
-        leadingIcon: widget.mobile ? null : LucideIcons.search,
+        showIcon: !widget.mobile,
         placeholder: l.commandHint,
         onChanged: (_) => setState(() => _refresh()),
         onSubmitted: (_) => submit(),
-        trailingAction: _query.text.isEmpty
-            ? null
-            : TRFieldAction(
-                icon: LucideIcons.x,
-                label: l.filesClear,
-                onPressed: () => _setText('', tab: 'all'),
-              ),
+        onClear: () => _setText('', tab: 'all'),
       ),
     );
     // Keep infrequent scopes reachable without scrolling through a long strip.
@@ -728,38 +721,33 @@ class _SearchCommandsState extends State<_SearchCommands> {
       return TRSurface.page(
         child: SafeArea(
           // TRSurface.page already resizes the body above the keyboard.
-          child: Column(
-            children: [
-              TRPaneHeader.standard(
-                leading: TRPaneLeading.icon(
-                  label: l.commonBack,
-                  icon: LucideIcons.arrowLeft,
-                  onPressed: _close,
+          child: pagePane(
+            keepTitle: true,
+            header: SearchHeader(controller: _query, field: search, onBack: _close),
+            body: Column(
+              children: [
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: TRPaneHeader.inlineInsetFor(MediaQuery.sizeOf(context).width),
+                  ),
+                  child: tabs,
                 ),
-                title: TRPaneTitle.custom(search),
-                divider: false,
-              ),
-              Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: TRPaneHeader.inlineInsetFor(MediaQuery.sizeOf(context).width),
+                Expanded(
+                  child: CustomScrollView(
+                    controller: _scroll,
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                    slivers: [
+                      SliverPadding(
+                        padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
+                        sliver: standalone
+                            ? SliverFillRemaining(hasScrollBody: false, child: Center(child: sections.single))
+                            : SliverToBoxAdapter(child: results),
+                      ),
+                    ],
+                  ),
                 ),
-                child: tabs,
-              ),
-              Expanded(
-                child: CustomScrollView(
-                  controller: _scroll,
-                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                  slivers: [
-                    SliverPadding(
-                      padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
-                      sliver: standalone
-                          ? SliverFillRemaining(hasScrollBody: false, child: Center(child: sections.single))
-                          : SliverToBoxAdapter(child: results),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );
