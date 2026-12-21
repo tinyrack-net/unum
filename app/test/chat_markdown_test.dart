@@ -1,3 +1,5 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +14,39 @@ void main() {
     final loader = FontLoader('packages/tinyrack_ui/PretendardJPVariable')
       ..addFont(rootBundle.load('packages/tinyrack_ui/assets/fonts/PretendardJPVariable.ttf'));
     await loader.load();
+  });
+
+  testWidgets('selectable code keeps the hand cursor across the expand action', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: const Scaffold(
+          body: SelectionArea(child: CodeBlock(text: 'first\nsecond\nthird', maxLines: 1)),
+        ),
+      ),
+    );
+    final mouse = TestGesture(
+      dispatcher: tester.sendEventToBinding,
+      device: 42,
+      kind: PointerDeviceKind.mouse,
+    );
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    final label = tester.getRect(find.text('2 more lines'));
+    for (final point in [
+      label.centerLeft - const Offset(2, 0),
+      label.center,
+      label.centerRight + const Offset(2, 0),
+    ]) {
+      await mouse.moveTo(point);
+      await tester.pumpAndSettle();
+      expect(RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(42), SystemMouseCursors.click);
+    }
+    await mouse.down(label.center);
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(find.text('third'), findsOneWidget);
   });
 
   for (final ordered in [false, true]) {
