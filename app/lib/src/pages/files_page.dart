@@ -240,19 +240,12 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
 
   Widget filterButton() {
     final l = context.l10n;
-    Widget trigger(VoidCallback open) => filters.isEmpty
-        ? TRIconButton(
-            appearance: TRAppearance.ghost,
-            label: l.filesFilters,
-            icon: const Icon(LucideIcons.listFilter),
-            onPressed: open,
-          )
-        : TRButton(
-            leading: const Icon(LucideIcons.listFilter),
-            intent: TRIntent.primary,
-            onPressed: open,
-            child: Text(filters.length.toString(), semanticsLabel: '${l.filesFilters} ${filters.length}'),
-          );
+    Widget trigger(VoidCallback open) => TRIconButton(
+      appearance: filters.isEmpty ? TRAppearance.ghost : TRAppearance.solid,
+      label: filters.isEmpty ? l.filesFilters : '${l.filesFilters} ${filters.length}',
+      icon: const Icon(LucideIcons.listFilter),
+      onPressed: open,
+    );
     if (MediaQuery.sizeOf(context).width < TRBreakpoints.compact) {
       return trigger(() async {
         FocusScope.of(context).unfocus();
@@ -739,7 +732,9 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
               ? 0
               : 1 + rows.indexWhere((r) => r.group.skip(r.start).take(columns).contains(target));
           const center = ValueKey('files-center');
-          final top = TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge;
+          final top = searching && !selecting
+              ? TRSpacing.extraLarge
+              : TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge;
           final list = GestureDetector(
             key: viewportKey,
             onScaleStart: (_) => pinched = false,

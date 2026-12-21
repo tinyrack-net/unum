@@ -35,6 +35,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
   AppSession get actionSession => widget.session;
   static final _archive = Query((api) => api.archiveList());
   ArchiveList? archive;
+  late bool searching = widget.autofocus;
   final search = TextEditingController();
   String query = '';
   int limit = 50;
@@ -209,11 +210,12 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
       heading: SettingsHeading.secondary(l.manageArchive),
       error: error,
       retry: refresh,
-      searchBar: SettingsSearch.live(
+      tools: BrowseTools(
         controller: search,
-        autofocus: widget.autofocus,
+        searching: searching,
+        toggle: () => setState(() => searching = !searching),
         placeholder: l.archiveSearch,
-        onChanged: (value) => setState(() {
+        changed: (value) => setState(() {
           query = value.trim().toLowerCase();
           limit = 50;
         }),

@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
+
 import 'l10n/localization.dart';
 import 'loading.dart';
 
@@ -233,18 +235,113 @@ class ErrorAlert extends StatelessWidget {
   }
 }
 
-/// Standard page body: header, then a scrollable column of sections with a
-/// readable max width.
-class PageBody extends StatelessWidget {
-  const PageBody({
-    required this.header,
-    required this.children,
-    this.keepTitle = false,
-    this.pinned,
+/// Shared query field for the command palette and page searches.
+class SearchInput extends StatelessWidget {
+  const SearchInput({
+    required this.controller,
+    required this.placeholder,
+    required this.onChanged,
+    this.focusNode,
+    this.onSubmitted,
+    this.onClear,
+    this.showIcon = false,
     super.key,
   });
+  final TextEditingController controller;
+  final String placeholder;
+  final ValueChanged<String> onChanged;
+  final bool showIcon;
+  final FocusNode? focusNode;
+  final ValueChanged<String>? onSubmitted;
+  final VoidCallback? onClear;
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: controller,
+    builder: (context, value, _) => TRTextField(
+      controller: controller,
+      placeholder: placeholder,
+      autofocus: true,
+      focusNode: focusNode,
+      onSubmitted: onSubmitted,
+      leadingIcon: showIcon ? LucideIcons.search : null,
+      onChanged: onChanged,
+      trailingAction: value.text.isEmpty
+          ? null
+          : TRFieldAction(
+              icon: LucideIcons.x,
+              label: context.l10n.filesClear,
+              onPressed:
+                  onClear ??
+                  () {
+                    controller.clear();
+                    onChanged('');
+                  },
+            ),
+      textInputAction: TextInputAction.search,
+    ),
+  );
+}
+
+/// Full-page searches share one fixed header. The desktop command dialog
+/// uses the same input but retains its own keyboard navigation and tabs.
+class SearchHeader extends StatelessWidget {
+  const SearchHeader({
+    required this.controller,
+    required this.field,
+    required this.onBack,
+    this.filter,
+    super.key,
+  });
+  final TextEditingController controller;
+  final Widget field;
+  final VoidCallback onBack;
+  final Widget? filter;
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    onKeyEvent: (_, event) {
+      if (event is! KeyDownEvent ||
+          event.logicalKey != LogicalKeyboardKey.escape ||
+          (controller.value.isComposingRangeValid && !controller.value.composing.isCollapsed)) {
+        return KeyEventResult.ignored;
+      }
+      onBack();
+      return KeyEventResult.handled;
+    },
+    child: TRPaneHeader.standard(
+      divider: false,
+      contentMaxWidth: pageMaxWidth,
+      leading: TRPaneLeading.icon(
+        label: context.l10n.commonBack,
+        icon: LucideIcons.arrowLeft,
+        onPressed: onBack,
+      ),
+      title: TRPaneTitle.custom(field),
+      trailing: filter == null ? null : TRPaneTrailing.icons(filter!),
+    ),
+  );
+}
+
+/// Let the pane own the same header geometry in both modes. In search mode
+/// the inset belongs to the viewport rather than its scrollable content.
+Widget pagePane({required Widget header, required Widget body, required bool keepTitle}) => TRFloatingPane(
+  keepTitle: keepTitle,
+  header: header,
+  body: header is SearchHeader
+      ? Builder(
+          builder: (context) => Column(
+            children: [
+              SizedBox(height: TRFloatingPane.topInsetOf(context)),
+              Expanded(child: body),
+            ],
+          ),
+        )
+      : body,
+);
+
+class PageBody extends StatelessWidget {
+  const PageBody({required this.header, required this.children, this.keepTitle = false, super.key});
   final bool keepTitle;
-  final Widget? pinned;
 
   final Widget header;
   final List<Widget> children;
@@ -255,7 +352,7 @@ class PageBody extends StatelessWidget {
         (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass ??
             TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
         TRAdaptiveWidthClass.compact;
-    final pane = TRFloatingPane(
+    final pane = pagePane(
       keepTitle: keepTitle,
       header: header,
       body: TRUiDensityScope(
@@ -270,14 +367,14 @@ class PageBody extends StatelessWidget {
               ),
             );
             final insets = EdgeInsets.only(
-              top: TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge,
+              top: header is SearchHeader
+                  ? TRSpacing.extraLarge
+                  : TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge,
               left: TRSpacing.large,
               right: TRSpacing.large,
             );
-            final list = ListView(
-              padding: pinned == null
-                  ? insets.copyWith(bottom: TRSpacing.extraLarge)
-                  : const EdgeInsets.symmetric(horizontal: TRSpacing.large, vertical: TRSpacing.large),
+            return ListView(
+              padding: insets.copyWith(bottom: TRSpacing.extraLarge),
               children: [
                 content(
                   Column(
@@ -286,13 +383,6 @@ class PageBody extends StatelessWidget {
                     children: children,
                   ),
                 ),
-              ],
-            );
-            if (pinned == null) return list;
-            return Column(
-              children: [
-                Padding(padding: insets, child: content(pinned!)),
-                Expanded(child: list),
               ],
             );
           },

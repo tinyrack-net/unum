@@ -99,6 +99,29 @@ Future<void> viewAction(WidgetTester t, IconData icon) async {
 
 void main() {
   final thumbnails = find.byType(FileThumbnail);
+  testWidgets('search pins the field outside the scrolling gallery and keeps filters', (t) async {
+    await _showFiles(t, [for (var i = 0; i < 70; i++) transfer(i)], width: 390);
+    await t.tap(find.byIcon(LucideIcons.search));
+    await t.pumpAndSettle();
+    final field = find.byType(TRTextField);
+    final viewport = find.byType(CustomScrollView);
+    final rect = t.getRect(field);
+    final header = t.getRect(find.byType(TRPaneHeader));
+    final back = t.getRect(find.byIcon(LucideIcons.arrowLeft));
+    final filter = t.getRect(find.byIcon(LucideIcons.listFilter));
+    expect(back.left - header.left, header.right - filter.right);
+    expect(rect.left - back.right, filter.left - rect.right);
+    expect(t.getRect(viewport).top, greaterThanOrEqualTo(rect.bottom));
+    await t.drag(viewport, const Offset(0, -350));
+    await t.pumpAndSettle();
+    expect(t.getRect(field), rect);
+    expect(find.byIcon(LucideIcons.listFilter), findsOneWidget);
+    expect(find.byIcon(LucideIcons.grid3x3), findsNothing);
+    await t.tap(find.byIcon(LucideIcons.arrowLeft));
+    await t.pumpAndSettle();
+    expect(find.byIcon(LucideIcons.grid3x3), findsOneWidget);
+  });
+
   testWidgets('floating grid, list and selection share the Back surface', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
@@ -131,7 +154,7 @@ void main() {
       await t.drag(find.byType(CustomScrollView), const Offset(0, -180));
       await t.pumpAndSettle();
       final surfaces = find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(BackdropFilter));
-      final groups = action == LucideIcons.squareCheck ? 3 : 2;
+      const groups = 3;
       expect(surfaces, findsNWidgets(groups));
       final back = t.getRect(surfaces.first);
       initial ??= back;
@@ -266,16 +289,24 @@ void main() {
     await t.pumpAndSettle();
     await t.enterText(find.byType(EditableText), 'MATCH');
     await t.pumpAndSettle();
+    final initialFilter = t.getRect(find.byIcon(LucideIcons.listFilter));
     await t.tap(find.byIcon(LucideIcons.listFilter));
     await t.pumpAndSettle();
     await t.tap(find.text('Received'));
     await t.tap(find.text('Apply'));
     await t.pumpAndSettle();
+    expect(t.getRect(find.byIcon(LucideIcons.listFilter)), initialFilter);
     expect(find.text('Results: 2'), findsOneWidget);
     expect(thumbnails, findsNWidgets(2));
     for (final list in [false, true]) {
       if (list) {
+        expect(find.byIcon(LucideIcons.grid3x3), findsNothing);
+        await t.tap(find.byIcon(LucideIcons.arrowLeft));
+        await t.pumpAndSettle();
         await viewAction(t, LucideIcons.list);
+        await t.tap(find.byIcon(LucideIcons.search));
+        await t.pumpAndSettle();
+        await t.enterText(find.byType(EditableText), 'MATCH');
         await t.pumpAndSettle();
         expect(thumbnails, findsNothing);
         expect(find.textContaining('Demo chat'), findsNWidgets(2));
