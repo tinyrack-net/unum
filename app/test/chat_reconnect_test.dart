@@ -227,7 +227,8 @@ void main() {
         .whereType<TranscriptController>()
         .single;
     final extent = scroll.position.maxScrollExtent;
-    expect(extent, greaterThan(0));
+    expect(scroll.position.extentBefore, greaterThan(0));
+    expect(scroll.position.extentAfter, 0);
     final group = find.byType(TRChatToolDisclosure);
     final rect = tester.getRect(group);
     final fade = find.descendant(of: find.byType(ReplyActions).last, matching: find.byType(Opacity)).first;

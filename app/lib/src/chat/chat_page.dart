@@ -532,12 +532,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _olderFailed = false;
           _itemStart = e.itemStart;
           _turnStart = e.turnStart;
-          _snapshotStart = null;
           _savedModel = ModelSelection.restore(items);
           if (running) _pendingModel = null;
           _items
             ..clear()
             ..addAll(items.map(_fromTranscript));
+          // Start layout at the newest turn. Older turns can grow upward on
+          // demand just like prepended pages, without laying out the entire
+          // snapshot to reach the bottom. Keep this boundary fixed on send.
+          final newest = _items.reversed.whereType<_UserItem>().firstOrNull;
+          _snapshotStart = identical(newest, _items.firstOrNull) ? null : newest;
           // A still-pending form may be submitted manually again; never
           // retain the old form's submitted flag or replay its values.
           if (forms.isNotEmpty) {

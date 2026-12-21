@@ -403,7 +403,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         return CustomScrollView(
           controller: widget.scroll,
           center: center,
-          anchor: ((header + _extraAbove) / constraints.maxHeight).clamp(0.0, 1.0),
+          anchor: ((inset.top + _extraAbove) / constraints.maxHeight).clamp(0.0, 1.0),
           slivers: [
             SliverLayoutBuilder(
               builder: (context, metrics) {
@@ -446,7 +446,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             ),
             SliverLayoutBuilder(
               builder: (context, metrics) {
-                _tailHeight = metrics.precedingScrollExtent + inset.bottom + header;
+                _tailHeight = metrics.precedingScrollExtent + inset.bottom + inset.top;
                 _checkHistory();
                 return SliverToBoxAdapter(child: SizedBox(height: inset.bottom));
               },
