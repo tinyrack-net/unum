@@ -18,63 +18,59 @@ class SubagentList extends StatelessWidget {
     if (runs.isEmpty) return const SizedBox.shrink();
     final l = context.l10n;
     final active = runs.any((run) => run.active);
-    final working = runs.any((run) => run.active && run.status != 'waiting_for_approval');
-    return TRListCard(
-      header: TRSectionHeader(
-        title: l.agentsSummary('${runs.where((r) => !r.active).length}/${runs.length}'),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: TRSpacing.small,
-          children: [
-            Visibility.maintain(
-              visible: working,
-              child: TickerMode(enabled: working, child: const TRSpinner()),
-            ),
-            Visibility(
-              maintainState: true,
-              maintainAnimation: true,
-              maintainSize: true,
-              visible: active && onStopAll != null,
-              child: TRIconButton(
-                appearance: TRAppearance.ghost,
-                icon: const Icon(LucideIcons.square),
-                label: l.agentsStopAll,
-                onPressed: active ? onStopAll : null,
-              ),
-            ),
-          ],
-        ),
-      ),
-      children: [
-        for (final run in runs)
-          TRNavigationRow(
-            key: ValueKey(run.id),
-            disclosure: false,
-            compact: true,
-            onPressed: () => onSelect(run),
-            label: Row(
-              spacing: TRSpacing.small,
-              children: [
-                Expanded(child: TRText.inherit(run.title, truncate: true)),
-                SizedBox(
-                  width: TRSpacing.fourExtraLarge + TRSpacing.twoExtraLarge,
-                  child: TRText(
-                    l.statusLabel(run.status),
-                    variant: TRTextVariant.caption,
-                    color: switch (run.status) {
-                      'waiting_for_approval' => TRTextColor.warning,
-                      'completed' => TRTextColor.success,
-                      'failed' => TRTextColor.danger,
-                      _ => TRTextColor.muted,
-                    },
-                    truncate: true,
-                  ),
-                ),
-                SizedBox(width: TRSpacing.fourExtraLarge, child: _Elapsed(run)),
-              ],
+    final colors = context.tinyrackTheme;
+    return TRNavigationSection(
+      label: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              header: true,
+              child: Text(l.agentsSummary('${runs.where((r) => !r.active).length}/${runs.length}')),
             ),
           ),
-      ],
+          Visibility(
+            maintainState: true,
+            maintainAnimation: true,
+            maintainSize: true,
+            visible: active && onStopAll != null,
+            child: TRIconButton(
+              uiSize: TRUiSize.sm,
+              appearance: TRAppearance.ghost,
+              icon: const Icon(LucideIcons.square),
+              label: l.agentsStopAll,
+              onPressed: active ? onStopAll : null,
+            ),
+          ),
+        ],
+      ),
+      child: TRSettingsGroup(
+        children: [
+          for (final run in runs)
+            TRNavigationRow(
+              key: ValueKey(run.id),
+              onPressed: () => onSelect(run),
+              leading: ExcludeSemantics(
+                child: TRTooltip(
+                  message: l.statusLabel(run.status),
+                  child: switch (run.status) {
+                    'running' => const TRSpinner(),
+                    'waiting_for_approval' => Icon(LucideIcons.circlePause, color: colors.warning),
+                    'completed' => Icon(LucideIcons.circleCheck, color: colors.success),
+                    'failed' => Icon(LucideIcons.circleX, color: colors.danger),
+                    'queued' => const Icon(LucideIcons.clock),
+                    _ => const Icon(LucideIcons.circleStop),
+                  },
+                ),
+              ),
+              label: Semantics(
+                label: '${run.title} ${l.statusLabel(run.status)}',
+                excludeSemantics: true,
+                child: TRText.inherit(run.title, truncate: true),
+              ),
+              trailing: SizedBox(width: TRSpacing.fourExtraLarge, child: _Elapsed(run)),
+            ),
+        ],
+      ),
     );
   }
 }

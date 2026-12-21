@@ -1570,7 +1570,14 @@ class _ChatViewport extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final input = composer;
+    // Only transcript scrolling drives the floating title. Reattaching the
+    // composer after a viewer closes also emits editor metrics at offset zero.
+    final input = composer == null
+        ? null
+        : NotificationListener<ScrollMetricsNotification>(
+            onNotification: (_) => true,
+            child: NotificationListener<ScrollNotification>(onNotification: (_) => true, child: composer!),
+          );
     if (!floating || input == null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

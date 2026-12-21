@@ -30,7 +30,7 @@ class _InspectorState extends State<_Inspector> {
   final tools = <String, _ToolItem>{};
   StreamSubscription<SubagentRun>? subscription;
   late TranscriptController scroll;
-  final follow = ValueNotifier(true);
+  final follow = ValueNotifier(false);
   bool failed = false;
   String? stopError;
   @override
@@ -53,7 +53,7 @@ class _InspectorState extends State<_Inspector> {
     failed = false;
     stopError = null;
     final offset = offsets[next.id];
-    follow.value = offset == null && next.active;
+    follow.value = false;
     scroll = TranscriptController(follow: () => follow.value, live: () => run.active);
     bool restored = false;
     final conversation = widget.conversation;
@@ -170,19 +170,7 @@ class _InspectorState extends State<_Inspector> {
     );
   }
 
-  // Keep the live tail in place when it finishes. Only a new visit to a
-  // terminal run leads with the final report.
   Iterable<_Item> history() sync* {
-    final summaryFirst = !widget.runs.firstWhere((r) => r.id == run.id).active;
-    final last = run.activity.isEmpty ? 0 : run.responseOffset(run.activity.length - 1);
-    final tail = run.response.substring(last).trim();
-    final result = run.result?.trim() ?? '';
-    final duplicate =
-        tail.endsWith(result) ||
-        (result.endsWith('…') && tail.startsWith(result.substring(0, result.length - 1)));
-    final text = duplicate ? tail : [if (tail.isNotEmpty) tail, result].join('\n\n');
-    final answer = _AssistantItem(text, identity: ValueKey('tail:${run.id}'), report: !run.active);
-    if (summaryFirst && text.isNotEmpty) yield answer;
     if (run.task.isNotEmpty) yield _TaskItem(run.task);
     var start = 0;
     for (final (i, step) in run.activity.indexed) {
@@ -196,7 +184,15 @@ class _InspectorState extends State<_Inspector> {
       }
       yield tool(i, step);
     }
-    if (!summaryFirst && text.isNotEmpty) yield answer;
+    final tail = run.response.substring(start).trim();
+    final result = run.result?.trim() ?? '';
+    final duplicate =
+        tail.endsWith(result) ||
+        (result.endsWith('…') && tail.startsWith(result.substring(0, result.length - 1)));
+    final text = duplicate ? tail : [if (tail.isNotEmpty) tail, result].join('\n\n');
+    if (text.isNotEmpty) {
+      yield _AssistantItem(text, identity: ValueKey('tail:${run.id}'), report: !run.active);
+    }
   }
 
   _ToolItem tool(int i, Map<String, dynamic> step) {
