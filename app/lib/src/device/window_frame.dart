@@ -139,6 +139,7 @@ class UnumTitleBar extends StatelessWidget {
     );
     return TRWindowFrameTitleBar(
       child: Row(
+        spacing: TRSpacing.extraSmall,
         children: [
           Expanded(
             child: wm.DragToMoveArea(

@@ -133,6 +133,7 @@ class _BrowserViewerState extends State<BrowserViewer> {
             spacing: TRSpacing.small,
             children: [
               Row(
+                spacing: TRSpacing.small,
                 children: [
                   TRIconButton(
                     label: context.l10n.browserCloseViewerAndStayPaused,
@@ -194,6 +195,7 @@ class _BrowserViewerState extends State<BrowserViewer> {
                 },
               ),
               Row(
+                spacing: TRSpacing.small,
                 children: [
                   Expanded(
                     child: TRTextField(
@@ -210,6 +212,8 @@ class _BrowserViewerState extends State<BrowserViewer> {
                 ],
               ),
               Wrap(
+                spacing: TRSpacing.extraSmall,
+                runSpacing: TRSpacing.extraSmall,
                 alignment: WrapAlignment.center,
                 children: [
                   control(

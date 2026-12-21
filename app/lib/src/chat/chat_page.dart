@@ -1500,6 +1500,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final last = _items.lastOrNull;
     final retry = local || (unanswered && last is _ErrorItem && last.turnFailed);
     return Row(
+      spacing: TRSpacing.extraSmall,
       mainAxisSize: MainAxisSize.min,
       children: [
         // Grow leftward so the persistent buttons never move when retry appears.
@@ -1546,6 +1547,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   Widget _actions(int turn, String text, {required bool latest}) {
     final enabled = !_branching && !_running && _open != null && _synced;
     final actions = Row(
+      spacing: TRSpacing.extraSmall,
       mainAxisSize: MainAxisSize.min,
       children: [
         if (text.isNotEmpty) CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
