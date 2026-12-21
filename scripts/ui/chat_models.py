@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["playwright", "pillow"]
 # ///
-"""Exercise the composer select with browser-only fixtures. No setup or LLM calls."""
+"""Exercise the header select and adaptive composer with browser-only fixtures. No setup or LLM calls."""
 import asyncio
 from io import BytesIO
 import json
@@ -29,24 +29,40 @@ def provider(key, name, model):
 async def check_multiline(page, host, size, trigger):
     """The editor grows to eight lines, then scrolls above a fixed toolbar."""
     field = host.get_by_role('textbox').last
-    toolbar = await trigger.bounding_box()
+    header = await trigger.bounding_box()
+    assert header['y'] < 100 and header['width'] == header['height'], header
+    attach = host.get_by_role('button', name='Attach', exact=True).last
+    plus = await attach.bounding_box()
     lines = [f'{i:02} 현재 입력 중' for i in range(1, 25)]
 
     async def fill(count):
         await page.keyboard.press('Control+a')
         await page.keyboard.insert_text('\n'.join(lines[:count]))
         await page.wait_for_timeout(250)
-        assert await trigger.bounding_box() == toolbar, 'toolbar moved with the editor'
+        assert await trigger.bounding_box() == header, 'header moved with the editor'
         return await field.bounding_box()
 
     one = await fill(1)
+    assert one['x'] > plus['x'], (one, plus)
+    await page.screenshot(path=Path(OUT) / f'{size}-short.png')
+    await page.keyboard.press('Control+a')
+    await page.keyboard.insert_text('가나다라마바' * 13)
+    await page.wait_for_timeout(450)
+    wrapped = await field.bounding_box()
+    assert wrapped['width'] > one['width'] and wrapped['y'] < one['y'], (wrapped, one)
+    await page.screenshot(path=Path(OUT) / f'{size}-wrap.png')
+    # Chromium can replace the accessible textbox when its bounds change.
+    await field.click()
+    await page.wait_for_timeout(150)
     seven = await fill(7)
+    rail = await attach.bounding_box()
     eight = await fill(8)
     assert one['height'] < seven['height'] < eight['height']
     # Compare only the line numbers, not the blinking caret or scrollbar.
     clip = dict(x=eight['x'] + 6, y=eight['y'] + 8, width=32, height=eight['height'] - 24)
     first = await page.screenshot(clip=clip)
     assert await fill(24) == eight, 'composer grew beyond eight lines'
+    assert await attach.bounding_box() == rail, 'attachment moved while scrolling'
     last = await page.screenshot(clip=clip)
     assert last != first, 'editor did not follow the caret'
     await page.screenshot(path=Path(OUT) / f'{size}-multiline.png')
@@ -114,11 +130,13 @@ async def exercise(browser, size, width, height):
                 sent.set_result(request['selection'])
         ws.on_message(receive)
 
+    await page.route_web_socket(re.compile(r'/api/events'), lambda ws: None)
     await page.route_web_socket(re.compile(r'/ws(?:\?|$)'), socket)
     responses = {
         '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                             llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
         '/api/schedules/unread': 0,
+        '/api/conversations/page': dict(items=[]), '/api/settings/features': {},
         '/api/settings/providers': dict(default_id='a', presets=[], providers=[
             provider('a', 'My Gateway', CURRENT), provider('b', 'Work', 'shared/model')]),
         '/api/settings/providers/a/models': [CURRENT, 'shared/model', 'vendor/fast', 'vendor/fast'],

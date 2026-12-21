@@ -1091,15 +1091,28 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                 onPressed: () => Navigator.of(context, rootNavigator: true).maybePop(),
               )
             : TRPaneLeading.custom(HomeShell.menuButton),
-        paneActions: [
-          if (!widget.fromSearch && TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width))
-            TRPaneAction(
-              iconOnly: true,
-              label: context.l10n.commonSearch,
-              icon: LucideIcons.search,
-              onPressed: () => HomeShell.search(context),
-            ),
-        ],
+        trailing: TRPaneTrailing.icons(
+          ModelSelect(
+            controller: _modelMenu,
+            key: ValueKey(_providerRevision.value),
+            session: widget.session,
+            compact: true,
+            value: switch (_pendingModel ?? _savedModel) {
+              final s? => (provider: s.provider, model: s.model),
+              null => null,
+            },
+            enabled: !_needsModel && !queueing && !_loading && !secureEntry,
+            onChanged: _chooseModel,
+          ),
+          !widget.fromSearch && TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
+              ? TRIconButton(
+                  appearance: TRAppearance.ghost,
+                  label: context.l10n.commonSearch,
+                  icon: const Icon(LucideIcons.search),
+                  onPressed: () => HomeShell.search(context),
+                )
+              : null,
+        ),
         title: _loading && title == null
             ? const TRPaneTitle.custom(LoadingRegion(child: LoadingLine(.42)))
             : TRPaneTitle.text(title ?? context.l10n.chatNewConversation),
@@ -1265,6 +1278,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                 !secureEntry &&
                                                 (value.text.trim().isNotEmpty || _draft.hasFiles);
                                             return TRChatComposer(
+                                              adaptive: true,
+                                              expanded: showActions,
                                               sendWhileComposing: true,
                                               contextMenuBuilder: menu,
                                               contentInsertionConfiguration: content,
@@ -1345,22 +1360,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                   : queueing
                                                   ? context.l10n.chatQueueHint
                                                   : context.l10n.chatMessageUnum,
-                                              toolbar: ModelSelect(
-                                                controller: _modelMenu,
-                                                key: ValueKey(_providerRevision.value),
-                                                session: widget.session,
-                                                compact: true,
-                                                value: switch (_pendingModel ?? _savedModel) {
-                                                  final s? => (provider: s.provider, model: s.model),
-                                                  null => null,
-                                                },
-                                                enabled: !queueing && !_loading && !secureEntry,
-                                                onChanged: _chooseModel,
-                                              ),
-                                              scope: _open == null || project == null
-                                                  ? null
-                                                  : '${project.name} · ${project.env}:${project.path}',
-                                              scopeIcon: project == null ? null : LucideIcons.folder,
                                               onSend: (text) {
                                                 // The composer clears its field before calling onSend.
                                                 if (queueing) {
@@ -1661,6 +1660,22 @@ class ChatBootLoading extends StatelessWidget {
               : TRPaneHeaderLeadingAlignment.glyph,
           leading: TRPaneLeading.custom(HomeShell.menuButton),
           divider: false,
+          trailing: TRPaneTrailing.icons(
+            TRIconButton(
+              label: context.l10n.modelChat,
+              icon: const Icon(LucideIcons.cpu),
+              appearance: TRAppearance.ghost,
+              onPressed: null,
+            ),
+            TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
+                ? TRIconButton(
+                    label: context.l10n.commonSearch,
+                    icon: const Icon(LucideIcons.search),
+                    appearance: TRAppearance.ghost,
+                    onPressed: null,
+                  )
+                : null,
+          ),
           title: conversation
               ? const TRPaneTitle.custom(LoadingLine(.38))
               : TRPaneTitle.text(context.l10n.chatNewConversation),
@@ -1678,20 +1693,7 @@ class ChatBootLoading extends StatelessWidget {
               TRSpacing.large,
               TRSpacing.large,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                LoadingSlot(
-                  TRButton(
-                    appearance: TRAppearance.ghost,
-                    leading: const Icon(LucideIcons.cpu),
-                    onPressed: null,
-                    child: Text(context.l10n.modelChat),
-                  ),
-                ),
-                const LoadingField(lines: 3),
-              ],
-            ),
+            child: const LoadingField(),
           ),
         ),
       ],

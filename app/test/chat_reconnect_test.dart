@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:unum_app/src/chat/queue_panel.dart';
+import 'package:unum_app/src/chat/model_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/reply_fade.dart';
@@ -112,6 +113,32 @@ void _resume(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('project chat keeps the model picker in the header and the editor adaptive', (t) async {
+    final session = DemoSession('chat.activity', Routes.conversation('review'), AppStage.ready);
+    final router = buildRouter(session);
+    addTearDown(session.dispose);
+    addTearDown(router.dispose);
+    await t.pumpWidget(
+      MaterialApp.router(
+        routerConfig: router,
+        theme: TinyrackTheme.dark(),
+        localizationsDelegates: appDelegates,
+      ),
+    );
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(session.conversations!.firstWhere((c) => c.id == 'review').project, 'workspace');
+    expect(_composer(t).scope, isNull);
+    expect(_composer(t).scopeIcon, isNull);
+    expect(_composer(t).toolbar, isNull);
+    expect(_composer(t).adaptive, isTrue);
+    expect(
+      find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(ModelSelect)),
+      findsOneWidget,
+    );
+    await t.pumpWidget(const SizedBox());
+  });
+
   Finder action(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
   for (final width in [390.0, 1280.0]) {
     testWidgets('prompt actions remain anchored through failure and resume at $width', (t) async {
