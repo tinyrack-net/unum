@@ -102,7 +102,7 @@ class _Api implements CoreApi {
 
 void main() {
   for (final width in [390.0, 1280.0]) {
-    testWidgets('composer model selector matches the send button at $width', (tester) async {
+    testWidgets('header model selector matches the adjacent search button at $width', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 800);
       addTearDown(tester.view.resetPhysicalSize);
@@ -115,9 +115,12 @@ void main() {
           theme: TinyrackTheme.light(),
           home: Scaffold(
             body: AppDensity(
-              child: TRChatComposer(
-                toolbar: ModelSelect(session: session, value: null, compact: true, onChanged: (_) {}),
-                onSend: (_) {},
+              child: TRPaneHeader.standard(
+                title: TRPaneTitle.text('Long chat title ' * 15),
+                trailing: TRPaneTrailing.icons(
+                  ModelSelect(session: session, value: null, compact: true, onChanged: (_) {}),
+                  TRIconButton(label: 'Search', icon: const Icon(Icons.search), onPressed: () {}),
+                ),
               ),
             ),
           ),
@@ -125,9 +128,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       final select = tester.getRect(find.byType(TRSelect<ModelChoice>));
-      final send = tester.getRect(find.byType(TRIconButton));
-      expect(select.height, send.height);
-      expect(select.center.dy, send.center.dy);
+      final search = tester.getRect(find.byType(TRIconButton).last);
+      expect(select.size, search.size);
+      expect(select.center.dy, search.center.dy);
+      expect(select.right, lessThanOrEqualTo(search.left));
     });
   }
 
