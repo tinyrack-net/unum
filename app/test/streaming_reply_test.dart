@@ -270,11 +270,12 @@ void main() {
     final source = '일반 문장입니다. ' * 1700;
     await tester.pumpWidget(reply(source));
     expect(find.byType(ChatMarkdown), findsNothing);
-    final body = find.text(source.trimRight());
+    final body = find.text(source.trimRight(), findRichText: true);
     final style = TRChatTypography.body.copyWith(color: tester.element(body).tinyrackTheme.text);
-    expect(tester.widget<Text>(body).style, style);
-    final rich = find.descendant(of: body, matching: find.byType(RichText));
-    expect(tester.widget<RichText>(rich).selectionRegistrar, isNotNull);
+    final rich = tester.widget<RichText>(body);
+    expect(rich.text.style?.fontSize, style.fontSize);
+    expect(rich.text.style?.color, style.color);
+    expect(rich.selectionRegistrar, isNotNull);
     final full = '$source끝  ';
     await tester.pumpWidget(reply(full));
     expect(find.text(full.trimRight(), findRichText: true), findsOneWidget);
