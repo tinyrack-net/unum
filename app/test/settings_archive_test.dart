@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
@@ -93,6 +94,8 @@ Future<_Session> _open(WidgetTester t, {bool viewer = true}) async {
 void main() {
   testWidgets('archive search by project and read-only transcript', (t) async {
     await _open(t);
+    await t.tap(find.byIcon(LucideIcons.search));
+    await t.pumpAndSettle();
     await t.enterText(find.byType(EditableText), 'WORKspace');
     await t.pumpAndSettle();
     expect(find.text('Chat new'), findsNothing);

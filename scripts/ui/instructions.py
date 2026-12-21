@@ -124,7 +124,10 @@ async def main():
                 await page.wait_for_url('**/settings/developer')
                 await host.get_by_role('button', name='Copy', exact=True).first.wait_for()
                 assert await host.get_by_role('button', name='Refresh preview').count() == 0
-                async with page.expect_response(lambda r: r.url.endswith('/api/' + path)) as response:
+                # Simulate loss of the per-login diagnostics grant on server restart.
+                (await c.put('diagnostics', json={'enabled': False})).raise_for_status()
+                assert (await c.get(path)).status_code == 403
+                async with page.expect_response(lambda r: r.url.endswith('/api/' + path) and r.ok) as response:
                     (await c.put(key, json=default)).raise_for_status()
                 assert (await response.value).ok
                 await capture('preview')

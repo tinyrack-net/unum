@@ -89,8 +89,7 @@ class SettingsHeading {
   final TRPaneTitle? _title;
 }
 
-/// Browsers share the existing pane and scroll surface; search replaces only
-/// its heading. The page owns the query so switching views never drops it.
+/// Pages own the query and filter state. Search pins the field above results.
 class BrowseTools {
   const BrowseTools({
     required this.controller,
@@ -117,62 +116,38 @@ class BrowseTools {
       toggle();
     }
 
-    final actions = <Widget>[
-      if (!searching)
+    if (searching) {
+      return SearchHeader(
+        controller: controller,
+        onBack: close,
+        filter: filter,
+        field: SearchInput(controller: controller, placeholder: placeholder, onChanged: changed),
+      );
+    }
+    final create = pattern is Collection ? pattern.create : null;
+    assert(create == null || view == null);
+    return TRPaneHeader.standard(
+      title: TRPaneTitle.text(title),
+      trailing: TRPaneTrailing.icons(
         TRIconButton(
           appearance: TRAppearance.ghost,
           label: context.l10n.commonSearch,
           icon: const Icon(LucideIcons.search),
           onPressed: toggle,
         ),
-      ?filter,
-      ?view,
-      if (pattern case Collection(create: final add?) when !searching)
-        TRIconButton(
-          label: add.label,
-          icon: const Icon(LucideIcons.plus),
-          appearance: TRAppearance.ghost,
-          onPressed: add.invoke,
-        ),
-    ];
-    final start = searching
-        ? TRIconButton(
-            appearance: TRAppearance.ghost,
-            label: context.l10n.commonBack,
-            icon: const Icon(LucideIcons.arrowLeft),
-            onPressed: close,
-          )
-        : leading;
-    // Keep the same trailing rail and hit targets when the title becomes a field.
-    final header = TRPaneHeader.standard(
-      title: TRPaneTitle.custom(
-        Row(
-          spacing: TRSpacing.small,
-          children: [
-            Expanded(
-              child: searching
-                  ? SettingsSearch.live(
-                      controller: controller,
-                      placeholder: placeholder,
-                      onChanged: changed,
-                      autofocus: true,
-                      showIcon: false,
-                    )
-                  : Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            ),
-            ...actions,
-          ],
-        ),
+        filter,
+        create == null
+            ? view
+            : TRIconButton(
+                label: create.label,
+                icon: const Icon(LucideIcons.plus),
+                appearance: TRAppearance.ghost,
+                onPressed: create.invoke,
+              ),
       ),
       contentMaxWidth: pageMaxWidth,
-      leading: start == null ? null : TRPaneLeading.custom(start),
+      leading: leading == null ? null : TRPaneLeading.custom(leading),
     );
-    return searching
-        ? CallbackShortcuts(
-            bindings: {const SingleActivator(LogicalKeyboardKey.escape): close},
-            child: header,
-          )
-        : header;
   }
 
   static Widget choices({
@@ -205,7 +180,6 @@ class SettingsPage extends StatelessWidget {
     required this.heading,
     required this.children,
     this.leading,
-    this.searchBar,
     this.tools,
     this.error,
     this.retry,
@@ -224,7 +198,6 @@ class SettingsPage extends StatelessWidget {
   }) : document = false,
        heading = SettingsHeading.secondary(title),
        children = const [],
-       searchBar = null,
        error = null,
        retry = null;
   final Widget? viewport;
@@ -241,13 +214,12 @@ class SettingsPage extends StatelessWidget {
   }) : tools = null,
        document = true,
        heading = SettingsHeading._custom(title),
-       viewport = null,
-       searchBar = null;
+       viewport = null;
   final BrowseTools? tools;
   final bool document;
   final SettingsPattern pattern;
   final SettingsHeading heading;
-  final Widget? leading, searchBar;
+  final Widget? leading;
   final String? error;
   // Only pass a read operation. Failed mutations must not be replayed.
   final VoidCallback? retry;
@@ -269,7 +241,7 @@ class SettingsPage extends StatelessWidget {
             TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
         TRAdaptiveWidthClass.compact;
     if (viewport case final content?) {
-      final pane = TRFloatingPane(keepTitle: true, header: header, body: content);
+      final pane = pagePane(header: header, body: content, keepTitle: true);
       return compact ? pane : TRUiDensityScope(controlSize: TRUiSize.lg, child: pane);
     }
     final body = document
@@ -296,7 +268,6 @@ class SettingsPage extends StatelessWidget {
             ],
           )
         : PageBody(
-            pinned: searchBar,
             keepTitle: tools != null || pattern is Editing || pattern is Workspace || pattern is Detail,
             header: header,
             children: [
@@ -437,43 +408,6 @@ Widget viewerLink(BuildContext context, String label, SettingsCategory category,
         ),
       ],
     );
-
-class SettingsSearch extends StatelessWidget {
-  const SettingsSearch.live({
-    required this.controller,
-    required this.placeholder,
-    required this.onChanged,
-    this.autofocus = false,
-    this.showIcon = true,
-    super.key,
-  });
-  final TextEditingController controller;
-  final String placeholder;
-  final ValueChanged<String> onChanged;
-  final bool autofocus, showIcon;
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: controller,
-    builder: (context, value, _) => TRTextField(
-      controller: controller,
-      placeholder: placeholder,
-      autofocus: autofocus,
-      leadingIcon: showIcon ? LucideIcons.search : null,
-      onChanged: onChanged,
-      trailingAction: value.text.isEmpty
-          ? null
-          : TRFieldAction(
-              icon: LucideIcons.x,
-              label: context.l10n.filesClear,
-              onPressed: () {
-                controller.clear();
-                onChanged('');
-              },
-            ),
-      textInputAction: TextInputAction.search,
-    ),
-  );
-}
 
 /// Single-flight for pages with one write lane. Resource-scoped mutations
 /// (e.g. independent MCP servers) keep their own per-id concurrency guards.

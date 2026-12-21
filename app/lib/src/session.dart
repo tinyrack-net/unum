@@ -74,8 +74,48 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   final mobilePreview = ValueNotifier(false);
   static const _developerKey = 'developer.server';
 
+  static final _preview = Query((api) => api.previewPrompt());
+  String? get cachedPrompt => developer ? queries.peek(_preview) : null;
+  bool _disablingDeveloper = false;
+  bool get canPreviewPrompt => developer && !_disablingDeveloper;
+  Future<void>? _restoringDiagnostics;
+
+  Future<String> previewPrompt() async {
+    final current = queries;
+    bool active() => canPreviewPrompt && identical(current, _queries);
+    if (!active()) throw StateError('Developer options disabled');
+    try {
+      return await current.fetch(_preview);
+    } on ApiException catch (e) {
+      // A server restart clears its in-memory diagnostics grant, not the login.
+      if (e.status != 403 || e.message != 'Diagnostics disabled' || !active()) rethrow;
+      final restore = _restoringDiagnostics ??= current.api.diagnostics(true);
+      try {
+        await restore;
+      } finally {
+        if (identical(restore, _restoringDiagnostics)) _restoringDiagnostics = null;
+      }
+      if (!active()) rethrow;
+      return current.fetch(_preview);
+    }
+  }
+
   Future<void> setDeveloper(bool enabled) async {
+    _disablingDeveloper = !enabled;
+    try {
+      await _updateDeveloper(enabled);
+    } finally {
+      _disablingDeveloper = false;
+    }
+  }
+
+  Future<void> _updateDeveloper(bool enabled) async {
     final c = config!;
+    if (!enabled) {
+      // A pending restore must never land after an explicit disable.
+      await _restoringDiagnostics?.catchError((Object _) {});
+      if (config != c) return;
+    }
     await CoreApi(c).diagnostics(enabled);
     final prefs = await SharedPreferences.getInstance();
     if (config != c) return;
@@ -117,6 +157,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _drafts = null;
     _queries?.dispose();
     _queries = null;
+    _restoringDiagnostics = null;
     _environmentNames.clear();
     _api = null;
     activity.connect(null);

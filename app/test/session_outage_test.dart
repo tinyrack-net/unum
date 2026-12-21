@@ -22,26 +22,31 @@ http.Response _html(int status) =>
     http.Response('<html><body>Proxy response</body></html>', status, headers: {'content-type': 'text/html'});
 
 class _Backend implements LocalBackend {
-  _Backend({http.Response? status, http.Response? projects, Future<http.Response>? Function()? probe})
-    : client = MockClient(
-        (request) async => switch (request.url.path) {
-          '/api/auth/logout' => _html(503),
-          '/api/status' =>
-            await probe?.call() ??
-                status ??
-                _json({
-                  'name': 'Unum',
-                  'version': '1.0.0',
-                  'configured': true,
-                  'auth': {'mode': 'password'},
-                  'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
-                }),
-          '/api/projects' => projects ?? _json([]),
-          '/api/conversations/page' => _html(404),
-          '/api/conversations' => _json([]),
-          _ => fail('Unexpected request: ${request.url}'),
-        },
-      );
+  _Backend({
+    Future<http.Response> Function(http.Request)? diagnostics,
+    http.Response? status,
+    http.Response? projects,
+    Future<http.Response>? Function()? probe,
+  }) : client = MockClient(
+         (request) async => switch (request.url.path) {
+           '/api/diagnostics' || '/api/diagnostics/prompt' => await diagnostics!(request),
+           '/api/auth/logout' => _html(503),
+           '/api/status' =>
+             await probe?.call() ??
+                 status ??
+                 _json({
+                   'name': 'Unum',
+                   'version': '1.0.0',
+                   'configured': true,
+                   'auth': {'mode': 'password'},
+                   'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
+                 }),
+           '/api/projects' => projects ?? _json([]),
+           '/api/conversations/page' => _html(404),
+           '/api/conversations' => _json([]),
+           _ => fail('Unexpected request: ${request.url}'),
+         },
+       );
 
   @override
   final http.Client client;
@@ -52,6 +57,67 @@ class _Backend implements LocalBackend {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('prompt inspector', () {
+    late AppSession session;
+    final calls = <String>[];
+    late Future<http.Response> Function(http.Request) respond;
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      calls.clear();
+      final backend = _Backend(
+        diagnostics: (request) async {
+          expect(request.headers['authorization'], 'Bearer $_token');
+          calls.add(request.method == 'PUT' ? request.body : request.method);
+          return respond(request);
+        },
+      );
+      session = AppSession.demo()
+        ..config = CoreConfig(baseUrl: _url, token: _token, backend: backend)
+        ..developer = true;
+      addTearDown(session.dispose);
+    });
+    http.Response disabled() => _json({'error': 'Diagnostics disabled'}, 403);
+    test('restores the lost grant once and caches the fresh prompt', () async {
+      respond = (r) async => calls.length == 1
+          ? disabled()
+          : r.method == 'PUT'
+          ? http.Response('', 204)
+          : _json({'text': 'fresh'});
+      expect(await session.previewPrompt(), 'fresh');
+      expect(session.cachedPrompt, 'fresh');
+      expect(calls, ['GET', '{"enabled":true}', 'GET']);
+    });
+    test('does not retry a second denial', () async {
+      respond = (r) async => r.method == 'PUT' ? http.Response('', 204) : disabled();
+      await expectLater(session.previewPrompt(), throwsA(isA<ApiException>()));
+      expect(calls, ['GET', '{"enabled":true}', 'GET']);
+    });
+    test('other denials do not enable diagnostics', () async {
+      respond = (_) async => _json({'error': 'Forbidden'}, 403);
+      await expectLater(session.previewPrompt(), throwsA(isA<ApiException>()));
+      expect(calls, ['GET']);
+    });
+    test('disable wins over an in-flight restore', () async {
+      final started = Completer<void>();
+      final grant = Completer<http.Response>();
+      respond = (r) async {
+        if (r.method == 'GET') return disabled();
+        if (r.body.contains('true')) {
+          started.complete();
+          return grant.future;
+        }
+        return http.Response('', 204);
+      };
+      final preview = expectLater(session.previewPrompt(), throwsA(isA<ApiException>()));
+      await started.future;
+      final disable = session.setDeveloper(false);
+      grant.complete(http.Response('', 204));
+      await Future.wait([preview, disable]);
+      expect(session.developer, isFalse);
+      expect(calls, ['GET', '{"enabled":true}', '{"enabled":false}']);
+    });
+  });
 
   Future<void> checkOpen(_Backend backend, AppStage stage, {String? expectedToken = _token}) async {
     SharedPreferences.setMockInitialValues({'core.url': _url, 'core.token': _token});
