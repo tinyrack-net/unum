@@ -545,6 +545,7 @@ class _AssetContentState extends State<AssetContent> {
                       : TRDocumentSearch(
                           find: TRTextField(
                             controller: d.find.findInputController,
+                            textInputAction: TextInputAction.search,
                             focusNode: d.find.findInputFocusNode,
                             placeholder: l.commonSearch,
                             onSubmitted: (_) => d.find.nextMatch(),

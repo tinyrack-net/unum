@@ -232,7 +232,12 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
     return Column(
       spacing: TRSpacing.small,
       children: [
-        TRTextField(controller: search, placeholder: l.commonSearch, onChanged: (_) => setState(() {})),
+        TRTextField(
+          controller: search,
+          placeholder: l.commonSearch,
+          textInputAction: TextInputAction.search,
+          onChanged: (_) => setState(() {}),
+        ),
         if (q.isEmpty)
           SizedBox(
             width: double.infinity,

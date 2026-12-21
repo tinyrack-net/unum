@@ -667,6 +667,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
       },
       child: TRTextField(
         key: const ValueKey('unified-search'),
+        textInputAction: TextInputAction.search,
         controller: _query,
         focusNode: _focus,
         autofocus: true,
