@@ -253,6 +253,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           _buildItem(
             item,
             endsTurn: endsTurn,
+            latest: next == null,
             streaming: next == null && live,
             actions: endsTurn && turn >= 0 && item is _AssistantItem
                 ? _actions(turn, answer.join('\n\n'), latest: i + 1 == items.length)
@@ -361,6 +362,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   Widget _buildItem(
     _Item item, {
     required bool endsTurn,
+    required bool latest,
     required bool streaming,
     Widget? actions,
   }) => switch (item) {
@@ -414,6 +416,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         item.fresh = false;
         return StreamingReply(
           text: text,
+          latest: latest,
           streaming: streaming,
           complete: endsTurn,
           actions: actions,

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/reply_fade.dart';
 import 'package:unum_app/src/chat/request_card.dart';
 import 'package:unum_app/src/chat/streaming_reply.dart';
 import 'package:unum_app/src/chat/transcript_scroll.dart';
@@ -212,6 +213,29 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(scroll.position.extentAfter, closeTo(0, 0.5));
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('sending the next turn stops the previous answer fade immediately', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('first')], running: true);
+    await tester.pump();
+    socket.frames.add(const AssistantStart());
+    socket.frames.add(const AssistantDelta('previous answer'));
+    await tester.pump();
+    socket.frames.add(const TurnDone());
+    await tester.pump();
+    expect(find.byType(ReplyFade), findsOneWidget);
+    _composer(tester).onSend('second');
+    await tester.pump();
+    expect(find.byType(ReplyFade), findsNothing);
+    socket.frames.add(const AssistantStart());
+    socket.frames.add(const AssistantDelta('next answer'));
+    await tester.pump();
+    final replies = tester.widgetList<StreamingReply>(find.byType(StreamingReply));
+    expect(replies.map((r) => r.latest), [false, true]);
+    expect(find.byType(ReplyFade), findsOneWidget);
+    socket.frames.add(const TurnDone());
+    await tester.pumpAndSettle();
   });
 
   for (final committed in [true, false]) {
