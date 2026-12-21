@@ -13,6 +13,7 @@ use crate::db::Db;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_FILE: usize = 256 * 1024;
 const MAX_FILES: usize = 64;
+const MAX_DIRECTORIES: usize = 64;
 
 pub struct Skills {
     db: Db,
@@ -66,6 +67,7 @@ fn builtins() -> impl Iterator<Item = Skill> {
         },
         metadata: String::new(),
         body: body.into(),
+        directories: vec![],
         files: vec![],
     })
 }
@@ -142,7 +144,21 @@ pub fn validate(req: &mut PutSkill) -> Result<()> {
             bail!("{} appears twice", f.path);
         }
     }
-    for path in &seen {
+    let directories = req.directories.as_deref_mut().unwrap_or_default();
+    if directories.len() > MAX_DIRECTORIES {
+        bail!("a skill has at most {MAX_DIRECTORIES} directories");
+    }
+    let mut folders = std::collections::HashSet::new();
+    for dir in directories {
+        *dir = normalize_path(dir)?;
+        if dir.eq_ignore_ascii_case("SKILL.md") || seen.contains(dir) {
+            bail!("directory conflicts with file: {dir}");
+        }
+        if !folders.insert(dir.clone()) {
+            bail!("{dir} appears twice");
+        }
+    }
+    for path in seen.iter().chain(&folders) {
         for (i, _) in path.match_indices('/') {
             if seen.contains(&path[..i]) || path[..i].eq_ignore_ascii_case("SKILL.md") {
                 bail!("path conflicts with file: {path}");
@@ -179,12 +195,23 @@ impl Skills {
         Self { db }
     }
 
-    async fn files_of(&self, id: &str) -> Result<Vec<SkillFile>> {
+    async fn files_of(&self, id: &str) -> Result<(Vec<SkillFile>, Vec<String>)> {
         let rows = sqlx::query("SELECT path, content FROM skill_files WHERE skill_id = $1 ORDER BY path")
             .bind(id)
             .fetch_all(&self.db.pool)
             .await?;
-        Ok(rows.iter().map(|r| SkillFile { path: r.get("path"), content: r.get("content") }).collect())
+        // Only storage uses a trailing slash: normalized document paths never have one.
+        let mut files = Vec::new();
+        let mut directories = Vec::new();
+        for row in rows {
+            let path: String = row.get("path");
+            if let Some(dir) = path.strip_suffix('/') {
+                directories.push(dir.to_owned());
+            } else {
+                files.push(SkillFile { path, content: row.get("content") });
+            }
+        }
+        Ok((files, directories))
     }
 
     fn summary_from(row: &sqlx::any::AnyRow, files: Vec<String>) -> Result<SkillSummary> {
@@ -210,9 +237,10 @@ impl Skills {
         )
         .fetch_all(&self.db.pool)
         .await?;
-        let paths = sqlx::query("SELECT skill_id, path FROM skill_files ORDER BY path")
-            .fetch_all(&self.db.pool)
-            .await?;
+        let paths =
+            sqlx::query("SELECT skill_id, path FROM skill_files WHERE path NOT LIKE '%/' ORDER BY path")
+                .fetch_all(&self.db.pool)
+                .await?;
         let mut list = rows
             .iter()
             .map(|r| {
@@ -244,9 +272,9 @@ impl Skills {
             return Ok(None);
         };
         let id: String = row.get("id");
-        let files = self.files_of(&id).await?;
+        let (files, directories) = self.files_of(&id).await?;
         let summary = Self::summary_from(&row, files.iter().map(|f| f.path.clone()).collect())?;
-        Ok(Some(Skill { summary, metadata: row.get("metadata"), body: row.get("body"), files }))
+        Ok(Some(Skill { summary, metadata: row.get("metadata"), body: row.get("body"), files, directories }))
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<Skill>> {
@@ -265,6 +293,18 @@ impl Skills {
 
     /// Creates a skill, or replaces the one with `id`.
     pub async fn put(&self, id: Option<Uuid>, mut req: PutSkill, source: SkillSource) -> Result<Skill> {
+        let mut tx = self.db.pool.begin().await?;
+        if let Some(id) = id.filter(|_| req.directories.is_none()) {
+            let rows = sqlx::query("SELECT path FROM skill_files WHERE skill_id = $1 AND path LIKE '%/'")
+                .bind(id.to_string())
+                .fetch_all(&mut *tx)
+                .await?;
+            req.directories = Some(
+                rows.iter()
+                    .map(|row| row.get::<String, _>("path").trim_end_matches('/').to_owned())
+                    .collect(),
+            );
+        }
         validate(&mut req)?;
         if source == SkillSource::System
             || builtins().any(|s| Some(s.summary.id) == id || s.summary.name == req.name)
@@ -273,7 +313,6 @@ impl Skills {
         }
         let now = now();
         let revision = Uuid::new_v4().to_string();
-        let mut tx = self.db.pool.begin().await?;
         let taken = sqlx::query("SELECT id FROM skills WHERE name = $1")
             .bind(&req.name)
             .fetch_optional(&mut *tx)
@@ -327,11 +366,13 @@ impl Skills {
             .bind(id.to_string())
             .execute(&mut *tx)
             .await?;
-        for f in &req.files {
+        let documents = req.files.iter().map(|f| (f.path.clone(), f.content.as_str()));
+        let markers = req.directories.into_iter().flatten().map(|dir| (format!("{dir}/"), ""));
+        for (path, content) in documents.chain(markers) {
             sqlx::query("INSERT INTO skill_files (skill_id, path, content) VALUES ($1, $2, $3)")
                 .bind(id.to_string())
-                .bind(&f.path)
-                .bind(&f.content)
+                .bind(path)
+                .bind(content)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -429,6 +470,9 @@ pub fn export_zip(skill: &Skill) -> Result<Vec<u8>> {
         let root = &skill.summary.name;
         zip.start_file(format!("{root}/SKILL.md"), opts)?;
         zip.write_all(to_skill_md(skill).as_bytes())?;
+        for dir in &skill.directories {
+            zip.add_directory(format!("{root}/{dir}/"), opts)?;
+        }
         for f in &skill.files {
             zip.start_file(format!("{root}/{}", f.path), opts)?;
             zip.write_all(f.content.as_bytes())?;
@@ -444,12 +488,18 @@ pub fn import_zip(bytes: &[u8]) -> Result<PutSkill> {
     use std::io::Read;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("not a zip file")?;
     let mut entries = Vec::new();
+    let mut folders = Vec::new();
     for i in 0..zip.len() {
         let f = zip.by_index(i)?;
+        let name = f.name().context("unreadable file name in the zip")?.to_string();
         if f.is_dir() {
+            // Allow one additional entry for the skill root itself.
+            if folders.len() > MAX_DIRECTORIES || f.size() != 0 {
+                bail!("too many directories or nonempty directory entry");
+            }
+            folders.push(name);
             continue;
         }
-        let name = f.name().context("unreadable file name in the zip")?.to_string();
         if f.size() as usize > MAX_FILE.max(MAX_BODY) {
             bail!("{name} is too large");
         }
@@ -469,6 +519,14 @@ pub fn import_zip(bytes: &[u8]) -> Result<PutSkill> {
         .min_by_key(|(n, _)| n.matches('/').count())
         .context("the zip has no SKILL.md")?;
     let prefix = skill_md.0.strip_suffix("SKILL.md").unwrap_or("").to_string();
+    normalize_path(&skill_md.0)?;
+    let mut directories = Vec::new();
+    for folder in folders {
+        let rel = folder.strip_prefix(&prefix).context("directory outside skill directory")?;
+        if !rel.is_empty() {
+            directories.push(rel.strip_suffix(['/', '\\']).unwrap_or(rel).to_owned());
+        }
+    }
     let text = String::from_utf8(skill_md.1.clone()).context("SKILL.md is not UTF-8 text")?;
     let (name, description, body, metadata) = parse_skill_md(&text)?;
     let mut files = Vec::new();
@@ -480,8 +538,16 @@ pub fn import_zip(bytes: &[u8]) -> Result<PutSkill> {
         let content = String::from_utf8(data.clone()).with_context(|| format!("{rel} is not a text file"))?;
         files.push(SkillFile { path: rel.to_string(), content });
     }
-    let mut req =
-        PutSkill { name, description, body, enabled: true, files, metadata: Some(metadata), revision: None };
+    let mut req = PutSkill {
+        name,
+        description,
+        body,
+        enabled: true,
+        files,
+        directories: Some(directories),
+        metadata: Some(metadata),
+        revision: None,
+    };
     validate(&mut req)?;
     Ok(req)
 }
@@ -494,6 +560,7 @@ mod tests {
         PutSkill {
             revision: None,
             metadata: None,
+            directories: None,
             name: name.into(),
             description: "d".into(),
             body: "b".into(),
@@ -513,6 +580,7 @@ mod tests {
         let mut input = req("guide");
         input.files.push(SkillFile { path: "refs/a.md".into(), content: "old".into() });
         input.metadata = Some("version: 3".into());
+        input.directories = Some(vec!["refs/empty".into()]);
         let original = skills.put(None, input, SkillSource::User).await?;
         let args = json!({"name":"guide","revision":original.summary.revision,"body":"updated"});
         call(&skills, ReadWrite, "skill_write", &args).await?;
@@ -529,7 +597,15 @@ mod tests {
         assert_eq!(saved.metadata, "version: 3");
         let args = json!({"name":"guide","file":"nested/refs/b.md","revision":saved.summary.revision});
         call(&skills, ReadWrite, "skill_delete", &args).await?;
-        assert!(get().await.files.is_empty());
+        let saved = get().await;
+        assert!(saved.files.is_empty());
+        assert_eq!(saved.directories, ["refs/empty"]);
+        let args = json!({"name":"guide"});
+        for tool in ["skill_tree", "skill_read"] {
+            assert!(!call(&skills, ReadWrite, tool, &args).await?.contains("refs/empty"));
+        }
+        let args = json!({"name":"guide", "file":"refs/empty/"});
+        assert!(call(&skills, ReadWrite, "skill_read", &args).await.is_err());
         for version in 1..=5 {
             assert!(
                 matches!(events.try_recv()?, unum_proto::client::ActivityEvent::ResourcesChanged {resources} if resources.collections["skills"] == version)
@@ -537,6 +613,58 @@ mod tests {
         }
         assert!(events.is_empty());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn directories_are_explicit_and_preserved_on_legacy_updates() -> Result<()> {
+        use serde_json::json;
+        let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let mut input = req("guide");
+        input.directories = Some(vec!["./refs\\empty/".into()]);
+        input.files.push(SkillFile { path: "refs/a.md".into(), content: String::new() });
+        let saved = skills.put(None, input, SkillSource::User).await?;
+        let id = saved.summary.id;
+        let read = skills.get(id).await?.unwrap();
+        assert_eq!(read.directories, ["refs/empty"]);
+        assert_eq!(read.files.len(), 1);
+        assert_eq!(read.summary.files, ["refs/a.md"]);
+        let summary = skills.list().await?.into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(summary.files, ["refs/a.md"]);
+        let mut legacy: PutSkill = serde_json::from_value(json!({
+            "name":"guide", "description":"changed", "body":"new", "revision":summary.revision
+        }))?;
+        let updated = skills.put(Some(id), legacy.clone(), SkillSource::User).await?;
+        assert_eq!(updated.directories, ["refs/empty"]);
+        assert!(updated.files.is_empty());
+        legacy.revision = Some(updated.summary.revision);
+        legacy.directories = Some(vec![]);
+        let cleared = skills.put(Some(id), legacy, SkillSource::User).await?;
+        assert!(cleared.directories.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn validates_directory_paths_and_collisions() {
+        let mut input = req("guide");
+        input.files.push(SkillFile { path: "refs/a.md".into(), content: String::new() });
+        for bad in [
+            "",
+            "../escape",
+            "/root",
+            "C:\\x",
+            "skill.md",
+            "SKILL.md/x",
+            "refs/a.md",
+            "refs/a.md/x",
+            "./refs/",
+        ] {
+            input.directories = Some(vec!["refs".into(), bad.into()]);
+            assert!(validate(&mut input).is_err(), "{bad}");
+        }
+        input.directories = Some((0..=MAX_DIRECTORIES).map(|n| n.to_string()).collect());
+        assert!(validate(&mut input).is_err());
+        input.directories.as_mut().unwrap().pop();
+        assert!(validate(&mut input).is_ok());
     }
 
     #[test]
@@ -582,12 +710,14 @@ mod tests {
             },
             metadata: "custom: [a, b]".into(),
             body: "# Steps".into(),
+            directories: vec!["references".into(), "references/empty".into()],
             files: vec![SkillFile { path: "references/nested/run.md".into(), content: "print(1)".into() }],
         };
         let back = import_zip(&export_zip(&skill).unwrap()).unwrap();
         assert_eq!(back.name, "pdf-report");
         assert_eq!(back.description, "Make PDF reports");
         assert_eq!(back.body.trim(), "# Steps");
+        assert_eq!(back.directories.unwrap(), ["references", "references/empty"]);
         assert_eq!(back.files.len(), 1);
         assert_eq!(back.files[0].path, "references/nested/run.md");
         assert!(back.metadata.unwrap().contains("custom:"));

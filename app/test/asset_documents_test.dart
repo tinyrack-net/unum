@@ -34,7 +34,124 @@ void main() {
     expect(draft.dirty, isFalse);
   });
 
-  testWidgets('skill instructions scroll the form only when the editor cannot scroll farther', (
+  testWidgets('folder creation is independent of file creation, selection and save', (tester) async {
+    final draft = AssetDocuments({'': 'body', 'old/guide.md': 'text'}, selected: 'old/guide.md', fixed: {''});
+    addTearDown(draft.dispose);
+    expect(draft.createFolder('old/empty'), isTrue);
+    expect(draft.selected, 'old/guide.md');
+    expect(draft.files, {'': 'body', 'old/guide.md': 'text'});
+    expect(draft.dirty, isTrue);
+    for (final path in ['old', 'old/empty', 'old/guide.md/child', 'SKILL.md', 'a/../b', 'a//b', '']) {
+      expect(draft.createFolder(path), isFalse, reason: path);
+    }
+    expect(draft.valid('old/empty', rename: false), isFalse);
+    draft.markSaved(draft.files, directories: draft.directories);
+    expect(draft.dirty, isFalse);
+    final reopened = AssetDocuments(draft.files, directories: draft.directories, selected: '', fixed: {''});
+    addTearDown(reopened.dispose);
+    expect(reopened.folders, {'old/', 'old/empty/'});
+    reopened.put('old/empty/guide.md', rename: false);
+    reopened.removeEmptyFolder('old/empty');
+    expect(reopened.directories, ['old/empty']);
+    reopened.remove();
+    expect(reopened.emptyFolder('old/empty'), isTrue);
+    reopened.removeEmptyFolder('old/empty');
+    expect(reopened.directories, isEmpty);
+    reopened.remove('old/guide.md');
+    expect(reopened.emptyFolder('old'), isTrue);
+    await tester.pump();
+  });
+
+  testWidgets('empty folder dialog only asks for the folder name and uses compact rows', (tester) async {
+    final draft = AssetDocuments({'': 'body', 'refs/a.md': 'a', 'refs/b.md': 'b'}, selected: '', fixed: {''});
+    addTearDown(draft.dispose);
+    await tester.binding.setSurfaceSize(const Size(1300, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: AssetContent(draft)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final gap = tester.getCenter(find.text('b.md')).dy - tester.getCenter(find.text('a.md')).dy;
+    expect(gap, TRControlMetrics.heightOf(TRUiSize.md));
+    await tester.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'New folder'));
+    await tester.pumpAndSettle();
+    final input = find.descendant(of: find.byType(TRDialog), matching: find.byType(EditableText));
+    expect(input, findsOneWidget);
+    await tester.enterText(input, 'empty');
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(find.text('empty'), findsOneWidget);
+    expect(draft.directories, ['empty']);
+    expect(draft.files.length, 3);
+    expect(draft.selected, '');
+  });
+
+  testWidgets('context actions target the chosen file without deleting the active draft', (tester) async {
+    final draft = AssetDocuments(
+      {'': 'body', 'a.txt': 'original', 'b.txt': 'keep'},
+      selected: '',
+      fixed: {''},
+    );
+    addTearDown(draft.dispose);
+    draft.put('notes/a.md', rename: true, from: 'a.txt');
+    expect(draft.files['notes/a.md'], 'original');
+    draft.remove('b.txt');
+    expect(draft.selected, 'notes/a.md');
+    draft.remove('');
+    draft.replaceBody('revised');
+    await tester.pump();
+    expect(draft.files, {'': 'revised', 'notes/a.md': 'original'});
+    expect(draft.dirty, isTrue);
+    for (final p in [
+      'C:/bad.txt',
+      'bad\n.txt',
+      'notes',
+      'notes/a.md/sub.txt',
+      'SKILL.md',
+      '${'a' * 1024}.txt',
+    ]) {
+      expect(draft.valid(p, rename: false), isFalse, reason: p);
+    }
+  });
+
+  testWidgets('long press shows per-file commands, split preview follows edits', (tester) async {
+    final draft = AssetDocuments({'': 'body', 'guide.md': 'original'}, selected: '', fixed: {''});
+    addTearDown(draft.dispose);
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: AssetContent(draft)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('guide.md'));
+    await tester.pumpAndSettle();
+    expect(draft.selected, 'guide.md');
+    await tester.longPress(find.text('guide.md').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Duplicate'), findsOneWidget);
+    await tester.tapAt(const Offset(1300, 850));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Side by side'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TRSplitView), findsNWidgets(2));
+    final code = tester.widget<CodeEditor>(find.byType(CodeEditor));
+    code.controller!.text = 'changed content';
+    await tester.pumpAndSettle();
+    expect(find.text('changed content', findRichText: true), findsWidgets);
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TRSplitView), findsOneWidget);
+  });
+
+  testWidgets('single-file skills expose the drawer and preserve edits when collapsing metadata', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -57,33 +174,58 @@ void main() {
     );
     await tester.pumpAndSettle();
     final editor = find.byType(CodeEditor);
-    final form = Scrollable.of(tester.element(editor)).position;
-    form.jumpTo(form.maxScrollExtent);
-    await tester.pumpAndSettle();
-    await tester.tap(editor);
-    await tester.pumpAndSettle();
+    expect(find.byType(TRSplitView), findsNothing);
+    expect(find.byType(TRTextField), findsWidgets);
+    final before = tester.getSize(editor);
     final code = tester.widget<CodeEditor>(editor);
     expect(code.style!.fontFamilyFallback, contains(TRTypography.body.fontFamily));
     code.controller!.replaceSelection('one\ntwo');
+    await tester.tap(find.text('About'));
     await tester.pumpAndSettle();
-    await tester.drag(editor, const Offset(0, 120));
+    expect(tester.getSize(editor).height, greaterThan(before.height));
+    await tester.tap(find.text('SKILL.md'));
     await tester.pumpAndSettle();
-    expect(form.pixels, lessThan(form.maxScrollExtent - 50));
-    form.jumpTo(form.maxScrollExtent);
-    tester.widget<CodeEditor>(editor).controller!.text = 'line\n' * 60;
+    expect(find.byType(TRDrawer), findsOneWidget);
+    await tester.tap(find.text('Add file'));
     await tester.pumpAndSettle();
-    final inner = tester.widget<CodeEditor>(editor).scrollController!.verticalScroller;
-    inner.jumpTo(200);
+    expect(find.byType(TRDialog), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-    await tester.drag(editor, const Offset(0, 80));
+    expect(tester.widget<CodeEditor>(editor).controller!.text, 'one\ntwo');
+  });
+
+  testWidgets('skill tree stays put across first add and last removal and shares Markdown mode', (
+    tester,
+  ) async {
+    final draft = AssetDocuments({'': 'body'}, selected: '', fixed: {''});
+    addTearDown(draft.dispose);
+    await tester.binding.setSurfaceSize(const Size(1300, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: AssetContent(draft)),
+      ),
+    );
     await tester.pumpAndSettle();
-    expect(inner.offset, lessThan(200));
-    expect(form.pixels, form.maxScrollExtent);
-    inner.jumpTo(0);
+    expect(find.byType(TRSplitView), findsOneWidget);
+    final editor = find.byType(CodeEditor);
+    final original = tester.getRect(editor);
+    draft.togglePreview();
+    draft.put('guide.md', rename: false, content: '# Guide');
     await tester.pumpAndSettle();
-    await tester.drag(editor, const Offset(0, 120));
+    expect(tester.getRect(editor), original);
+    draft.togglePreview();
+    draft.select('');
     await tester.pumpAndSettle();
-    expect(form.pixels, lessThan(form.maxScrollExtent - 50));
+    expect(editor, findsNothing);
+    draft.togglePreview();
+    draft.select('guide.md');
+    draft.remove();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(editor), original);
+    expect(draft.files, {'': 'body'});
   });
 
   testWidgets('narrow touch editor keeps the filename and moves secondary actions into overflow', (
@@ -98,7 +240,7 @@ void main() {
         home: Scaffold(
           body: TRUiDensityScope(
             density: TRUiDensity.comfortable,
-            child: SizedBox(width: 254, child: AssetContent(draft, expand: () {})),
+            child: SizedBox(width: 254, child: AssetContent(draft)),
           ),
         ),
       ),
