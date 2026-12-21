@@ -183,14 +183,17 @@ class DemoBackend implements LocalBackend {
             ? attachments
             : const [],
       ),
-      if (scenario == 'chat.tools' || scenario == 'chat.running' || flags.contains(DemoFlag.tools))
+      if (const {'chat.history', 'chat.tools', 'chat.running'}.contains(scenario) ||
+          flags.contains(DemoFlag.tools))
         ...toolBatch,
       if (scenario == 'chat.agents') ...agentBatch(),
       if (scenario == 'chat.attachments')
         const AssistantAttachmentItem(
           ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
         ),
-      if (scenario == 'chat.approval')
+      if (scenario == 'chat.history')
+        const AssistantItem('One test failed. I’ll check the log before the release.')
+      else if (scenario == 'chat.approval')
         const RequestItem(
           'review',
           ApprovalRequest(
@@ -293,6 +296,20 @@ class DemoBackend implements LocalBackend {
       final code = await gate.consume();
       if (code == 0) throw http.ClientException('Demo · offline');
       if (code != null) return reply({'error': 'Demo · HTTP $code'}, code);
+    }
+    if (scenario == 'chat.history' && path == '/api/conversations/demo/items') {
+      final before = int.parse(request.url.queryParameters['before']!) ~/ 2;
+      final start = (before - 25).clamp(0, before);
+      return reply({
+        'item_start': start * 2,
+        'turn_start': start,
+        'items': [
+          for (var i = start; i < before; i++) ...[
+            {'type': 'user', 'text': 'Review build #${i + 1}.'},
+            {'type': 'assistant', 'text': 'Build #${i + 1} passed all checks.'},
+          ],
+        ],
+      });
     }
     if (path == listPath(scenario) && (method == 'GET' || path == '/api/notes/search')) {
       if (flags.contains(DemoFlag.loading)) return Completer<http.Response>().future;
@@ -498,6 +515,8 @@ class _DemoChat extends ChatConnection {
       Opened(
         id,
         List.of(store.history[id] ?? []),
+        itemStart: store.scenario == 'chat.history' && id == 'demo' ? 100 : 0,
+        turnStart: store.scenario == 'chat.history' && id == 'demo' ? 50 : 0,
         running: id == 'demo'
             ? store.running
             : const {'build', 'review', 'audit', 'translations'}.contains(id),

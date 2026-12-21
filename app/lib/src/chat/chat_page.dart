@@ -80,6 +80,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   int _itemStart = 0, _turnStart = 0;
   _Item? _snapshotStart;
   Object? _olderRequest;
+  bool _olderFailed = false;
   _Link _link = _Link.connecting;
   // Leave the old offset intact while layout measures the new turn. Otherwise
   // idle tail correction reaches the destination before animateTo can start.
@@ -419,7 +420,10 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final before = _itemStart;
     if (id == null || before == 0 || _olderRequest != null || _meter.opening || !_monitor.online) return;
     final request = Object();
-    setState(() => _olderRequest = request);
+    setState(() {
+      _olderFailed = false;
+      _olderRequest = request;
+    });
     bool current() => mounted && _olderRequest == request && _open == id && _monitor.online;
     try {
       final page = await api.transcriptPage(id, before: before);
@@ -439,9 +443,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _turnStart = page.turnStart;
     } on ApiException catch (e) {
       if (current() && e.unauthorized) await widget.session.unauthorized();
-      // Leave the cursor and retry button intact, never append to a live reply.
+      if (current()) _olderFailed = true;
     } on FormatException {
-      // Ignore malformed pages without disturbing the socket snapshot.
+      if (current()) _olderFailed = true;
     } finally {
       if (mounted && _olderRequest == request) setState(() => _olderRequest = null);
     }
@@ -525,6 +529,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               if (r.state is RequestPending) r.id: r.formVersion + (r.responding ? 1 : 0),
           };
           _olderRequest = null;
+          _olderFailed = false;
           _itemStart = e.itemStart;
           _turnStart = e.turnStart;
           _snapshotStart = null;
@@ -856,6 +861,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                 turnStart: _turnStart,
                                 snapshotStart: _snapshotStart,
                                 loadingOlder: _olderRequest != null,
+                                olderFailed: _olderFailed,
                                 loadOlder: _loadOlder,
                                 scroll: _scroll,
                                 following: _following,

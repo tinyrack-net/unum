@@ -44,6 +44,7 @@ class _ConversationTranscript extends StatefulWidget {
     this.turnStart = 0,
     this.snapshotStart,
     this.loadingOlder = false,
+    this.olderFailed = false,
     this.loadOlder,
     this.running = false,
     this.online = false,
@@ -63,7 +64,7 @@ class _ConversationTranscript extends StatefulWidget {
   final bool running, online;
   final int itemStart, turnStart;
   final _Item? snapshotStart;
-  final bool loadingOlder;
+  final bool loadingOlder, olderFailed;
   final VoidCallback? loadOlder;
   final _UserItem? anchor;
   final TurnActivity? activity;
@@ -105,16 +106,42 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     builder: (context, grouped, _) => _transcript(context, grouped),
   );
 
+  bool _checkPending = false;
+  double _extraAbove = 0;
+  double _tailHeight = 0;
+  double _olderHeight = 0;
+
+  // A centered viewport clamps the end to zero even when the latest page
+  // occupies only a few lines. Give the unused space to the preceding sliver.
+  void _checkHistory() {
+    if (_checkPending) return;
+    _checkPending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkPending = false;
+      if (!mounted || !widget.scroll.hasClients) return;
+      final pos = widget.scroll.position;
+      if (!pos.hasContentDimensions || pos.viewportDimension <= 0) return;
+      final height = pos.viewportDimension;
+      final extra = (height - _tailHeight).clamp(0.0, _olderHeight);
+      if (widget.following.value && (_extraAbove - extra).abs() > 0.5) {
+        setState(() => _extraAbove = extra);
+        return;
+      }
+      if (widget.itemStart == 0 || !widget.online || widget.loadingOlder || widget.olderFailed) return;
+      final buffer = height * 0.5;
+      if (pos.maxScrollExtent - pos.minScrollExtent < buffer ||
+          pos.extentBefore < buffer.clamp(200.0, 600.0)) {
+        widget.loadOlder?.call();
+      }
+    });
+  }
+
   /// Only user scrolling should interrupt a return to the newest message.
   void _onScroll() {
     if (!widget.scroll.hasClients) return;
     final pos = widget.scroll.position;
     final atBottom = pos.extentAfter <= 1;
-    if (widget.itemStart > 0 &&
-        pos.userScrollDirection == ScrollDirection.forward &&
-        pos.extentBefore < 200) {
-      widget.loadOlder?.call();
-    }
+    if (pos.userScrollDirection == ScrollDirection.forward) _checkHistory();
     final byUser = pos.userScrollDirection != ScrollDirection.idle;
     if (!widget.running && widget.responder == null && !widget.following.value) return;
     if (atBottom && !widget.following.value && pos.userScrollDirection == ScrollDirection.reverse) {
@@ -370,27 +397,42 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         const center = ValueKey('snapshot');
         final size = secondaryActionSize(context);
         final inset = padding.resolve(Directionality.of(context));
-        final header = inset.top + TRControlMetrics.heightOf(size) + TRSpacing.large;
+        final control = TRControlMetrics.heightOf(size);
+        final header = inset.top + control + TRSpacing.large;
+        _checkHistory();
         return CustomScrollView(
           controller: widget.scroll,
           center: center,
-          anchor: (header / constraints.maxHeight).clamp(0.0, 1.0),
+          anchor: ((header + _extraAbove) / constraints.maxHeight).clamp(0.0, 1.0),
           slivers: [
-            SliverToBoxAdapter(child: SizedBox(height: inset.top)),
-            if (widget.itemStart > 0) ...[
-              SliverToBoxAdapter(
-                child: Center(
-                  child: TRButton(
-                    uiSize: size,
-                    appearance: TRAppearance.ghost,
-                    loading: widget.loadingOlder,
-                    onPressed: widget.online ? widget.loadOlder : null,
-                    child: Text(context.l10n.commonLoadMore),
+            SliverLayoutBuilder(
+              builder: (context, metrics) {
+                _olderHeight = metrics.precedingScrollExtent;
+                _checkHistory();
+                return SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: widget.itemStart == 0 ? inset.top : header,
+                    child: widget.itemStart == 0
+                        ? null
+                        : Padding(
+                            padding: EdgeInsets.only(top: inset.top, bottom: TRSpacing.large),
+                            child: Center(
+                              child: widget.olderFailed
+                                  ? TRButton(
+                                      uiSize: size,
+                                      appearance: TRAppearance.ghost,
+                                      onPressed: widget.online ? widget.loadOlder : null,
+                                      child: Text(context.l10n.routerRetry),
+                                    )
+                                  : widget.loadingOlder
+                                  ? const TRSpinner()
+                                  : null,
+                            ),
+                          ),
                   ),
-                ),
-              ),
-              const SliverToBoxAdapter(child: SizedBox(height: TRSpacing.large)),
-            ],
+                );
+              },
+            ),
             if (split > 0)
               SliverList(
                 delegate: TranscriptDelegate(
@@ -402,7 +444,13 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
               key: center,
               delegate: TranscriptDelegate(content.sublist(split), extents.sublist(split)),
             ),
-            SliverToBoxAdapter(child: SizedBox(height: inset.bottom)),
+            SliverLayoutBuilder(
+              builder: (context, metrics) {
+                _tailHeight = metrics.precedingScrollExtent + inset.bottom + header;
+                _checkHistory();
+                return SliverToBoxAdapter(child: SizedBox(height: inset.bottom));
+              },
+            ),
           ],
         );
       },

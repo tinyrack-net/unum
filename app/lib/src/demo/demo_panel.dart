@@ -49,6 +49,7 @@ class Scenario {
     Scenario('chat.running', '/c/demo', (l) => l.chatRunning),
     Scenario('chat.error', '/c/demo', (l) => l.demoError),
     Scenario('chat.attachments', '/c/demo', (l) => l.demoAttachments),
+    Scenario('chat.history', '/c/demo', (_) => 'Paged history'),
     Scenario('chat.tools', '/c/demo', (l) => l.demoTools),
     Scenario('chat.agents', '/c/demo', (l) => l.settingsSubagents),
     Scenario('chat.context', '/c/demo', (l) => l.chatContext),
