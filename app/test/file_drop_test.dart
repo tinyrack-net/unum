@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +28,10 @@ void main() {
       ),
     );
     Future<void> event(String method, List<Object> args) async {
+      // desktop_drop receives physical coordinates on Windows.
+      if (Platform.isWindows && (method == 'entered' || method == 'updated')) {
+        args = [for (final value in args) (value as double) * tester.view.devicePixelRatio];
+      }
       await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
         'desktop_drop',
         const StandardMethodCodec().encodeMethodCall(MethodCall(method, args)),
@@ -45,13 +51,13 @@ void main() {
     expect(active(), isFalse);
     await event('exited', []);
     await event('entered', [400.0, 200.0]);
-    await event('performOperation', ['/tmp/example.txt']);
+    await event('performOperation', [File.fromUri(Directory.systemTemp.uri.resolve('example.txt')).path]);
     expect(names, ['example.txt']);
     expect(active(), isFalse);
     await show('b', enabled: false);
     expect(tester.widget<DropTarget>(find.byType(DropTarget)).enable, isFalse);
     await event('entered', [400.0, 200.0]);
-    await event('performOperation', ['/tmp/ignored.txt']);
+    await event('performOperation', [File.fromUri(Directory.systemTemp.uri.resolve('ignored.txt')).path]);
     expect(names, ['example.txt']);
   });
 }

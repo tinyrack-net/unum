@@ -89,6 +89,54 @@ async def main():
                 await page.emulate_media(color_scheme=scheme)
                 await page.wait_for_timeout(350)
                 await page.screenshot(path=OUT / f'{size}-{scheme}.png')
+        # Actual Chromium clipboard paste; granting write only ensures that
+        # attachments don't depend on navigator.clipboard.read permission.
+        await page.set_viewport_size({'width': 1280, 'height': 800})
+        await page.context.grant_permissions(['clipboard-write'])
+        await field.click()
+        await page.keyboard.press('Control+End')
+        await page.evaluate("""async () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 360; canvas.height = 180;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#126e77'; ctx.fillRect(0, 0, 360, 180);
+            ctx.fillStyle = '#fff'; ctx.font = 'bold 68px sans-serif';
+            ctx.fillText('Unum', 80, 115);
+            const png = await new Promise(resolve => canvas.toBlob(resolve));
+            await navigator.clipboard.write([new ClipboardItem({
+                'image/png': png,
+                'text/plain': new Blob(['duplicate-url'], {type:'text/plain'}),
+            })]);
+        }""")
+        async with page.expect_response(lambda r: '/api/attachments?' in r.url) as upload:
+            await page.keyboard.press('Control+v')
+        assert (await upload.value).ok
+        await page.evaluate("""() => {
+            const clipboardData = new DataTransfer();
+            for (const name of ['paste-a.txt', 'paste-b.txt']) {
+                clipboardData.items.add(new File(['content'], name, {type:'text/plain'}));
+            }
+            document.activeElement.dispatchEvent(new ClipboardEvent('paste', {
+                clipboardData, bubbles:true, composed:true, cancelable:true
+            }));
+        }""")
+        await page.evaluate("navigator.clipboard.writeText(' + plain text')")
+        await page.keyboard.press('Control+v')
+        for _ in range(50):
+            snapshot = await host.aria_snapshot()
+            if len(uploads) >= 5 and 'plain text' in snapshot:
+                break
+            await page.wait_for_timeout(100)
+        assert len(uploads) == 5 and all(200 <= code < 300 for code in uploads), uploads
+        assert 'duplicate-url' not in snapshot and 'plain text' in snapshot, snapshot
+        assert 'paste-a.txt' in snapshot and 'paste-b.txt' in snapshot, snapshot
+        assert 'screenshot-' in snapshot, snapshot
+        for size, w, h in [('desktop', 1280, 800), ('mobile', 390, 844)]:
+            await page.set_viewport_size({'width': w, 'height': h})
+            for scheme in ['light', 'dark']:
+                await page.emulate_media(color_scheme=scheme)
+                await page.wait_for_timeout(350)
+                await page.screenshot(path=OUT / f'paste-{size}-{scheme}.png')
         await browser.close()
 
 
