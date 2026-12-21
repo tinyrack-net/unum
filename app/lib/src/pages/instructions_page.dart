@@ -25,6 +25,7 @@ class _InstructionsPageState extends State<InstructionsPage>
   @override
   AppSession get actionSession => widget.session;
   final controller = TextEditingController();
+  final _inputFocus = FocusNode();
   CustomInstructions? saved;
   bool enabled = true, confirmed = false;
   @override
@@ -63,6 +64,7 @@ class _InstructionsPageState extends State<InstructionsPage>
 
   @override
   void dispose() {
+    _inputFocus.dispose();
     controller.dispose();
     super.dispose();
   }
@@ -85,14 +87,15 @@ class _InstructionsPageState extends State<InstructionsPage>
     confirmed = value != null;
   });
 
-  Future<void> reset() async {
-    final ok = await confirmSettingsDanger(
-      context,
-      title: context.l10n.instructionsReset,
-      action: context.l10n.instructionsReset,
-      description: context.l10n.instructionsResetHint,
-    );
-    if (ok == true && mounted) await request(const CustomInstructions());
+  @override
+  Future<bool> confirmExit() async {
+    // Tapping Back can move focus to the header before the exit guard runs.
+    final editing = dirty && !saving && (_inputFocus.hasFocus || controller.text != saved!.content);
+    final leave = await super.confirmExit();
+    if (!leave && editing && mounted && !saving && ModalRoute.isCurrentOf(context) == true) {
+      _inputFocus.requestFocus();
+    }
+    return leave;
   }
 
   @override
@@ -146,6 +149,7 @@ class _InstructionsPageState extends State<InstructionsPage>
                 children: [
                   TRTextarea(
                     controller: controller,
+                    focusNode: _inputFocus,
                     enabled: !saving,
                     placeholder: l.instructionsExample,
                     minLines: 8,
@@ -154,22 +158,6 @@ class _InstructionsPageState extends State<InstructionsPage>
                   TRText('$count / ${CustomInstructions.limit}', color: TRTextColor.muted),
                   if (invalid) ErrorAlert(l.instructionsLimit),
                 ],
-              ),
-            ],
-          ),
-          Wrap(
-            spacing: TRSpacing.small,
-            runSpacing: TRSpacing.small,
-            children: [
-              TRButton(
-                appearance: TRAppearance.ghost,
-                onPressed: busy || !dirty ? null : () => setState(restore),
-                child: Text(l.commonCancel),
-              ),
-              TRButton(
-                appearance: TRAppearance.ghost,
-                onPressed: busy || (controller.text.isEmpty && enabled) ? null : reset,
-                child: Text(l.instructionsReset),
               ),
             ],
           ),

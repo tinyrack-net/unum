@@ -24,7 +24,6 @@
   "instructionsEnable": "Use custom instructions",
   "instructionsLimit": "Limit: 16,000 characters",
   "instructionsReset": "Reset",
-  "instructionsResetHint": "Clear the saved instructions and restore the default switch setting?",
   "instructionsSaved": "Saved",
   "toastNotifications": "Notifications",
   "developerEnabled": "Developer options enabled.",
