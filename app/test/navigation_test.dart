@@ -278,6 +278,65 @@ void main() {
   });
 
   for (final width in [390.0, 1280.0]) {
+    testWidgets('only project actions preselect a project for new chats at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final session = _Session()
+        ..stage = AppStage.ready
+        ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
+        ..projects = [
+          Project.fromJson({'id': 'p', 'name': 'Workspace', 'env': 'box', 'path': '/project'}),
+        ]
+        ..conversations = [
+          ConversationSummary.fromJson({
+            'id': 'example',
+            'title': 'Example',
+            'project': 'p',
+            'created_at': 1,
+            'updated_at': 1,
+          }),
+        ];
+      final router = buildRouter(session)..go(Routes.conversation('example'));
+      addTearDown(router.dispose);
+      await t.pumpWidget(
+        MaterialApp.router(
+          routerConfig: router,
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      Future<void> openSidebar() async {
+        if (width < 600) {
+          await t.tap(find.byType(TRAppShellTrigger));
+          await t.pumpAndSettle();
+        }
+      }
+
+      Future<void> newGeneralChat() async {
+        await openSidebar();
+        await t.tap(find.byIcon(LucideIcons.squarePen));
+        await t.pumpAndSettle();
+        expect(router.state.uri.path, Routes.chat);
+      }
+
+      await newGeneralChat();
+      await openSidebar();
+      if (width < 600) {
+        await t.longPress(find.text('Workspace'));
+        await t.pumpAndSettle();
+        await t.tap(find.descendant(of: find.byType(TRDrawer), matching: find.text('New chat')));
+      } else {
+        await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'New chat in Workspace'));
+      }
+      await t.pumpAndSettle();
+      expect(router.state.uri.path, Routes.project('p'));
+      await newGeneralChat();
+    });
+
     testWidgets('production router: every category and detail at $width', (t) async {
       // Match MediaQuery and layout constraints. setSurfaceSize alone leaves
       // the desktop sidebar active inside a phone-sized render surface.
