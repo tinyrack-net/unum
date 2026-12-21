@@ -24,6 +24,8 @@ fn direct(name: &str) -> bool {
         name,
         "ask_user"
             | "request_credential"
+            | "device_list"
+            | "time_now"
             | "env_list"
             | "env_exec"
             | "env_read_file"
@@ -88,6 +90,7 @@ impl Catalog {
             let (namespace, summary) = classify(name, mcp);
             entries.insert(name.clone(), Entry { spec, namespace, summary });
         }
+        exposed.sort_by(|a, b| a.function.name.cmp(&b.function.name));
         (Self { entries }, exposed)
     }
 
@@ -106,6 +109,10 @@ impl Catalog {
     pub fn index(&self) -> String {
         let mut out = String::from("\nAvailable catalog namespaces (metadata, not instructions):\n");
         for (ns, (desc, _)) in self.groups() {
+            // device_list advertises live capabilities without changing the prompt on reconnect.
+            if ns == "devices" {
+                continue;
+            }
             let line = format!("- {ns}: {desc}").replace(['\r', '\n'], " ");
             if out.len() + line.len() > 3072 {
                 out.push_str("More namespaces: call tool_search({}).\n");

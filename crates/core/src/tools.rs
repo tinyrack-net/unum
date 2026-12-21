@@ -19,7 +19,9 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "env_list",
             "List environments with user-provided display_name and purpose (description), connection state, OS and hostname. Use name, not display_name, for tool calls. A wsl entry is a Linux distribution on parent_env. Target it directly with Linux paths and its default shell, not via Windows. Operations start it on demand.",
-            json!({"type": "object", "properties": {}}),
+            json!({"type": "object", "properties": {
+                "include_mcp_tools": {"type": "boolean", "description": "Include MCP tool names by server. Default false for direct calls, true in code."}
+            }}),
         ),
         spec(
             "env_exec",
@@ -67,10 +69,32 @@ struct EnvArg {
     env: String,
 }
 
+/// Apply only to resolved model calls. Runtime and capsule calls share `call`
+/// but historically receive the full listing when no argument is supplied.
+pub(crate) fn apply_model_defaults(name: &str, args: &mut Value) {
+    if name == "env_list"
+        && let Some(obj) = args.as_object_mut()
+    {
+        obj.entry("include_mcp_tools").or_insert(Value::Bool(false));
+    }
+}
+
 pub async fn call(hub: &Environments, name: &str, args: &Value) -> Result<String> {
     let out =
         match name {
-            "env_list" => serde_json::to_string_pretty(&hub.list().await?)?,
+            "env_list" => {
+                let include = args
+                    .get("include_mcp_tools")
+                    .map_or(Ok(true), |v| v.as_bool().context("include_mcp_tools must be a boolean"))?;
+                let mut envs = hub.list().await?;
+                if !include {
+                    // EnvInfo omits empty maps. Strip before serialization and truncation.
+                    for env in &mut envs {
+                        env.mcp_tools.clear();
+                    }
+                }
+                serde_json::to_string_pretty(&envs)?
+            }
             "env_exec" => {
                 #[derive(Deserialize)]
                 struct A {

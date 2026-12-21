@@ -3,6 +3,7 @@ pub mod catalog;
 mod native;
 mod openai_chat;
 mod retry;
+mod usage;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Protocol {
@@ -26,11 +27,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use transport::Transport;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default)]
 pub struct Usage {
-    #[serde(rename = "prompt_tokens")]
     pub input: Option<usize>,
-    #[serde(rename = "completion_tokens")]
     pub output: Option<usize>,
 }
 
