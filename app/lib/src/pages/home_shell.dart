@@ -1,5 +1,6 @@
 import '../live_resources.dart';
 import '../queries.dart';
+import '../device/window_frame.dart';
 
 import 'dart:math' show pi;
 
@@ -55,14 +56,29 @@ class HomeShell extends StatefulWidget {
   }
 
   /// Opens the phone drawer or toggles the desktop sidebar.
+  static Widget _toggle(BuildContext context) =>
+      TRAppShellSidebarToggle(icon: const Icon(LucideIcons.panelLeft), label: context.l10n.homeToggleSidebar);
+
   static Widget get menuButton => Builder(
-    builder: (context) => Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        TRAppShellTrigger(icon: const Icon(LucideIcons.menu), label: context.l10n.homeOpenNavigation),
-        TRAppShellSidebarToggle(icon: Icon(LucideIcons.panelLeft), label: context.l10n.homeToggleSidebar),
-      ],
-    ),
+    builder: (context) {
+      final shell = context.findAncestorStateOfType<_HomeShellState>();
+      if (WindowPane.integrated(context) && shell != null) {
+        return ListenableBuilder(
+          listenable: shell._shell,
+          builder: (context, _) {
+            if (shell._shell.sidebarMode == TRAppShellSidebarMode.expanded) return const SizedBox.shrink();
+            return WindowPane.leading(_toggle(context), paneWidth: MediaQuery.sizeOf(context).width);
+          },
+        );
+      }
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TRAppShellTrigger(icon: const Icon(LucideIcons.menu), label: context.l10n.homeOpenNavigation),
+          _toggle(context),
+        ],
+      );
+    },
   );
 
   @override
@@ -449,13 +465,20 @@ class _Sidebar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: TRFloatingPane(
+          child: WindowPane(
             header: TRPaneHeader(
+              leadingAlignment: TRPaneHeaderLeadingAlignment.box,
+              leading: WindowPane.integrated(context)
+                  ? WindowPane.leading(
+                      HomeShell._toggle(context),
+                      paneWidth: TRMeasurements.sidebarCompactWidth,
+                    )
+                  : null,
               title: Row(
                 spacing: TRSpacing.medium,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const _Logo(),
+                  if (!WindowPane.integrated(context)) const _Logo(),
                   // Unknown activity may also belong to a global chat. Don't
                   // attribute overflow to a particular folder or section.
                   if (unmatched != null)
@@ -466,13 +489,14 @@ class _Sidebar extends StatelessWidget {
                         child: unmatched.marker(context),
                       ),
                     ),
-                  Flexible(
-                    child: TRText(
-                      session.status?.name ?? 'Unum',
-                      variant: TRTextVariant.headingSm,
-                      truncate: true,
+                  if (!WindowPane.integrated(context))
+                    Flexible(
+                      child: TRText(
+                        session.status?.name ?? 'Unum',
+                        variant: TRTextVariant.headingSm,
+                        truncate: true,
+                      ),
                     ),
-                  ),
                 ],
               ),
               actions: [
