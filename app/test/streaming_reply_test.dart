@@ -24,6 +24,45 @@ void main() {
     ),
   );
 
+  testWidgets('only newly completed replies fade the action rail', (tester) async {
+    final fade = find.descendant(of: find.byType(ReplyActions), matching: find.byType(Opacity)).first;
+    double opacity() => tester.widget<Opacity>(fade).opacity;
+    await tester.pumpWidget(reply('Live'));
+    await tester.pumpWidget(reply('Live', done: true));
+    expect(opacity(), 0);
+    await tester.pump(TRMotion.slow ~/ 2);
+    expect(opacity(), inExclusiveRange(0, 1));
+    await tester.pump(TRMotion.slow);
+    expect(opacity(), 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(reply('History', done: true));
+    expect(opacity(), 1);
+    await tester.pumpWidget(reply('Live', reduce: true));
+    await tester.pumpWidget(reply('Live', reduce: true, done: true));
+    expect(find.byType(CopyIconButton), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(ReplyActions), matching: find.byType(TweenAnimationBuilder<double>)),
+      findsNothing,
+    );
+  });
+
+  for (final density in TRUiDensity.values) {
+    testWidgets('reply actions keep their space at $density', (tester) async {
+      Widget render(bool done) => TRUiDensityScope(
+        density: density,
+        child: reply('Final line', done: done),
+      );
+      await tester.pumpWidget(render(false));
+      final rect = tester.getRect(find.byType(TRChatResponse));
+      expect(find.byType(CopyIconButton), findsNothing);
+      await tester.pumpWidget(render(true));
+      expect(find.byType(CopyIconButton), findsOneWidget);
+      expect(tester.getRect(find.byType(TRChatResponse)), rect);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(TRChatResponse)), rect);
+    });
+  }
+
   String visible(WidgetTester tester) => tester.widget<ChatMarkdown>(find.byType(ChatMarkdown)).data;
 
   testWidgets('compact code previews preserve the complete text and expose the last line', (tester) async {

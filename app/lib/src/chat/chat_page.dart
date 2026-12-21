@@ -989,6 +989,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                   focusNode: _inputFocus,
                                   enabled: !secureEntry,
                                   running: _running,
+                                  showStopProgress: _synced && !_approvalNeeded.value,
                                   onStop: _synced && !_stopping ? _stop : null,
                                   // The draft stays editable while the socket reconnects.
                                   sendEnabled: canSend,
