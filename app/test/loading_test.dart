@@ -176,6 +176,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(notes ? 'No saved notes.' : 'No files exchanged yet.'), findsOneWidget);
       if (notes) {
+        await tester.tap(find.byIcon(LucideIcons.search));
+        await tester.pumpAndSettle();
         await tester.enterText(find.byType(EditableText), '  meeting  ');
         await tester.pump(const Duration(milliseconds: 310));
         await tester.pumpAndSettle();
