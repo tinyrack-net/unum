@@ -7,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
 import 'actions.dart';
+import 'gallery_motion.dart';
 import 'source.dart';
 import 'preview.dart';
 import 'renderers.dart';
@@ -143,13 +144,14 @@ class _Viewer extends StatefulWidget {
   State<_Viewer> createState() => _ViewerState();
 }
 
-class _ViewerState extends State<_Viewer> {
+class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
   late int index = widget.initialIndex;
   FileSource get file => widget.files[index];
   late Future<Preview> future = loadPreview(file);
   bool busy = false, controlsVisible = true;
   bool filmstrip = false;
-  int direction = 0;
+  Preview? current;
+  late final motion = GalleryMotion(this, widget.files, select);
   final focus = FocusNode();
 
   @override
@@ -157,10 +159,18 @@ class _ViewerState extends State<_Viewer> {
     super.initState();
     // A split viewer can open while the chat composer still owns focus.
     focus.requestFocus();
+    prepare();
+  }
+
+  void prepare() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) motion.prepare(index);
+    });
   }
 
   @override
   void dispose() {
+    motion.dispose();
     focus.dispose();
     super.dispose();
   }
@@ -170,19 +180,22 @@ class _ViewerState extends State<_Viewer> {
     if (target == index) return;
     setState(() {
       controlsVisible = true;
-      direction = (target - index).sign;
+      current = null;
       index = target;
       future = loadPreview(file);
     });
+    prepare();
   }
 
   @override
   Widget build(BuildContext context) {
+    motion.reduced = MediaQuery.disableAnimationsOf(context);
     final gallery = widget.files.length > 1
         ? ViewerGallery(
             index,
             widget.files.length,
-            select,
+            (target) => motion.select(index, target, current),
+            motion: motion,
             filmstripVisible: filmstrip,
             toggleFilmstrip: () => setState(() => filmstrip = !filmstrip),
           )
@@ -215,7 +228,7 @@ class _ViewerState extends State<_Viewer> {
 
   Widget panel(BuildContext context, AsyncSnapshot<Preview> snapshot, ViewerGallery? gallery) {
     final file = this.file;
-    final preview = snapshot.data;
+    final preview = current = snapshot.data;
     final l = context.l10n;
     final external = file.canExport && !kIsWeb && canHandOff(file.name);
     Future<void> save([bool open = false]) async {
@@ -246,7 +259,9 @@ class _ViewerState extends State<_Viewer> {
       if (file.name.contains('.') && file.extension.length <= 10) file.extension.toUpperCase(),
       if (size != null) byteLabel(size),
     ].join('  ·  ');
-    final image = preview?.kind == FileKind.image;
+    final image =
+        preview?.kind == FileKind.image ||
+        (gallery != null && preview == null && error == null && motion.raster(file));
     final immersive = image || preview?.kind == FileKind.video;
     final compact =
         TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
@@ -324,7 +339,9 @@ class _ViewerState extends State<_Viewer> {
               ),
             )
           : preview == null
-          ? const Center(child: TRSpinner())
+          ? image
+                ? motion.loading(index)
+                : const Center(child: TRSpinner())
           : preview.kind == FileKind.unknown
           ? Center(
               child: Column(
@@ -355,40 +372,24 @@ class _ViewerState extends State<_Viewer> {
               toggleControls: () => setState(() => controlsVisible = !controlsVisible),
             ),
     );
-    // Animate only the new, resolved preview. An outgoing subtree would keep
-    // stale bytes, controls and even a playing media session alive.
-    if (direction != 0 && preview != null) {
-      final reduced = MediaQuery.disableAnimationsOf(context);
-      final travel = Offset(TRSpacing.twoExtraLarge / MediaQuery.sizeOf(context).width, 0);
-      final slide = Tween<Offset>(begin: direction > 0 ? travel : -travel, end: Offset.zero);
-      body = ClipRect(
-        child: TweenAnimationBuilder<double>(
-          tween: Tween(begin: reduced ? 1.0 : 0.0, end: 1.0),
-          duration: reduced ? Duration.zero : TRMotion.slow,
-          curve: TRMotion.easeOut,
-          builder: (_, value, child) => reduced
-              ? child!
-              : SlideTransition(
-                  position: AlwaysStoppedAnimation(slide.transform(value)),
-                  child: Opacity(opacity: value, child: child),
-                ),
-          child: body,
-        ),
+    if (gallery != null && image && preview == null) {
+      body = Stack(
+        fit: StackFit.expand,
+        children: [
+          motion.viewport(index, null, body),
+          if (controlsVisible)
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: ViewerControls(gallery: gallery),
+            ),
+        ],
       );
-    }
-    if (gallery != null && !image) {
-      var distance = 0.0;
-      body = GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onHorizontalDragStart: (_) => distance = 0,
-        onHorizontalDragUpdate: (details) => distance += details.delta.dx,
-        onHorizontalDragEnd: (_) => gallery.swipe(Offset(distance, 0)),
-        child: Column(
-          children: [
-            Expanded(child: body),
-            if (preview?.kind != FileKind.pdf) ViewerControls(gallery: gallery),
-          ],
-        ),
+    } else if (gallery != null && !image && preview?.kind != FileKind.pdf) {
+      body = Column(
+        children: [
+          Expanded(child: motion.viewport(index, preview, body)),
+          ViewerControls(gallery: gallery),
+        ],
       );
     }
     if (immersive) {

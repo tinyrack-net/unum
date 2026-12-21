@@ -206,13 +206,13 @@ void main() {
     expect(controller.value.getMaxScaleOnAxis(), greaterThan(1));
     expect((controller.toScene(point) - point).distance, lessThan(.01));
     final before = controller.value.getTranslation().x;
-    await t.drag(canvas, const Offset(-110, 0));
+    await t.drag(canvas, const Offset(-145, 0));
     await t.pumpAndSettle();
     expect(controller.value.getTranslation().x, lessThan(before));
     expect(find.text('one.png'), findsOneWidget);
     await doubleTap(t, point);
     expect(controller.value.isIdentity(), isTrue);
-    await t.drag(canvas, const Offset(-110, 0));
+    await t.drag(canvas, const Offset(-145, 0));
     await t.pumpAndSettle();
     expect(find.text('two.png'), findsOneWidget);
     expect(transform(t).value.isIdentity(), isTrue);
@@ -267,6 +267,89 @@ void main() {
     expect(find.text('three.png'), findsOneWidget);
     expect(canvas, findsOneWidget);
     expect(find.byType(TRCodeBlock), findsNothing);
+  });
+
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('held drag tracks pixels, reverses and settles in a $width workspace', (t) async {
+      final files = [photo('one.png'), photo('two.png'), photo('three.png')];
+      await open(t, files[1], files, width: width);
+      final rect = t.getRect(canvas);
+      final toolbar = t.getRect(find.byType(TRToolbar));
+      final finger = await t.startGesture(rect.center);
+      await finger.moveBy(const Offset(-100, 0));
+      await t.pump();
+      expect(t.getRect(canvas).left, closeTo(rect.left - 100, .01));
+      expect(t.getRect(find.byType(TRToolbar)), toolbar);
+      await t.pump(const Duration(milliseconds: 450));
+      expect(t.getRect(canvas).left, closeTo(rect.left - 100, .01));
+      await finger.moveBy(const Offset(150, 0));
+      await t.pump();
+      expect(t.getRect(canvas).left, closeTo(rect.left + 50, .01));
+      await finger.up();
+      await t.pumpAndSettle();
+      expect(t.getRect(canvas), rect);
+      expect(find.text('two.png'), findsOneWidget);
+      final next = await t.startGesture(rect.center);
+      await next.moveBy(Offset(-rect.width * .4, 0));
+      await t.pump();
+      await next.up();
+      await t.pump();
+      await t.pump();
+      expect(t.getRect(canvas).left, closeTo(rect.left + rect.width * .6, .01));
+      await t.pumpAndSettle();
+      expect(find.text('three.png'), findsOneWidget);
+      expect(t.getRect(canvas), rect);
+    });
+  }
+
+  testWidgets('edge resistance, cancellation, fast flick and interruption', (t) async {
+    final files = [photo('one.png'), photo('two.png')];
+    await open(t, files.first, files);
+    final finger = await t.startGesture(t.getCenter(canvas));
+    await finger.moveBy(const Offset(140, 0));
+    await t.pump();
+    expect(t.getTopLeft(canvas).dx, inExclusiveRange(0, 140));
+    await finger.moveBy(const Offset(-300, 0));
+    await t.pump();
+    await finger.cancel();
+    await t.pumpAndSettle();
+    expect(find.text('one.png'), findsOneWidget);
+    await t.fling(canvas, const Offset(-85, 0), 1100);
+    await t.pumpAndSettle();
+    expect(find.text('two.png'), findsOneWidget);
+    await t.tap(find.byIcon(LucideIcons.chevronLeft));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 60));
+    final x = t.getTopLeft(canvas).dx;
+    expect(x, inExclusiveRange(-390, -30));
+    final grab = await t.startGesture(const Offset(160, 400));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(t.getTopLeft(canvas).dx, closeTo(x, .01));
+    await grab.moveBy(const Offset(-40, 0));
+    await t.pump();
+    expect(t.getTopLeft(canvas).dx, closeTo(x - 40, .01));
+    await grab.up();
+    await t.pumpAndSettle();
+    expect(find.text('two.png'), findsOneWidget);
+  });
+
+  testWidgets('only neighbouring derivatives are requested, never media or distant originals', (t) async {
+    final reads = <int>[];
+    final files = List.generate(
+      7,
+      (i) => FileSource(
+        'image$i.png',
+        () async => throw StateError('original'),
+        thumbnail: () async {
+          reads.add(i);
+          return null;
+        },
+        size: 9000000,
+      ),
+    );
+    files[3] = photo('selected.png');
+    await open(t, files[3], files);
+    expect(reads, [2, 4]);
   });
 
   final strip = find.byIcon(LucideIcons.galleryHorizontal);
@@ -327,7 +410,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('two.png'), findsOneWidget);
     expect(transform(t).value.isIdentity(), isTrue);
-    await t.drag(canvas, const Offset(110, 0));
+    await t.drag(canvas, const Offset(145, 0));
     await t.pumpAndSettle();
     expect(find.text('one.png'), findsOneWidget);
     final labels = t.widgetList<TRIconButton>(find.byType(TRIconButton)).map((b) => b.label);
