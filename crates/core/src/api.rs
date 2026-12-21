@@ -84,8 +84,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/conversations/{id}/restore", post(restore_conversation))
         .route("/conversations/{id}", delete(delete_conversation))
         .route("/conversations/{id}/branch", post(branch_conversation))
-        // An older server would silently ignore edit fields and rerun the original.
-        .route("/conversations/{id}/edit", post(branch_conversation))
+        .route("/conversations/{id}/regenerate", post(regenerate_conversation))
         .route("/settings/features", get(note_api::settings).patch(note_api::configure))
         .route("/subagents/{id}/stop", post(stop_subagent))
         .route("/schedules", get(schedules::index).post(schedules::create).put(schedules::configure))
@@ -2022,42 +2021,58 @@ async fn branch_conversation(
         .get(id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown conversation"))?;
-    let (conv, retry) = app.conversations.branch(&source, &req, &app.attachments).await.map_err(|err| {
-        if err.is::<chat::InvalidBranch>() {
-            ApiError::new(StatusCode::BAD_REQUEST, err)
-        } else {
-            ApiError::from(err)
-        }
-    })?;
-    if let Some(unum_proto::client::TranscriptItem::User { text, route, attachments }) = retry {
-        let start = async {
-            let selection = route.map(|m| ModelSelection::Pinned {
-                provider: m.provider,
-                model: m.model,
-                context_window: m.context_window,
-            });
-            let (llm, model) =
-                resolve_model(&app, Some(&conv), selection).await.map_err(anyhow::Error::msg)?;
-            let deps = turn_deps(&app, &conv, llm(conv.id)).await?;
-            chat::prepare_turn(&conv, text, None, model, false, attachments).await?;
-            Ok::<_, anyhow::Error>(deps)
-        }
-        .await;
-        match start {
-            Ok(deps) => {
-                let running = conv.clone();
-                tokio::spawn(async move {
-                    let _ = chat::execute_turn(running, deps, None, None).await;
-                });
-            }
-            Err(err) => {
-                app.conversations.delete(conv.id).await?;
-                app.attachments.delete_conversation(conv.id).await?;
-                return Err(err.into());
-            }
-        }
+    // Legacy clients promise a separate chat in their confirmation dialog.
+    if req.regenerate {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Update Unum to regenerate in place"));
     }
-    Ok(Json(conv.summary()))
+    let fork = app.conversations.branch(&source, &req, &app.attachments).await.map_err(branch_error)?;
+    Ok(Json(fork.summary()))
+}
+
+fn branch_error(err: anyhow::Error) -> ApiError {
+    if err.is::<chat::InvalidBranch>() {
+        ApiError::new(StatusCode::BAD_REQUEST, err)
+    } else {
+        ApiError::from(err)
+    }
+}
+
+async fn regenerate_conversation(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<Uuid>,
+    Json(req): Json<unum_proto::client::BranchRequest>,
+) -> ApiResult<ConversationSummary> {
+    let source = app
+        .conversations
+        .get(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown conversation"))?;
+    // A disconnected HTTP client must not cancel a rewrite between swapping
+    // the live state, committing it, and starting the turn.
+    tokio::spawn(async move { regenerate(app, source, req).await }).await.map_err(anyhow::Error::from)?
+}
+
+async fn regenerate(
+    app: AppState,
+    source: Arc<Conversation>,
+    req: unum_proto::client::BranchRequest,
+) -> ApiResult<ConversationSummary> {
+    let id = source.id;
+    let plan = app.conversations.regeneration(&source, &req, &app.attachments).await.map_err(branch_error)?;
+    let selection = plan.route().map(|m| ModelSelection::Pinned {
+        provider: m.provider,
+        model: m.model,
+        context_window: m.context_window,
+    });
+    let (llm, model) = resolve_model(&app, Some(&source), selection).await.map_err(anyhow::Error::msg)?;
+    let deps = turn_deps(&app, &source, llm(id)).await?;
+    plan.start(model).await?;
+    let summary = source.summary();
+    tokio::spawn(async move {
+        let _ = chat::execute_turn(source, deps, None, None).await;
+    });
+    Ok(Json(summary))
 }
 
 async fn delete_conversation(

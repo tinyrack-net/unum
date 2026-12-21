@@ -624,8 +624,8 @@ class CoreApi {
     String? editedText,
     List<String>? keepAttachments,
   }) async {
-    // Fail closed against servers that ignore unknown regeneration fields.
-    final action = editedText != null || keepAttachments != null ? 'edit' : 'branch';
+    // Older servers fork even on retry. Never silently fall back to that behavior.
+    final action = regenerate ? 'regenerate' : 'branch';
     final body = await _json(
       _http.post(
         config.http('/api/conversations/$id/$action'),

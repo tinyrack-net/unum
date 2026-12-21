@@ -454,13 +454,12 @@ impl Conversations {
     }
 
     /// Slice each log independently: a single model message can produce many UI blocks.
-    pub async fn branch(
+    async fn slice(
         &self,
         source: &Conversation,
         request: &unum_proto::client::BranchRequest,
         files: &crate::attachments::Attachments,
-    ) -> Result<(Arc<Conversation>, Option<TranscriptItem>)> {
-        let _save = source.save.lock().await;
+    ) -> Result<Stored> {
         let (item_base, history_base) = source.with(|st| (st.persisted.item_base, st.persisted.history_base));
         let mut prefix_items = source.prefix::<TranscriptItem>("items", item_base).await?;
         let mut prefix_history = source.prefix::<Message>("history", history_base).await?;
@@ -485,21 +484,11 @@ impl Conversations {
             let mut prompts = original.history.iter().enumerate().filter(|(_, m)| m.role == "user");
             let (prompt, _) = prompts.nth(request.turn).context("Missing user message")?;
             let limit = prompts.next().map_or(original.history.len(), |(i, _)| i);
-            let mut summary = original.summary.clone();
-            summary.id = Uuid::new_v4();
-            summary.created_at = now();
-            summary.updated_at = summary.created_at;
-            summary.title = format!("⑂ {}", summary.title);
             original.items.truncate(if request.regenerate { start + 1 } else { end });
             original.history.truncate(if request.regenerate { prompt + 1 } else { limit });
-            original.summary = summary;
             Ok(original)
         })?;
-        drop(_save);
-        let id = stored.summary.id;
         files.mark_removed(source.id, &mut stored.items).await?;
-        // Filter the private copy before duplicating objects. prepare_turn rebuilds
-        // the retry's model message (including images) from this transcript item.
         if request.edited_text.is_some() || request.keep_attachments.is_some() {
             if !request.regenerate {
                 bail!(InvalidBranch("Editing requires regeneration"));
@@ -520,6 +509,25 @@ impl Conversations {
                 bail!(InvalidBranch("Enter a message or retain an attachment"));
             }
         }
+        Ok(stored)
+    }
+
+    pub async fn branch(
+        &self,
+        source: &Conversation,
+        request: &unum_proto::client::BranchRequest,
+        files: &crate::attachments::Attachments,
+    ) -> Result<Arc<Conversation>> {
+        anyhow::ensure!(!request.regenerate, "Regeneration must stay in the source conversation");
+        let mut stored = {
+            let _guard = source.save.lock().await;
+            self.slice(source, request, files).await?
+        };
+        let id = Uuid::new_v4();
+        stored.summary.id = id;
+        stored.summary.created_at = now();
+        stored.summary.updated_at = stored.summary.created_at;
+        stored.summary.title = format!("⑂ {}", stored.summary.title);
         let result = async {
             let mut messages = stored.history.iter_mut().filter(|m| m.role == "user");
             for item in &mut stored.items {
@@ -551,20 +559,26 @@ impl Conversations {
                     ));
                 }
             }
-            let retry = if request.regenerate {
-                stored.history.pop();
-                stored.items.pop()
-            } else {
-                None
-            };
-            let c = self.insert(stored).await?;
-            Ok((c, retry))
+            self.insert(stored).await
         }
         .await;
         if result.is_err() {
             files.delete_conversation(id).await?;
         }
         result
+    }
+
+    /// Hold the same admission lock through model resolution and the atomic rewrite.
+    pub async fn regeneration<'a>(
+        &self,
+        source: &'a Conversation,
+        request: &unum_proto::client::BranchRequest,
+        files: &crate::attachments::Attachments,
+    ) -> Result<Regeneration<'a>> {
+        anyhow::ensure!(request.regenerate, "Regeneration required");
+        let guard = source.save.lock().await;
+        let stored = self.slice(source, request, files).await?;
+        Ok(Regeneration { source, guard, stored })
     }
 
     pub async fn archive(&self, id: Uuid) -> Result<bool> {
@@ -1836,6 +1850,45 @@ fn user_message(text: &str, attachments: &[unum_proto::client::Attachment]) -> R
     Ok(message)
 }
 
+pub struct Regeneration<'a> {
+    source: &'a Conversation,
+    guard: tokio::sync::MutexGuard<'a, ()>,
+    stored: Stored,
+}
+
+impl Regeneration<'_> {
+    pub fn route(&self) -> Option<TurnModel> {
+        match self.stored.items.last() {
+            Some(TranscriptItem::User { route, .. }) => route.clone(),
+            _ => None,
+        }
+    }
+
+    pub async fn start(mut self, model: TurnModel) -> Result<()> {
+        let conv = self.source;
+        let Some(TranscriptItem::User { text, route, attachments }) = self.stored.items.last_mut() else {
+            bail!("Missing user turn");
+        };
+        *route = Some(model);
+        *self.stored.history.last_mut().context("Missing prompt")? = user_message(text, attachments)?;
+        let previous = conv.with(|st| -> Result<_> {
+            anyhow::ensure!(!st.deleted && st.activity.is_none(), "Conversation unavailable or busy");
+            anyhow::ensure!(st.queue.pending.is_empty(), "Messages are already queued");
+            let progress = st.persisted.replacement(&self.stored);
+            Ok((
+                std::mem::replace(&mut st.stored, self.stored),
+                std::mem::replace(&mut st.persisted, progress),
+                std::mem::take(&mut st.costs),
+            ))
+        })?;
+        if let Err(err) = prepare_locked(conv, &self.guard, None, false, None, None).await {
+            conv.with(|st| (st.stored, st.persisted, st.costs) = previous);
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
 pub async fn prepare_turn(
     conv: &Conversation,
     text: String,
@@ -1884,6 +1937,7 @@ async fn prepare_locked(
             st.stored.items.len(),
             st.stored.history.len(),
             st.stored.usage.clone(),
+            st.persisted.replacing,
         );
         st.begin();
         st.unattended = scheduled;
@@ -1918,7 +1972,26 @@ async fn prepare_locked(
         });
         return Err(e);
     }
-    conv.with(|st| conv.emit_locked(st, CoreToClient::Activity { activity: st.activity.clone().unwrap() }));
+    if previous.6 {
+        // Replace the old answer on every open device before the first new delta.
+        let opened = conv.snapshot(true);
+        let _ = conv.events.send(CoreToClient::Opened {
+            id: Some(conv.id),
+            request_id: None,
+            revision: opened.revision,
+            usage: None,
+            item_start: opened.item_start,
+            turn_start: opened.turn_start,
+            items: opened.items,
+            running: true,
+            result_seq: opened.result_seq,
+            activity: opened.activity,
+        });
+    } else {
+        conv.with(|st| {
+            conv.emit_locked(st, CoreToClient::Activity { activity: st.activity.clone().unwrap() })
+        });
+    }
     Ok(())
 }
 pub async fn execute_turn(
@@ -1976,7 +2049,7 @@ mod recovery_tests {
     use unum_proto::client::ChatCommand;
 
     #[tokio::test]
-    async fn branch_edits_only_the_retry_and_copies_only_kept_files() -> Result<()> {
+    async fn regeneration_reuses_the_original_files_and_validates_before_replacing() -> Result<()> {
         let db = Db::connect("sqlite::memory:").await?;
         let chats = Conversations::load(db.clone()).await?;
         let source = chats.create("test", None).await?;
@@ -1997,7 +2070,7 @@ mod recovery_tests {
             json!({"turn":0,"regenerate":true,"keep_attachments":[a.id]}),
         ] {
             let req = serde_json::from_value(bad)?;
-            assert!(matches!(chats.branch(&source, &req, &files).await, Err(e) if e.is::<InvalidBranch>()));
+            assert!(matches!(chats.slice(&source, &req, &files).await, Err(e) if e.is::<InvalidBranch>()));
         }
         for (body, expected, names) in [
             (
@@ -2009,15 +2082,39 @@ mod recovery_tests {
             (json!({"turn":1,"regenerate":true}), "original", vec!["a.txt", "b.txt"]),
         ] {
             let req = serde_json::from_value(body)?;
-            let (branch, retry) = chats.branch(&source, &req, &files).await?;
+            let mut plan = chats.regeneration(&source, &req, &files).await?;
+            let retry = plan.stored.items.pop();
             let Some(TranscriptItem::User { text, attachments, .. }) = retry else { panic!("missing retry") };
             assert_eq!(text, expected);
             assert_eq!(attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), names);
-            assert!(attachments.iter().all(|f| f.id != a.id && f.id != b.id));
-            assert_eq!(files.list(branch.id).await?.len(), names.len());
-            assert_eq!(branch.open().items.len(), 1);
+            assert!(attachments.iter().all(|f| f.id == a.id || f.id == b.id));
+            assert_eq!(plan.stored.items.len(), 1);
         }
         assert_eq!(source.open().items.len(), 3);
+        assert_eq!(files.list(source.id).await?.len(), 2);
+        source.persist().await?;
+        let req = serde_json::from_value(json!({"turn":1,"regenerate":true}))?;
+        let model = TurnModel { provider: Uuid::nil(), model: "mock".into(), context_window: None };
+        let mut live = source.open();
+        sqlx::query("CREATE TRIGGER reject_retry BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END").execute(&chats.db.pool).await?;
+        assert!(chats.regeneration(&source, &req, &files).await?.start(model.clone()).await.is_err());
+        assert_eq!(source.open().items.len(), 3);
+        assert_eq!(source.active_history().2.len(), 3);
+        assert!(!source.open().running);
+        assert!(live.events.try_recv().is_err());
+        assert_eq!(chats.transcript(source.id, 3, 50).await?.unwrap().items.len(), 3);
+        sqlx::query("DROP TRIGGER reject_retry").execute(&chats.db.pool).await?;
+        sqlx::query("CREATE TRIGGER immutable_prefix BEFORE INSERT ON conversation_entries WHEN NEW.position=0 BEGIN SELECT RAISE(FAIL,'prefix rewritten'); END").execute(&chats.db.pool).await?;
+        chats.regeneration(&source, &req, &files).await?.start(model).await?;
+        assert!(
+            matches!(live.events.recv().await?, CoreToClient::Opened { id: Some(id), running: true, items, .. } if id == source.id && items.len() == 2)
+        );
+        source.finish(None).await?;
+        let reloaded = Conversations::load(chats.db.clone()).await?;
+        let chat = reloaded.get(source.id).await?.unwrap();
+        assert_eq!(chat.open().items.len(), 2);
+        assert_eq!(chat.active_history().2.len(), 2);
+        assert_eq!(reloaded.list().await?.len(), 1);
         assert_eq!(files.list(source.id).await?.len(), 2);
         Ok(())
     }

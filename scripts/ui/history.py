@@ -173,6 +173,40 @@ async def inspect(browser, token, cid, device, width, height):
         await page.close()
 
 
+async def regenerate_answer(browser, token, device, width, height):
+    page = await browser.new_page(viewport={'width': width, 'height': height}, color_scheme='light')
+    page.set_default_timeout(12000)
+    await page.add_init_script(f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
+                               f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));")
+    host = page.locator('flt-semantics-host')
+    retry = host.get_by_role('button', name='Regenerate answer', exact=True)
+    try:
+        await page.goto(BASE)
+        await page.locator('flt-semantics-placeholder').evaluate('el => el.click()')
+        await host.get_by_role('textbox', name='Message Unum').click()
+        await page.wait_for_timeout(200)
+        await page.keyboard.type('Check status @say All systems ready.')
+        await page.keyboard.press('Enter')
+        await retry.wait_for()
+        cid = page.url.split('/c/')[1]
+        await retry.click()
+        await host.get_by_role('button', name='Cancel', exact=True).last.wait_for()
+        for theme in ['light', 'dark']:
+            await page.emulate_media(color_scheme=theme)
+            await page.wait_for_timeout(350)
+            await page.screenshot(path=OUT / f'{device}-regenerate-{theme}.png')
+        async with page.expect_response(lambda r: r.url.endswith('/regenerate')) as response:
+            await retry.last.click()
+        assert (await (await response.value).json())['id'] == cid
+        await host.get_by_role('button', name='Branch from here').wait_for()
+        assert page.url.endswith('/c/' + cid)
+        await page.wait_for_timeout(350)
+        await page.screenshot(path=OUT / f'{device}-regenerated.png')
+        print('ok:', device, 'regenerate keeps the same conversation', flush=True)
+    finally:
+        await page.close()
+
+
 async def retry_failed_turn(browser, token, device, width, height):
     page = await browser.new_page(viewport={'width': width, 'height': height}, color_scheme='dark')
     page.set_default_timeout(12000)
@@ -235,8 +269,10 @@ async def main():
         try:
             await asyncio.gather(retry_failed_turn(browser, token, 'desktop', 1280, 800),
                                  retry_failed_turn(browser, token, 'mobile', 390, 844))
+            await asyncio.gather(regenerate_answer(browser, token, 'desktop', 1280, 800),
+                                 regenerate_answer(browser, token, 'mobile', 390, 844))
             chats = httpx.get(BASE + '/api/conversations', headers={'Authorization': 'Bearer ' + token})
-            assert len(chats.raise_for_status().json()) == 4, 'retry created an extra conversation'
+            assert len(chats.raise_for_status().json()) == 6, 'retry created an extra conversation'
             await inspect(browser, token, cid, 'desktop', 1280, 800)
             await inspect(browser, token, mobile, 'mobile', 390, 844)
         finally:

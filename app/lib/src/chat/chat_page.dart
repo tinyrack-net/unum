@@ -1441,6 +1441,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       editedText = result.text;
       keepAttachments = result.keepAttachments;
     } else if (regenerate) {
+      final last = _items.lastOrNull;
       final confirmed = await showTRAlertDialog<bool>(
         context: context,
         builder: (context) => TRAlertDialog(
@@ -1456,7 +1457,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           ],
         ),
       );
-      if (confirmed != true || !mounted || !_synced || _open != id || _running || _branching) return;
+      if (confirmed != true ||
+          !mounted ||
+          !_synced ||
+          _open != id ||
+          _running ||
+          _branching ||
+          last != _items.lastOrNull) {
+        return;
+      }
     }
     setState(() => _branching = true);
     try {
@@ -1467,7 +1476,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         editedText: editedText,
         keepAttachments: keepAttachments,
       );
-      if (!mounted) return;
+      if (!mounted || regenerate) return;
       widget.session.addConversation(chat);
       if (id == _open) HomeShell.openConversation(context, chat.id);
     } on ApiException catch (e) {

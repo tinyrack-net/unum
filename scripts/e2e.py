@@ -1140,24 +1140,25 @@ async def conversation_checks(c: httpx.AsyncClient, token: str, h: dict):
         check((await ch.open(cid))["items"] == opened["items"], "restore preserves transcript and identity")
 
     branch_url = f"{BASE}/api/conversations/{cid}/branch"
-    for regenerate in [False, True]:
-        response = await c.post(branch_url, headers=h, json={"turn": 0, "regenerate": regenerate})
-        response.raise_for_status()
-        branch = response.json()["id"]
-        async with Chat(token) as ch:
-            snapshot = await ch.open(branch)
-            if snapshot["running"]:
-                while (await ch.recv(timeout=5))["type"] != "turn_done":
-                    pass
-                snapshot = await ch.open(branch)
-            check(branch != cid and snapshot["items"] == opened["items"][:2],
-                  f"branch preserves exactly the selected turn (regenerate={regenerate})")
-        async with Chat(token) as ch:
-            check((await ch.open(cid))["items"] == opened["items"], "original remains unchanged")
-        (await c.post(f"{base}/{branch}/archive", headers=h)).raise_for_status()
-        (await c.delete(f"{base}/{branch}", headers=h)).raise_for_status()
-        check((await c.post(f"{base}/{branch}/restore", headers=h)).status_code == 404,
-              "deleting an archived branch is permanent")
+    branch = (await c.post(branch_url, headers=h, json={"turn": 0, "regenerate": False})).raise_for_status().json()["id"]
+    async with Chat(token) as ch:
+        check(branch != cid and (await ch.open(branch))["items"] == opened["items"][:2], "only fork creates a new chat")
+        check((await ch.open(cid))["items"] == opened["items"], "fork leaves the original unchanged")
+        response = await c.post(f"{base}/{cid}/regenerate", headers=h, json={"turn": 0, "regenerate": True})
+        check(response.raise_for_status().json()["id"] == cid, "regeneration keeps the same chat")
+        reset = await ch.recv(5)
+        check(reset["type"] == "opened" and reset["running"] and reset["items"] == opened["items"][:1],
+              "open viewer replaces the answer before streaming")
+        while (await ch.recv(timeout=5))["type"] != "turn_done":
+            pass
+        check((await ch.open(cid))["items"] == opened["items"][:2], "retry replaces the answer and later turns")
+        # Other suites are creating unrelated chats concurrently.
+        related = {x["id"] for x in (await c.get(base, headers=h)).json() if x["title"].endswith("Count to 30")}
+        check(related == {cid, branch}, "retry does not add a conversation")
+    (await c.post(f"{base}/{branch}/archive", headers=h)).raise_for_status()
+    (await c.delete(f"{base}/{branch}", headers=h)).raise_for_status()
+    check((await c.post(f"{base}/{branch}/restore", headers=h)).status_code == 404,
+          "deleting an archived branch is permanent")
     check((await c.post(branch_url, headers=h, json={"turn": 99, "regenerate": False})).is_error,
           "invalid branch point rejected")
 

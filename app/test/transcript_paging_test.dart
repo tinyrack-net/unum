@@ -75,9 +75,16 @@ class _Backend implements LocalBackend {
       responses.add(response);
       return response.future;
     }
-    if (req.url.path == '/api/conversations/demo/branch' || req.url.path == '/api/conversations/demo/edit') {
+    if (req.url.path == '/api/conversations/demo/branch' ||
+        req.url.path == '/api/conversations/demo/regenerate') {
       branchPaths.add(req.url.path);
       branches.add(jsonDecode(req.body));
+      if (req.url.path.endsWith('/regenerate')) {
+        return http.Response(
+          jsonEncode({'id': 'demo', 'title': 'Test', 'created_at': 1, 'updated_at': 2}),
+          200,
+        );
+      }
       return http.Response('{}', 400);
     }
     return http.Response.fromStream(await demo.client.send(http.Request(req.method, req.url)));
@@ -348,12 +355,12 @@ void main() {
     await t.pumpAndSettle();
     expect(b.branches, isEmpty);
     expect(b.branchPaths, isEmpty);
-    await t.tap(find.widgetWithText(TRButton, 'Send in new chat'));
+    await t.tap(find.widgetWithText(TRButton, 'Send edit'));
     await t.pumpAndSettle();
     expect(b.branches, [
       {'turn': 37, 'regenerate': true, 'edited_text': 'Revised', 'keep_attachments': []},
     ]);
-    expect(b.branchPaths, ['/api/conversations/demo/edit']);
+    expect(b.branchPaths, ['/api/conversations/demo/regenerate']);
     await t.pumpWidget(const SizedBox());
   });
   testWidgets('regenerate targets the absolute turn before any history has been loaded', (t) async {
@@ -370,7 +377,26 @@ void main() {
     expect(b.branches, [
       {'turn': 37, 'regenerate': true},
     ]);
+    expect(b.branchPaths, ['/api/conversations/demo/regenerate']);
     expect(b.requests, isEmpty);
+    b.socket.frames.add(
+      CoreEvent.fromJson({
+        'type': 'opened',
+        'id': 'demo',
+        'revision': 2,
+        'running': true,
+        'item_start': 74,
+        'turn_start': 37,
+        'items': [
+          {'type': 'user', 'text': 'Question 37'},
+        ],
+      }),
+    );
+    b.socket.frames.add(CoreEvent.fromJson({'type': 'assistant_delta', 'text': 'Replacement'}));
+    b.socket.frames.add(CoreEvent.fromJson({'type': 'turn_done', 'stopped': false}));
+    await t.pumpAndSettle();
+    expect(find.text('Question 37'), findsOneWidget);
+    expect(t.widgetList<ChatMarkdown>(find.byType(ChatMarkdown)).map((w) => w.data), ['Replacement']);
     await t.pumpWidget(const SizedBox());
   });
   testWidgets('scrolling up preserves the visible anchor through consecutive prepends', (t) async {
