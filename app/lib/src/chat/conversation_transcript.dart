@@ -78,6 +78,11 @@ class _ConversationTranscript extends StatefulWidget {
 }
 
 class _ConversationTranscriptState extends State<_ConversationTranscript> {
+  // Item identity survives page prepends. A replacement snapshot or a new
+  // layout gets fresh estimates; discarded items are not retained.
+  var _heights = Expando<TranscriptExtent>();
+  (double, double, bool)? _layout;
+
   CoreApi get api => widget.session.api;
   Widget _actions(int turn, String text, {required bool latest}) =>
       widget.actions?.call(turn, text, latest: latest) ??
@@ -180,6 +185,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     final children = <Widget>[
       if (widget.leading case final leading?) ...[leading, const SizedBox(height: TRSpacing.medium)],
     ];
+    final sources = <int, _Item>{};
     // Tools that only exist to ask the user are shown as their request card.
     final current = widget.items.reversed.takeWhile((i) => i is! _UserItem);
     final waiting = current.any((i) => i is _RequestItem && i.state is RequestPending);
@@ -227,6 +233,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       if (prev != null) children.add(SizedBox(height: _gap(prev, item)));
       if (identical(item, widget.snapshotStart)) split = children.length;
       if (identical(item, widget.anchor)) anchorIndex = children.length;
+      sources[children.length] = item;
       if (item is _RunItem) {
         children.add(_batchCard(batches[item.run.batch]!));
       } else if (grouped && item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
@@ -312,8 +319,32 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
                   child: Column(mainAxisSize: MainAxisSize.min, children: rows.sublist(start)),
                 ),
               ];
+        final width = constraints.maxWidth.clamp(1.0, TRChatTypography.columnWidth).toDouble();
+        final font = MediaQuery.textScalerOf(context).scale(TRChatTypography.body.fontSize!);
+        final layout = (width, font, grouped);
+        if (_layout != layout) {
+          _layout = layout;
+          _heights = Expando<TranscriptExtent>();
+        }
+        final extents = <TranscriptExtent>[
+          for (var i = 0; i < content.length; i++)
+            if (i == start)
+              TranscriptExtent(constraints.deflate(padding).maxHeight)
+            else if (sources[i] case final item?)
+              _heights[item] ??= TranscriptExtent(_estimate(item, width, font))
+            else
+              TranscriptExtent(
+                children[i] is SizedBox
+                    ? (children[i] as SizedBox).height ?? TRSpacing.twoExtraLarge
+                    : TRSpacing.twoExtraLarge,
+              ),
+        ];
         if (widget.itemStart == 0 && widget.snapshotStart == null) {
-          return ListView(controller: widget.scroll, padding: padding, children: content);
+          return ListView.custom(
+            controller: widget.scroll,
+            padding: padding,
+            childrenDelegate: TranscriptDelegate(content, extents),
+          );
         }
         // Grow upward from the original snapshot. Its rows keep their scroll
         // coordinates even for unmeasured, variable-height pages and live deltas.
@@ -341,13 +372,43 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
               ),
               const SliverToBoxAdapter(child: SizedBox(height: TRSpacing.large)),
             ],
-            if (split > 0) SliverList.list(children: content.sublist(0, split).reversed.toList()),
-            SliverList.list(key: center, children: content.sublist(split)),
+            if (split > 0)
+              SliverList(
+                delegate: TranscriptDelegate(
+                  content.sublist(0, split).reversed.toList(),
+                  extents.sublist(0, split).reversed.toList(),
+                ),
+              ),
+            SliverList(
+              key: center,
+              delegate: TranscriptDelegate(content.sublist(split), extents.sublist(split)),
+            ),
             SliverToBoxAdapter(child: SizedBox(height: inset.bottom)),
           ],
         );
       },
     );
+  }
+
+  // Only used before first layout, never to constrain the actual row.
+  double _estimate(_Item item, double width, double font) {
+    final available = (width - 2 * TRSpacing.extraLarge).clamp(1.0, width);
+    if (item is _ImageItem && item.ratio != null && item.ratio! > 0) {
+      return available.clamp(1.0, TRMeasurements.inlinePanelWidth) / item.ratio!;
+    }
+    final text = switch (item) {
+      _AssistantItem(:final text) || _UserItem(:final text) || _TaskItem(:final text) => text,
+      _ => null,
+    };
+    if (text == null) return TRSpacing.twoExtraLarge;
+    final columns = (available / (font * .55)).floor().clamp(1, 1000);
+    var lines = 0;
+    for (final line in text.split('\n')) {
+      lines += line.isEmpty ? 1 : (line.length / columns).ceil();
+    }
+    return lines * font * TRChatTypography.body.height! +
+        TRSpacing.twoExtraLarge +
+        (item is _AssistantItem ? TRSpacing.extraSmall : 0);
   }
 
   double _gap(_Item previous, _Item? next) {

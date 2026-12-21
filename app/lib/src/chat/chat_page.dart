@@ -43,6 +43,7 @@ import 'chat_markdown.dart';
 import 'streaming_reply.dart';
 import 'frame_buffer.dart';
 import 'transcript_scroll.dart';
+import 'transcript_extent.dart';
 import 'request_card.dart';
 import 'result_visibility.dart';
 import 'model_picker.dart';
