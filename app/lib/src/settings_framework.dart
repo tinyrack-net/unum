@@ -78,11 +78,11 @@ final class Editing extends SettingsPattern {
 /// viewers and editors instead supply a title specific to their own task.
 class SettingsHeading {
   const SettingsHeading.category(SettingsCategory category) : _category = category, _title = null;
-  SettingsHeading.secondary(String title) : this._custom(Text(title));
-  const SettingsHeading._custom(Widget title) : _title = title, _category = null;
+  SettingsHeading.secondary(String title) : this._custom(TRPaneTitle.text(title));
+  const SettingsHeading._custom(TRPaneTitle title) : _title = title, _category = null;
 
   final SettingsCategory? _category;
-  final Widget? _title;
+  final TRPaneTitle? _title;
 }
 
 class SettingsPage extends StatelessWidget {
@@ -101,7 +101,7 @@ class SettingsPage extends StatelessWidget {
   /// A lazy workspace supplies its own scrolling body, including inline errors.
   SettingsPage.workspace({
     required Workspace this.pattern,
-    required Widget title,
+    required TRPaneTitle title,
     required Widget this.viewport,
     this.leading,
     super.key,
@@ -116,7 +116,7 @@ class SettingsPage extends StatelessWidget {
   /// A bounded document owns its scrolling and uses the entire settings pane.
   SettingsPage.document({
     required this.pattern,
-    required Widget title,
+    required TRPaneTitle title,
     required this.children,
     this.leading,
     this.error,
@@ -137,9 +137,9 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final category = heading._category;
-    final header = TRPaneHeader(
-      title: category == null ? heading._title! : Text(category.label(context.l10n)),
-      leading: leading,
+    final header = TRPaneHeader.standard(
+      title: category == null ? heading._title! : TRPaneTitle.text(category.label(context.l10n)),
+      leading: leading == null ? null : TRPaneLeading.custom(leading!),
       contentMaxWidth: document ? null : pageMaxWidth,
       paneActions: pattern.actions,
     );

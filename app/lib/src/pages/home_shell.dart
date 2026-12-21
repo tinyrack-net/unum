@@ -491,46 +491,53 @@ class _Sidebar extends StatelessWidget {
       children: [
         Expanded(
           child: WindowPane(
-            header: TRPaneHeader(
+            header: TRPaneHeader.standard(
               leadingAlignment: TRPaneHeaderLeadingAlignment.box,
               leading: WindowPane.integrated(context)
-                  ? WindowPane.leading(
-                      HomeShell._toggle(context),
-                      paneWidth: TRMeasurements.sidebarCompactWidth,
+                  ? TRPaneLeading.custom(
+                      WindowPane.leading(
+                        HomeShell._toggle(context),
+                        paneWidth: TRMeasurements.sidebarCompactWidth,
+                      ),
                     )
                   : null,
-              title: Row(
-                spacing: TRSpacing.medium,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (!WindowPane.integrated(context)) const _Logo(),
-                  // Unknown activity may also belong to a global chat. Don't
-                  // attribute overflow to a particular folder or section.
-                  if (unmatched != null)
-                    Semantics(
-                      label: unmatched.label(context.l10n),
-                      child: TRTooltip(
-                        message: unmatched.label(context.l10n),
-                        child: unmatched.marker(context),
+              title: TRPaneTitle.custom(
+                Row(
+                  spacing: TRSpacing.medium,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!WindowPane.integrated(context)) const _Logo(),
+                    // Unknown activity may also belong to a global chat. Don't
+                    // attribute overflow to a particular folder or section.
+                    if (unmatched != null)
+                      Semantics(
+                        label: unmatched.label(context.l10n),
+                        child: TRTooltip(
+                          message: unmatched.label(context.l10n),
+                          child: unmatched.marker(context),
+                        ),
                       ),
-                    ),
-                  if (!WindowPane.integrated(context))
-                    Flexible(
-                      child: TRText(
-                        session.status?.name ?? 'Unum',
-                        variant: TRTextVariant.headingSm,
-                        truncate: true,
+                    if (!WindowPane.integrated(context))
+                      Flexible(
+                        child: TRText(
+                          session.status?.name ?? 'Unum',
+                          variant: TRTextVariant.headingSm,
+                          truncate: true,
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-              actions: [
-                if (mobile)
-                  TRAppShellClose(icon: Icon(LucideIcons.x), label: context.l10n.homeCloseNavigation)
-                else
-                  TRIconButton(
-                    appearance: TRAppearance.ghost,
-                    icon: const Icon(LucideIcons.squarePen),
+              trailing: mobile
+                  ? TRPaneTrailing.custom([
+                      TRAppShellClose(icon: Icon(LucideIcons.x), label: context.l10n.homeCloseNavigation),
+                    ])
+                  : null,
+              paneActions: [
+                if (!mobile)
+                  TRPaneAction(
+                    iconOnly: true,
+                    icon: LucideIcons.squarePen,
                     label: context.l10n.chatNewConversation,
                     onPressed: newChat,
                   ),

@@ -214,11 +214,13 @@ class _ArchiveState extends State<_Archive> {
             itemCount: items.length + 1,
             itemBuilder: (context, i) {
               if (i == 0) {
-                return TRPaneHeader(
-                  title: TRText(
-                    context.l10n.viewerArchiveCount(items.length),
-                    variant: TRTextVariant.label,
-                    color: TRTextColor.muted,
+                return TRPaneHeader.standard(
+                  title: TRPaneTitle.custom(
+                    TRText(
+                      context.l10n.viewerArchiveCount(items.length),
+                      variant: TRTextVariant.label,
+                      color: TRTextColor.muted,
+                    ),
                   ),
                 );
               }

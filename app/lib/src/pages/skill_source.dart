@@ -218,14 +218,13 @@ class _SourceEditorState extends State<_SourceEditor> {
             save: apply,
             child: Column(
               children: [
-                TRPaneHeader(
-                  leading: TRIconButton(
-                    appearance: TRAppearance.ghost,
-                    icon: const Icon(LucideIcons.arrowLeft),
+                TRPaneHeader.standard(
+                  leading: TRPaneLeading.icon(
+                    icon: LucideIcons.arrowLeft,
                     label: l.commonBack,
                     onPressed: () => Navigator.maybePop(context),
                   ),
-                  title: Text(l.skillsRaw),
+                  title: TRPaneTitle.text(l.skillsRaw),
                   paneActions: [
                     TRPaneAction(
                       label: l.skillsApply,

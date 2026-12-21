@@ -389,10 +389,10 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
     });
   }
 
-  Widget densityMenu(AppLocalizations l) => TRMenu.icon(
+  TRPaneTitle densityMenu(AppLocalizations l) => TRPaneTitle.menu(
+    l.settingsFiles,
     label: l.filesDensity,
-    uiSize: TRUiSize.md,
-    icon: const Icon(LucideIcons.grid3x3),
+    icon: LucideIcons.grid3x3,
     menuChildren: [
       TRMenuGroupLabel(child: Text(l.filesDensity)),
       for (final d in _Density.values)
@@ -626,14 +626,10 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
     final gallery = groups.values.expand((group) => group).map(source).toList(growable: false);
     return SettingsPage.workspace(
       title: selecting
-          ? Text(l.filesSelected(selected.length), maxLines: 1, overflow: TextOverflow.ellipsis)
-          : Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(child: Text(l.settingsFiles, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                if (grid) densityMenu(l),
-              ],
-            ),
+          ? TRPaneTitle.text(l.filesSelected(selected.length))
+          : grid
+          ? densityMenu(l)
+          : TRPaneTitle.text(l.settingsFiles),
       leading: widget.leading,
       pattern: Workspace(
         selecting

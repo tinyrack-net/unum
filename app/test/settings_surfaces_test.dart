@@ -122,7 +122,7 @@ void main() {
       ...expected.keys.where((k) => k.startsWith('../')),
     }..removeAll(['home_shell', 'project_dialog', 'setup_page', 'connect_page', 'login_page']);
     final entry = RegExp(
-      r'\b(?:showTR(\w+)|TR(Menu|Select|Popover)|((?:showDialog|showModalBottomSheet|showMenu|showGeneralDialog))|(?:confirmSettings|SettingsDanger)(Danger|Zone))(?=\s*[<.(])',
+      r'\b(?:showTR(\w+)|TR(Menu|Select|Popover|PaneTitle\.menu)|((?:showDialog|showModalBottomSheet|showMenu|showGeneralDialog))|(?:confirmSettings|SettingsDanger)(Danger|Zone))(?=\s*[<.(])',
     );
     final actual = <String, String>{};
     for (final source in sources) {
@@ -141,7 +141,7 @@ void main() {
       final kinds = entry
           .allMatches(code)
           .where((m) => source != '../settings_framework' || m[4] == null)
-          .map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]!);
+          .map((m) => m[2] == 'PaneTitle.menu' ? 'Menu' : m[1] ?? m[2] ?? m[3] ?? m[4]!);
       if (kinds.isNotEmpty) actual[source] = kinds.join(' ');
     }
     expect(actual, expected);

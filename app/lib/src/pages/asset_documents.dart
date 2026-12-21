@@ -722,15 +722,14 @@ class _AssetPageState extends State<_AssetPage> with SettingsEditorController {
             save: busy ? null : save,
             child: Column(
               children: [
-                TRPaneHeader(
+                TRPaneHeader.standard(
                   divider: false,
-                  leading: TRIconButton(
-                    appearance: TRAppearance.ghost,
-                    icon: const Icon(LucideIcons.arrowLeft),
+                  leading: TRPaneLeading.icon(
+                    icon: LucideIcons.arrowLeft,
                     label: context.l10n.commonBack,
                     onPressed: () => Navigator.maybePop(context),
                   ),
-                  title: Text(widget.title),
+                  title: TRPaneTitle.text(widget.title),
                   paneActions: [
                     TRPaneAction(
                       label: context.l10n.commonSave,

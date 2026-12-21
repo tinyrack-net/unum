@@ -718,14 +718,13 @@ class _SearchCommandsState extends State<_SearchCommands> {
             padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
             child: Column(
               children: [
-                TRPaneHeader(
-                  leading: TRIconButton(
-                    appearance: TRAppearance.ghost,
+                TRPaneHeader.standard(
+                  leading: TRPaneLeading.icon(
                     label: l.commonBack,
-                    icon: const Icon(LucideIcons.arrowLeft),
+                    icon: LucideIcons.arrowLeft,
                     onPressed: _close,
                   ),
-                  title: search,
+                  title: TRPaneTitle.custom(search),
                   divider: false,
                 ),
                 Padding(

@@ -287,15 +287,14 @@ class _FullText extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TRSurface.page(
     child: TRFloatingPane(
-      header: TRPaneHeader(
-        leading: TRIconButton(
-          appearance: TRAppearance.ghost,
+      header: TRPaneHeader.standard(
+        leading: TRPaneLeading.icon(
           label: context.l10n.commonBack,
-          icon: const Icon(LucideIcons.arrowLeft),
+          icon: LucideIcons.arrowLeft,
           onPressed: () => Navigator.pop(context),
         ),
-        title: Text(context.l10n.chatViewFullText),
-        actions: [CopyIconButton(text: text, inHeader: true)],
+        title: TRPaneTitle.text(context.l10n.chatViewFullText),
+        trailing: TRPaneTrailing.custom([CopyIconButton(text: text, inHeader: true)]),
       ),
       body: Builder(
         builder: (context) => SelectionArea(

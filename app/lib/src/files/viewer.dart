@@ -265,19 +265,14 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
     final immersive = image || preview?.kind == FileKind.video;
     final compact =
         TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
-    final header = TRPaneHeader(
+    final header = TRPaneHeader.standard(
       leadingAlignment: compact ? TRPaneHeaderLeadingAlignment.glyph : TRPaneHeaderLeadingAlignment.box,
       leading: compact
-          ? TRIconButton(
-              appearance: TRAppearance.ghost,
-              label: l.windowClose,
-              icon: const Icon(LucideIcons.x),
-              onPressed: widget.close,
-            )
+          ? TRPaneLeading.icon(label: l.windowClose, icon: LucideIcons.x, onPressed: widget.close)
           : immersive
           ? null
-          : Icon(icon, color: tint),
-      title: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          : TRPaneLeading.custom(Icon(icon, color: tint)),
+      title: TRPaneTitle.text(file.name),
       description: compact || details.isEmpty
           ? null
           : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),

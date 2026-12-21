@@ -560,32 +560,26 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       leading: widget.leading,
       error: _error,
       retry: _loadFailed || (!_isNew && !dirty && !_saving) ? _load : null,
-      title: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: TRSpacing.small,
-        children: [
-          Flexible(
-            child: ValueListenableBuilder(
-              valueListenable: _name,
-              builder: (_, value, _) => Text(
-                value.text.isNotEmpty
-                    ? value.text
-                    : _isNew
-                    ? l.skillsNewSkill
-                    : l.skillsSkill,
-              ),
-            ),
+      title: TRPaneTitle.accessory(
+        label: ValueListenableBuilder(
+          valueListenable: _name,
+          builder: (_, value, _) => Text(
+            value.text.isNotEmpty
+                ? value.text
+                : _isNew
+                ? l.skillsNewSkill
+                : l.skillsSkill,
           ),
-          TRTooltip(
-            message: l.skillsUseThisSkill,
-            child: TRSwitch(
-              checked: _enabled,
-              semanticLabel: l.skillsUseThisSkill,
-              disabled: _loading || _loadFailed,
-              onCheckedChange: (v) => setState(() => _enabled = v),
-            ),
+        ),
+        trailing: TRTooltip(
+          message: l.skillsUseThisSkill,
+          child: TRSwitch(
+            checked: _enabled,
+            semanticLabel: l.skillsUseThisSkill,
+            disabled: _loading || _loadFailed,
+            onCheckedChange: (v) => setState(() => _enabled = v),
           ),
-        ],
+        ),
       ),
       children: [
         if (_loading)
