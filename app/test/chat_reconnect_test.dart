@@ -150,6 +150,29 @@ void main() {
       await t.pumpWidget(const SizedBox());
     });
   }
+  for (final (name, output, retry) in <(String, List<TranscriptItem>, bool)>[
+    ('partial answer', const [AssistantItem('Checking')], false),
+    ('tool only', const [ToolItem('a', 'env_list', {}, ok: true)], false),
+    ('no output', const [AssistantItem('  '), ErrorItem('503')], true),
+  ]) {
+    testWidgets('restored failure with $name places retry on the correct side', (t) async {
+      final socket = (await _mount(t)).sockets.single;
+      socket.snapshot([
+        const UserItem('previous'),
+        const AssistantItem('Done'),
+        const UserItem('inspect'),
+        ...output,
+        const ErrorItem('503'),
+      ]);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(action('Retry'), retry ? findsOneWidget : findsNothing);
+      expect(action('Edit message'), findsWidgets);
+      expect(action('Copy message'), findsWidgets);
+      expect(action('Regenerate answer'), findsNWidgets(2));
+      await t.pumpWidget(const SizedBox());
+    });
+  }
   testWidgets('rejected first send retries only the unchanged draft and never duplicates the bubble', (
     t,
   ) async {

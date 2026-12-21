@@ -1471,11 +1471,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         failed.item.files.indexed.every((e) => refs[e.$1]['id'] == e.$2.id);
   }
 
-  Widget _userActions(int turn, _UserItem item, bool latest) {
+  Widget _userActions(int turn, _UserItem item, bool unanswered) {
     final local = item == _rejected?.item;
     final enabled = !_branching && !_running && _synced && _sending == null;
     final last = _items.lastOrNull;
-    final retry = local || (latest && last is _ErrorItem && last.turnFailed);
+    final retry = local || (unanswered && last is _ErrorItem && last.turnFailed);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
