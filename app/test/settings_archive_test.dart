@@ -70,17 +70,23 @@ class _Session extends AppSession {
   }
 }
 
-Future<_Session> _open(WidgetTester t) async {
-  final session = _Session();
-  addTearDown(session.dispose);
+Future<void> _show(WidgetTester t, _Session session, {required bool viewer}) async {
   await t.pumpWidget(
     MaterialApp(
       localizationsDelegates: appDelegates,
       theme: TinyrackTheme.light(),
-      home: Scaffold(body: ArchiveSettings(session: session)),
+      home: Scaffold(
+        body: ArchiveSettings(key: ValueKey(viewer), session: session, viewer: viewer),
+      ),
     ),
   );
   await t.pumpAndSettle();
+}
+
+Future<_Session> _open(WidgetTester t, {bool viewer = true}) async {
+  final session = _Session();
+  addTearDown(session.dispose);
+  await _show(t, session, viewer: viewer);
   return session;
 }
 
@@ -107,7 +113,9 @@ void main() {
   });
 
   testWidgets('retention uses archived seconds, confirms the exact maximum and shows expiry', (t) async {
-    final session = await _open(t);
+    final session = await _open(t, viewer: false);
+    expect(find.byType(EditableText), findsNothing);
+    expect(find.text('Chat old'), findsNothing);
     Future<void> select(String current, String next) async {
       await t.tap(find.text(current).first);
       await t.pumpAndSettle();
@@ -126,10 +134,13 @@ void main() {
     await t.tap(find.text('Apply'));
     await t.pumpAndSettle();
     expect(session.api.changes, [(7, 1)]);
+    await _show(t, session, viewer: true);
     expect(find.textContaining('Auto-delete:'), findsOneWidget);
+    await _show(t, session, viewer: false);
     await select('7 days', 'Unlimited');
     await t.pumpAndSettle();
     expect(session.api.changes.last, (0, 0));
+    await _show(t, session, viewer: true);
     expect(find.textContaining('Auto-delete:'), findsNothing);
   });
 

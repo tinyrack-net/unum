@@ -11,12 +11,19 @@ import '../live_resources.dart';
 import '../loading.dart';
 import '../session.dart';
 import '../settings_framework.dart';
-import 'settings_page.dart' show SettingsUp;
+import 'settings_page.dart' show SettingsCategory, SettingsUp;
 
 class ArchiveSettings extends StatefulWidget {
-  const ArchiveSettings({required this.session, this.leading, super.key});
+  const ArchiveSettings({
+    required this.session,
+    this.leading,
+    this.viewer = false,
+    this.autofocus = false,
+    super.key,
+  });
   final AppSession session;
   final Widget? leading;
+  final bool viewer, autofocus;
 
   @override
   State<ArchiveSettings> createState() => _ArchiveSettingsState();
@@ -79,7 +86,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
       count = data.conversations.where((entry) => entry.archivedAt <= cutoff).length;
       if (!await confirmSettingsDanger(
         context,
-        title: l.filesRetention,
+        title: l.archiveRetention,
         description: l.archiveRetentionWarning(period(days), count),
         action: l.commonApply,
       )) {
@@ -156,6 +163,33 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
   Widget buildArchive(BuildContext context) {
     final l = context.l10n;
     final data = archive;
+    if (!widget.viewer) {
+      return SettingsPage(
+        pattern: Workspace([viewerSearchAction(context, l.archiveSearchTitle, SettingsCategory.archive)]),
+        leading: widget.leading,
+        title: Text(l.archiveTitle),
+        error: error,
+        retry: refresh,
+        children: [
+          TRSettingsForm(
+            children: [
+              TRSelect<int>.controlled(
+                presentation: TRSelectPresentation.adaptive(context),
+                label: l.archiveRetention,
+                helperText: l.archiveRetentionHelp,
+                value: data?.days,
+                enabled: data != null && !locked,
+                items: [
+                  for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: period(d)),
+                ],
+                onValueChange: changeDays,
+              ),
+            ],
+          ),
+          viewerLink(context, l.manageArchive, SettingsCategory.archive),
+        ],
+      );
+    }
     final date = DateFormat.yMd(l.localeName);
     final matches = data?.conversations
         .where((entry) {
@@ -169,33 +203,19 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
     return SettingsPage(
       pattern: const Workspace([]),
       leading: widget.leading,
-      title: Text(l.archiveTitle),
+      title: Text(l.manageArchive),
       error: error,
       retry: refresh,
+      searchBar: SettingsSearch.live(
+        controller: search,
+        autofocus: widget.autofocus,
+        placeholder: l.archiveSearch,
+        onChanged: (value) => setState(() {
+          query = value.trim().toLowerCase();
+          limit = 50;
+        }),
+      ),
       children: [
-        TRSettingsForm(
-          children: [
-            TRSelect<int>.controlled(
-              presentation: TRSelectPresentation.adaptive(context),
-              label: l.filesRetention,
-              helperText: l.archiveRetentionHelp,
-              value: data?.days,
-              enabled: data != null && !locked,
-              items: [
-                for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: period(d)),
-              ],
-              onValueChange: changeDays,
-            ),
-            SettingsSearch.live(
-              controller: search,
-              placeholder: l.archiveSearch,
-              onChanged: (value) => setState(() {
-                query = value.trim().toLowerCase();
-                limit = 50;
-              }),
-            ),
-          ],
-        ),
         if (data == null && busy)
           LoadingRegion(
             child: TRSettingsGroup(

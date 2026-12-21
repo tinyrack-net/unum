@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'settings_page.dart' show SettingsCategory;
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
@@ -19,7 +22,16 @@ import '../loading.dart';
 import '../widgets.dart';
 
 class NotesPage extends StatefulWidget {
-  const NotesPage({required this.session, this.leading, this.id, this.project, super.key});
+  const NotesPage({
+    required this.session,
+    this.leading,
+    this.id,
+    this.project,
+    this.viewer = false,
+    this.autofocus = false,
+    super.key,
+  });
+  final bool viewer, autofocus;
   final String? id, project;
   final AppSession session;
   final Widget? leading;
@@ -33,13 +45,17 @@ class _NotesPageState extends State<NotesPage>
   AppSession get actionSession => widget.session;
   @override
   void reload() {
-    if (!editing) run(() => load(term: appliedSearch));
+    if (viewing) _request();
   }
 
+  bool get viewing => widget.viewer && !editing;
   bool get editing => widget.id != null;
   @override
   bool get dirty =>
-      initialized && (title.text != (current?.title ?? '') || body.text != (current?.content ?? ''));
+      initialized &&
+      ((widget.id == 'new' && project != widget.project) ||
+          title.text != (current?.title ?? '') ||
+          body.text != (current?.content ?? ''));
   @override
   bool get saving => busy && initialized;
 
@@ -62,34 +78,89 @@ class _NotesPageState extends State<NotesPage>
   void initState() {
     super.initState();
     if (editing) protect(widget.session, SettingsDraft.note);
-    access = widget.session.queries.peek(Queries.noteAccess);
-    projects = widget.session.queries.peek(Queries.projects) ?? [];
-    final cached = widget.session.queries.peek(Queries.notes);
-    if (!editing && widget.project == null && cached != null && access != null) {
-      initialized = true;
-      notes = cached.$1;
-      more = cached.$2;
+    project = widget.project;
+    final queries = widget.session.queries;
+    if (viewing || editing) {
+      projects = queries.peek(Queries.projects) ?? [];
+    } else {
+      access = queries.peek(Queries.noteAccess);
+      initialized = access != null;
     }
-
+    if (viewing) {
+      search.addListener(_searchChanged);
+      final cached = queries.peek(Queries.notes);
+      if (project == null && cached != null) {
+        initialized = true;
+        notes = cached.$1;
+        more = cached.$2;
+      }
+    }
     initialize();
-    watchResources(widget.session, {'notes', 'projects', 'settings'}, _sync);
+    watchResources(widget.session, viewing || editing ? {'notes', 'projects'} : {'settings'}, _sync);
   }
 
+  Timer? _debounce;
+  String _input = '';
+  bool _composing = false, _queued = false, _syncing = false;
   int _revision = 0;
-  bool _changingAccess = false, _syncFailed = false;
+  bool _syncFailed = false;
+
+  // A composing-only change (including commit) need not fire onChanged.
+  void _searchChanged() {
+    final value = search.value;
+    final composing = value.isComposingRangeValid && !value.composing.isCollapsed;
+    if (_input == value.text && composing == _composing) return;
+    _input = value.text;
+    _composing = composing;
+    _revision++;
+    _debounce?.cancel();
+    if (!composing) {
+      _debounce = Timer(const Duration(milliseconds: 300), () {
+        _debounce = null;
+        _request();
+      });
+    }
+  }
+
+  bool get _waiting => _composing || (_debounce?.isActive ?? false);
+  void _request() {
+    _queued = true;
+    _drain();
+  }
+
+  void _drain() {
+    if (!mounted || !_queued || busy || _syncing || _waiting) return;
+    _queued = false;
+    if (!initialized) {
+      initialize();
+    } else {
+      run(load);
+    }
+  }
 
   Future<void> _sync() async {
-    if (busy) throw const RetryResource();
-    // Never seed a draft from a different revision once its editor is mounted.
+    if (busy || _waiting || _queued) throw const RetryResource();
     if (editing) {
-      if (initialized) return;
-      await initialize();
+      if (!initialized) await initialize();
       if (!initialized) throw const RetryResource();
       return;
     }
     final revision = _revision;
+    _syncing = true;
     try {
-      await _readList(revision);
+      if (viewing) {
+        await _readList(revision);
+      } else {
+        final permission = await widget.session.queries.fresh(Queries.noteAccess);
+        if (!mounted) return;
+        if (busy || revision != _revision) throw const RetryResource();
+        setState(() {
+          access = permission;
+          initialized = true;
+          if (_syncFailed) error = null;
+          _syncFailed = false;
+        });
+      }
     } on ApiException catch (e) {
       if (mounted && !busy && revision == _revision && error == null) {
         setState(() {
@@ -98,45 +169,45 @@ class _NotesPageState extends State<NotesPage>
         });
       }
       rethrow;
+    } finally {
+      _syncing = false;
+      _drain();
     }
   }
 
-  Future<void> _readList(int revision, {bool foreground = false}) async {
-    void check() {
-      if (!foreground && (busy || revision != _revision)) throw const RetryResource();
-    }
-
+  Future<void> _readList(int revision) async {
     final folders = await widget.session.queries.fresh(Queries.projects);
-    if (!mounted) return;
-    check();
-    final permission = await widget.session.queries.fresh(Queries.noteAccess);
     final scope = folders.any((p) => p.id == project) ? project : null;
     final results = <Note>[];
     bool hasMore;
     do {
       if (!mounted) return;
-      check();
+      if (revision != _revision) throw const RetryResource();
       final page = await api.searchNotes(scope, appliedSearch, results.length);
       results.addAll(page.$1);
       hasMore = page.$2 && page.$1.isNotEmpty;
     } while (hasMore && results.length < notes.length);
     if (!mounted) return;
-    check();
+    if (revision != _revision) throw const RetryResource();
     setState(() {
       projects = folders;
       project = scope;
-      access = permission;
       notes = results;
       more = hasMore;
       initialized = true;
       _syncFailed = false;
-      if (!_changingAccess) error = null;
+      error = null;
     });
   }
 
   Future<void> initialize() => run(() async {
-    project = widget.project;
+    if (!editing && !viewing) {
+      access = await widget.session.queries.fetch(Queries.noteAccess);
+      initialized = true;
+      return;
+    }
     projects = await widget.session.queries.fetch(Queries.projects);
+    if (!mounted) return;
     if (editing) {
       if (widget.id != 'new') current = await api.readNote(widget.id!, project);
       if (!mounted) return;
@@ -145,13 +216,13 @@ class _NotesPageState extends State<NotesPage>
       initialized = true;
       return;
     }
-    access = await widget.session.queries.fetch(Queries.noteAccess);
     initialized = true;
-    await load();
+    if (!_waiting && !_queued) await load();
   });
 
   @override
   void dispose() {
+    _debounce?.cancel();
     search.dispose();
     title.dispose();
     body.dispose();
@@ -163,26 +234,32 @@ class _NotesPageState extends State<NotesPage>
     _revision++;
     appending = false;
     fetching = false;
+    if (_queued) scheduleMicrotask(_drain);
   }
 
-  Future<void> load({bool append = false, String? term}) async {
+  Future<void> load({bool append = false}) async {
     _syncFailed = false;
-    _changingAccess = false;
-    if (!mounted) return;
-    setState(() {
-      appending = append;
-      fetching = true;
-    });
-    term ??= append ? appliedSearch : search.text.trim();
-    final (rows, hasMore) = project == null && term.isEmpty && !append
-        ? await widget.session.queries.fetch(Queries.notes)
-        : await api.searchNotes(project, term, append ? notes.length : 0);
-    appliedSearch = term;
-    notes = append ? [...notes, ...rows] : rows;
-    more = hasMore;
+    appending = append;
+    fetching = true;
+    final revision = _revision;
+    final term = search.text.trim();
+    try {
+      final (rows, hasMore) = project == null && term.isEmpty && !append
+          ? await widget.session.queries.fetch(Queries.notes)
+          : await api.searchNotes(project, term, append ? notes.length : 0);
+      if (!mounted || revision != _revision) return;
+      appliedSearch = term;
+      notes = append ? [...notes, ...rows] : rows;
+      more = hasMore;
+    } on Exception catch (e) {
+      if (revision == _revision || (e is ApiException && e.unauthorized)) rethrow;
+    }
   }
 
-  void open(Note? note) => context.go(Routes.note(note?.id ?? 'new', note == null ? project : note.project));
+  void open(Note? note) {
+    context.go(Routes.note(note?.id ?? 'new', note == null ? project : note.project, fromViewer: viewing));
+  }
+
   Future<void> remove(Note note) async {
     final ok = await confirmSettingsDanger(
       context,
@@ -203,7 +280,39 @@ class _NotesPageState extends State<NotesPage>
     final scope = current == null ? project : current!.project;
     String label(String? id) =>
         id == null ? context.l10n.notesGlobal : projects.where((p) => p.id == id).firstOrNull?.name ?? id;
+    final l = context.l10n;
+    Widget scopePicker() => TRSelect<String>.controlled(
+      label: l.scheduleScope,
+      presentation: TRSelectPresentation.adaptive(context),
+      enabled: initialized && !busy,
+      value: project ?? '',
+      items: [
+        TRSelectItem(value: '', label: l.notesGlobal),
+        for (final p in projects) TRSelectItem(value: p.id, label: p.name),
+      ],
+      onValueChange: (v) {
+        if (v == null || v == (project ?? '')) return;
+        setState(() {
+          project = v.isEmpty ? null : v;
+          if (viewing) {
+            _revision++;
+            notes = [];
+            more = false;
+          }
+        });
+        if (viewing) _request();
+      },
+    );
+    final hasScope = projects.isNotEmpty || project != null;
     return SettingsPage(
+      searchBar: viewing
+          ? SettingsSearch.live(
+              controller: search,
+              autofocus: widget.autofocus,
+              placeholder: l.notesSearch,
+              onChanged: (_) => _searchChanged(),
+            )
+          : null,
       pattern: editing
           ? Editing(
               label: context.l10n.commonSave,
@@ -224,28 +333,27 @@ class _NotesPageState extends State<NotesPage>
                     ),
             )
           : Collection(
-              create: (label: context.l10n.notesNew, invoke: !initialized || busy ? null : () => open(null)),
+              secondary: [if (!viewing) viewerSearchAction(context, l.notesSearch, SettingsCategory.notes)],
+              create: (label: l.notesNew, invoke: () => open(null)),
             ),
       leading: widget.leading,
       title: Text(
         !editing
-            ? context.l10n.notesTitle
+            ? (viewing ? l.manageNotes : l.notesTitle)
             : widget.id == 'new'
             ? context.l10n.notesNew
             : context.l10n.notesSingle,
       ),
       error: error,
-      retry: !initialized
-          ? initialize
-          : editing
+      retry: viewing
+          ? _request
+          : editing && initialized
           ? null
-          : _syncFailed
-          ? () => run(() => _readList(_revision, foreground: true))
-          : () => run(load),
+          : initialize,
       children: [
         if (editing && (initialized || busy)) ...[
           TRText(
-            '${label(scope)} · ${context.l10n.notesMarkdown}',
+            widget.id == 'new' && hasScope ? l.notesMarkdown : '${label(scope)} · ${l.notesMarkdown}',
             color: TRTextColor.muted,
             variant: TRTextVariant.bodySm,
           ),
@@ -262,7 +370,10 @@ class _NotesPageState extends State<NotesPage>
             )
           else ...[
             TRSettingsForm(
-              children: [TRTextField(label: context.l10n.notesName, controller: title, enabled: !busy)],
+              children: [
+                if (widget.id == 'new' && hasScope) scopePicker(),
+                TRTextField(label: context.l10n.notesName, controller: title, enabled: !busy),
+              ],
             ),
             MarkdownDraft(
               controller: body,
@@ -272,90 +383,58 @@ class _NotesPageState extends State<NotesPage>
               enabled: !busy,
             ),
           ],
-        ] else if (!editing && (initialized || busy)) ...[
-          TRSettingsForm(
-            children: [
-              if (!initialized && busy)
-                TRNavigationRow.staticContent(
-                  label: Text(context.l10n.notesAccess),
-                  description: const LoadingLine(.4),
-                )
-              else if (initialized)
-                TRSelect<String>.controlled(
-                  label: context.l10n.notesAccess,
-                  presentation: TRSelectPresentation.adaptive(context),
-                  enabled: !busy,
-                  value: access,
-                  items: [
-                    TRSelectItem(value: 'off', label: context.l10n.mcpOff),
-                    TRSelectItem(value: 'read', label: context.l10n.commonReadOnly),
-                    TRSelectItem(value: 'read_write', label: context.l10n.environmentsReadWrite),
-                  ],
-                  onValueChange: (v) {
-                    if (v != null && v != access) {
-                      run(() async {
-                        _syncFailed = false;
-                        _changingAccess = true;
-                        await api.setNoteAccess(v);
-                        _changingAccess = false;
-                        access = v;
-                      });
-                    }
-                  },
-                ),
-            ],
-          ),
-          TRText(context.l10n.notesAccessHint, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
-          TRNavigationSection(
-            label: Semantics(header: true, child: Text(context.l10n.notesSaved)),
-            child: TRSettingsForm(
+        ] else if (!editing && !viewing) ...[
+          if (initialized || busy) ...[
+            TRSettingsForm(
               children: [
-                if (projects.isNotEmpty || project != null)
+                if (!initialized && busy)
+                  TRNavigationRow.staticContent(
+                    label: Text(context.l10n.notesAccess),
+                    description: const LoadingLine(.4),
+                  )
+                else if (initialized)
                   TRSelect<String>.controlled(
-                    label: context.l10n.scheduleScope,
+                    label: context.l10n.notesAccess,
                     presentation: TRSelectPresentation.adaptive(context),
-                    enabled: initialized && !busy,
-                    value: project ?? '',
+                    enabled: !busy,
+                    value: access,
                     items: [
-                      TRSelectItem(value: '', label: context.l10n.notesGlobal),
-                      for (final p in projects) TRSelectItem(value: p.id, label: p.name),
+                      TRSelectItem(value: 'off', label: context.l10n.mcpOff),
+                      TRSelectItem(value: 'read', label: context.l10n.commonReadOnly),
+                      TRSelectItem(value: 'read_write', label: context.l10n.environmentsReadWrite),
                     ],
                     onValueChange: (v) {
-                      if (v != null && v != (project ?? "")) {
+                      if (v != null && v != access) {
                         run(() async {
-                          project = v.isEmpty ? null : v;
-                          notes = [];
-                          more = false;
-                          await load();
+                          _syncFailed = false;
+                          await api.setNoteAccess(v);
+                          access = v;
                         });
                       }
                     },
                   ),
-                SettingsSearch.remote(
-                  placeholder: context.l10n.notesSearch,
-                  controller: search,
-                  applied: appliedSearch,
-                  enabled: initialized && !busy,
-                  submit: () => run(load),
-                ),
               ],
             ),
-          ),
-          TRText(context.l10n.notesScopeHint, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
+            TRText(context.l10n.notesAccessHint, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
+          ],
+          viewerLink(context, l.manageNotes, SettingsCategory.notes),
+        ] else if (viewing) ...[
+          if (hasScope) ...[
+            TRSettingsForm(children: [scopePicker()]),
+          ],
           if (notes.isEmpty && busy && (!initialized || fetching))
             const LoadingRegion(
               child: LoadingRows(settings: true, description: true, trailing: Icon(LucideIcons.chevronRight)),
             ),
-          if (notes.isEmpty && !busy && error == null)
+          if (notes.isEmpty && !busy && !_waiting && !_queued && error == null)
             SettingsEmptyState.action(
-              context.l10n.notesEmpty,
+              appliedSearch.isEmpty ? l.notesNone : l.notesEmpty,
               description: appliedSearch.isEmpty ? context.l10n.notesNew : context.l10n.filesClear,
               onPressed: () {
                 if (appliedSearch.isEmpty) {
                   open(null);
                 } else {
                   search.clear();
-                  run(load);
                 }
               },
             ),
@@ -382,7 +461,11 @@ class _NotesPageState extends State<NotesPage>
               builder: (context, value, _) => value.text.trim() != appliedSearch
                   ? const SizedBox.shrink()
                   : TRButton(
-                      onPressed: busy ? null : () => run(() => load(append: true)),
+                      onPressed: busy || _waiting
+                          ? null
+                          : () {
+                              if (!_syncing && !_queued && !_waiting) run(() => load(append: true));
+                            },
                       child: Text(context.l10n.commonLoadMore),
                     ),
             ),

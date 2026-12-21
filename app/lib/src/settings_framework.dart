@@ -1,3 +1,8 @@
+import 'package:go_router/go_router.dart';
+
+import 'pages/settings_page.dart' show SettingsCategory;
+import 'router.dart';
+
 import 'package:flutter/services.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -75,13 +80,14 @@ class SettingsPage extends StatelessWidget {
     required this.title,
     required this.children,
     this.leading,
+    this.searchBar,
     this.error,
     this.retry,
     super.key,
   });
   final SettingsPattern pattern;
   final Widget title;
-  final Widget? leading;
+  final Widget? leading, searchBar;
   final String? error;
   // Only pass a read operation. Failed mutations must not be replayed.
   final VoidCallback? retry;
@@ -89,6 +95,7 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final body = PageBody(
+      pinned: searchBar,
       keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
       header: TRPaneHeader(
         title: title,
@@ -210,82 +217,59 @@ class SettingsEmptyState extends StatelessWidget {
   }
 }
 
-/// Live lists filter on change. Remote searches submit explicitly and keep
-/// the applied query separate from a newly typed draft until the request wins.
+TRPaneAction viewerSearchAction(BuildContext context, String label, SettingsCategory category) =>
+    TRPaneAction(
+      iconOnly: true,
+      label: label,
+      icon: LucideIcons.search,
+      onPressed: () => context.go(Routes.viewer(category), extra: true),
+    );
+
+Widget viewerLink(BuildContext context, String label, SettingsCategory category, {Widget? description}) =>
+    TRSettingsGroup(
+      children: [
+        TRNavigationRow(
+          label: Text(label),
+          description: description,
+          onPressed: () => context.go(Routes.viewer(category)),
+        ),
+      ],
+    );
+
 class SettingsSearch extends StatelessWidget {
   const SettingsSearch.live({
-    required this.onChanged,
+    required this.controller,
     required this.placeholder,
-    this.controller,
+    required this.onChanged,
     this.autofocus = false,
     super.key,
-  }) : applied = null,
-       submit = null,
-       enabled = true;
-  const SettingsSearch.remote({
-    required TextEditingController this.controller,
-    required String this.applied,
-    required VoidCallback this.submit,
-    required this.placeholder,
-    required this.enabled,
-    super.key,
-  }) : autofocus = false,
-       onChanged = null;
-  final TextEditingController? controller;
+  });
+  final TextEditingController controller;
   final String placeholder;
-  final ValueChanged<String>? onChanged;
-  final String? applied;
-  final VoidCallback? submit;
-  final bool autofocus, enabled;
+  final ValueChanged<String> onChanged;
+  final bool autofocus;
   @override
-  Widget build(BuildContext context) {
-    final input = controller;
-    if (input == null) {
-      return TRTextField(
-        placeholder: placeholder,
-        autofocus: autofocus,
-        onChanged: onChanged,
-        textInputAction: TextInputAction.search,
-      );
-    }
-    return ValueListenableBuilder(
-      valueListenable: input,
-      builder: (context, value, _) {
-        final remote = submit != null;
-        final clear = remote ? applied!.isNotEmpty && value.text.trim() == applied : value.text.isNotEmpty;
-        return TRTextField(
-          controller: input,
-          placeholder: placeholder,
-          enabled: enabled,
-          autofocus: autofocus,
-          leadingIcon: remote ? null : LucideIcons.search,
-          onChanged: onChanged,
-          trailingAction: clear
-              ? TRFieldAction(
-                  icon: LucideIcons.x,
-                  label: context.l10n.filesClear,
-                  onPressed: !enabled
-                      ? null
-                      : () {
-                          input.clear();
-                          onChanged?.call('');
-                          submit?.call();
-                        },
-                )
-              : remote
-              ? TRFieldAction(
-                  icon: LucideIcons.search,
-                  label: context.l10n.commonSearch,
-                  onPressed: enabled ? submit : null,
-                )
-              : null,
-          onEditingComplete: remote ? input.clearComposing : null,
-          onSubmitted: remote ? (_) => submit!() : null,
-          textInputAction: TextInputAction.search,
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: controller,
+    builder: (context, value, _) => TRTextField(
+      controller: controller,
+      placeholder: placeholder,
+      autofocus: autofocus,
+      leadingIcon: LucideIcons.search,
+      onChanged: onChanged,
+      trailingAction: value.text.isEmpty
+          ? null
+          : TRFieldAction(
+              icon: LucideIcons.x,
+              label: context.l10n.filesClear,
+              onPressed: () {
+                controller.clear();
+                onChanged('');
+              },
+            ),
+      textInputAction: TextInputAction.search,
+    ),
+  );
 }
 
 /// Single-flight for pages with one write lane. Resource-scoped mutations

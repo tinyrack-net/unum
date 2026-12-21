@@ -465,7 +465,7 @@ async def main():
         saved = await pending.value
         assert saved.suggested_filename == 'system.txt' and (await saved.path()).read_bytes() == data
         print('attachment download OK')
-        await page.goto(BASE + '/settings/files')
+        await page.goto(BASE + '/settings/files/browse')
         await page.locator('flt-semantics-placeholder').evaluate('(e) => e.click()')
         await host.get_by_text('system.txt', exact=False).first.or_(host.get_by_label('system.txt', exact=False).first).first.wait_for()
         for size, w, h in [('desktop', 1280, 800), ('mobile', 390, 844)]:

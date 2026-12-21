@@ -236,8 +236,15 @@ class ErrorAlert extends StatelessWidget {
 /// Standard page body: header, then a scrollable column of sections with a
 /// readable max width.
 class PageBody extends StatelessWidget {
-  const PageBody({required this.header, required this.children, this.keepTitle = false, super.key});
+  const PageBody({
+    required this.header,
+    required this.children,
+    this.keepTitle = false,
+    this.pinned,
+    super.key,
+  });
   final bool keepTitle;
+  final Widget? pinned;
 
   final Widget header;
   final List<Widget> children;
@@ -252,24 +259,40 @@ class PageBody extends StatelessWidget {
         density: TRUiDensityScope.of(context),
         controlSize: TRUiDensityScope.controlSizeOf(context),
         child: Builder(
-          builder: (context) => ListView(
-            padding: const EdgeInsets.symmetric(
-              horizontal: TRSpacing.large,
-              vertical: TRSpacing.extraLarge,
-            ).add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
-            children: [
-              Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: pageMaxWidth),
-                  child: Column(
+          builder: (context) {
+            Widget content(Widget child) => Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: pageMaxWidth),
+                child: child,
+              ),
+            );
+            final insets = EdgeInsets.only(
+              top: TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge,
+              left: TRSpacing.large,
+              right: TRSpacing.large,
+            );
+            final list = ListView(
+              padding: pinned == null
+                  ? insets.copyWith(bottom: TRSpacing.extraLarge)
+                  : const EdgeInsets.symmetric(horizontal: TRSpacing.large, vertical: TRSpacing.large),
+              children: [
+                content(
+                  Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: TRSpacing.large,
                     children: children,
                   ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            );
+            if (pinned == null) return list;
+            return Column(
+              children: [
+                Padding(padding: insets, child: content(pinned!)),
+                Expanded(child: list),
+              ],
+            );
+          },
         ),
       ),
     );

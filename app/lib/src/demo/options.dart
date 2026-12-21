@@ -62,7 +62,7 @@ const listPaths = {
 };
 
 String? listPath(String id) =>
-    listPaths[id.startsWith('env.') ? 'env' : id.replaceFirst(RegExp(r'\.empty$'), '')];
+    listPaths[id.startsWith('env.') ? 'env' : id.replaceFirst(RegExp(r'\.(empty|browse)$'), '')];
 
 Set<DemoFlag> availableFlags(String id) {
   if (id.startsWith('chat.') && id != 'chat.new') {

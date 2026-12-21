@@ -47,7 +47,7 @@ async def main():
             page.on('pageerror', lambda e: errors.append(str(e)))
             await page.add_init_script(f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
                                        f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));")
-            await page.goto(BASE + '/settings/files')
+            await page.goto(BASE + '/settings/files/browse')
             await page.wait_for_selector('flt-semantics-placeholder', state='attached')
             await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
             host = page.locator('flt-semantics-host')
@@ -56,7 +56,8 @@ async def main():
                 await report.wait_for(timeout=6000)
                 for name, choice in [('Filters', 'Received'), ('Unlimited', '1 year')]:
                     if name == 'Unlimited':
-                        await host.get_by_role('button', name='File settings', exact=True).click(timeout=3000)
+                        await host.get_by_role('button', name='Back', exact=True).last.click(timeout=3000)
+                        await page.wait_for_url('**/settings/files')
                     await host.get_by_role('button', name=name, exact=False).last.click(timeout=3000)
                     option = host.get_by_text(choice, exact=True).or_(host.get_by_label(choice, exact=True)).first
                     await option.wait_for(timeout=3000)
@@ -70,8 +71,9 @@ async def main():
                         await page.keyboard.press('Escape')
                     await option.wait_for(state='hidden', timeout=3000)
                     if name == 'Unlimited':
-                        await host.get_by_role('button', name='Cancel', exact=True).click(timeout=3000)
-                    assert page.url.endswith('/settings/files')
+                        await host.get_by_role('button', name='Manage files', exact=False).last.click(timeout=3000)
+                        await page.wait_for_url('**/settings/files/browse')
+                    assert page.url.endswith('/settings/files/browse')
                 await report.click(timeout=4000)
                 await host.get_by_role('button', name='Source', exact=True).first.wait_for(timeout=4000)
                 for scheme in ['dark', 'light']:

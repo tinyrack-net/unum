@@ -120,7 +120,10 @@ class SettingsShell extends StatelessWidget {
     final selected = SettingsCategory.parse(Uri.parse(location).pathSegments.elementAtOrNull(1));
     return TRAdaptiveNavigationLayout(
       navigationPaneWidth: TRMeasurements.measureLg,
-      navigationPane: _SettingsIndex(session: session, selected: selected ?? SettingsCategory.values.first),
+      navigationPane: _SettingsIndex(
+        session: session,
+        selected: location == Routes.settings ? SettingsCategory.values.first : selected,
+      ),
       contentPane: TRUiDensityScope.of(context) == TRUiDensity.comfortable
           ? child
           : TRUiDensityScope(controlSize: TRUiSize.md, child: child),
@@ -128,16 +131,10 @@ class SettingsShell extends StatelessWidget {
   }
 }
 
-class _SettingsIndex extends StatefulWidget {
+class _SettingsIndex extends StatelessWidget {
   const _SettingsIndex({required this.session, this.selected});
   final AppSession session;
   final SettingsCategory? selected;
-  @override
-  State<_SettingsIndex> createState() => _SettingsIndexState();
-}
-
-class _SettingsIndexState extends State<_SettingsIndex> {
-  String? query;
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
@@ -148,22 +145,49 @@ class _SettingsIndexState extends State<_SettingsIndex> {
         actions: [
           TRIconButton(
             appearance: TRAppearance.ghost,
-            label: query == null ? l.settingsSearch : l.windowClose,
-            icon: Icon(query == null ? LucideIcons.search : LucideIcons.x),
-            onPressed: () => setState(() => query = query == null ? '' : null),
+            label: l.settingsSearch,
+            icon: const Icon(LucideIcons.search),
+            onPressed: () => context.go(Routes.settingsSearch),
           ),
         ],
       ),
       body: SettingsCategoryList(
-        key: ValueKey(query != null),
-        session: widget.session,
-        compact: widget.selected == null,
-        selected: widget.selected,
-        query: query,
-        onSearch: (v) => setState(() => query = v),
+        session: session,
+        compact: TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact,
+        selected: selected,
       ),
     );
   }
+}
+
+class SettingsSearchPage extends StatefulWidget {
+  const SettingsSearchPage({required this.session, super.key});
+  final AppSession session;
+  @override
+  State<SettingsSearchPage> createState() => _SettingsSearchPageState();
+}
+
+class _SettingsSearchPageState extends State<SettingsSearchPage> {
+  final input = TextEditingController();
+  @override
+  void dispose() {
+    input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsPage(
+    pattern: const Workspace([]),
+    leading: const SettingsUp(),
+    title: Text(context.l10n.settingsSearch),
+    searchBar: SettingsSearch.live(
+      controller: input,
+      autofocus: true,
+      placeholder: context.l10n.settingsSearch,
+      onChanged: (_) => setState(() {}),
+    ),
+    children: [SettingsCategoryList(session: widget.session, compact: true, query: input.text)],
+  );
 }
 
 class SettingsCategoryList extends StatelessWidget {
@@ -173,11 +197,9 @@ class SettingsCategoryList extends StatelessWidget {
     this.selected,
     this.compact = false,
     this.query,
-    this.onSearch,
     super.key,
   });
   final String? query;
-  final ValueChanged<String>? onSearch;
   bool matches(SettingsCategory c, AppLocalizations l) {
     if (c == SettingsCategory.developer && !session.developer) return false;
     final term = query?.trim().toLowerCase() ?? '';
@@ -195,9 +217,10 @@ class SettingsCategoryList extends StatelessWidget {
       ],
       SettingsCategory.model => [l.providerList, l.providerDefault],
       SettingsCategory.about => [l.authAddress, l.appVersionLabel],
-      SettingsCategory.files || SettingsCategory.archive => [l.filesRetention],
+      SettingsCategory.files => [l.filesRetention, l.manageFiles],
+      SettingsCategory.archive => [l.archiveRetention, l.manageArchive],
       SettingsCategory.policy => [l.policyAdvancedPermissions],
-      SettingsCategory.notes => [l.notesAccess],
+      SettingsCategory.notes => [l.notesAccess, l.manageNotes],
       SettingsCategory.subagents => [l.agentsEnable, l.agentsDelegation],
       SettingsCategory.scheduledTasks => [l.scheduleNew, l.schedulesHistory, l.schedulesAccess],
       SettingsCategory.mcp => [l.mcpServers, l.mcpAddServer],
@@ -222,19 +245,8 @@ class SettingsCategoryList extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
-    builder: (context, _) => TRNavigationPane(
-      topInset: TRFloatingPane.topInsetOf(context),
-      children: [
-        if (query != null)
-          TRSettingsForm(
-            children: [
-              SettingsSearch.live(
-                autofocus: true,
-                placeholder: context.l10n.settingsSearch,
-                onChanged: onSearch,
-              ),
-            ],
-          ),
+    builder: (context, _) {
+      final groups = <Widget>[
         if (!SettingsCategory.values.any((c) => matches(c, context.l10n)))
           TRText(context.l10n.settingsNoMatch, color: TRTextColor.muted),
         for (final group in _SettingsGroup.values)
@@ -259,8 +271,16 @@ class SettingsCategoryList extends StatelessWidget {
                   ),
               ]),
             ),
-      ],
-    ),
+      ];
+      if (query != null) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: TRSpacing.large,
+          children: groups,
+        );
+      }
+      return TRNavigationPane(topInset: TRFloatingPane.topInsetOf(context), children: groups);
+    },
   );
 }
 

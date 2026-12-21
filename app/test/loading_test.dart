@@ -152,7 +152,11 @@ void main() {
     testWidgets('${notes ? "Notes" : "Files"} stops loading on error and retries', (tester) async {
       final session = _Session();
       final api = session.api;
-      await tester.pumpWidget(_app(notes ? NotesPage(session: session) : FilesSettings(session: session)));
+      await tester.pumpWidget(
+        _app(
+          notes ? NotesPage(session: session, viewer: true) : FilesSettings(session: session, viewer: true),
+        ),
+      );
       const error = ApiException(500, 'Offline');
       if (notes) {
         api.projectsPending.single.completeError(error);
@@ -169,13 +173,14 @@ void main() {
         api.files.last.complete(FileTimeline(0, 0, 0, []));
       }
       await tester.pumpAndSettle();
-      expect(find.text(notes ? 'No notes found.' : 'No files exchanged yet.'), findsOneWidget);
+      expect(find.text(notes ? 'No saved notes.' : 'No files exchanged yet.'), findsOneWidget);
       if (notes) {
         await tester.enterText(find.byType(EditableText), '  meeting  ');
-        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pump(const Duration(milliseconds: 310));
         await tester.pumpAndSettle();
         expect(api.searches.last, 'meeting');
         await tester.tap(find.text('No notes found.'));
+        await tester.pump(const Duration(milliseconds: 310));
         await tester.pumpAndSettle();
         expect(api.searches.last, '');
       }
@@ -185,7 +190,7 @@ void main() {
   testWidgets('note search offers a safe retry after permissions have loaded', (tester) async {
     final session = _Session();
     final api = session.api..failSearch = true;
-    await tester.pumpWidget(_app(NotesPage(session: session)));
+    await tester.pumpWidget(_app(NotesPage(session: session, viewer: true)));
     api.projectsPending.single.complete([]);
     await tester.pumpAndSettle();
     expect(find.text('Search unavailable'), findsOneWidget);
@@ -195,11 +200,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.searches, ['', '']);
     expect(api.projectsPending, hasLength(1));
-    expect(find.text('No notes found.'), findsOneWidget);
+    expect(find.text('No saved notes.'), findsOneWidget);
   });
   testWidgets('pending files reserve the real rows; refresh keeps data until empty response', (tester) async {
     final session = _Session();
-    await tester.pumpWidget(_app(FilesSettings(session: session)));
+    await tester.pumpWidget(_app(FilesSettings(session: session, viewer: true)));
     expect(find.byType(TRSpinner), findsNothing);
     expect(find.bySemanticsLabel('Loading page'), findsOneWidget);
     final rows = find.descendant(of: find.byType(TRSettingsGroup), matching: find.byType(TRNavigationRow));
@@ -225,7 +230,7 @@ void main() {
     expect(tester.getRect(rows.at(1)), next);
     // A route remount must show cached rows before the new request settles.
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpWidget(_app(FilesSettings(session: session)));
+    await tester.pumpWidget(_app(FilesSettings(session: session, viewer: true)));
     expect(find.text('demo.txt'), findsOneWidget);
     expect(find.byType(TRSkeleton), findsNothing);
     expect(session.api.files, hasLength(2));
