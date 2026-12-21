@@ -207,13 +207,13 @@ class _SettingsSearchPageState extends State<SettingsSearchPage> {
   @override
   Widget build(BuildContext context) => SettingsPage(
     pattern: const Workspace([]),
-    leading: const SettingsUp(),
     heading: SettingsHeading.secondary(context.l10n.settingsSearch),
-    searchBar: SettingsSearch.live(
+    tools: BrowseTools(
       controller: input,
-      autofocus: true,
+      searching: true,
+      toggle: () => Navigator.of(context).maybePop(),
       placeholder: context.l10n.settingsSearch,
-      onChanged: (_) => setState(() {}),
+      changed: (_) => setState(() {}),
     ),
     children: [SettingsCategoryList(session: widget.session, compact: true, query: input.text)],
   );
@@ -449,20 +449,14 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
   Future<void> _edit([LlmProviderView? provider]) async {
     final result = await showTREditor<LlmProviders>(
       context: context,
-      builder: (_) =>
-          ProviderDialog(session: widget.session, presets: _connections!.presets, provider: provider),
+      builder: (_) => ProviderDialog(
+        session: widget.session,
+        presets: _connections!.presets,
+        provider: provider,
+        canRemove: provider != null && provider.id != _connections!.defaultId,
+      ),
     );
     if (result != null && mounted) setState(() => _connections = result);
-  }
-
-  Future<void> _remove(LlmProviderView p) async {
-    final ok = await confirmSettingsDanger(
-      context,
-      title: context.l10n.mcpRemovePrompt((p.name).toString()),
-      action: context.l10n.commonRemove,
-      description: context.l10n.providerRemoveHint,
-    );
-    if (mounted && ok == true) await _change(() => _api.deleteProvider(p.id));
   }
 
   /// One select for the default model. New chats start with it, and a chat
@@ -491,7 +485,7 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
                     leading: Icon(LucideIcons.server),
                     label: LoadingLine(.5),
                     description: LoadingLine(.7),
-                    trailing: loadingMenu,
+                    trailing: Icon(LucideIcons.chevronRight),
                   ),
                 ],
               ),
@@ -507,27 +501,7 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    disclosure: false,
                     onPressed: busy ? null : () => _edit(p),
-                    trailing: busy
-                        ? null
-                        : TRMenu.icon(
-                            label: context.l10n.commonOptions((p.name).toString()),
-                            icon: const Icon(LucideIcons.ellipsis),
-                            menuChildren: [
-                              TRMenuItem(
-                                leadingIcon: const Icon(LucideIcons.pencil),
-                                onPressed: () => _edit(p),
-                                child: Text(context.l10n.providerEdit),
-                              ),
-                              if (p.id != c.defaultId)
-                                TRMenuItem(
-                                  leadingIcon: const Icon(LucideIcons.trash2),
-                                  onPressed: () => _remove(p),
-                                  child: Text(context.l10n.commonRemove),
-                                ),
-                            ],
-                          ),
                   ),
               ],
             ),

@@ -202,6 +202,7 @@ class _DocumentSource extends StatelessWidget {
             children: [
               TRTextField(
                 placeholder: ctx.l10n.commonSearch,
+                textInputAction: TextInputAction.search,
                 onChanged: (s) => update(() => query = s.toLowerCase()),
               ),
               Flexible(

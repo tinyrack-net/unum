@@ -207,7 +207,7 @@ async def shot(page: Page, name: str):
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(450)
             if size == "wide" and name == "10-settings-model":
-                row = sem(page).get_by_role("button", name="Options for Server").first
+                row = sem(page).get_by_role("button", name=re.compile(r"^Server\b")).first
                 assert await row.is_visible()
             elif size == "wide":
                 field = sem(page).get_by_role("textbox").first
@@ -296,8 +296,7 @@ async def settings_part(page: Page):
         await page.wait_for_timeout(350)
         await page.screenshot(path=OUT / f"10c-provider-add-desktop-{scheme}.png")
     await click(page, "Cancel", exact=True)
-    await click(page, "Options for Server")
-    await click(page, "Edit provider")
+    await click(page, "Server")
     await click(page, "List saved provider models")
     await page.wait_for_timeout(800)
     # Exercise the same provider editor from the phone settings route below.
@@ -396,8 +395,7 @@ async def settings_part(page: Page):
         await page.emulate_media(color_scheme=scheme)
         await page.wait_for_timeout(350)
         await page.screenshot(path=OUT / f"10d-provider-phone-{scheme}.png")
-    await click(page, "Options for Server")
-    await click(page, "Edit provider")
+    await click(page, "Server")
     await click(page, "List saved provider models")
     await page.wait_for_timeout(400)
     for scheme in ("dark", "light"):

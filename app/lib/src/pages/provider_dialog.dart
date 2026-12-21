@@ -6,15 +6,23 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../editor.dart';
 import '../session.dart';
+import '../settings_framework.dart';
 import '../widgets.dart';
 import '../loading.dart';
 import 'provider_headers.dart';
 
 class ProviderDialog extends StatefulWidget {
-  const ProviderDialog({required this.session, required this.presets, this.provider, super.key});
+  const ProviderDialog({
+    required this.session,
+    required this.presets,
+    this.provider,
+    this.canRemove = false,
+    super.key,
+  });
   final AppSession session;
   final List<LlmPreset> presets;
   final LlmProviderView? provider;
+  final bool canRemove;
   @override
   State<ProviderDialog> createState() => _ProviderDialogState();
 }
@@ -35,11 +43,13 @@ class _ProviderDialogState extends State<ProviderDialog> {
   late final model = TextEditingController(text: saved?.model);
   final keyField = TextEditingController();
   final headers = <ProviderHeader>[];
-  bool busy = false, replacing = false, loading = false;
+  bool busy = false, loading = false;
   String? error;
   List<String> models = [];
-  bool get hasSecrets => saved != null && (saved!.keySource != 'none' || saved!.headerNames.isNotEmpty);
-  bool get keep => hasSecrets && !replacing;
+  bool get hasKey => saved != null && saved!.keySource != 'none';
+  bool get hasSecrets => hasKey || (saved?.headerNames.isNotEmpty ?? false);
+  bool get replacing => keyField.text.trim().isNotEmpty || headers.isNotEmpty;
+  bool get urlChanged => saved != null && url.text.trim() != saved!.baseUrl;
 
   @override
   void dispose() {
@@ -92,13 +102,31 @@ class _ProviderDialogState extends State<ProviderDialog> {
     }
   }
 
+  Future<void> remove() async {
+    final provider = saved!;
+    final ok = await confirmSettingsDanger(
+      context,
+      title: context.l10n.mcpRemovePrompt(provider.name),
+      action: context.l10n.commonRemove,
+      description: context.l10n.providerRemoveHint,
+    );
+    if (mounted && ok) await submit(() => widget.session.api.deleteProvider(provider.id));
+  }
+
   Future<void> save() async {
     if (busy) return;
     if ([name, url, model].any((c) => c.text.trim().isEmpty)) {
       setState(() => error = context.l10n.providerRequired);
       return;
     }
-    final values = keep ? <String, String>{} : headerValues(headers);
+    final key = keyField.text.trim();
+    final keep = hasSecrets && !replacing;
+    // Vault replaces the key and headers as a set, never individually.
+    if ((keep && urlChanged) || (hasKey && headers.isNotEmpty && key.isEmpty)) {
+      setState(() => error = context.l10n.providerCredentialsRequired);
+      return;
+    }
+    final values = headerValues(headers);
     if (values == null) {
       setState(() => error = context.l10n.providerHeaderInvalid);
       return;
@@ -109,15 +137,19 @@ class _ProviderDialogState extends State<ProviderDialog> {
       baseUrl: url.text.trim(),
       model: model.text.trim(),
       keepCredentials: keep,
-      apiKey: keep || keyField.text.trim().isEmpty ? null : keyField.text.trim(),
+      apiKey: key.isEmpty ? null : key,
       headers: values,
     );
+    await submit(() => widget.session.api.saveProvider(input, id: saved?.id));
+  }
+
+  Future<void> submit(Future<LlmProviders> Function() action) async {
     setState(() {
       busy = true;
       error = null;
     });
     try {
-      final result = await widget.session.api.saveProvider(input, id: saved?.id);
+      final result = await action();
       if (mounted) Navigator.pop(context, result);
     } on ApiException catch (e) {
       if (e.unauthorized) {
@@ -132,7 +164,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final canLoad = saved != null && !replacing && url.text.trim() == saved!.baseUrl;
+    final canLoad = saved != null && !replacing && !urlChanged;
     return AppEditor(
       title: Text(saved == null ? context.l10n.providerAdd : context.l10n.providerEdit),
       content: Column(
@@ -174,42 +206,14 @@ class _ProviderDialogState extends State<ProviderDialog> {
           ),
           TRSettingsForm(
             children: [
-              if (hasSecrets)
-                TRNavigationRow.toggle(
-                  label: Text(context.l10n.providerReplace),
-                  description: Text(
-                    keep
-                        ? context.l10n.providerKeeping(
-                            ([
-                              if (saved!.keySource != 'none') context.l10n.modelKey,
-                              ...saved!.headerNames,
-                            ].join(', ')).toString(),
-                          )
-                        : context.l10n.providerSecretsWarning,
-                  ),
-                  checked: replacing,
-                  onChanged: busy
-                      ? null
-                      : (v) {
-                          setState(() {
-                            keyField.clear();
-                            for (final h in headers) {
-                              h.dispose();
-                            }
-                            headers.clear();
-                            replacing = v;
-                            url.text = saved!.baseUrl;
-                            models = [];
-                          });
-                        },
-                ),
               TRTextField(
                 label: context.l10n.modelUrl,
                 controller: url,
-                enabled: !busy && !keep,
+                enabled: !busy,
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.next,
                 onChanged: (_) => setState(() {
+                  error = null;
                   models = [];
                   keyField.clear();
                   for (final h in headers) {
@@ -217,22 +221,31 @@ class _ProviderDialogState extends State<ProviderDialog> {
                   }
                 }),
               ),
-              if (!keep) ...[
-                TRTextField(
-                  label: context.l10n.modelKey,
-                  controller: keyField,
-                  textInputAction: TextInputAction.next,
-                  enabled: !busy,
-                  obscureText: true,
-                  maxLines: 1,
-                  placeholder: switch (preset.id) {
-                    'anthropic' => context.l10n.providerAnthropicKey,
-                    'gemini' => context.l10n.providerGoogleKey,
-                    _ => context.l10n.providerBearer,
-                  },
+              TRTextField(
+                label: context.l10n.modelKey,
+                controller: keyField,
+                onChanged: (_) => setState(() => error = null),
+                textInputAction: TextInputAction.next,
+                enabled: !busy,
+                obscureText: true,
+                maxLines: 1,
+                placeholder: switch (preset.id) {
+                  'anthropic' => context.l10n.providerAnthropicKey,
+                  'gemini' => context.l10n.providerGoogleKey,
+                  _ => context.l10n.providerBearer,
+                },
+              ),
+              if (hasKey)
+                TRText(context.l10n.providerKeeping, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+              if (hasSecrets && (saved!.headerNames.isNotEmpty || headers.isNotEmpty))
+                TRText(
+                  context.l10n.providerSecretsWarning(
+                    [if (hasKey) context.l10n.modelKey, ...saved!.headerNames].join(', '),
+                  ),
+                  variant: TRTextVariant.bodySm,
+                  color: TRTextColor.muted,
                 ),
-                ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(() {})),
-              ],
+              ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(() => error = null)),
             ],
           ),
           TRSettingsForm(
@@ -276,12 +289,19 @@ class _ProviderDialogState extends State<ProviderDialog> {
                 ),
             ],
           ),
+          if (widget.canRemove)
+            TRButton(
+              intent: TRIntent.danger,
+              appearance: TRAppearance.outline,
+              onPressed: busy ? null : remove,
+              child: Text(context.l10n.commonRemove),
+            ),
           if (error != null) ErrorAlert(error!),
         ],
       ),
 
       busy: busy,
-      changed: replacing || headers.isNotEmpty || preset.id != (saved?.preset ?? 'custom'),
+      changed: headers.isNotEmpty || preset.id != (saved?.preset ?? 'custom'),
       fields: {
         name: saved?.name ?? '',
         url: saved?.baseUrl ?? preset.baseUrl,
