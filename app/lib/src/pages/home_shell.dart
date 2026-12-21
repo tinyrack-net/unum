@@ -2,9 +2,13 @@ import '../live_resources.dart';
 import '../queries.dart';
 import '../device/window_frame.dart';
 
+import 'dart:async';
+
 import 'dart:math' show pi;
 
-import 'package:flutter/services.dart' show HapticFeedback;
+import 'package:flutter/services.dart'
+    show HapticFeedback, HardwareKeyboard, KeyEvent, KeyDownEvent, LogicalKeyboardKey;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +16,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../editor.dart';
+import '../files/viewer.dart' show viewFile, FileSource;
 import '../overlay_history_stub.dart' if (dart.library.js_interop) '../overlay_history_web.dart';
 import '../router.dart';
 import '../loading.dart';
@@ -19,6 +24,9 @@ import '../widgets.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
 import 'project_dialog.dart';
+import 'settings_page.dart';
+
+part 'command_center.dart';
 
 /// Signed-in chrome: the main sidebar (new chat, conversations, settings at
 /// the bottom) beside the routed content. On phones the sidebar is a drawer
@@ -36,6 +44,15 @@ class HomeShell extends StatefulWidget {
   final String location;
   final Widget child;
   final Widget? settings;
+
+  static VoidCallback bindChat(BuildContext context, ChatCommands commands) {
+    final shell = context.findAncestorStateOfType<_HomeShellState>();
+    shell?._chats.add(commands);
+    return () => shell?._chats.remove(commands);
+  }
+
+  static void search(BuildContext context) =>
+      context.findAncestorStateOfType<_HomeShellState>()?._showCenter();
 
   static void leaveSettings(BuildContext context) {
     final shell = context.findAncestorStateOfType<_HomeShellState>();
@@ -86,6 +103,7 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> with LiveResources {
+  final _chats = <ChatCommands>{};
   final _shell = TRAppShellController();
   // The drawer route is disposed between visits. Keep list and fold state here.
   final _sidebarStorage = PageStorageBucket();
@@ -237,6 +255,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
           child: ListenableBuilder(
             listenable: Listenable.merge([widget.session, widget.session.activity]),
             builder: (context, _) => _Sidebar(
+              onSearch: _searchFromSidebar,
               onArchive: _archive,
               unread: _unread,
               session: widget.session,
@@ -256,41 +275,45 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
       begin: Offset(distance / MediaQuery.sizeOf(context).width, 0),
       end: Offset.zero,
     );
-    return TweenAnimationBuilder<double>(
-      tween: Tween(end: settings ? 1 : 0),
-      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TRMotion.normal + TRMotion.fast,
-      curve: TRMotion.standard,
-      onEnd: () => _leavingSettings = null,
-      child: chat,
-      builder: (context, progress, child) => Stack(
-        fit: StackFit.expand,
-        children: [
-          Offstage(
-            offstage: progress == 1,
-            child: IgnorePointer(
-              ignoring: settings,
-              child: ExcludeFocus(
-                excluding: settings,
-                child: TickerMode(enabled: !settings && progress == 0 && visible, child: child!),
-              ),
-            ),
-          ),
-          if (settingsPane != null && (settings || progress > 0))
-            IgnorePointer(
-              ignoring: !settings,
-              child: ExcludeFocus(
-                excluding: !settings,
-                child: Opacity(
-                  opacity: progress,
-                  child: SlideTransition(
-                    position: AlwaysStoppedAnimation(travel.transform(progress)),
-                    textDirection: Directionality.of(context),
-                    child: TRSurface.page(child: SafeArea(child: settingsPane)),
-                  ),
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: _dispatchKey,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: settings ? 1 : 0),
+        duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TRMotion.normal + TRMotion.fast,
+        curve: TRMotion.standard,
+        onEnd: () => _leavingSettings = null,
+        child: chat,
+        builder: (context, progress, child) => Stack(
+          fit: StackFit.expand,
+          children: [
+            Offstage(
+              offstage: progress == 1,
+              child: IgnorePointer(
+                ignoring: settings,
+                child: ExcludeFocus(
+                  excluding: settings,
+                  child: TickerMode(enabled: !settings && progress == 0 && visible, child: child!),
                 ),
               ),
             ),
-        ],
+            if (settingsPane != null && (settings || progress > 0))
+              IgnorePointer(
+                ignoring: !settings,
+                child: ExcludeFocus(
+                  excluding: !settings,
+                  child: Opacity(
+                    opacity: progress,
+                    child: SlideTransition(
+                      position: AlwaysStoppedAnimation(travel.transform(progress)),
+                      textDirection: Directionality.of(context),
+                      child: TRSurface.page(child: SafeArea(child: settingsPane)),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -299,9 +322,11 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
 bool _mobile(BuildContext context) => TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width);
 
 class _Sidebar extends StatelessWidget {
+  final VoidCallback onSearch;
   final int unread;
   final ValueChanged<ConversationSummary> onArchive;
   const _Sidebar({
+    required this.onSearch,
     required this.onArchive,
     required this.unread,
     required this.session,
@@ -516,7 +541,7 @@ class _Sidebar extends StatelessWidget {
                 key: const PageStorageKey('sidebar'),
                 padding: EdgeInsets.fromLTRB(inset, TRFloatingPane.topInsetOf(context), inset, inset),
                 children: [
-                  _LibraryNavigation(location: location, unread: unread, onGo: onGo),
+                  _LibraryNavigation(location: location, unread: unread, onGo: onGo, onSearch: onSearch),
                   if (conversations == null) ...[
                     if (session.conversationError == null)
                       const _LoadingConversations()
@@ -631,6 +656,11 @@ class _Sidebar extends StatelessWidget {
                   label: Text(context.l10n.settingsTitle),
                   disclosure: false,
                   selected: inSettings,
+                  trailing: TRText(
+                    _settingsKey.label,
+                    variant: TRTextVariant.label,
+                    color: TRTextColor.muted,
+                  ),
                   onPressed: () => onGo(Routes.settings),
                 ),
             ],
@@ -642,7 +672,8 @@ class _Sidebar extends StatelessWidget {
 }
 
 class _LibraryNavigation extends StatelessWidget {
-  const _LibraryNavigation({this.location, this.unread = 0, this.onGo});
+  const _LibraryNavigation({this.location, this.unread = 0, this.onGo, this.onSearch});
+  final VoidCallback? onSearch;
   final String? location;
   final int unread;
   final ValueChanged<String>? onGo;
@@ -651,6 +682,15 @@ class _LibraryNavigation extends StatelessWidget {
     final l = context.l10n;
     return TRNavigationGroup(
       children: [
+        TRNavigationRow(
+          leading: const Icon(LucideIcons.search),
+          label: Text(l.commonSearch),
+          disclosure: false,
+          onPressed: onSearch,
+          trailing: _mobile(context)
+              ? null
+              : TRText(_paletteKey.label, variant: TRTextVariant.label, color: TRTextColor.muted),
+        ),
         for (final (path, icon, label) in [
           (Routes.notes, LucideIcons.notebook, l.notesTitle),
           (Routes.schedules, LucideIcons.calendarClock, l.schedulesTitle),

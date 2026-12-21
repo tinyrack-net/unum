@@ -583,6 +583,13 @@ class CoreApi {
     return await _json(_http.get(uri, headers: _headers).timeout(const Duration(seconds: 10))) as int;
   }
 
+  Future<SearchPage> search(String q, {String scope = 'all', int offset = 0}) async {
+    final uri = config
+        .http('/api/search')
+        .replace(queryParameters: {'q': q, 'scope': scope, 'offset': '$offset'});
+    return SearchPage.fromJson(await _json(_metadata(uri)) as Map<String, dynamic>);
+  }
+
   Future<ConversationPage> conversationPage({String? project, String? cursor}) async {
     final uri = config
         .http('/api/conversations/page')
@@ -1300,6 +1307,45 @@ class ArchivedConversation {
 
   final ConversationSummary conversation;
   final int archivedAt;
+}
+
+class SearchPage {
+  const SearchPage({required this.items, required this.more});
+  SearchPage.fromJson(Map<String, dynamic> j)
+    : items = [for (final item in j['items'] as List) SearchHit.fromJson(item)],
+      more = List<String>.from(j['more'] as List);
+
+  final List<SearchHit> items;
+  final List<String> more;
+}
+
+class SearchHit {
+  const SearchHit({
+    required this.kind,
+    required this.id,
+    required this.title,
+    this.detail = '',
+    this.snippet = '',
+    this.project,
+    this.index,
+    this.count = 0,
+  });
+  SearchHit.fromJson(Map<String, dynamic> j)
+    : this(
+        kind: j['kind'] as String,
+        id: j['id'] as String,
+        title: j['title'] as String,
+        detail: j['detail'] as String? ?? '',
+        snippet: j['snippet'] as String? ?? '',
+        project: j['project'] as String?,
+        index: j['index'] as int?,
+        count: j['count'] as int? ?? 0,
+      );
+
+  final String kind, id, title, detail, snippet;
+  final String? project;
+  final int? index;
+  final int count;
 }
 
 class ConversationPage {

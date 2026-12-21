@@ -28,6 +28,7 @@ class ModelSelect extends StatefulWidget {
     required this.onChanged,
     this.enabled = true,
     this.compact = false,
+    this.controller,
     this.label,
   });
   final AppSession session;
@@ -36,6 +37,7 @@ class ModelSelect extends StatefulWidget {
   final bool enabled;
 
   /// The composer's toolbar button instead of a form field.
+  final TRSelectController? controller;
   final bool compact;
   final String? label;
 
@@ -139,6 +141,7 @@ class _ModelSelectState extends State<ModelSelect> {
       ?selected,
     };
     final select = TRSelect<ModelChoice>.controlled(
+      controller: widget.controller,
       enabled: widget.enabled,
       label: widget.compact ? null : label,
       width: widget.compact ? null : double.infinity,

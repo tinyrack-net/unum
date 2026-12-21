@@ -1033,3 +1033,48 @@ fn queue_wire_contract() {
     assert_eq!(applied["type"], "queue_applied");
     assert_eq!(applied["item"]["type"], "user");
 }
+
+/// GET /api/search. Offset is per kind, not a transcript position.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SearchQuery {
+    pub q: String,
+    pub scope: SearchScope,
+    pub offset: usize,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchScope {
+    #[default]
+    All,
+    Chat,
+    Note,
+    File,
+    Project,
+    Capsule,
+    Skill,
+    Schedule,
+    Env,
+    Mcp,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct SearchPage {
+    pub items: Vec<SearchHit>,
+    pub more: Vec<SearchScope>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub kind: SearchScope,
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    pub snippet: String,
+    pub project: Option<Uuid>,
+    /// Latest matching message's absolute zero-based transcript position.
+    pub index: Option<usize>,
+    /// Number of matching visible user/assistant entries; zero for metadata hits.
+    pub count: usize,
+}

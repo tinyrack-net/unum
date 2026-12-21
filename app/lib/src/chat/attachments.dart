@@ -287,6 +287,8 @@ class DraftAttachments extends ChangeNotifier {
         removeLabel: context.l10n.commonRemove,
       ),
   ];
+  void pickFiles() => pick(() => openFiles());
+
   Widget menu(BuildContext context) {
     final l = context.l10n;
     return TRMenu.icon(
@@ -302,7 +304,7 @@ class DraftAttachments extends ChangeNotifier {
             }),
             child: Text(l.chatCamera),
           ),
-        TRMenuItem(onPressed: () => pick(() => openFiles()), child: Text(l.settingsFiles)),
+        TRMenuItem(onPressed: pickFiles, child: Text(l.settingsFiles)),
       ],
     );
   }

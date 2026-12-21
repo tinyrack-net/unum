@@ -299,6 +299,105 @@ class DemoBackend implements LocalBackend {
     '/api/settings/providers/demo/models': ['demo', 'demo-fast'],
   };
 
+  List<_Json> _olderItems(int start, int before) => [
+    for (var i = start; i < before; i++) ...[
+      {'type': 'user', 'text': 'Review build #${i + 1}.'},
+      {'type': 'assistant', 'text': 'Build #${i + 1} passed all checks.'},
+    ],
+  ];
+
+  _Json _search(Map<String, String> params) {
+    final query = params['q']!.trim().toLowerCase();
+    final scope = params['scope']!;
+    final offset = int.parse(params['offset']!);
+    final items = <_Json>[];
+    final more = <String>{};
+
+    final limit = scope == 'all' ? 3 : 20;
+    final totals = <String, int>{};
+    bool matches(String text) => query.split(RegExp(r'\s+')).every(text.toLowerCase().contains);
+    void add(
+      String kind,
+      String id,
+      String title, {
+      String detail = '',
+      String body = '',
+      String? project,
+      int? index,
+      int count = 0,
+    }) {
+      if (scope != 'all' && scope != kind) return;
+      if (!matches(title) && !matches(detail) && !matches(body)) return;
+      final position = totals[kind] ?? 0;
+      totals[kind] = position + 1;
+      if (position < offset) return;
+      if (position >= offset + limit) {
+        more.add(kind);
+        return;
+      }
+      items.add({
+        'kind': kind,
+        'id': id,
+        'title': title,
+        'detail': detail,
+        'snippet': body.replaceAll(RegExp(r'\s+'), ' '),
+        'project': project,
+        'index': index,
+        'count': count,
+      });
+    }
+
+    for (final chat in summaries) {
+      final id = chat['id'];
+      final messages = <String>[
+        if (scenario == 'chat.history' && id == 'demo')
+          for (final row in _olderItems(0, 50)) row['text'],
+        for (final item in history[id] ?? const <TranscriptItem>[])
+          switch (item) {
+            UserItem(:final text) || AssistantItem(:final text) => text,
+            _ => '',
+          },
+      ];
+      final found = messages.indexed.where((m) => query.isNotEmpty && matches(m.$2)).toList();
+      add(
+        'chat',
+        id,
+        chat['title'],
+        project: chat['project'],
+        body: found.lastOrNull?.$2 ?? '',
+        index: found.lastOrNull?.$1,
+        count: found.length,
+      );
+    }
+    for (final note in fixtures.notes) {
+      add('note', note['id'], note['title'], body: note['content'], project: note['project_id']);
+    }
+    for (final transfer in fixtures.files) {
+      final file = transfer['file'];
+      add('file', file['id'], file['name'], detail: transfer['title']);
+    }
+    for (final project in projects) {
+      add('project', project['id'], project['name'], detail: project['path']);
+    }
+    for (final name in fixtures.capsules) {
+      add('capsule', name, name);
+    }
+    for (final skill in fixtures.skills) {
+      add('skill', skill['id'], skill['name'], detail: skill['description'], body: skill['body']);
+    }
+    for (final task in fixtures.tasks) {
+      final definition = task['definition'];
+      add('schedule', task['id'], definition['name'], body: definition['action']['prompt']);
+    }
+    for (final env in envs) {
+      add('env', env['name'], env['display_name'] ?? env['name'], detail: env['name']);
+    }
+    for (final server in fixtures.servers) {
+      add('mcp', server['id'], server['title'], detail: server['name']);
+    }
+    return {'items': items, 'more': more.toList()};
+  }
+
   Future<http.Response> _handle(http.Request request) async {
     final path = request.url.path;
     final method = request.method;
@@ -313,19 +412,11 @@ class DemoBackend implements LocalBackend {
       if (code == 0) throw http.ClientException('Demo · offline');
       if (code != null) return reply({'error': 'Demo · HTTP $code'}, code);
     }
+    if (method == 'GET' && path == '/api/search') return reply(_search(request.url.queryParameters));
     if (scenario == 'chat.history' && path == '/api/conversations/demo/items') {
       final before = int.parse(request.url.queryParameters['before']!) ~/ 2;
       final start = (before - 25).clamp(0, before);
-      return reply({
-        'item_start': start * 2,
-        'turn_start': start,
-        'items': [
-          for (var i = start; i < before; i++) ...[
-            {'type': 'user', 'text': 'Review build #${i + 1}.'},
-            {'type': 'assistant', 'text': 'Build #${i + 1} passed all checks.'},
-          ],
-        ],
-      });
+      return reply({'item_start': start * 2, 'turn_start': start, 'items': _olderItems(start, before)});
     }
     if (path == listPath(scenario) && (method == 'GET' || path == '/api/notes/search')) {
       if (flags.contains(DemoFlag.loading)) return Completer<http.Response>().future;

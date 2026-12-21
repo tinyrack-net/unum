@@ -48,6 +48,7 @@ type AppState = Arc<App>;
 type ConversationChanges = broadcast::Sender<()>;
 mod note_api;
 mod schedules;
+mod search;
 
 pub fn router(app: AppState, changes: ConversationChanges) -> Router {
     let web = ServeDir::new(&app.args.web_dir).fallback(ServeFile::new(app.args.web_dir.join("index.html")));
@@ -71,6 +72,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/sessions/{id}", delete(delete_session))
         .route("/conversations/{id}/viewer/{request}", post(viewer))
         .route("/events", get(activity_events))
+        .route("/search", get(search::search))
         .route("/conversations/{id}/read", post(mark_read))
         .route("/conversations", get(list_conversations))
         .route("/conversations/page", get(conversation_page))

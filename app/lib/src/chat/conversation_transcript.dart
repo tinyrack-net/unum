@@ -44,6 +44,8 @@ class _ConversationTranscript extends StatefulWidget {
     this.itemStart = 0,
     this.turnStart = 0,
     this.snapshotStart,
+    this.match,
+    this.seeking = false,
     this.loadingOlder = false,
     this.olderFailed = false,
     this.loadOlder,
@@ -67,7 +69,8 @@ class _ConversationTranscript extends StatefulWidget {
   final bool running, online;
   final double bottomInset;
   final int itemStart, turnStart;
-  final _Item? snapshotStart;
+  final _Item? snapshotStart, match;
+  final bool seeking;
   final bool loadingOlder, olderFailed;
   final VoidCallback? loadOlder;
   final _UserItem? anchor;
@@ -135,7 +138,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       }
       if (widget.itemStart == 0 || !widget.online || widget.loadingOlder || widget.olderFailed) return;
       final buffer = height * 0.5;
-      if (pos.maxScrollExtent - pos.minScrollExtent < buffer ||
+      if (widget.seeking ||
+          pos.maxScrollExtent - pos.minScrollExtent < buffer ||
           pos.extentBefore < buffer.clamp(200.0, 600.0)) {
         widget.loadOlder?.call();
       }
@@ -342,6 +346,16 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
                 ? _actions(turn, answer.join('\n\n'), latest: i + 1 == items.length)
                 : null,
           ),
+        );
+      }
+      if (identical(item, widget.match)) {
+        children.last = DecoratedBox(
+          key: const ValueKey('transcript-match'),
+          decoration: BoxDecoration(
+            color: context.tinyrackTheme.surfaceSelected,
+            borderRadius: const BorderRadius.all(TRRadii.large),
+          ),
+          child: children.last,
         );
       }
       final latest = i + 1 == items.length;
