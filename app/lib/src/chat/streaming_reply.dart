@@ -43,6 +43,7 @@ class StreamingReply extends StatefulWidget {
     required this.streaming,
     required this.complete,
     this.actions,
+    this.progress,
     this.fresh = false,
     super.key,
   });
@@ -53,6 +54,7 @@ class StreamingReply extends StatefulWidget {
   final bool fresh;
   final bool complete;
   final Widget? actions;
+  final Widget? progress;
 
   @override
   State<StreamingReply> createState() => _StreamingReplyState();
@@ -114,7 +116,9 @@ class _StreamingReplyState extends State<StreamingReply> {
       body: !reduceMotion && (live || (_finishing && widget.text.length <= 512))
           ? ReplyFade(added: _added, child: body)
           : body,
-      footer: widget.complete || widget.streaming ? ReplyActions(fresh: _finishing, child: actions) : null,
+      footer:
+          widget.progress ??
+          (widget.complete || widget.streaming ? ReplyActions(fresh: _finishing, child: actions) : null),
     );
   }
 }
