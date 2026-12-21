@@ -46,6 +46,10 @@ pub fn decide(
     {
         return Decision::Auto;
     }
+    // Saving executable UI always requires fresh consent, even under an Auto rule.
+    if name == "pod_save" && service.is_none() {
+        return if rule(p, name) == Some(Deny) { Deny } else { Ask };
+    }
     if let Some(d) = override_for(p, name, service) {
         return d;
     }
@@ -68,6 +72,9 @@ pub fn decide(
                 | "env_list_dir"
                 | "notes_search"
                 | "notes_read"
+                | "pod_list"
+                | "pod_read"
+                | "pod_preview"
                 | "skill_read"
                 | "skill_list"
                 | "skill_tree"
@@ -115,6 +122,23 @@ mod tests {
         assert_eq!(decision(&p), Decision::Ask);
     }
 
+    #[test]
+    fn pod_source_access_respects_denials_and_never_auto_saves() {
+        let decision = |p: &Policy, name| decide(p, name, None, false, false, &Value::Null);
+        for mode in [Mode::Auto, Mode::Smart, Mode::Ask] {
+            let mut p = Policy { mode, ..Default::default() };
+            assert_eq!(decision(&p, "pod_list"), Decision::Auto);
+            assert_eq!(decision(&p, "pod_read"), Decision::Auto);
+            assert_eq!(decision(&p, "pod_save"), Decision::Ask);
+            p.rules.insert("pod_save".into(), Decision::Auto);
+            assert_eq!(decision(&p, "pod_save"), Decision::Ask);
+            p.rules.clear();
+            p.rules.insert("pod_*".into(), Decision::Deny);
+            for name in ["pod_list", "pod_read", "pod_save"] {
+                assert_eq!(decision(&p, name), Decision::Deny);
+            }
+        }
+    }
     #[test]
     fn smart_checks_target_and_effect() {
         let mut p = Policy { mode: Mode::Smart, ..Default::default() };

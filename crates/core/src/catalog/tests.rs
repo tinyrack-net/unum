@@ -65,3 +65,43 @@ fn oversized_schema_is_not_silently_truncated() {
     assert!(row["matches"][0]["hint"].is_string());
     assert_eq!(search(&c, json!({"names":["notes_read"]}))["matches"][0]["input_schema"], schema);
 }
+
+#[test]
+fn pods_expose_only_source_management_and_isolated_previews() {
+    let (c, exposed) = catalog(crate::runtime::specs());
+    assert_eq!(search(&c, json!({"namespace":"pod"}))["total"], 4);
+    assert_eq!(search(&c, json!({"query":"포드"}))["matches"][0]["namespace"], "pod");
+    let resolve = |name: &str, args: &Value| {
+        c.resolve(&exposed, "tool_execute", &json!({"name":name,"arguments":args}).to_string())
+    };
+    // Runtime management tools are excluded from nested tools.call declarations.
+    for name in ["pod_list", "pod_read", "pod_save", "pod_preview"] {
+        assert!(crate::runtime::is_tool(name));
+    }
+    assert!(resolve("pod_preview", &json!({"code":"a","steps":[{"id":"1"}]})).is_ok());
+    assert!(resolve("pod_preview", &json!({})).is_err());
+    let files = json!({"server.js":"test","public/index.html":"view"});
+    let requests = json!([{"method":"GET","path":"/"}]);
+    assert!(resolve("pod_preview", &json!({"files":files,"requests":requests})).is_ok());
+    assert!(resolve("pod_preview", &json!({"files":files,"code":"legacy"})).is_err());
+    assert!(resolve("pod_preview", &json!({"files":files,"steps":[],"requests":requests})).is_err());
+    for key in ["id", "storage", "pod_db", "capsule_names"] {
+        assert!(resolve("pod_preview", &json!({"code":"a", (key):"private"})).is_err());
+    }
+    assert!(resolve("pod_list", &json!({})).is_ok());
+    assert!(resolve("pod_read", &json!({"id":"todo"})).is_ok());
+    assert!(resolve("pod_read", &json!({"id":"todo","storage":true})).is_err());
+    let mut source = json!({"id":"todo","title":"Todo","code":"export default async () => '<p>Hi</p>'"});
+    assert!(resolve("pod_save", &source).is_err());
+    source["revision"] = json!(-1);
+    assert!(resolve("pod_save", &source).is_err());
+    for revision in [0, 7] {
+        source["revision"] = json!(revision);
+        assert_eq!(resolve("pod_save", &source).unwrap().1, source);
+    }
+    for extra in ["storage", "grants", "calls"] {
+        let mut invalid = source.clone();
+        invalid[extra] = json!([]);
+        assert!(resolve("pod_save", &invalid).is_err());
+    }
+}

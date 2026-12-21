@@ -9,6 +9,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'chat/chat_page.dart';
 import 'pages/connect_page.dart';
+import 'pages/pods_page.dart';
 import 'pages/capsules_page.dart';
 import 'pages/notes_page.dart';
 import 'pages/files_page.dart';
@@ -386,6 +387,13 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
             viewer: true,
             autofocus: s.extra == true,
           ),
+        ),
+      ],
+      SettingsCategory.pods => [
+        _detail(
+          session,
+          ':id',
+          (s) => PodsPage(session: session, id: s.pathParameters['id']!, leading: const SettingsUp()),
         ),
       ],
       SettingsCategory.capsules => [

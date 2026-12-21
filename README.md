@@ -140,7 +140,7 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox o
                            └─► LLM API
 ```
 
-* One process hosts core, environments, Vault and browser sessions. Each script
+* One process hosts core, environments, Vault and browser sessions. Each server-side script
   runs in a disposable child of the same binary (`unum-server runtime`), using
   plain JavaScript. Process separation contains engine crashes, not OS access.
   The parent limits time and message size and authorizes host calls. QuickJS
@@ -375,6 +375,91 @@ offers the model ID configured for it.
 Use provider API keys, not consumer session tokens. Direct Claude.ai and ChatGPT
 subscription login is not available. See [Anthropic's authentication policy](https://code.claude.com/docs/en/legal-and-compliance)
 and [Codex authentication](https://developers.openai.com/codex/auth/).
+
+## Pods (initial implementation)
+
+Open **Settings → Pods** in a signed-in client. A Pod is an interactive program for
+its owner, distinct from a Capsule tool. The agent can list Pods, read source,
+preview new code on synthetic data and request one-time approval to save an exact
+revision. It cannot read live Pod storage through these tools. Code updates retain
+private storage and reset the optional capsule-name grant. Revoking a grant does
+not erase previously saved copies. The approved code can see existing Pod data.
+
+`pod_save` and `pod_preview` accept either a single `code` string (see the
+[expense tracker](examples/pods/expenses.js)) or `files`, a path-to-text map
+with `server.js` at its root. The [ledger](examples/pods/ledger) imports relative
+`.js` modules outside `public/`. Assets under `public/` may be `.html`, `.css`,
+`.js`, `.json` or `.txt`. `env.ASSETS.fetch(request)` reads only these assets
+via GET; `/` maps to `/index.html`. The native client renders a subset of HTML
+forms, not CSS or browser JavaScript. The optional web viewer requires
+separate owner consent. Saving files alone grants no browser access,
+network access, public URL or general host tool access.
+
+The ledger uses `export default { async fetch(request, env) { ... } }`. GET `/`
+opens the form. POST `/` supplies string fields through `await request.json()`.
+GET `/api/expenses` returns the total and ten most recent entries; POST to the
+same path adds an entry and returns the updated summary. The handler has private
+SQLite (`env.DB`), KV (`env.storage`) and optionally `env.capsuleNames`.
+
+`pod_preview` starts with empty storage and no grants. Use `steps` for native
+forms (initial HTML followed by HTML per submission) or `requests` **without**
+`steps` for ordered `responses`. For example, alongside the ledger's `files`:
+
+```json
+{
+  "requests": [
+    {"method":"POST","path":"/api/expenses","body":"{\"item\":\"점심\",\"amount\":8500}","content_type":"application/json"},
+    {"method":"GET","path":"/api/expenses"}
+  ]
+}
+```
+
+For a saved Pod, authenticated `POST /api/pods/{id}/http` takes JSON
+`{revision,generation,request:{method,path,body?,content_type?}}` and returns
+`{revision,generation,response:{status,body,content_type}}`. As in preview,
+`method` is `GET` or `POST`, `path` is local (e.g. `/api/expenses`), `body` is
+a string and `content_type` is `application/json` or `text/plain`. This is a
+JSON envelope, not HTTP hosting. The virtual handler uses a text-only Fetch
+subset, not a full browser runtime: no outbound fetch, arbitrary request headers,
+streaming, or external URL dispatch. Only successful POST responses (2xx) commit.
+Non-success responses discard changes without advancing the generation.
+
+Each request uses a new disposable runtime child with an in-memory SQLite database
+loaded only from that Pod's persisted image. GET is read-only. On POST,
+the host atomically commits the resulting image and KV state only if
+both code revision and data generation still match. A failed SQL operation aborts
+the whole proposal even if JavaScript catches it. Images are bounded (256 KiB)
+and kept alongside KV state in the server's SQLite or PostgreSQL database; there
+is no per-Pod filesystem or direct SQL access to the server database. This is
+for small datasets, not a general SQL server or OS-level sandbox.
+
+### Pod frontend — opt-in on Flutter Web
+
+Use the [ledger](examples/pods/ledger) as a working example. Add all three files:
+`public/app.html` (body fragment), `public/app.css` and `public/app.js` (classic
+script). In Settings → Pods, turn on **Run JavaScript in the browser** for a
+trusted revision, review the warning, then select **Open pod**. Saving any edit
+clears the grant. Native builds still use the inert form renderer. No public
+URL, external networking API, package bundler or general browser API proxy.
+
+The dedicated sandboxed frame has an opaque origin, no `allow-same-origin`,
+no parent DOM or session token, and no general Unum host API. The bootstrap
+receives only the three files and a private message port. Local
+`fetch('/api/path', {method:'POST', headers:{'Content-Type':'application/json'},
+body: JSON.stringify(value)})` and GET requests use a bounded queue. The host
+selects the Pod, revision and generation. Each call is independently authenticated
+and checked by the server. Only text or JSON bodies cross the bridge; no cookies,
+headers from Unum, external destinations or capsule-name binding. Close, frame
+reload or bridge failure tears down the channel. While open, the viewer polls
+for revocation every 15 seconds. Already displayed data cannot be reclaimed.
+
+**Only run trusted frontends.** CSP restricts common resource and connection
+paths, but does not guarantee isolation from all network egress, including frame
+navigation. Scripts may transmit Pod contents, including earlier private copies,
+spoof interfaces or stall the tab. The browser toggle explicitly accepts that
+risk, is off by default, and cannot coexist with the capsule-name permission.
+There is no OS isolation or guaranteed per-frame CPU quota. Do not put secrets
+in source, user input or stored data. The native renderer never executes scripts.
 
 ## File previews
 

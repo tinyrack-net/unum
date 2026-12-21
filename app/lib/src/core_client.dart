@@ -397,6 +397,103 @@ class CustomInstructions {
   Map<String, dynamic> toJson() => {'enabled': enabled, 'content': content};
 }
 
+class PodSummary {
+  const PodSummary(
+    this.id,
+    this.title,
+    this.revision,
+    this.capsuleNames, {
+    this.browser = false,
+    this.hasBrowser = false,
+  });
+  final bool capsuleNames, browser, hasBrowser;
+  final String id, title;
+  final int revision;
+  factory PodSummary.fromJson(Object? json) => switch (json) {
+    {'id': String id, 'title': String title, 'revision': int revision} => PodSummary(
+      id,
+      title,
+      revision,
+      json['capsule_names'] == true,
+      browser: json['browser'] == true,
+      hasBrowser: json['has_browser'] == true,
+    ),
+    _ => throw const FormatException('Invalid pod summary'),
+  };
+}
+
+class PodBundle {
+  const PodBundle(this.revision, this.generation, this.html, this.css, this.js);
+  final int revision, generation;
+  final String html, css, js;
+  factory PodBundle.fromJson(Object? json) => switch (json) {
+    {
+      'revision': int revision,
+      'generation': int generation,
+      'html': String html,
+      'css': String css,
+      'js': String js,
+    } =>
+      PodBundle(revision, generation, html, css, js),
+    _ => throw const FormatException('Invalid pod bundle'),
+  };
+}
+
+/// Owner API sends data, not a navigable URL or caller-provided HTTP headers.
+class PodRequest {
+  const PodRequest({required this.method, required this.path, this.body, this.contentType});
+  final String method, path;
+  final String? body, contentType;
+  Map<String, dynamic> toJson() => {
+    'method': method,
+    'path': path,
+    if (body != null) 'body': body,
+    if (contentType != null) 'content_type': contentType,
+  };
+}
+
+class PodResponse {
+  const PodResponse(this.status, this.body, this.contentType);
+  final int status;
+  final String body, contentType;
+  factory PodResponse.fromJson(Object? json) => switch (json) {
+    {'status': int status, 'body': String body, 'content_type': String type} => PodResponse(
+      status,
+      body,
+      type,
+    ),
+    _ => throw const FormatException('Invalid pod response'),
+  };
+}
+
+class PodHttpOutput {
+  const PodHttpOutput(this.revision, this.generation, this.response);
+  final int revision, generation;
+  final PodResponse response;
+  factory PodHttpOutput.fromJson(Object? json) => switch (json) {
+    {'revision': int revision, 'generation': int generation, 'response': final response} => PodHttpOutput(
+      revision,
+      generation,
+      PodResponse.fromJson(response),
+    ),
+    _ => throw const FormatException('Invalid pod HTTP result'),
+  };
+}
+
+class PodView {
+  const PodView(this.revision, this.generation, this.html);
+  final int revision, generation;
+  final String html;
+  factory PodView.fromJson(Object? json) => switch (json) {
+    {'revision': int revision, 'generation': int generation, 'html': String html} => PodView(
+      revision,
+      generation,
+      html,
+    ),
+    _ => throw const FormatException('Invalid pod view'),
+  };
+}
+
 class CoreApi {
   final String? setupTicket;
   final void Function(Uri)? onMutation;
@@ -933,6 +1030,63 @@ class CoreApi {
 
   Future<void> deleteSecret(String id) =>
       _json(_http.delete(config.http('/api/vault/secrets/$id'), headers: _headers));
+
+  Future<List<PodSummary>> pods() async {
+    final data = await _json(_metadata(config.http('/api/pods')));
+    if (data is! List) throw const FormatException('Invalid pod list');
+    return data.map(PodSummary.fromJson).toList();
+  }
+
+  Future<void> setPodPermissions(PodSummary pod, {required bool capsuleNames, required bool browser}) =>
+      _json(
+        _http.put(
+          config.http('/api/pods/${Uri.encodeComponent(pod.id)}/permissions'),
+          headers: _headers,
+          body: jsonEncode({'revision': pod.revision, 'capsule_names': capsuleNames, 'browser': browser}),
+        ),
+      );
+
+  Future<PodBundle> podBundle(PodSummary pod) async {
+    final uri = config.http('/api/pods/${Uri.encodeComponent(pod.id)}/browser?revision=${pod.revision}');
+    final bundle = PodBundle.fromJson(await _json(_metadata(uri)));
+    if (bundle.revision != pod.revision) throw const FormatException('Unexpected pod revision');
+    return bundle;
+  }
+
+  Future<PodHttpOutput> podHttp(
+    String id, {
+    required int revision,
+    int? generation,
+    required PodRequest request,
+    bool browser = false,
+  }) async {
+    final data = await _json(
+      _http.post(
+        config.http('/api/pods/${Uri.encodeComponent(id)}/${browser ? 'browser' : 'http'}'),
+        headers: _headers,
+        body: jsonEncode({'revision': revision, 'generation': generation, 'request': request.toJson()}),
+      ),
+      readOnly: request.method == 'GET',
+    );
+    return PodHttpOutput.fromJson(data);
+  }
+
+  Future<PodView> runPod(
+    String id, {
+    required int revision,
+    int? generation,
+    Map<String, String> fields = const {},
+  }) async {
+    final data = await _json(
+      _http.post(
+        config.http('/api/pods/${Uri.encodeComponent(id)}/run'),
+        headers: _headers,
+        body: jsonEncode({'revision': revision, 'generation': generation, 'fields': fields}),
+      ),
+      readOnly: fields.isEmpty,
+    );
+    return PodView.fromJson(data);
+  }
 
   Future<List<String>> capsules() async =>
       (await _json(_metadata(config.http('/api/capsules'))) as List).cast<String>();

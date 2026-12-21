@@ -58,6 +58,9 @@ curl -fsS "${user[@]}" --json '{"name":"desktop","provider":"node"}' "$core/api/
 curl -fsS "${user[@]}" -X DELETE "$core/api/envs/sandbox-1"
 probe=$(curl -fsS "${user[@]}" --data-binary 'round-trip' "$core/api/attachments?name=probe.txt" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
 pg() { "${compose[@]}" exec -T postgres psql -U unum -d unum -At -v ON_ERROR_STOP=1 -c "$1"; }
+pg "INSERT INTO pods(id,title,code,storage) VALUES ('counter','Counter','export default async (f,c)=>{if(f.add){await c.DB.prepare(''CREATE TABLE tally(n INTEGER)'').run();await c.DB.prepare(''INSERT INTO tally VALUES (?)'').bind(6).run()}return String((await c.storage.get(''n''))+(await c.DB.prepare(''SELECT n FROM tally'').first()).n)}','{\"n\":7}')"
+curl -fsS "${user[@]}" --json '{"revision":1,"generation":0,"fields":{"add":"yes"}}' "$core/api/pods/counter/run" | python3 -c 'import json,sys;assert json.load(sys.stdin)["html"]=="13"'
+pg "INSERT INTO pods(id,title,code,files) VALUES ('site','Site','','{\"server.js\":\"export default {fetch(r,e){return e.ASSETS.fetch(r)}}\",\"public/index.html\":\"<p>Restored</p>\"}')"
 pg "INSERT INTO conversations(id,title,created_at,updated_at,history,items,running) VALUES ('00000000-0000-4000-8000-000000000000','test',1,1,'[]','[]',1)"
 # Restore the three databases into new databases; retain the external bucket and key.
 "${compose[@]}" stop -t 1 core
@@ -68,6 +71,8 @@ done
 export DATABASE_URL=postgres://unum:unum@postgres/restored_unum HUB_DATABASE_URL=postgres://unum:unum@postgres/restored_hub VAULT_DATABASE_URL=postgres://unum:unum@postgres/restored_vault
 start
 curl -fsS "${user[@]}" "$core/api/envs" | python3 -c 'import json,sys; names={e["name"] for e in json.load(sys.stdin)}; assert "desktop" in names and "sandbox-1" not in names'
+curl -fsS "${user[@]}" --json '{"revision":1,"fields":{}}' "$core/api/pods/counter/run" | python3 -c 'import json,sys;assert json.load(sys.stdin)["html"]=="13"'
+curl -fsS "${user[@]}" --json '{"revision":1,"fields":{}}' "$core/api/pods/site/run" | python3 -c 'import json,sys;assert json.load(sys.stdin)["html"]=="<p>Restored</p>"'
 test -n "$("${compose[@]}" ps -q sandbox)"
 test "$(curl -fsS "${user[@]}" "$core/api/attachments/$probe")" = round-trip
 "${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT running,payload FROM conversations JOIN conversation_entries ON conversation_id=id WHERE stream='items'" | grep -q '^0|.*Server restarted'

@@ -51,9 +51,11 @@ class Scenario {
     Scenario('chat.error', '/c/demo', (l) => l.demoError),
     Scenario('chat.attachments', '/c/demo', (l) => l.demoAttachments),
     Scenario('chat.history', '/c/demo', (_) => 'Paged history'),
+    Scenario('chat.pod', '/c/demo', (l) => l.settingsPods),
     Scenario('chat.tools', '/c/demo', (l) => l.demoTools),
     Scenario('chat.agents', '/c/demo', (l) => l.settingsSubagents),
     Scenario('chat.context', '/c/demo', (l) => l.chatContext),
+    Scenario('pods.counter', '/settings/pods/counter-0', (l) => '${l.settingsPods} · Counter'),
     Scenario('model.create', '/settings/model', (l) => l.providerAdd),
     Scenario('model.edit', '/settings/model', (l) => l.providerEdit),
     Scenario('mcp.create', '/settings/mcp', (l) => l.mcpAddServer),
@@ -94,6 +96,7 @@ class Scenario {
       SettingsCategory.mcp,
       SettingsCategory.scheduledTasks,
       SettingsCategory.files,
+      SettingsCategory.pods,
       SettingsCategory.capsules,
     ])
       Scenario(

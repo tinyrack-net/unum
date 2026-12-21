@@ -98,6 +98,10 @@ class _Session extends AppSession {
             },
           ],
         },
+        '/api/pods' => [
+          {'id': 'counter', 'title': 'Counter', 'revision': 1},
+        ],
+        '/api/pods/counter/run' => {'revision': 1, 'generation': 0, 'html': '<p>1</p>'},
         '/api/capsules' => ['demo'],
         '/api/capsules/demo' => {
           'name': 'demo',
@@ -397,6 +401,7 @@ void main() {
             SettingsCategory.environments ||
             SettingsCategory.mcp ||
             SettingsCategory.vault ||
+            SettingsCategory.pods ||
             SettingsCategory.capsules => Collection,
           };
           expect(
@@ -412,6 +417,7 @@ void main() {
         'skills/new',
         'notes/n',
         'notes/new',
+        'pods/counter',
         'capsules/demo',
         'scheduled-tasks/new',
         'scheduled-tasks/t',
@@ -425,7 +431,8 @@ void main() {
           router.go(url);
           await check(url);
           checkHeaderActions(url);
-          final expected = const {'skills/s', 'capsules/demo', 'scheduled-tasks/t'}.contains(suffix)
+          final expected =
+              const {'skills/s', 'pods/counter', 'capsules/demo', 'scheduled-tasks/t'}.contains(suffix)
               ? Detail
               : Editing;
           expect(

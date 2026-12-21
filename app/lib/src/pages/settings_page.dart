@@ -25,6 +25,7 @@ import 'about_page.dart';
 import 'mcp_page.dart';
 import 'policy_page.dart';
 import 'provider_dialog.dart';
+import 'pods_page.dart';
 import 'capsules_page.dart';
 import 'archive_page.dart';
 import 'files_page.dart';
@@ -58,6 +59,7 @@ enum SettingsCategory {
   subagents(_SettingsGroup.unum, LucideIcons.network),
   notes(_SettingsGroup.features, LucideIcons.notebook),
   scheduledTasks(_SettingsGroup.features, LucideIcons.calendarClock),
+  pods(_SettingsGroup.features, LucideIcons.box),
   capsules(_SettingsGroup.features, LucideIcons.blocks),
   environments(_SettingsGroup.workspace, LucideIcons.server),
   mcp(_SettingsGroup.workspace, LucideIcons.plug),
@@ -79,6 +81,7 @@ enum SettingsCategory {
     SettingsCategory.model => l.settingsModel,
     SettingsCategory.skills => l.settingsSkills,
     SettingsCategory.mcp => l.settingsMcp,
+    SettingsCategory.pods => l.settingsPods,
     SettingsCategory.capsules => l.settingsCapsules,
     SettingsCategory.notes => l.notesTitle,
     SettingsCategory.subagents => l.settingsSubagents,
@@ -256,6 +259,7 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.environments => [l.environmentsAddEnvironment, l.environmentDisconnect],
       SettingsCategory.skills => [l.skillsNewSkill, l.skillsImport],
       SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
+      SettingsCategory.pods => const [],
       SettingsCategory.capsules => [l.capsuleTools, l.sourceFiles],
       SettingsCategory.developer => [l.promptInspector, l.demoTitle],
       SettingsCategory.instructions => [l.instructionsEnable],
@@ -387,6 +391,7 @@ class SettingsCategoryPage extends StatelessWidget {
         onUnauthorized: session.unauthorized,
         leading: leading,
       ),
+      SettingsCategory.pods => PodsPage(session: session, leading: leading),
       SettingsCategory.capsules => CapsulesSettings(session: session, leading: leading),
       SettingsCategory.files => FilesSettings(session: session, leading: leading),
       SettingsCategory.archive => ArchiveSettings(session: session, leading: leading),

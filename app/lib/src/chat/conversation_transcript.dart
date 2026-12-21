@@ -298,6 +298,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
     var turn = widget.turnStart - 1;
     final answer = <String>[];
+    final savedPods = <String, PodSummary>{};
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
       if (item is _UserItem) {
@@ -305,6 +306,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         answer.clear();
       } else if (item is _AssistantItem) {
         answer.add(item.text);
+      }
+      if (item case _ToolItem(savedPod: final PodSummary saved)) {
+        savedPods[saved.id] = saved;
       }
       final prev = i > 0 ? items[i - 1] : null;
       final anchored = identical(item, widget.anchor);
@@ -331,7 +335,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       } else if (grouped && item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
         final steps = [item];
         while (i + 1 < items.length && items[i + 1] is _ToolItem) {
-          steps.add(items[++i] as _ToolItem);
+          final step = items[++i] as _ToolItem;
+          steps.add(step);
+          if (step.savedPod case final saved?) savedPods[saved.id] = saved;
         }
         children.add(
           _Activity(
@@ -375,6 +381,26 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
       }
       final latest = i + 1 == items.length;
+      // The approval follows the tool call in a persisted transcript. Keep the
+      // result after both and outside the collapsible tool history.
+      final followingItem = i + 1 < items.length ? items[i + 1] : null;
+      if (savedPods.isNotEmpty && followingItem is! _RequestItem && followingItem is! _ToolItem) {
+        children.add(const SizedBox(height: TRSpacing.medium));
+        children.add(
+          TRNavigationGroup(
+            children: [
+              for (final pod in savedPods.values)
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.box),
+                  label: Text(pod.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  description: Text(context.l10n.podChatLink(pod.id)),
+                  onPressed: () => context.push(Routes.detail(SettingsCategory.pods, pod.id)),
+                ),
+            ],
+          ),
+        );
+        savedPods.clear();
+      }
       if (latest && progress != null && item is! _AssistantItem) {
         children.add(SizedBox(height: _gap(item, null)));
         children.add(TRChatResponse(footer: progress));

@@ -250,6 +250,10 @@ class _ApprovalCard extends StatelessWidget {
           'env_list_dir' => context.l10n.requestListFiles,
           'env_list' => context.l10n.requestListWorkspaces,
           'env_status' => context.l10n.requestCheckWorkspaceStatus,
+          'pod_list' ||
+          'pod_read' ||
+          'pod_preview' ||
+          'pod_save' ||
           'capsule_list' ||
           'capsule_create' ||
           'capsule_read' ||
@@ -319,6 +323,7 @@ class _ApprovalCard extends StatelessWidget {
         'browser_click' ||
         'browser_press' ||
         'browser_type' => context.l10n.requestThisMaySubmitInformationOrChangeSomething,
+        'pod_save' => context.l10n.approvalPodSave,
         'capsule_create' ||
         'capsule_write' ||
         'capsule_edit' ||
@@ -437,6 +442,7 @@ class ResolvedRequest extends StatelessWidget {
     return TRChatRequestCard(
       icon: LucideIcons.messageSquare,
       title: switch (request) {
+        ApprovalRequest(tool: 'pod_save') => l.activitySavePod,
         ApprovalRequest(:final action, :final tool) => action ?? tool,
         ChoiceRequest(:final question) => question,
         AccountChoiceRequest() => l.requestAccountTitle,

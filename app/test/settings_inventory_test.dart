@@ -20,6 +20,7 @@ const _destinations = {
   SettingsCategory.subagents: 'subagents',
   SettingsCategory.notes: 'notes',
   SettingsCategory.scheduledTasks: 'scheduled-tasks',
+  SettingsCategory.pods: 'pods',
   SettingsCategory.capsules: 'capsules',
   SettingsCategory.environments: 'environments',
   SettingsCategory.mcp: 'mcp',

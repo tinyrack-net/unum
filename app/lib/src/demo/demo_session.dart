@@ -146,7 +146,7 @@ class DemoBackend implements LocalBackend {
       {'id': 'workspace', 'name': 'Workspace', 'env': 'sandbox-1', 'path': '/workspace'},
   ];
   late final summaries = [
-    summary('demo', 'Release review'),
+    summary('demo', scenario == 'chat.pod' ? 'Counter' : 'Release review'),
     if (scenario == 'chat.activity') ...[
       summary('build', 'Build artifacts')..['project'] = 'workspace',
       summary('review', 'Review changes')..['project'] = 'workspace',
@@ -171,48 +171,70 @@ class DemoBackend implements LocalBackend {
       'tests': [const UserItem('Run the tests.'), const ErrorItem('Runtime unavailable')],
       for (final id in ['build', 'review', 'audit', 'translations']) id: [UserItem('Review $id.')],
     },
-    'demo': [
-      if (scenario == 'chat.long' || flags.contains(DemoFlag.longChat))
-        for (var i = 1; i <= 50; i++) ...[
-          UserItem('Review #$i'),
-          AssistantItem('**#$i** · ${'Report ' * 30}'),
-        ],
-      UserItem(
-        'Review the release checklist.',
-        attachments: scenario == 'chat.attachments' || flags.contains(DemoFlag.files)
-            ? attachments
-            : const [],
-      ),
-      if (const {'chat.history', 'chat.tools', 'chat.running'}.contains(scenario) ||
-          flags.contains(DemoFlag.tools))
-        ...toolBatch,
-      if (scenario == 'chat.agents') ...agentBatch(),
-      if (scenario == 'chat.attachments')
-        const AssistantAttachmentItem(
-          ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
-        ),
-      if (scenario == 'chat.history')
-        const AssistantItem('One test failed. I’ll check the log before the release.')
-      else if (scenario == 'chat.approval')
-        const RequestItem(
-          'review',
-          ApprovalRequest(
-            tool: 'read',
-            arguments: {'path': 'README.md'},
-            summary: 'Read README.md',
-            rememberChat: true,
-          ),
-          RequestPending(),
-        )
-      else if (scenario == 'chat.error')
-        const ErrorItem('429 · Too many requests')
-      else if (scenario == 'chat.streaming' || scenario == 'chat.queue')
-        const AssistantItem('Checking **release notes**…')
-      else if (!const {'chat.waiting', 'chat.running'}.contains(scenario))
-        const AssistantItem(
-          '## Release checklist\n\n- **Build** complete\n- Review translations\n\n| Platform | Status |\n| --- | --- |\n| Web | Ready |\n| Mobile | Pending |\n\n```dart\nvoid main() => runApp(const App());\n```',
-        ),
-    ],
+    'demo': scenario == 'chat.pod'
+        ? const [
+            UserItem('Make a counter with a step size I can change.'),
+            ToolItem('test', 'pod_preview', {}, ok: true, output: '{"views":["<p>Count: 3</p>"]}'),
+            ToolItem(
+              'save',
+              'pod_save',
+              {'id': 'counter-0', 'title': 'Counter 1', 'revision': 0},
+              ok: true,
+              output: '{"id":"counter-0","title":"Counter 1","revision":1}',
+            ),
+            RequestItem(
+              'grant',
+              ApprovalRequest(
+                tool: 'pod_save',
+                arguments: {'id': 'counter-0', 'title': 'Counter 1', 'revision': 0},
+                summary: 'Create Pod',
+              ),
+              RequestApproved(),
+            ),
+            AssistantItem('Your counter is ready. Change **Step**, then choose **Add** or **Subtract**.'),
+          ]
+        : [
+            if (scenario == 'chat.long' || flags.contains(DemoFlag.longChat))
+              for (var i = 1; i <= 50; i++) ...[
+                UserItem('Review #$i'),
+                AssistantItem('**#$i** · ${'Report ' * 30}'),
+              ],
+            UserItem(
+              'Review the release checklist.',
+              attachments: scenario == 'chat.attachments' || flags.contains(DemoFlag.files)
+                  ? attachments
+                  : const [],
+            ),
+            if (const {'chat.history', 'chat.tools', 'chat.running'}.contains(scenario) ||
+                flags.contains(DemoFlag.tools))
+              ...toolBatch,
+            if (scenario == 'chat.agents') ...agentBatch(),
+            if (scenario == 'chat.attachments')
+              const AssistantAttachmentItem(
+                ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
+              ),
+            if (scenario == 'chat.history')
+              const AssistantItem('One test failed. I’ll check the log before the release.')
+            else if (scenario == 'chat.approval')
+              const RequestItem(
+                'review',
+                ApprovalRequest(
+                  tool: 'read',
+                  arguments: {'path': 'README.md'},
+                  summary: 'Read README.md',
+                  rememberChat: true,
+                ),
+                RequestPending(),
+              )
+            else if (scenario == 'chat.error')
+              const ErrorItem('429 · Too many requests')
+            else if (scenario == 'chat.streaming' || scenario == 'chat.queue')
+              const AssistantItem('Checking **release notes**…')
+            else if (!const {'chat.waiting', 'chat.running'}.contains(scenario))
+              const AssistantItem(
+                '## Release checklist\n\n- **Build** complete\n- Review translations\n\n| Platform | Status |\n| --- | --- |\n| Web | Ready |\n| Mobile | Pending |\n\n```dart\nvoid main() => runApp(const App());\n```',
+              ),
+          ],
   };
   late final queues = <String?, QueueChanged>{
     if (scenario == 'chat.queue')
@@ -253,6 +275,11 @@ class DemoBackend implements LocalBackend {
             ? 'Workspace $i ${'Release candidate ' * 6}'
             : 'Studio $i',
       },
+  ];
+  final _counters = <String, ({int count, int generation})>{};
+  late final _pods = [
+    for (var i = 0; i < size(1); i++)
+      {'id': 'counter-$i', 'title': fixtures.name('Counter', i), 'revision': 1, 'capsule_names': false},
   ];
   late final resources = <String, Object>{
     '/api/status': status,
@@ -295,6 +322,7 @@ class DemoBackend implements LocalBackend {
     '/api/vault/secrets': fixtures.secrets,
     '/api/skills': fixtures.skills,
     '/api/mcp': fixtures.servers,
+    '/api/pods': _pods,
     '/api/capsules': fixtures.capsules,
     '/api/settings/providers/demo/models': ['demo', 'demo-fast'],
   };
@@ -423,6 +451,42 @@ class DemoBackend implements LocalBackend {
       if (flags.contains(DemoFlag.error)) return reply({'error': 'Demo · HTTP 503'}, 503);
     }
     _Json body() => jsonDecode(request.body) as _Json;
+    if (request.url.pathSegments case ['api', 'pods', final id, 'permissions'] when method == 'PUT') {
+      final pod = _pods.firstWhere((p) => p['id'] == id);
+      if (pod['revision'] != body()['revision']) return reply({'error': 'Pod changed'}, 409);
+      pod['revision'] = (pod['revision'] as int) + 1;
+      pod['capsule_names'] = body()['capsule_names'] as bool;
+      return reply({});
+    }
+    if (request.url.pathSegments case ['api', 'pods', final id, 'run'] when method == 'POST') {
+      if (!_pods.any((pod) => pod['id'] == id)) return reply({'error': 'Unknown pod'}, 404);
+      final input = body();
+      final fields = input['fields'] as Map;
+      var state = _counters[id] ?? (count: 3, generation: 0);
+      final revision = _pods.firstWhere((p) => p['id'] == id)['revision'];
+      if (input['revision'] != revision || fields.isNotEmpty && input['generation'] != state.generation) {
+        return reply({'error': 'Pod changed'}, 409);
+      }
+      if (fields.isNotEmpty) {
+        final step = int.tryParse(fields['Step'] as String) ?? 1;
+        state = (
+          count: state.count + (fields['action'] == 'add' ? step : -step),
+          generation: state.generation + 1,
+        );
+        _counters[id] = state;
+      }
+      return reply({
+        'revision': revision,
+        'generation': state.generation,
+        'html':
+            '''
+<h1>Count: ${state.count}</h1>
+<p>Choose a <strong>step</strong> to adjust the counter.</p>
+<form><input type="text" name="Step" value="1">
+<button name="action" value="add">Add</button>
+<button name="action" value="subtract">Subtract</button></form>''',
+      });
+    }
     if (path == '/api/conversations/page') return reply({}, 404);
     if (path == '/api/conversations/archived') return reply({'days': archiveDays, 'conversations': archives});
     if (method == 'PUT' && path == '/api/conversations/retention') {

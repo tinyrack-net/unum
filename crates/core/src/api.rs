@@ -113,6 +113,11 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/mcp/{id}/token", axum::routing::put(set_mcp_token))
         .route("/mcp/{id}/refresh", post(refresh_mcp))
         .route("/mcp/{id}/connect", post(connect_mcp))
+        .route("/pods", get(list_pods))
+        .route("/pods/{id}/permissions", put(pod_permission))
+        .route("/pods/{id}/browser", get(pod_browser).post(pod_browser_http))
+        .route("/pods/{id}/http", post(pod_http))
+        .route("/pods/{id}/run", post(run_pod))
         .route("/capsules", get(list_capsules))
         .route("/capsules/{name}", get(capsule_info).delete(uninstall_capsule))
         .route("/capsules/{name}/reset", post(reset_capsule))
@@ -1473,6 +1478,73 @@ async fn put_skill_access(
 
 fn bad_request(e: anyhow::Error) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"))
+}
+
+async fn list_pods(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<unum_proto::pods::PodSummary>> {
+    Ok(Json(app.runtime.pods().await?))
+}
+
+fn pod_error(e: anyhow::Error) -> ApiError {
+    if e.is::<crate::runtime::pods::Changed>() {
+        ApiError::new(StatusCode::CONFLICT, "Pod changed; reload")
+    } else {
+        ApiError::new(StatusCode::BAD_REQUEST, "Pod unavailable or operation not permitted")
+    }
+}
+
+async fn pod_permission(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(change): Json<unum_proto::pods::PodPermission>,
+) -> Result<StatusCode, ApiError> {
+    app.runtime.set_pod_permission(&id, change, &app.store.policy().await?).await.map_err(pod_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Always JSON, never reflect guest status, content type, cookies or HTML onto Unum's origin.
+async fn pod_browser(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<unum_proto::pods::PodBrowserQuery>,
+) -> Result<Response, ApiError> {
+    let bundle = app.runtime.pod_browser(&id, query.revision).await.map_err(pod_error)?;
+    Ok(([("cache-control", "no-store")], Json(bundle)).into_response())
+}
+
+async fn pod_browser_http(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(input): Json<unum_proto::pods::PodHttpInput>,
+) -> ApiResult<unum_proto::pods::PodHttpOutput> {
+    Ok(Json(
+        app.runtime.pod_http(&id, input, crate::runtime::pods::Access::Browser).await.map_err(pod_error)?,
+    ))
+}
+
+async fn pod_http(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(input): Json<unum_proto::pods::PodHttpInput>,
+) -> ApiResult<unum_proto::pods::PodHttpOutput> {
+    Ok(Json(
+        app.runtime
+            .pod_http(&id, input, crate::runtime::pods::Access::Owner(&app.store.policy().await?))
+            .await
+            .map_err(pod_error)?,
+    ))
+}
+
+async fn run_pod(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(input): Json<unum_proto::pods::PodInput>,
+) -> ApiResult<unum_proto::pods::PodView> {
+    Ok(Json(app.runtime.run_pod(&id, input, &app.store.policy().await?).await.map_err(pod_error)?))
 }
 
 async fn list_capsules(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {

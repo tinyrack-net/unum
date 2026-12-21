@@ -17,6 +17,7 @@ use unum_proto::{
 };
 
 mod database;
+pub(crate) mod pods;
 mod project;
 mod worker;
 use worker::Worker;
@@ -73,7 +74,7 @@ impl Resources {
     }
 }
 
-const TOOLS: [&str; 11] = [
+const TOOLS: [&str; 15] = [
     "dry_run",
     "fetch",
     "runtime_run",
@@ -85,6 +86,10 @@ const TOOLS: [&str; 11] = [
     "capsule_edit",
     "capsule_delete_file",
     "capsule_validate",
+    "pod_list",
+    "pod_read",
+    "pod_save",
+    "pod_preview",
 ];
 pub fn is_tool(name: &str) -> bool {
     TOOLS.contains(&name) || name.starts_with("capsule__")
@@ -104,6 +109,9 @@ pub fn specs() -> Vec<ToolSpec> {
     dry["inputs"] = json!({"type":"object","additionalProperties":string});
     dry["responses"] = json!({"type":"object","additionalProperties":{"type":"object","properties":{"status":{"type":"integer"},"body":string},"required":["status","body"]}});
     dry["storage"] = json!({"type":"object"});
+    let pod_files = json!({"type":"object","required":["server.js"],"maxProperties":64,"additionalProperties":{"type":"string"}});
+    let pod_requests = json!({"type":"array","minItems":1,"maxItems":6,"items":{"type":"object","properties":{"path":string,"method":{"enum":["GET","POST"]},"body":string,"content_type":{"enum":["application/json","text/plain"]}},"required":["method","path"],"additionalProperties":false}});
+    let pod_id = json!({"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"});
     let forms = [
         (
             "Debug JavaScript or a saved capsule with mock inputs, responses and storage only. Optional tests: test('name',()=>assert(result===42)). Never commits.",
@@ -148,8 +156,34 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({"capsule":string}),
             vec!["capsule"],
         ),
+        ("List Pod summaries without source or private data", json!({}), vec![]),
+        ("Read Pod source and revision, not private data", json!({"id":pod_id}), vec!["id"]),
+        (
+            "Create or replace Pod source with one-time user approval. Use exactly one: files (server.js default {async fetch(request,env){...}}, relative .js modules, public/ text assets via env.ASSETS.fetch, GET / opens, POST / JSON fields) or code ES module: export default async (fields, ctx) => htmlString. Initial fields={} is read-only; forms submit string fields. ctx.storage.get/set and private SQLite ctx.DB.prepare(sql).bind(...values).all()/first()/run(). Create tables on first submission, not on open. Test with pod_preview. ctx.capsuleNames is null unless separately authorized by the owner in settings (array of names only). Edits revoke all grants. Optional Flutter Web UI: public/app.html (body), public/app.css and public/app.js (classic JS, fetch local /api/ paths only); separate owner opt-in, incompatible with capsule names. No external services. Escape dynamic HTML. Native fallback: h1, h2, p, ul/li, strong, form, named text or hidden input, button with name/value.",
+            json!({
+                "id":pod_id,
+                "title":{"type":"string","minLength":1,"maxLength":100},
+                "revision":{"type":"integer","minimum":0,"description":"0 for new; exact current revision for edits"},
+                "files":pod_files,"code":{"type":"string","minLength":1,"description":"Complete ES module, up to 128 KiB"}
+            }),
+            vec!["id", "title", "revision"],
+        ),
+        (
+            "Test unsaved Pod code or files (same as pod_save) from empty storage and SQLite, without any grants. Returns initial HTML followed by views for up to five simulated form submissions. Empty fields reopen read-only. For files, use requests instead of steps for ordered HTTP responses. No installed Pod or user data is accessed.",
+            json!({"files":pod_files,"requests":pod_requests,"code":{"type":"string","minLength":1},"steps":{"type":"array","maxItems":5,"items":{"type":"object","additionalProperties":{"type":"string"}}}}),
+            vec![],
+        ),
     ];
-    TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|ToolSpec{kind:"function",function:FunctionSpec{name:name.into(),description:description.into(),parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}}).collect()
+    TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|{
+        let mut parameters=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+        if matches!(name,"pod_save"|"pod_preview") {
+            parameters["oneOf"]=json!([{"required":["code"]},{"required":["files"]}]);
+        }
+        if name=="pod_preview" {
+            parameters["not"]=json!({"anyOf":[{"required":["steps","requests"]},{"required":["code","requests"]}]});
+        }
+        ToolSpec{kind:"function",function:FunctionSpec{name:name.into(),description:description.into(),parameters}}
+    }).collect()
 }
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -176,6 +210,12 @@ async fn allowed(turn: &Turn<'_>, name: &str) -> Result<Decision> {
 }
 async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<()> {
     let summary = match name {
+        "pod_save" => format!(
+            "{} Pod {} ({}). This code can read private Pod storage and change it on POST. Saving resets all Pod permissions; browser execution needs separate approval.",
+            if arguments["revision"] == 0 { "Create" } else { "Update" },
+            arguments["title"],
+            arguments["id"]
+        ),
         "runtime_run" => {
             let s = &arguments["script"];
             format!(
@@ -228,6 +268,15 @@ pub(crate) async fn call(
         return run(host, turn, "runtime_run", json!({"capsule":capsule,"tool":tool,"args":args}), ask, None)
             .await;
     }
+    if matches!(name, "pod_save" | "pod_preview") {
+        ensure!(
+            args.get("code").is_some() ^ args.get("files").is_some(),
+            "supply exactly one of code or files"
+        );
+    }
+    if name == "pod_save" {
+        ensure!(!turn.conv.unattended(), "scheduled runs cannot save Pods");
+    }
     let mut ask = allowed(turn, name).await? == Decision::Ask;
     let r = turn.runtime;
     if matches!(name, "runtime_run" | "dry_run") {
@@ -241,6 +290,10 @@ pub(crate) async fn call(
         approve(turn, name, args.clone()).await?;
     }
     let out = match name {
+        "pod_preview" => pods::preview(args).await?,
+        "pod_list" => json!(r.pods().await?),
+        "pod_read" => json!(r.pod_source(field(args, "id")?).await?),
+        "pod_save" => json!(r.put_pod(serde_json::from_value(args.clone())?).await?),
         "capsule_list" => json!(r.capsule_names().await?),
         "fetch" => {
             let mut data = args.clone();
@@ -449,6 +502,7 @@ async fn run(
         "invalid script or too many grants"
     );
     if let Some(mut req) = mock {
+        ensure!(req.pod_db.is_none(), "pod DB unavailable in dry runs");
         req.modules = modules;
         req.code = s.code.clone();
         if req.tests.is_empty() {
@@ -494,6 +548,7 @@ async fn run(
     }
     let stored_keys = capsule.storage.len();
     let mut req = Execution {
+        pod_db: None,
         modules,
         live: true,
         tests: String::new(),
