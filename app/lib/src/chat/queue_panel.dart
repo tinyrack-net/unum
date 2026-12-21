@@ -6,21 +6,12 @@ import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../widgets.dart' show secondaryActionSize;
 
-/// Render the server snapshot. Menu callbacks and open editors retain the
-/// revision they were built with, even if another client changes the queue.
+/// The composer dock grows upwards. No overlay, modal barrier or second preview.
 class QueuePanel extends StatefulWidget {
-  const QueuePanel({
-    required this.queue,
-    required this.dockHeight,
-    required this.running,
-    required this.onChange,
-    super.key,
-  });
+  const QueuePanel({required this.queue, required this.running, required this.onChange, super.key});
 
-  /// Shared rhythm between the popup, the folded queue and the editor.
   static const gap = TRSpacing.small;
   final QueueChanged queue;
-  final double dockHeight;
   final bool running;
   final ValueChanged<QueueChange>? onChange;
 
@@ -29,13 +20,8 @@ class QueuePanel extends StatefulWidget {
 }
 
 class _QueuePanelState extends State<QueuePanel> {
-  final _panel = TRPopoverController();
-
-  @override
-  void dispose() {
-    _panel.dispose();
-    super.dispose();
-  }
+  bool _expanded = false;
+  QueueChanged? _dragSnapshot;
 
   @override
   Widget build(BuildContext context) {
@@ -47,176 +33,244 @@ class _QueuePanelState extends State<QueuePanel> {
     final paused = queue.paused;
     final narrow = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
     final title = '${paused ? l.chatQueuePaused : l.chatQueue} · ${items.length}';
-    // Steers are consumed before follow-ups while the agent is running.
     final next = items.where((m) => m.steer && widget.running && !paused).firstOrNull ?? items.firstOrNull;
-    final preview = next == null
-        ? ''
-        : next.text.isNotEmpty
-        ? next.text
-        : next.attachments.map((a) => a.name).join(', ');
-    // Reserve the editor even when a short queue would fit below the trigger.
+    final toggle = Semantics(
+      expanded: _expanded,
+      child: TRButton(
+        uiSize: size,
+        onPressed: () => setState(() => _expanded = !_expanded),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: TRSpacing.small,
+          children: [
+            if (!paused) const Icon(LucideIcons.listOrdered),
+            if (!paused && (_expanded || !narrow))
+              Text(title)
+            else
+              Semantics(label: title, excludeSemantics: true, child: Text('${items.length}')),
+            if (!paused)
+              Expanded(
+                child: _expanded || next == null
+                    ? const SizedBox.shrink()
+                    : TRText(
+                        _label(next),
+                        variant: TRTextVariant.bodySm,
+                        color: TRTextColor.muted,
+                        truncate: true,
+                      ),
+              ),
+            Icon(_expanded ? LucideIcons.chevronDown : LucideIcons.chevronUp),
+          ],
+        ),
+      ),
+    );
     final view = MediaQueryData.fromView(View.of(context));
     final visible = view.size.height - view.viewInsets.bottom - view.padding.vertical;
-    final available = visible - widget.dockHeight - TRMeasurements.headerHeight - QueuePanel.gap;
-    final toggle = TRButton(
-      uiSize: size,
-      onPressed: _panel.toggle,
-      child: Row(
+    return TextFieldTapRegion(
+      child: Column(
         mainAxisSize: MainAxisSize.min,
-        spacing: TRSpacing.small,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!paused) const Icon(LucideIcons.listOrdered),
-          if (!narrow && !paused)
-            Text(title)
-          else
-            Semantics(label: title, excludeSemantics: true, child: Text('${items.length}')),
-          if (!paused)
-            Expanded(
-              child: TRText(preview, variant: TRTextVariant.bodySm, color: TRTextColor.muted, truncate: true),
+          Row(
+            spacing: QueuePanel.gap,
+            children: [
+              if (paused) ...[
+                toggle,
+                Expanded(
+                  child: TRButton(
+                    uiSize: size,
+                    multiline: true,
+                    onPressed: onChange == null
+                        ? null
+                        : () => onChange(QueueChange(queue.revision, QueueAction.resume)),
+                    child: Text(l.chatQueueResume),
+                  ),
+                ),
+              ] else
+                Expanded(child: toggle),
+            ],
+          ),
+          if (_expanded && items.isNotEmpty)
+            TRUiDensityScope(
+              controlSize: narrow ? TRUiSize.lg : TRUiSize.md,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: (visible - TRMeasurements.measureLg).clamp(
+                    TRMeasurements.measureXs,
+                    TRMeasurements.measureSm,
+                  ),
+                ),
+                child: ReorderableListView.builder(
+                  primary: false,
+                  shrinkWrap: true,
+                  buildDefaultDragHandles: false,
+                  itemCount: items.length,
+                  itemBuilder: (context, index) => _row(context, items[index], index),
+                  onReorderStart: (_) => _dragSnapshot = queue,
+                  onReorderItem: (from, to) {
+                    if (from == to || !identical(queue, _dragSnapshot) || !identical(queue, widget.queue)) {
+                      return;
+                    }
+                    onChange?.call(
+                      QueueChange(queue.revision, QueueAction.move, id: items[from].id, index: to),
+                    );
+                  },
+                ),
+              ),
             ),
-          if (!paused && !narrow && next != null && next.attachments.isNotEmpty)
-            const Icon(LucideIcons.paperclip),
-          const Icon(LucideIcons.chevronUp),
         ],
-      ),
-    );
-    final resume = TRButton(
-      uiSize: size,
-      multiline: true,
-      onPressed: onChange == null ? null : () => onChange(QueueChange(queue.revision, QueueAction.resume)),
-      child: Text(l.chatQueueResume),
-    );
-    return TRPopover(
-      controller: _panel,
-      placement: TRLayerPlacement.topStart,
-      layerSize: const TRLayerSize(width: TRLayerWidth.matchAnchor()),
-      trigger: Row(
-        spacing: QueuePanel.gap,
-        children: [
-          if (paused) ...[toggle, Expanded(child: resume)] else Expanded(child: toggle),
-        ],
-      ),
-      content: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: (available - const EdgeInsets.all(TRSpacing.large).vertical).clamp(
-            TRMeasurements.measureXs,
-            TRMeasurements.measureXl,
-          ),
-        ),
-        child: TRScrollArea(
-          primary: false,
-          child: TRNavigationGroup(
-            children: [for (final (index, item) in items.indexed) _row(context, item, index)],
-          ),
-        ),
       ),
     );
   }
+
+  String _label(QueuedMessage item) =>
+      item.text.isNotEmpty ? item.text : item.attachments.map((a) => a.name).join(', ');
 
   Widget _row(BuildContext context, QueuedMessage item, int index) {
     final l = context.l10n;
     final queue = widget.queue;
     final onChange = widget.onChange;
-    final canSteer = !item.steer && widget.running && !queue.paused;
+    final steering = widget.running && !queue.paused;
     final names = item.attachments.map((a) => a.name).join(', ');
-    QueueChange change(QueueAction action, {String? text, int? to}) =>
-        QueueChange(queue.revision, action, id: item.id, text: text, index: to);
-    Future<void> edit() async {
-      if (!mounted) return;
-      _panel.close();
-      var value = item.text;
-      final result = await showTRDialog<QueueChange>(
-        context: context,
-        builder: (c) => StatefulBuilder(
-          builder: (c, update) => TRDialog(
-            title: Text(l.chatQueueOptions),
-            content: TRSettingsForm(
-              children: [
-                TRTextField(
-                  initialValue: item.text,
-                  minLines: 2,
-                  maxLines: 6,
-                  keyboardType: TextInputType.multiline,
-                  onChanged: (v) => update(() => value = v),
-                ),
-                if (names.isNotEmpty) TRText(names, color: TRTextColor.muted),
-                if (value == item.text && (canSteer || queue.pending.length > 1))
-                  TRNavigationGroup(
-                    children: [
-                      if (canSteer)
-                        TRNavigationRow(
-                          disclosure: false,
-                          label: Text(l.chatSteer),
-                          onPressed: () => Navigator.pop(c, change(QueueAction.steer)),
-                        ),
-                      if (index > 0)
-                        TRNavigationRow(
-                          disclosure: false,
-                          leading: const Icon(LucideIcons.arrowUp),
-                          label: Text(l.chatMoveUp),
-                          onPressed: () => Navigator.pop(c, change(QueueAction.move, to: index - 1)),
-                        ),
-                      if (index + 1 < queue.pending.length)
-                        TRNavigationRow(
-                          disclosure: false,
-                          leading: const Icon(LucideIcons.arrowDown),
-                          label: Text(l.chatMoveDown),
-                          onPressed: () => Navigator.pop(c, change(QueueAction.move, to: index + 1)),
-                        ),
-                    ],
-                  ),
-              ],
-            ),
-            actions: Wrap(
-              spacing: TRSpacing.small,
-              children: [
-                TRButton(
-                  appearance: TRAppearance.ghost,
-                  onPressed: () => Navigator.pop(c),
-                  child: Text(l.commonCancel),
-                ),
-                TRButton(
-                  intent: TRIntent.primary,
-                  onPressed: value.trim() == item.text || (value.trim().isEmpty && item.attachments.isEmpty)
-                      ? null
-                      : () => Navigator.pop(c, change(QueueAction.edit, text: value.trim())),
-                  child: Text(l.commonSave),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      if (result != null && mounted) onChange?.call(result);
-    }
-
+    void change(QueueAction action, {int? to}) =>
+        onChange?.call(QueueChange(queue.revision, action, id: item.id, index: to));
+    void edit() => change(QueueAction.beginEdit);
+    void remove() => change(QueueAction.remove);
+    final menu = MenuController();
     return Row(
       key: ValueKey(item.id),
-      spacing: TRSpacing.extraSmall,
       children: [
+        if (queue.pending.length > 1)
+          ReorderableDragStartListener(
+            index: index,
+            enabled: onChange != null,
+            child: TRIconButton(
+              label: l.chatQueueOptions,
+              appearance: TRAppearance.ghost,
+              icon: const Icon(LucideIcons.gripVertical),
+              onPressed: onChange == null ? null : () => menu.open(),
+            ),
+          ),
         Expanded(
-          child: TRNavigationRow(
-            compact: true,
-            alignToControl: true,
-            disclosure: false,
-            onPressed: onChange == null ? null : edit,
-            leading: TRText('${index + 1}', variant: TRTextVariant.caption, color: TRTextColor.muted),
-            label: Text(item.text.isEmpty ? names : item.text, maxLines: 1, overflow: TextOverflow.ellipsis),
-            description: item.steer && widget.running && !queue.paused
-                ? Text(l.chatSteerPending)
-                : names.isEmpty || item.text.isEmpty
-                ? null
-                : Text(names, maxLines: 1, overflow: TextOverflow.ellipsis),
+          child: TRContextMenu(
+            controller: menu,
+            enabled: onChange != null,
+            menuChildren: [
+              if (!item.steer && steering)
+                TRMenuItem(onPressed: () => change(QueueAction.steer), child: Text(l.chatSteer)),
+              TRMenuItem(onPressed: edit, child: Text(l.commonEdit)),
+              if (index > 0)
+                TRMenuItem(
+                  onPressed: () => change(QueueAction.move, to: index - 1),
+                  child: Text(l.chatMoveUp),
+                ),
+              if (index + 1 < queue.pending.length)
+                TRMenuItem(
+                  onPressed: () => change(QueueAction.move, to: index + 1),
+                  child: Text(l.chatMoveDown),
+                ),
+              TRMenuItem(onPressed: remove, child: Text(l.commonDelete)),
+            ],
+            child: TRNavigationRow(
+              compact: true,
+              alignToControl: true,
+              disclosure: false,
+              onPressed: onChange == null ? null : edit,
+              label: Text(_label(item), maxLines: 1, overflow: TextOverflow.ellipsis),
+              description: item.steer && steering
+                  ? Text(l.chatSteerPending)
+                  : names.isEmpty || item.text.isEmpty
+                  ? null
+                  : Text(names, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
           ),
         ),
         TRIconButton(
-          uiSize: secondaryActionSize(context),
           appearance: TRAppearance.ghost,
           label: l.commonDelete,
           icon: const Icon(LucideIcons.x),
-          onPressed: onChange == null ? null : () => onChange(change(QueueAction.remove)),
+          onPressed: onChange == null ? null : remove,
         ),
       ],
+    );
+  }
+}
+
+/// Replaces the send controls in the composer slot. Editing cannot submit a turn.
+class QueueEditor extends StatelessWidget {
+  const QueueEditor({
+    required this.item,
+    required this.controller,
+    required this.focus,
+    required this.enabled,
+    required this.onSave,
+    required this.onCancel,
+    required this.onStop,
+    super.key,
+  });
+  final QueuedMessage item;
+  final TextEditingController controller;
+  final FocusNode focus;
+  final bool enabled;
+  final VoidCallback onSave, onCancel;
+  final VoidCallback? onStop;
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    return TextFieldTapRegion(
+      child: TRSurface(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TRText(l.chatQueueEdit, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+                ),
+                if (onStop != null)
+                  TRIconButton(
+                    label: l.chatStop,
+                    icon: const Icon(LucideIcons.square),
+                    appearance: TRAppearance.ghost,
+                    onPressed: onStop,
+                  ),
+                TRIconButton(
+                  label: l.commonCancel,
+                  icon: const Icon(LucideIcons.x),
+                  appearance: TRAppearance.ghost,
+                  onPressed: enabled ? onCancel : null,
+                ),
+              ],
+            ),
+            if (item.attachments.isNotEmpty)
+              TRText(
+                item.attachments.map((a) => a.name).join(', '),
+                variant: TRTextVariant.caption,
+                truncate: true,
+              ),
+            ValueListenableBuilder(
+              valueListenable: controller,
+              builder: (context, value, _) => TRTextField(
+                controller: controller,
+                focusNode: focus,
+                readOnly: !enabled,
+                minLines: 1,
+                maxLines: 5,
+                keyboardType: TextInputType.multiline,
+                textInputAction: TextInputAction.newline,
+                trailingAction: TRFieldAction(
+                  label: l.commonSave,
+                  icon: LucideIcons.check,
+                  onPressed: enabled && (value.text.trim().isNotEmpty || item.attachments.isNotEmpty)
+                      ? onSave
+                      : null,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

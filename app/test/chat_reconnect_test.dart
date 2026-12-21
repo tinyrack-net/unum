@@ -310,7 +310,7 @@ void main() {
     await tester.tap(find.text('Queued · 1'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.descendant(of: find.byKey(ValueKey(message.id)), matching: find.text('follow-up')));
+    await tester.longPress(find.text('follow-up'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('Apply to current reply'));
@@ -326,6 +326,56 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final save in [false, true]) {
+    testWidgets('queued edit preserves the draft and waits for the server (save: $save)', (tester) async {
+      final socket = (await _mount(tester)).sockets.single;
+      socket.snapshot(const [UserItem('initial')], running: true);
+      socket.frames.add(const QueueChanged(5, false, [QueuedMessage('q', 'Original')]));
+      await tester.pump();
+      await tester.pump();
+      final draft = _composer(tester).controller!;
+      draft.value = const TextEditingValue(text: 'Unsent', selection: TextSelection.collapsed(offset: 2));
+      await tester.pump();
+      await tester.tap(find.text('Queued · 1'));
+      await tester.pump();
+      await tester.tap(find.text('Original'));
+      await tester.pump();
+      expect(socket.changes.single.toJson(), {
+        'type': 'queue_change',
+        'revision': 5,
+        'action': 'begin_edit',
+        'id': 'q',
+      });
+      expect(find.byType(QueueEditor), findsNothing);
+      socket.frames.add(const QueueEditing('q'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(TRDialog), findsNothing);
+      final field = find.descendant(of: find.byType(QueueEditor), matching: find.byType(EditableText));
+      await tester.enterText(field, 'Revised');
+      await tester.pump();
+      await tester.tap(action(save ? 'Save' : 'Cancel'));
+      await tester.pump();
+      expect(socket.changes.last.toJson(), {
+        'type': 'queue_change',
+        'revision': 5,
+        'action': save ? 'edit' : 'cancel_edit',
+        'id': 'q',
+        if (save) 'text': 'Revised',
+      });
+      if (save) {
+        expect(find.byType(QueueEditor), findsOneWidget);
+        socket.frames.add(const QueueChanged(6, false, [QueuedMessage('q', 'Revised')]));
+        await tester.pump();
+        await tester.pump();
+      }
+      expect(_composer(tester).controller!.text, 'Unsent');
+      expect(draft.selection.baseOffset, 2);
+      expect(socket.adds, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('stopping waits for an explicit resume while an active queue needs no controls', (
     tester,
   ) async {
@@ -335,7 +385,7 @@ void main() {
     socket.frames.add(const QueueChanged(1, false, messages));
     await tester.pump();
     await tester.pump();
-    final resume = find.text('Resume queued messages');
+    final resume = find.text('Send queued messages');
     expect(resume, findsNothing);
     await tester.tap(action('Stop'));
     expect(socket.writes, ['stop']);
@@ -367,13 +417,13 @@ void main() {
     await tester.pump();
     final panel = find.byType(QueuePanel);
     final editor = tester.getRect(find.byType(TRChatComposer));
-    expect(find.text('Resume queued messages'), findsOneWidget);
+    expect(find.text('Send queued messages'), findsOneWidget);
     await tester.tap(find.text('2'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     for (final (revision, id) in [(2, 'second'), (3, 'first')]) {
       final row = find.byKey(ValueKey(id));
-      expect(tester.getBottomRight(row).dy, lessThan(tester.getTopLeft(panel).dy));
+      expect(tester.getBottomRight(row).dy, lessThan(editor.top));
       expect(tester.getRect(find.byType(TRChatComposer)), editor);
       await tester.tap(find.descendant(of: row, matching: action('Delete')));
       expect(socket.changes.last.toJson(), {
@@ -413,7 +463,7 @@ void main() {
       expect(input.top - bar.bottom, TRSpacing.small);
       expect(find.text('Queued · $count'), findsOneWidget);
       expect(action('Pause'), findsNothing);
-      expect(find.text('Resume queued messages'), findsNothing);
+      expect(find.text('Send queued messages'), findsNothing);
       final trigger = tester.getRect(
         find.ancestor(of: find.text('Queued · $count'), matching: find.byType(TRButton)),
       );
@@ -427,7 +477,7 @@ void main() {
     final second = tester.getRect(find.byKey(const ValueKey('1')));
     final anchor = tester.getRect(composer);
     expect(first.left - anchor.left, closeTo(anchor.right - first.right, 0.5));
-    expect(second.top - first.bottom, TRSpacing.extraSmall);
+    expect(second.top, first.bottom);
     final remove = tester.getRect(
       find.descendant(of: find.byKey(const ValueKey('0')), matching: action('Delete')),
     );
@@ -435,12 +485,13 @@ void main() {
     expect(remove.center.dy, first.center.dy);
     final last = find.byKey(const ValueKey('29'));
     expect(tester.getTopLeft(composer), origin);
-    await tester.ensureVisible(last);
+    await tester.drag(find.byType(ReorderableListView), const Offset(0, -1800));
+    await tester.pump(const Duration(seconds: 1));
     await tester.pump();
     expect(last.hitTestable(), findsOneWidget);
     final bar = tester.getRect(panel);
-    final layerBottom = tester.getBottomRight(last).dy + TRSpacing.large + TRControlMetrics.borderWidth;
-    expect(bar.top - layerBottom, closeTo(QueuePanel.gap, .5));
+    expect(tester.getBottomRight(last).dy, lessThanOrEqualTo(bar.bottom + 1));
+    expect(bar.height, lessThanOrEqualTo(TRControlMetrics.heightOf(TRUiSize.sm) + TRMeasurements.measureSm));
     expect(anchor.top - bar.bottom, QueuePanel.gap);
     await tester.tap(find.text('Queued · 30'));
     await tester.pump();
@@ -473,7 +524,7 @@ void main() {
     expect(socket.adds.single.text, 'more');
     expect(socket.writes, isEmpty);
     expect(socket.changes, isEmpty);
-    await tester.tap(find.text('Resume queued messages'));
+    await tester.tap(find.text('Send queued messages'));
     expect(socket.changes.single.toJson(), {'type': 'queue_change', 'revision': 5, 'action': 'resume'});
     socket.frames.add(QueueAck(socket.adds.single.id));
     socket.frames.add(const QueueChanged(6, false, []));

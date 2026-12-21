@@ -428,9 +428,12 @@ batch (including any outstanding user response), not by cancelling a request
 or undoing an action. If the run has already ended the message stays in the queue.
 
 The queue above the composer is shared across devices. Expand it to see messages.
-Tap a message to edit, move or apply it to the current reply. Use × to remove it.
+Tap a message to edit it in the composer area without replacing the current draft.
+A confirmed edit holds that message until save, cancel or socket close. It never
+clears a stop or failure pause. Drag a handle to reorder, use × to remove, or
+long-press/right-click a message for actions including applying it to the current reply.
 Delivery is automatic. After a stop, a failed turn or a server restart, select
-**Resume queued messages** to continue. Attachments stay reserved until delivery
+**Send queued messages** to continue. Attachments stay reserved until delivery
 or removal.
 Queued text is literal, not a slash command. The queue holds up to 100 messages
 and 1 MiB of text per conversation. Test with `scripts/test queue`.

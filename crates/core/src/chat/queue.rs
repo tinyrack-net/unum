@@ -130,8 +130,14 @@ impl Conversation {
         queue.pending.push(PendingMessage { id, text, attachments, steer });
         self.commit_queue(tx, queue).await
     }
+    // Open and socket teardown release their own reservation only. Normal
+    // delivery must recheck the persisted pause flag after every release.
+    pub(crate) fn release_queue_edit(&self, owner: Uuid) -> bool {
+        self.with(|st| st.queue_edit.take_if(|(_, socket)| *socket == owner).is_some())
+    }
     pub(crate) async fn queue_change(
         &self,
+        owner: Uuid,
         revision: u64,
         action: QueueAction,
         id: Option<Uuid>,
@@ -140,10 +146,30 @@ impl Conversation {
     ) -> Result<()> {
         let _guard = self.save.lock().await;
         let mut queue = self.editable_queue()?;
+        if matches!(action, QueueAction::CancelEdit) {
+            if self.with(|st| st.queue_edit == id.map(|i| (i, owner))) {
+                self.release_queue_edit(owner);
+            }
+            return Ok(());
+        }
         ensure!(queue.revision == revision, "Queue changed. Try again.");
-        let mut tx = self.db.pool.begin().await?;
         let pos = || queue.pending.iter().position(|m| Some(m.id) == id).context("Message no longer queued");
+        if matches!(action, QueueAction::BeginEdit) {
+            let item = queue.pending[pos()?].id;
+            return self.with(|st| {
+                ensure!(st.queue_edit.is_none(), "Queue changed. Try again.");
+                st.queue_edit = Some((item, owner));
+                Ok(())
+            });
+        }
+        if let Some((held, socket)) = self.with(|st| st.queue_edit)
+            && id == Some(held)
+        {
+            ensure!(owner == socket && matches!(action, QueueAction::Edit), "Queue changed. Try again.");
+        }
+        let mut tx = self.db.pool.begin().await?;
         match action {
+            QueueAction::BeginEdit | QueueAction::CancelEdit => unreachable!(),
             QueueAction::Pause => queue.paused = true,
             QueueAction::Resume => queue.paused = false,
             QueueAction::Move => {
@@ -182,7 +208,11 @@ impl Conversation {
                 }
             }
         }
-        self.commit_queue(tx, queue).await
+        self.commit_queue(tx, queue).await?;
+        if matches!(action, QueueAction::Edit) && self.with(|st| st.queue_edit == id.map(|i| (i, owner))) {
+            self.release_queue_edit(owner);
+        }
+        Ok(())
     }
     pub(super) async fn pause_locked(&self) -> Result<()> {
         let Some(mut queue) = self.with(|st| {
@@ -208,6 +238,9 @@ impl Conversation {
                 return None;
             }
             let i = st.queue.pending.iter().position(|m| m.steer)?;
+            if st.queue_edit.is_some_and(|(id, _)| id == st.queue.pending[i].id) {
+                return None;
+            }
             Some((st.queue.clone(), i))
         }) else {
             return Ok(false);
@@ -218,7 +251,14 @@ impl Conversation {
     }
     fn ready(&self) -> bool {
         self.with(|st| {
-            !st.deleted && st.activity.is_none() && !st.queue.paused && !st.queue.pending.is_empty()
+            !st.deleted
+                && st.activity.is_none()
+                && !st.queue.paused
+                && st
+                    .queue
+                    .pending
+                    .first()
+                    .is_some_and(|head| !st.queue_edit.is_some_and(|(id, _)| id == head.id))
         })
     }
     async fn next_turn(&self, app: &Arc<crate::App>) -> Result<Option<TurnDeps>> {
@@ -320,6 +360,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn edit_reservation_guards_delivery_without_overriding_stop() -> Result<()> {
+        use QueueAction::*;
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db).await?;
+        let c = chats.create("edit", None).await?;
+        start(&c).await?;
+        let (id, owner, peer) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        c.queue_add(id, "original".into(), vec![], true).await?;
+        c.queue_change(owner, 1, BeginEdit, Some(id), None, None).await?;
+        assert!(!c.apply_steering().await?);
+        assert!(!c.release_queue_edit(peer));
+        assert!(c.queue_change(peer, 1, Remove, Some(id), None, None).await.is_err());
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert!(!c.ready());
+        c.queue_change(owner, 1, Edit, Some(id), Some("edited".into()), None).await?;
+        assert!(c.ready());
+        assert_eq!(c.editable_queue()?.pending[0].text, "edited");
+        c.queue_change(owner, 2, BeginEdit, Some(id), None, None).await?;
+        c.stop_queue().await?;
+        c.queue_change(owner, 2, CancelEdit, Some(id), None, None).await?;
+        assert!(!c.ready());
+        assert!(!c.release_queue_edit(owner));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn revisions_stop_and_followup_order() -> Result<()> {
         use QueueAction::*;
         let db = Db::connect("sqlite::memory:").await?;
@@ -329,17 +395,17 @@ mod tests {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         c.queue_add(a, "later".into(), vec![], false).await?;
         c.queue_add(b, "second".into(), vec![], false).await?;
-        let (edit, stale) = tokio::join!(biased; c.queue_change(2,Edit,Some(b),Some("edited".into()),None),c.queue_change(2,Remove,Some(a),None,None));
+        let (edit, stale) = tokio::join!(biased; c.queue_change(Uuid::nil(), 2,Edit,Some(b),Some("edited".into()),None),c.queue_change(Uuid::nil(), 2,Remove,Some(a),None,None));
         edit?;
         assert!(stale.is_err());
-        c.queue_change(3, Move, Some(b), None, Some(0)).await?;
-        c.queue_change(4, Steer, Some(b), None, None).await?;
+        c.queue_change(Uuid::nil(), 3, Move, Some(b), None, Some(0)).await?;
+        c.queue_change(Uuid::nil(), 4, Steer, Some(b), None, None).await?;
         c.stop_queue().await?;
         assert!(!c.apply_steering().await?);
         c.finish(Some(TurnOutcome::Completed)).await?;
         assert!(!c.ready());
         assert!(start(&c).await.is_err());
-        c.queue_change(6, Resume, None, None, None).await?;
+        c.queue_change(Uuid::nil(), 6, Resume, None, None, None).await?;
         assert!(c.ready());
         let mut events = c.open().events;
         {
@@ -355,7 +421,7 @@ mod tests {
         c.finish(Some(TurnOutcome::Failed)).await?;
         let q = Queue::load(&db, c.id).await?;
         assert!(q.paused && q.pending.len() == 1 && q.pending[0].id == a);
-        c.queue_change(q.revision, Remove, Some(a), None, None).await?;
+        c.queue_change(Uuid::nil(), q.revision, Remove, Some(a), None, None).await?;
         c.queue_add(a, "later".into(), vec![], false).await?;
         assert!(c.editable_queue()?.pending.is_empty());
         Ok(())

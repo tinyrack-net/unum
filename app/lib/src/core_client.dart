@@ -2018,7 +2018,7 @@ class ContextUsage extends CoreEvent {
 
 enum ChatCommand { compact, help, resume }
 
-enum QueueAction { remove, edit, move, steer, pause, resume }
+enum QueueAction { beginEdit, cancelEdit, remove, edit, move, steer, pause, resume }
 
 class QueuedMessage {
   const QueuedMessage(this.id, this.text, {this.attachments = const [], this.steer = false});
@@ -2051,7 +2051,11 @@ class QueueChange {
   Map<String, dynamic> toJson() => {
     'type': 'queue_change',
     'revision': revision,
-    'action': action.name,
+    'action': switch (action) {
+      QueueAction.beginEdit => 'begin_edit',
+      QueueAction.cancelEdit => 'cancel_edit',
+      _ => action.name,
+    },
     'id': ?id,
     'text': ?text,
     'index': ?index,
@@ -2063,6 +2067,11 @@ class QueueChanged extends CoreEvent {
   final int revision;
   final bool paused;
   final List<QueuedMessage> pending;
+}
+
+class QueueEditing extends CoreEvent {
+  const QueueEditing(this.id);
+  final String id;
 }
 
 class QueueAck extends CoreEvent {
@@ -2102,6 +2111,7 @@ sealed class CoreEvent {
     'queue_changed' => QueueChanged(j['revision'], j['paused'], [
       for (final entry in j['pending'] as List) QueuedMessage.fromJson(entry),
     ]),
+    'queue_editing' => QueueEditing(j['id']),
     'queue_ack' => QueueAck(j['id'], j['message']),
     'queue_error' => QueueError(j['message']),
     'queue_applied' => QueueApplied(j['id'], TranscriptItem.fromJson(j['item']) as UserItem, j['steer']),

@@ -217,6 +217,8 @@ struct SavedProjection {
 
 struct State {
     queue: queue::Queue,
+    // Ephemeral (message, socket) reservation, never a persisted pause.
+    queue_edit: Option<(Uuid, Uuid)>,
     fixed_cost: Option<([u8; 32], usize)>,
     costs: Costs,
     stream: StreamCost,
@@ -838,6 +840,7 @@ impl Conversation {
             db,
             state: Mutex::new(State {
                 queue: Default::default(),
+                queue_edit: None,
                 fixed_cost: None,
                 costs: Costs::default(),
                 stream: StreamCost::default(),
