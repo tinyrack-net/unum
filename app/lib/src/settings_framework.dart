@@ -74,10 +74,20 @@ final class Editing extends SettingsPattern {
   ];
 }
 
+/// Category titles and introductions are an inseparable pair. Search,
+/// viewers and editors instead supply a title specific to their own task.
+class SettingsHeading {
+  const SettingsHeading.category(SettingsCategory category) : _category = category, _title = null;
+  const SettingsHeading.secondary(String title) : _title = title, _category = null;
+
+  final SettingsCategory? _category;
+  final String? _title;
+}
+
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     required this.pattern,
-    required this.title,
+    required this.heading,
     required this.children,
     this.leading,
     this.searchBar,
@@ -86,7 +96,7 @@ class SettingsPage extends StatelessWidget {
     super.key,
   });
   final SettingsPattern pattern;
-  final Widget title;
+  final SettingsHeading heading;
   final Widget? leading, searchBar;
   final String? error;
   // Only pass a read operation. Failed mutations must not be replayed.
@@ -94,16 +104,19 @@ class SettingsPage extends StatelessWidget {
   final List<Widget> children;
   @override
   Widget build(BuildContext context) {
+    final category = heading._category;
     final body = PageBody(
       pinned: searchBar,
       keepTitle: pattern is Editing || pattern is Workspace || pattern is Detail,
       header: TRPaneHeader(
-        title: title,
+        title: Text(category?.label(context.l10n) ?? heading._title!),
         leading: leading,
         contentMaxWidth: pageMaxWidth,
         paneActions: pattern.actions,
       ),
       children: [
+        if (category != null)
+          TRText(category.description(context.l10n), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
         if (error case final message?) SettingsErrorState(message, retry: retry),
         ...children,
       ],

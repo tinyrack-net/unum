@@ -1,6 +1,7 @@
 import 'package:unum_app/src/l10n/localization.dart';
 
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'dart:io' show Platform;
 
@@ -64,7 +65,7 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
       builder: (context, _) => SettingsPage(
         pattern: const Preferences(),
         leading: widget.leading,
-        title: Text(context.l10n.settingsThisDevice),
+        heading: const SettingsHeading.category(SettingsCategory.thisDevice),
         error: _error,
         children: [
           ValueListenableBuilder<bool>(
@@ -87,14 +88,14 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
             ),
           if (widget.session.config?.local == true) LocalServerSettings(session: widget.session),
           if (!device.isEmpty)
-            TRText(context.l10n.deviceCapabilities(_kind().toString()), color: TRTextColor.muted),
-
-          if (!device.isEmpty)
             Section(
               title: defaultDeviceName(context.l10n),
-              description: link.online
-                  ? context.l10n.thisConnectedToTheServer
-                  : context.l10n.thisNotConnectedToTheServer,
+              description: [
+                link.online
+                    ? context.l10n.thisConnectedToTheServer
+                    : context.l10n.thisNotConnectedToTheServer,
+                context.l10n.deviceCapabilities(_kind().toString()),
+              ].join(' '),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: TRSpacing.medium,

@@ -157,7 +157,7 @@ def select(files):
 def widgets(group):
     names = {
         "chat": "activity attachments commands file_drop request_card streaming_reply demo",
-        "settings": "settings_inventory settings_page settings_surfaces about_page auth_page demo",
+        "settings": "settings_inventory settings_page settings_descriptions settings_surfaces about_page auth_page demo",
     }.get(group, group)
     paths = (
         ["test/" + n + "_test.dart" for n in names.split()] if group != "all" else []

@@ -167,7 +167,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
       return SettingsPage(
         pattern: Workspace([viewerSearchAction(context, l.archiveSearchTitle, SettingsCategory.archive)]),
         leading: widget.leading,
-        title: Text(l.archiveTitle),
+        heading: const SettingsHeading.category(SettingsCategory.archive),
         error: error,
         retry: refresh,
         children: [
@@ -203,7 +203,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
     return SettingsPage(
       pattern: const Workspace([]),
       leading: widget.leading,
-      title: Text(l.manageArchive),
+      heading: SettingsHeading.secondary(l.manageArchive),
       error: error,
       retry: refresh,
       searchBar: SettingsSearch.live(

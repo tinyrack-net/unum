@@ -1,6 +1,7 @@
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'package:unum_app/src/l10n/localization.dart';
 
@@ -268,7 +269,7 @@ class _PolicySettingsState extends State<PolicySettings> with LiveResources, _Po
     return SettingsPage(
       pattern: const Preferences(),
       leading: widget.leading,
-      title: Text(context.l10n.settingsPolicy),
+      heading: const SettingsHeading.category(SettingsCategory.policy),
       children: [
         if (p == null && error != null)
           loading(const SizedBox.shrink())
