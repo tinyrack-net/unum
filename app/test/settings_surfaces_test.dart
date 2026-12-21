@@ -95,7 +95,6 @@ void main() {
       'document_toolbar': 'Menu Dialog Menu',
       'environments_page': 'Danger Editor Viewer Editor Danger Menu',
       'files_page': 'Drawer Popover Menu Danger Menu Select',
-      'instructions_page': 'Danger',
       'llm_fields': 'Select',
       'local_mcp': 'Editor Danger Menu Select',
       'mcp_page': 'Editor Editor Danger Menu Select',

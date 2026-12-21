@@ -298,9 +298,7 @@ void main() {
     release();
     expect(await exits.check(SettingsDraft.note), isTrue);
   });
-  testWidgets('instructions count Unicode, cancel edits, preserve disabled text and confirm reset', (
-    tester,
-  ) async {
+  testWidgets('instructions count Unicode and preserve disabled text without footer actions', (tester) async {
     final session = _Session();
     await tester.pumpWidget(
       MaterialApp(
@@ -323,8 +321,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('16001 / 16000'), findsOneWidget);
     expect(tester.widget<TRButton>(find.widgetWithText(TRButton, 'Save')).onPressed, isNull);
-    await press('Cancel');
-    expect(tester.widget<EditableText>(field).controller.text, 'original');
+    expect(find.text('Cancel'), findsNothing);
+    expect(find.text('Reset'), findsNothing);
+    await tester.enterText(field, 'original');
     await tester.ensureVisible(find.byType(TRSwitch));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Use custom instructions'));
@@ -332,13 +331,6 @@ void main() {
     await press('Save');
     expect(session.api.saved.enabled, isFalse);
     expect(session.api.saved.content, 'original');
-    await press('Reset');
-    await press('Cancel');
-    expect(session.api.saved.content, 'original');
-    await press('Reset');
-    await press('Reset');
-    expect(session.api.saved.enabled, isTrue);
-    expect(session.api.saved.content, isEmpty);
   });
   testWidgets('phone model settings keep Add provider beside the title', (tester) async {
     tester.view.devicePixelRatio = 1;

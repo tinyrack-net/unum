@@ -24,7 +24,6 @@
   "instructionsEnable": "사용자 지침 사용",
   "instructionsLimit": "최대 16,000자까지 입력할 수 있습니다.",
   "instructionsReset": "초기화",
-  "instructionsResetHint": "저장된 지침을 지우고 사용 설정을 기본값으로 되돌릴까요?",
   "instructionsSaved": "저장됨",
   "toastNotifications": "알림",
   "developerEnabled": "개발자 옵션을 활성화했습니다.",

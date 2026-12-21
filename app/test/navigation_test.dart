@@ -452,11 +452,22 @@ void main() {
         final input = find.byType(EditableText).first;
         final original = t.widget<EditableText>(input).controller.text;
         await t.enterText(input, 'unsaved draft');
-        await back(url, header: true);
+        if (suffix == 'instructions' && width >= 600) {
+          t.widget<EditableText>(input).focusNode.unfocus();
+          await t.pumpAndSettle();
+        }
+        await back(url, header: suffix != 'instructions' || width >= 600);
         expect(find.text('Discard changes?'), findsOneWidget);
         await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Cancel')));
         await check(url);
         expect(t.widget<EditableText>(input).controller.text, 'unsaved draft');
+        if (suffix == 'instructions') {
+          expect(t.widget<EditableText>(input).focusNode.hasPrimaryFocus, isTrue);
+          expect(t.testTextInput.isVisible, isTrue);
+          t.testTextInput.enterText('unsaved draft continued');
+          await t.pump();
+          expect(find.text('23 / 16000'), findsOneWidget);
+        }
         await t.enterText(input, original);
         await back(url.substring(0, url.lastIndexOf('/')));
       }

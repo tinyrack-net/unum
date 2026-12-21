@@ -24,7 +24,6 @@
   "instructionsEnable": "カスタム指示を使用",
   "instructionsLimit": "16,000文字以内で入力してください。",
   "instructionsReset": "リセット",
-  "instructionsResetHint": "保存した指示を消去してスイッチを初期設定に戻しますか？",
   "instructionsSaved": "保存しました",
   "toastNotifications": "通知",
   "developerEnabled": "開発者向けオプションを有効にしました。",
