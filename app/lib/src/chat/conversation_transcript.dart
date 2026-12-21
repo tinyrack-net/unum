@@ -150,7 +150,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   void _onScroll() {
     if (!widget.scroll.hasClients) return;
     final pos = widget.scroll.position;
-    final atBottom = pos.extentAfter <= 1;
+    final atBottom = widget.scroll.atTail;
     if (pos.userScrollDirection == ScrollDirection.forward) _checkHistory();
     final byUser = pos.userScrollDirection != ScrollDirection.idle;
     if (!widget.running && widget.responder == null && !widget.following.value) return;
@@ -161,13 +161,14 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     }
   }
 
-  void _inspectActivity() {
+  void _inspectActivity(bool opening) {
     // Opening details is a reading action, not new output. Don't jump past
     // the command to the bottom of its result.
-    if (!widget.following.value) return;
-    widget.following.value = false;
+    if (widget.responder == null) return;
+    if (opening) widget.following.value = false;
+    // Collapsing can put us back at the tail without a scroll event.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && widget.scroll.hasClients && widget.scroll.position.extentAfter <= 1) {
+      if (mounted && widget.scroll.hasClients && widget.scroll.atTail) {
         widget.following.value = true;
       }
     });
@@ -580,7 +581,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       compactSuccess: true,
       open: summary.open,
       onOpenChange: (open) {
-        if (open) _inspectActivity();
+        _inspectActivity(open);
         setState(() => summary.open = open);
       },
       details: TRText(summary.text),
@@ -750,7 +751,7 @@ class _Activity extends StatefulWidget {
     required this.activity,
   });
   final TurnActivity? activity;
-  final VoidCallback onInspect;
+  final ValueChanged<bool> onInspect;
   final List<_ToolItem> steps;
 
   @override
@@ -777,7 +778,7 @@ class _ActivityState extends State<_Activity> {
       duration: duration,
 
       onChanged: (open) => setState(() {
-        if (open) widget.onInspect();
+        widget.onInspect(open);
         if (steps.length > 1) first.groupOpen = true;
         step.detailsOpen = open;
       }),
@@ -820,7 +821,7 @@ class _ActivityState extends State<_Activity> {
           : context.l10n.chatIncomplete,
       open: first.groupOpen ?? first.detailsOpen,
       onOpenChange: (open) {
-        if (open) widget.onInspect();
+        widget.onInspect(open);
         setState(() => first.groupOpen = open);
       },
       details: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: steps.map(call).toList()),

@@ -9,6 +9,7 @@ class TranscriptController extends ScrollController {
 
   final bool Function() follow;
   final bool Function() live;
+  bool get atTail => !hasClients || !position.hasContentDimensions || position.extentAfter <= 1;
   bool reduceMotion = false;
   // Consumed once by the new conversation's keyed viewport, before paint.
   double? restoreOffset;
