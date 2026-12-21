@@ -1,6 +1,7 @@
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -159,12 +160,10 @@ class _McpSettingsState extends State<McpSettings> with LiveResources {
     return SettingsPage(
       pattern: Collection(create: (label: context.l10n.mcpAddServer, invoke: _add)),
       leading: widget.leading,
-      title: Text(context.l10n.settingsMcp),
+      heading: const SettingsHeading.category(SettingsCategory.mcp),
       error: _error,
       retry: _load,
       children: [
-        TRText(context.l10n.mcpConnectExternalToolsUsingMCPSignIns, color: TRTextColor.muted),
-
         if (_access != null || _error == null)
           TRSettingsGroup(
             children: [

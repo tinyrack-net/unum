@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -74,7 +75,7 @@ class _AboutPageState extends State<AboutPage> {
     return SettingsPage(
       pattern: const Information(),
       leading: widget.leading,
-      title: Text(l.settingsAbout),
+      heading: const SettingsHeading.category(SettingsCategory.about),
       children: [
         FutureBuilder(
           future: info,

@@ -1,5 +1,6 @@
 import '../queries.dart';
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:flutter/services.dart';
@@ -208,7 +209,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
     return SettingsPage(
       pattern: Collection(create: (label: context.l10n.environmentsAdd, invoke: _idle ? _create : null)),
       leading: widget.leading,
-      title: Text(context.l10n.settingsEnvironments),
+      heading: const SettingsHeading.category(SettingsCategory.environments),
       error: _error,
       retry: _refresh,
       children: [
@@ -247,7 +248,6 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
                   ),
               ],
             ),
-            TRText(context.l10n.environmentToggleHint, color: TRTextColor.muted),
           ],
         ),
       ],

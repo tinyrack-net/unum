@@ -247,7 +247,7 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
         save: () => submit(false),
       ),
       leading: widget.leading,
-      title: Text(updating ? context.l10n.scheduleEdit : context.l10n.scheduleNew),
+      heading: SettingsHeading.secondary(updating ? context.l10n.scheduleEdit : context.l10n.scheduleNew),
       error: error,
       children: [
         if (updating) TRText(context.l10n.scheduleRestart, color: TRTextColor.muted),

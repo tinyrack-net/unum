@@ -169,7 +169,9 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
     return SettingsPage(
       pattern: widget.name == null ? const Collection() : const Detail(),
       leading: widget.leading,
-      title: Text(widget.name ?? context.l10n.settingsCapsules),
+      heading: widget.name == null
+          ? const SettingsHeading.category(SettingsCategory.capsules)
+          : SettingsHeading.secondary(widget.name!),
       error: error,
       retry: reload,
       children: [
@@ -182,7 +184,7 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
               leading: Icon(LucideIcons.blocks),
               trailing: Icon(LucideIcons.chevronRight),
             ),
-            empty: SettingsEmptyState(l.capsulesEmpty, description: l.capsulesIntroduction),
+            empty: SettingsEmptyState(l.capsulesEmpty, description: l.capsulesCreateHint),
             content: (capsules) => [
               TRSettingsGroup(
                 children: [
@@ -194,7 +196,6 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
                     ),
                 ],
               ),
-              TRText(l.capsulesIntroduction, color: TRTextColor.muted),
             ],
           ),
         ],
@@ -225,6 +226,7 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
           ),
           Section(
             title: l.capsulesRequestedAccess,
+            description: l.capsulesPermissionsHint,
             child: const LoadingRegion(child: TRSettingsForm(children: [LoadingLine(.4)])),
           ),
           const LoadingRegion(
@@ -273,6 +275,7 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
           if (script != null || tools is Map)
             Section(
               title: l.capsulesRequestedAccess,
+              description: l.capsulesPermissionsHint,
               child: TRSettingsForm(
                 children: [
                   if (grants.isEmpty)

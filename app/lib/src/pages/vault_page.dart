@@ -1,6 +1,7 @@
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
+import 'settings_page.dart' show SettingsCategory;
 
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -58,7 +59,9 @@ class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction,
       context,
       title: context.l10n.commonDeletePrompt(s.name.toString()),
       action: context.l10n.commonDelete,
-      description: context.l10n.vaultDeleteConsequences(_host(s.origin).toString()),
+      description: s.kind == 'browser_state'
+          ? context.l10n.vaultBrowserDelete
+          : context.l10n.vaultDeleteConsequences(_host(s.origin).toString()),
     );
     if (ok != true) return;
     await run(() async {
@@ -99,11 +102,10 @@ class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction,
     return SettingsPage(
       pattern: const Collection(),
       leading: widget.leading,
-      title: Text(context.l10n.settingsVault),
+      heading: const SettingsHeading.category(SettingsCategory.vault),
       error: error,
       retry: _load,
       children: [
-        TRText(context.l10n.vaultIntroduction, color: TRTextColor.muted),
         ...settingsCollection(
           items: secrets,
           error: error,
