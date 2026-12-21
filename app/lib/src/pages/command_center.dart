@@ -277,6 +277,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
   String _scope = 'all', _term = '';
   int _index = 0, _epoch = 0;
   Timer? _timer;
+  bool _showProgress = false;
   bool _busy = false, _failed = false, _opening = false;
   SearchPage _page = const SearchPage(items: [], more: []);
   bool get _home => _scope == 'all' && _term.isEmpty;
@@ -309,6 +310,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
     _index = 0;
     _page = const SearchPage(items: [], more: []);
     _failed = false;
+    _showProgress = false;
     _busy = !_home && (_scope == 'all' || _icons.containsKey(_scope));
     if (_scroll.hasClients) _scroll.jumpTo(0);
     if (!widget.mobile && mounted) {
@@ -322,8 +324,14 @@ class _SearchCommandsState extends State<_SearchCommands> {
 
   Future<void> _fetch() async {
     final version = ++_epoch;
+    // Debouncing and fast responses should not flash a spinner.
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 150), () {
+      if (_busy && version == _epoch) setState(() => _showProgress = true);
+    });
     final config = session.config;
     setState(() {
+      _showProgress = false;
       _busy = true;
       _failed = false;
     });
@@ -614,8 +622,9 @@ class _SearchCommandsState extends State<_SearchCommands> {
         );
       }
     }
+    final standalone = sections.isEmpty;
     if (_busy) {
-      sections.add(const Center(child: TRSpinner()));
+      sections.add(Center(child: _showProgress ? const TRSpinner() : const SizedBox.shrink()));
     } else if (_failed) {
       sections.add(
         TRButton(
@@ -629,7 +638,11 @@ class _SearchCommandsState extends State<_SearchCommands> {
         TRButton(appearance: TRAppearance.ghost, onPressed: _fetch, child: Text(l.commonLoadMore)),
       );
     } else if (sections.isEmpty) {
-      sections.add(Center(child: Text(l.commandNone)));
+      sections.add(
+        Center(
+          child: TRText(l.commandNone, color: TRTextColor.muted, align: TRTextAlign.center),
+        ),
+      );
     }
     void submit() {
       if (!_busy && _index < activate.length) activate[_index]();
@@ -714,35 +727,39 @@ class _SearchCommandsState extends State<_SearchCommands> {
     if (widget.mobile) {
       return TRSurface.page(
         child: SafeArea(
-          child: Padding(
-            padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-            child: Column(
-              children: [
-                TRPaneHeader.standard(
-                  leading: TRPaneLeading.icon(
-                    label: l.commonBack,
-                    icon: LucideIcons.arrowLeft,
-                    onPressed: _close,
-                  ),
-                  title: TRPaneTitle.custom(search),
-                  divider: false,
+          // TRSurface.page already resizes the body above the keyboard.
+          child: Column(
+            children: [
+              TRPaneHeader.standard(
+                leading: TRPaneLeading.icon(
+                  label: l.commonBack,
+                  icon: LucideIcons.arrowLeft,
+                  onPressed: _close,
                 ),
-                Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: TRPaneHeader.inlineInsetFor(MediaQuery.sizeOf(context).width),
-                  ),
-                  child: tabs,
+                title: TRPaneTitle.custom(search),
+                divider: false,
+              ),
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: TRPaneHeader.inlineInsetFor(MediaQuery.sizeOf(context).width),
                 ),
-                Expanded(
-                  child: SingleChildScrollView(
-                    controller: _scroll,
-                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                    padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
-                    child: results,
-                  ),
+                child: tabs,
+              ),
+              Expanded(
+                child: CustomScrollView(
+                  controller: _scroll,
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
+                      sliver: standalone
+                          ? SliverFillRemaining(hasScrollBody: false, child: Center(child: sections.single))
+                          : SliverToBoxAdapter(child: results),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       );

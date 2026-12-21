@@ -2,6 +2,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/main.dart';
+import 'package:unum_app/src/demo/demo_session.dart';
+import 'package:unum_app/src/demo/options.dart';
 
 import 'capture_scene.dart';
 
@@ -24,6 +27,70 @@ void main() {
     final loader = FontLoader('packages/tinyrack_ui/PretendardJPVariable')
       ..addFont(rootBundle.load('packages/tinyrack_ui/assets/fonts/PretendardJPVariable.ttf'));
     await loader.load();
+  });
+
+  testWidgets('search states use the space between tabs and keyboard exactly once', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetViewInsets);
+    final app = scene('chat.activity');
+    await t.pumpWidget(app);
+    await frames(t);
+    final gate = (t.widget<UnumApp>(find.byType(UnumApp)).session as DemoSession).backend.gate;
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await frames(t);
+    t.view.viewInsets = const FakeViewPadding(bottom: 361);
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('tr-tabs-tab-note')));
+    await frames(t);
+    final query = find.descendant(
+      of: find.byKey(const ValueKey('unified-search')),
+      matching: find.byType(EditableText),
+    );
+    final empty = find.text('No results', findRichText: true);
+    final spinner = find.byType(TRSpinner);
+    void checkCentered(Finder target) {
+      final top = t.getRect(find.byType(TRTabs)).bottom;
+      final bottom = t.view.physicalSize.height - t.view.viewInsets.bottom;
+      final rect = t.getRect(target);
+      expect(rect.center.dx, closeTo(t.view.physicalSize.width / 2, 1));
+      expect(rect.center.dy, closeTo((top + bottom) / 2, 1));
+      expect(rect.top, greaterThanOrEqualTo(top));
+      expect(rect.bottom, lessThanOrEqualTo(bottom));
+    }
+
+    gate.arm(NextResult.hold);
+    await t.enterText(query, '안녕');
+    await t.pump(const Duration(milliseconds: 210));
+    expect(gate.waiting, isTrue);
+    expect(spinner, findsNothing);
+    expect(empty, findsNothing);
+    await t.pump(const Duration(milliseconds: 160));
+    checkCentered(spinner);
+    gate.resume();
+    await frames(t);
+    expect(spinner, findsNothing);
+    checkCentered(empty);
+    t.view.resetViewInsets();
+    await frames(t);
+    checkCentered(empty);
+    t.view.physicalSize = const Size(320, 568);
+    t.view.viewInsets = const FakeViewPadding(bottom: 270);
+    await frames(t);
+    checkCentered(empty);
+    gate.arm(NextResult.serverError);
+    await t.enterText(query, 'missing');
+    await frames(t);
+    final retry = find.textContaining('Could not load results', findRichText: true);
+    checkCentered(retry);
+    await t.tap(retry);
+    await frames(t);
+    checkCentered(empty);
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   for (final mobile in [true, false]) {
