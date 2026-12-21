@@ -1,9 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/main.dart';
 import 'package:unum_app/src/chat/attachments.dart';
 import 'package:unum_app/src/chat/streaming_reply.dart';
 import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/archive_page.dart';
 import 'package:unum_app/src/session.dart';
@@ -50,6 +53,64 @@ class _Session extends AppSession {
 }
 
 void main() {
+  testWidgets('mobile chat keeps its scrolled header after closing a live inspector', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 740);
+    addTearDown(t.view.reset);
+    final session = Scenario.find('chat.agents')!.create();
+    addTearDown(session.dispose);
+    final history = session.backend.history['demo']!;
+    history.insert(0, UserItem('Earlier message ' * 120));
+    history[history.indexWhere((item) => item is SubagentItem && item.run.id == 'agent-2')] = SubagentItem(
+      SubagentRun.fromJson({
+        'id': 'agent-2',
+        'batch': 'release',
+        'model': 'demo',
+        'status': 'running',
+        'steps': 1,
+        'started_at': 1,
+        'activity': [],
+        'task': {'agent': 'review', 'title': 'Mobile', 'task': 'Review'},
+        'response': 'Streaming long reply. ' * 200,
+      }),
+    );
+    await t.pumpWidget(UnumApp(session: session));
+    Future<void> settle() async {
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump();
+    }
+
+    await settle();
+    final row = find.byKey(const ValueKey('agent-2'));
+    final list = find.ancestor(of: row, matching: find.byType(Scrollable)).first;
+    final position = t.state<ScrollableState>(list).position;
+    position.jumpTo(position.pixels + t.getTopLeft(row).dy - 320);
+    await settle();
+    double opacity() => t
+        .widget<Opacity>(
+          find
+              .ancestor(of: find.text(session.conversations!.first.title), matching: find.byType(Opacity))
+              .first,
+        )
+        .opacity;
+    expect(position.extentBefore, greaterThan(80));
+    expect(opacity(), 0);
+    final before = position.pixels;
+    await t.tap(row);
+    await settle();
+    expect(find.byType(TRSelect<String>), findsWidgets);
+    final inspector = t.widget<ListView>(find.byType(ListView).last).controller!.position;
+    expect(inspector.extentAfter, greaterThan(0));
+    expect(inspector.pixels, 0);
+    await t.binding.handlePopRoute();
+    await settle();
+    expect(position.pixels, before);
+    expect(opacity(), 0);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('archive and inspector share an inset scrolling list and one-line header', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
@@ -90,8 +151,8 @@ void main() {
     await t.pumpAndSettle();
     checkHeader();
     final answers = t.widgetList<StreamingReply>(find.byType(StreamingReply));
-    expect(answers.map((a) => a.text), ['Final', 'First']);
-    expect(answers.first.complete, isTrue);
+    expect(answers.map((a) => a.text), ['First', 'Final']);
+    expect(answers.last.complete, isTrue);
     expect(find.byType(TRChatToolDisclosure), findsOneWidget);
     session.groupTools.value = false;
     await t.pumpAndSettle();
