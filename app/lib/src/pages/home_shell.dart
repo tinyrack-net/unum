@@ -1030,6 +1030,10 @@ class _ConversationRow extends StatefulWidget {
 
 class _ConversationRowState extends State<_ConversationRow> {
   bool _menuOpen = false;
+  // The sidebar receives progress for every conversation. Reuse this row's
+  // subtree until its presentation changes. Actions read the latest widget.
+  (String, _Signal?, TurnPhase?, bool, bool, bool, bool, AppLocalizations)? _presentation;
+  Widget? _row;
 
   void _setMenuOpen(bool open) {
     if (mounted && _menuOpen != open) setState(() => _menuOpen = open);
@@ -1041,20 +1045,33 @@ class _ConversationRowState extends State<_ConversationRow> {
     final activity = widget.activity;
     final signal = _Signal.of(activity);
     final mobile = _mobile(context);
-    final label = context.l10n.commonOptions(conversation.title);
+    final l = context.l10n;
+    final presentation = (
+      conversation.title,
+      signal,
+      activity?.phase,
+      widget.selected,
+      widget.onArchive != null,
+      _menuOpen,
+      mobile,
+      l,
+    );
+    if (_presentation == presentation) return _row!;
+    _presentation = presentation;
+    final label = l.commonOptions(conversation.title);
     final actions = [
       TRMenuItem(
         leadingIcon: const Icon(LucideIcons.archive),
-        onPressed: widget.onArchive,
-        child: Text(context.l10n.archiveConversation),
+        onPressed: widget.onArchive == null ? null : () => widget.onArchive?.call(),
+        child: Text(l.archiveConversation),
       ),
       TRMenuItem(
         leadingIcon: const Icon(LucideIcons.trash2),
-        onPressed: widget.onDelete,
-        child: Text(context.l10n.commonDelete),
+        onPressed: () => widget.onDelete(),
+        child: Text(l.commonDelete),
       ),
     ];
-    return _ItemActions(
+    return _row = _ItemActions(
       label: label,
       actions: actions,
       onMenuChanged: _setMenuOpen,
@@ -1072,7 +1089,7 @@ class _ConversationRowState extends State<_ConversationRow> {
         label: _ActivityTitle(conversation.title, mobile ? signal : null, phase: activity?.phase),
         selected: widget.selected,
         disclosure: false,
-        onPressed: widget.onOpen,
+        onPressed: () => widget.onOpen(),
         trailing: mobile
             ? null
             : TRMenu.icon(
