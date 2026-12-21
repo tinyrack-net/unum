@@ -14,7 +14,6 @@ import '../chat/chat_markdown.dart';
 import '../core_client.dart';
 
 import 'asset_documents.dart';
-import 'skill_source.dart';
 import '../files/actions.dart';
 import '../files/source.dart';
 import '../queries.dart';
@@ -22,6 +21,9 @@ import '../router.dart';
 import '../session.dart';
 import '../loading.dart';
 import '../widgets.dart';
+
+bool _validSkillName(String name) =>
+    RegExp(r'^[a-z0-9][a-z0-9-]{0,63}$').hasMatch(name) && !name.endsWith('-');
 
 Future<void> _guard(
   BuildContext context,
@@ -159,10 +161,10 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, Li
         create: (label: context.l10n.skillsNewSkill, invoke: () => context.go(Routes.skill('new'))),
         secondary: [
           TRPaneAction(
-            iconOnly: true,
-            icon: LucideIcons.upload,
-            onPressed: widget.session.isDemo ? null : _import,
             label: context.l10n.skillsImport,
+            icon: LucideIcons.upload,
+            iconOnly: true,
+            onPressed: widget.session.isDemo ? null : _import,
           ),
         ],
       ),
@@ -195,7 +197,6 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, Li
           skeleton: const LoadingRows(
             settings: true,
             widths: [.56, .42, .64],
-            leading: Icon(LucideIcons.bookOpenText),
             description: true,
             trailing: loadingSwitch,
           ),
@@ -229,16 +230,9 @@ TRNavigationRow _skillRow(
   required VoidCallback onOpen,
   required ValueChanged<bool>? onToggle,
 }) {
-  final meta = [
-    if (s.files.isNotEmpty) context.l10n.skillsFileCount(s.files.length),
-    if (s.source == 'agent') context.l10n.skillsSavedByUnum,
-  ].join(' · ');
-  // The switch is the row's trailing control, so it shares the row's
-  // hover and focus surface and lines up with the chevron-free rows.
   return TRNavigationRow(
-    leading: const Icon(LucideIcons.bookOpenText),
     label: Text(s.name),
-    description: Text(meta.isEmpty ? s.description : '${s.description} · $meta'),
+    description: Text(s.description),
     disclosure: false,
     onPressed: onOpen,
     trailing: s.source == 'system'
@@ -273,13 +267,14 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   final _description = TextEditingController();
   AssetDocuments _draft = AssetDocuments({'': ''}, selected: '', fixed: {''});
   String? _revision;
-  String _extra = '';
-  (String, String, bool, String) _initial = ('', '', true, '');
-  late bool _aboutOpen = _isNew;
+  (String, String, bool) _initial = ('', '', true);
+  final _body = TextEditingController();
+  bool _filesOpen = false;
   @override
   bool get saving => _saving;
   @override
-  bool get dirty => _draft.dirty || _initial != (_name.text, _description.text, _enabled, _extra);
+  bool get dirty =>
+      _body.text != _draft.body || _draft.dirty || _initial != (_name.text, _description.text, _enabled);
 
   bool _system = false;
   bool _enabled = true;
@@ -312,6 +307,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   @override
   void dispose() {
     _draft.dispose();
+    _body.dispose();
     _name.dispose();
     _description.dispose();
     super.dispose();
@@ -395,7 +391,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       _error = null;
       _name.text = s.summary.name;
       _description.text = s.summary.description;
-      _extra = s.metadata;
+      _body.text = s.body;
       final old = _draft;
       final selected = old.selected;
       // Let the current editor detach from its controllers before disposal.
@@ -409,16 +405,16 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       _revision = s.summary.revision;
       _system = s.summary.source == 'system';
       _enabled = s.summary.enabled;
-      _initial = (_name.text, _description.text, _enabled, _extra);
+      _initial = (_name.text, _description.text, _enabled);
     });
   }
 
   Future<void> _save() async {
     if (_saving || _loading || _loadFailed || _system) return;
     String? created;
-    final files = _draft.files;
+    final files = _draft.files..[''] = _body.text;
     final directories = _draft.directories;
-    final info = (_name.text, _description.text, _enabled, _extra);
+    final info = (_name.text, _description.text, _enabled);
     setState(() {
       _saving = true;
       _error = null;
@@ -427,7 +423,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       final saved = await _api.saveSkill(
         revision: _revision,
         directories: directories,
-        metadata: _extra == _initial.$4 ? null : _extra,
+        // Omit metadata so the server preserves imported front matter.
         id: _isNew ? null : widget.id,
         name: _name.text,
         description: _description.text,
@@ -439,6 +435,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
         ],
       );
       if (!mounted) return;
+      _draft.replaceBody(files['']!);
       _draft.markSaved(files, directories: directories);
       _initial = info;
       _revision = saved.summary.revision;
@@ -475,21 +472,6 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
     if (mounted) setState(() => _saving = false);
   }
 
-  SkillSource get _source =>
-      SkillSource(name: _name.text, description: _description.text, metadata: _extra, body: _draft.body);
-
-  Future<void> _editSource() async {
-    final current = _draft;
-    final parsed = await editSkillSource(context, _source);
-    if (!mounted || parsed == null || current != _draft) return;
-    setState(() {
-      _name.text = parsed.name;
-      _description.text = parsed.description;
-      _extra = parsed.metadata;
-      _draft.replaceBody(parsed.body);
-    });
-  }
-
   void _downloadZip() {
     final id = widget.id;
     exportFile(
@@ -498,28 +480,155 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
     );
   }
 
-  Widget _metadata(BuildContext context) {
+  Future<void> _options() async {
     final l = context.l10n;
-    return TRCollapsible(
-      open: _aboutOpen,
-      onOpenChange: (open) => setState(() => _aboutOpen = open),
-      trigger: Text(l.skillsAbout),
-      content: TRSettingsForm(
-        children: [
-          TRTextField(
-            label: l.commonName,
-            controller: _name,
-            placeholder: 'pdf-report',
-            helperText: l.skillsLowercaseLettersDigitsAndDashes,
-          ),
-          TRTextField(
-            label: l.skillsWhenToUseIt,
-            controller: _description,
-            placeholder: l.skillsUseWhenTheUserAsksForA,
-            helperText: l.skillsSelectionHint,
-          ),
-        ],
+    final action = await showTRDialog<VoidCallback>(
+      context: context,
+      builder: (c) => TRDialog(
+        title: Text(l.skillsSkill),
+        content: TRNavigationGroup(
+          children: [
+            TRNavigationRow(label: Text(l.skillsExportZip), onPressed: () => Navigator.pop(c, _downloadZip)),
+            TRNavigationRow(
+              label: TRText(l.requestDeleteSkill, color: TRTextColor.danger),
+              onPressed: () => Navigator.pop(c, _delete),
+            ),
+          ],
+        ),
       ),
+    );
+    if (mounted) action?.call();
+  }
+
+  Future<void> _file([String? path]) async {
+    final draft = _draft;
+    final l = context.l10n;
+    if (path == null && draft.docs.length > 64) {
+      _fail(l.skillsLimit);
+      return;
+    }
+    var name = path ?? '';
+    var text = draft.files[path] ?? '';
+    String? error;
+    final result = await showTRDialog<String>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, update) {
+          void done() {
+            final raw = name.trim();
+            final target = raw.split('/').last.contains('.') ? raw : '$raw.md';
+            if (raw.isEmpty || raw.endsWith('/') || !draft.valid(target, rename: path != null, from: path)) {
+              update(() => error = l.draftPathError);
+            } else if (!supportedSkillFile(target)) {
+              update(() => error = l.skillsTextOnly);
+            } else {
+              Navigator.pop(c, target);
+            }
+          }
+
+          return TRDialog(
+            title: Text(path == null ? l.skillsAddReference : l.skillsReferences),
+            content: TRSettingsForm(
+              children: [
+                TRTextField(
+                  label: l.skillsPath,
+                  placeholder: 'references/guide.md',
+                  initialValue: name,
+                  autofocus: path == null,
+                  errorText: error,
+                  onChanged: (v) {
+                    name = v;
+                    if (error != null) update(() => error = null);
+                  },
+                ),
+                TRTextField(
+                  label: l.draftContent,
+                  initialValue: text,
+                  minLines: 6,
+                  maxLines: null,
+                  onChanged: (v) => text = v,
+                ),
+              ],
+            ),
+            actions: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: TRSpacing.small,
+              children: [
+                if (path != null)
+                  TRButton(
+                    appearance: TRAppearance.ghost,
+                    intent: TRIntent.danger,
+                    onPressed: () async {
+                      final yes = await confirmSettingsDanger(
+                        c,
+                        title: l.commonDeletePrompt(path),
+                        action: l.skillsRemoveFile,
+                        description: l.skillsLinksHint,
+                      );
+                      if (yes == true && c.mounted) Navigator.pop(c, '');
+                    },
+                    child: Text(l.skillsRemoveFile),
+                  ),
+                TRButton(
+                  appearance: TRAppearance.ghost,
+                  onPressed: () => Navigator.pop(c),
+                  child: Text(l.commonCancel),
+                ),
+                TRButton(intent: TRIntent.primary, onPressed: done, child: Text(l.chatDone)),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    if (!mounted || result == null || draft != _draft) return;
+    setState(() {
+      if (result.isEmpty) {
+        draft.remove(path);
+      } else {
+        if (path != null && path != result) draft.put(result, rename: true, from: path);
+        if (path == null) {
+          draft.put(result, rename: false, content: text);
+        } else {
+          draft.replaceText(result, text);
+        }
+        _filesOpen = true;
+      }
+    });
+  }
+
+  Widget _references() {
+    final l = context.l10n;
+    final paths = _draft.docs.keys.where((p) => p.isNotEmpty).toList()..sort();
+    return TRNavigationGroup(
+      children: [
+        if (paths.isNotEmpty)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Semantics(
+              expanded: _filesOpen,
+              child: TRButton(
+                appearance: TRAppearance.ghost,
+                leading: Icon(_filesOpen ? LucideIcons.chevronDown : LucideIcons.chevronRight),
+                onPressed: () => setState(() => _filesOpen = !_filesOpen),
+                child: Text('${l.skillsReferences} (${paths.length})'),
+              ),
+            ),
+          ),
+        if (_filesOpen)
+          for (final path in paths)
+            TRNavigationRow(compact: true, label: Text(path), onPressed: () => _file(path)),
+        if (paths.isEmpty || _filesOpen)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TRButton(
+              appearance: TRAppearance.ghost,
+              leading: const Icon(LucideIcons.plus),
+              onPressed: () => _file(),
+              child: Text(l.skillsAddReference),
+            ),
+          ),
+      ],
     );
   }
 
@@ -541,68 +650,57 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
         ],
       );
     }
-    final edit = Editing(
-      label: context.l10n.commonSave,
-      busy: _saving,
-      save: _loading || _loadFailed ? null : _save,
-      remove: !_isNew && !_loading && !_loadFailed
-          ? TRPaneAction(
-              iconOnly: true,
-              label: context.l10n.requestDeleteSkill,
-              icon: LucideIcons.trash2,
-              onPressed: _saving ? null : _delete,
-            )
-          : null,
-    );
     final l = context.l10n;
-    return SettingsPage.document(
-      pattern: edit,
+    final form = TRSettingsForm(
+      children: [
+        TRTextField(
+          label: l.commonName,
+          controller: _name,
+          placeholder: 'pdf-report',
+          uiSize: TRUiSize.xl,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          validator: (value) => value == null || value.isEmpty || _validSkillName(value.trim())
+              ? null
+              : l.skillsLowercaseLettersDigitsAndDashes,
+        ),
+        TRTextField(
+          label: l.skillsWhenToUseIt,
+          controller: _description,
+          maxLines: null,
+          placeholder: l.skillsUseWhenTheUserAsksForA,
+        ),
+        TRTextField(
+          label: l.skillsInstructions,
+          controller: _body,
+          minLines: 10,
+          maxLines: null,
+          placeholder: l.skillsSteps,
+        ),
+      ],
+    );
+    return SettingsPage(
+      pattern: Editing(
+        label: l.commonSave,
+        busy: _saving,
+        save: _loading || _loadFailed ? null : _save,
+        remove: _isNew
+            ? null
+            : TRPaneAction(
+                iconOnly: true,
+                label: l.filesMore,
+                icon: LucideIcons.ellipsis,
+                onPressed: _loading || _loadFailed || _saving ? null : _options,
+              ),
+      ),
       leading: widget.leading,
+      heading: SettingsHeading.secondary(_isNew ? l.skillsNewSkill : l.skillsEditTitle),
       error: _error,
       retry: _loadFailed || (!_isNew && !dirty && !_saving) ? _load : null,
-      title: TRPaneTitle.accessory(
-        label: ValueListenableBuilder(
-          valueListenable: _name,
-          builder: (_, value, _) => Text(
-            value.text.isNotEmpty
-                ? value.text
-                : _isNew
-                ? l.skillsNewSkill
-                : l.skillsSkill,
-          ),
-        ),
-        trailing: TRTooltip(
-          message: l.skillsUseThisSkill,
-          child: TRSwitch(
-            checked: _enabled,
-            semanticLabel: l.skillsUseThisSkill,
-            disabled: _loading || _loadFailed,
-            onCheckedChange: (v) => setState(() => _enabled = v),
-          ),
-        ),
-      ),
       children: [
-        if (_loading)
-          const Expanded(
-            child: LoadingRegion(
-              child: TRDocumentLayout(
-                toolbar: TRDocumentToolbar(title: LoadingLine(.3)),
-                child: TRSkeleton(shape: TRSkeletonShape.rectangle),
-              ),
-            ),
-          )
-        else if (!_loadFailed)
-          Expanded(
-            flex: 4,
-            child: AssetContent(
-              _draft,
-              key: ObjectKey(_draft),
-              metadata: _metadata(context),
-              source: () => _source.encode(),
-              editSource: _editSource,
-              downloadZip: _isNew ? null : _downloadZip,
-            ),
-          ),
+        if (!_loadFailed) ...[
+          if (_loading) LoadingRegion(child: form) else form,
+          if (!_loading) Semantics(container: true, explicitChildNodes: true, child: _references()),
+        ],
       ],
     );
   }

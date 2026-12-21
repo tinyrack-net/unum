@@ -3,7 +3,7 @@ part of 'asset_documents.dart';
 const _extensions = {'md', 'markdown', 'txt', 'json', 'yaml', 'yml', 'toml', 'csv', 'xml'};
 String _parent(String path) => path.substring(0, path.lastIndexOf('/') + 1);
 String _leaf(String path) => path.split('/').last;
-bool _supported(String path) =>
+bool supportedSkillFile(String path) =>
     _leaf(path).contains('.') && _extensions.contains(path.split('.').last.toLowerCase());
 
 extension _SkillFiles on _AssetContentState {
@@ -71,18 +71,12 @@ extension _SkillFiles on _AssetContentState {
 
   void _withText(String path, void Function(String) use) {
     if (!draft.docs.containsKey(path)) return;
-    try {
-      use(path.isEmpty && widget.source != null ? widget.source!() : draft.docs[path]!.text);
-    } on FormatException {
-      _error(context.l10n.skillsBadYaml);
-    }
+    use(draft.docs[path]!.text);
   }
 
   List<TRMenuItem> skillActions(String path, {bool tree = false}) {
     final l = context.l10n;
     return [
-      if (path.isEmpty && widget.editSource != null)
-        _item(LucideIcons.filePen, l.skillsRaw, widget.editSource!),
       if (!tree || path.isEmpty) ...[
         _item(
           LucideIcons.folderPlus,
@@ -105,8 +99,6 @@ extension _SkillFiles on _AssetContentState {
           (text) => exportFile(context, FileSource.memory(label(_leaf(path)), utf8.encode(text))),
         ),
       ),
-      if (!tree && widget.downloadZip != null)
-        _item(LucideIcons.archive, l.skillsExportZip, widget.downloadZip!),
       if (!draft.fixed.contains(path) && path.isNotEmpty)
         _item(LucideIcons.trash2, l.skillsRemoveFile, () => remove(path)),
     ];
@@ -117,7 +109,7 @@ extension _SkillFiles on _AssetContentState {
     try {
       final file = await openFile();
       if (file == null || !mounted) return;
-      if (!_supported(file.name) || await file.length() > 256 * 1024) throw const FormatException();
+      if (!supportedSkillFile(file.name) || await file.length() > 256 * 1024) throw const FormatException();
       final bytes = await file.readAsBytes();
       final text = utf8.decode(bytes);
       if (bytes.length > 256 * 1024 || RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]').hasMatch(text)) {
@@ -189,7 +181,7 @@ extension _SkillFiles on _AssetContentState {
                 target == path ||
                 !draft.valid(target, rename: rename, from: path)) {
               update(() => error = l.draftPathError);
-            } else if (!_supported(target)) {
+            } else if (!supportedSkillFile(target)) {
               update(() => error = l.skillsTextOnly);
             } else {
               Navigator.pop(c, target);

@@ -192,9 +192,7 @@ void main() {
     expect(find.byType(TRSplitView), findsOneWidget);
   });
 
-  testWidgets('single-file skills expose the drawer and preserve edits when collapsing metadata', (
-    tester,
-  ) async {
+  testWidgets('skills are one growing form and keep text across reference edits', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 780);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -214,25 +212,33 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final editor = find.byType(CodeEditor);
+    final fields = find.byType(EditableText);
+    expect(fields, findsNWidgets(3));
+    expect(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Show more'), findsNothing);
+    expect(find.byType(CodeEditor), findsNothing);
     expect(find.byType(TRSplitView), findsNothing);
-    expect(find.byType(TRTextField), findsWidgets);
-    final before = tester.getSize(editor);
-    final code = tester.widget<CodeEditor>(editor);
-    expect(code.style!.fontFamilyFallback, contains(TRTypography.body.fontFamily));
-    code.controller!.replaceSelection('one\ntwo');
-    await tester.tap(find.text('About'));
+    expect(find.text('SKILL.md'), findsNothing);
+    final before = tester.getSize(fields.last);
+    final body = List.filled(18, '지침').join('\n');
+    await tester.enterText(fields.last, body);
     await tester.pumpAndSettle();
-    expect(tester.getSize(editor).height, greaterThan(before.height));
-    await tester.tap(find.text('SKILL.md'));
+    expect(tester.getSize(fields.last).height, greaterThan(before.height));
+    final add = find.text('Add reference file');
+    await tester.ensureVisible(add);
     await tester.pumpAndSettle();
-    expect(find.byType(TRDrawer), findsOneWidget);
-    await tester.tap(find.text('Add file'));
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    final dialog = find.descendant(of: find.byType(TRDialog), matching: fields);
+    await tester.enterText(dialog.first, 'SKILL.md');
+    await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(find.byType(TRDialog), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
+    await tester.enterText(dialog.first, 'examples/guide');
+    await tester.enterText(dialog.last, '안녕');
+    await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
-    expect(tester.widget<CodeEditor>(editor).controller!.text, 'one\ntwo');
+    expect(find.text('examples/guide.md'), findsOneWidget);
+    expect(find.text(body), findsOneWidget);
   });
 
   testWidgets('skill tree stays put across first add and last removal and shares Markdown mode', (
