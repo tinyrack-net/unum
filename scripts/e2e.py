@@ -883,6 +883,12 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
            "parameters": {"type": "object", "properties": {"accuracy": {"type": "string"}}}}
     _, ev = await chat(token, discover(namespace='devices'))
     check("device_location" not in answer(ev), "no device tool while no device is online")
+    probe = '@say {{schemas}} {{system}}'
+    _, ev = await chat(token, probe)
+    stable = answer(ev)
+    check('Server time:' not in stable and 'time_now' in stable, 'clock is not injected')
+    _, ev = await chat(token, script(call('time_now', {'timezone':'Asia/Seoul'}), '@say {{last}}'))
+    check(json.loads(answer(ev))['local'].endswith('+09:00'), 'explicit time zone lookup')
     async with websockets.connect(url) as desktop:
         await desktop.send(json.dumps(dict(type='hello', platform='linux', app_version='1.2.3',
                                            tools=[], update_state='idle')))
@@ -922,9 +928,11 @@ async def device_checks(c: httpx.AsyncClient, token: str, h: dict):
                                        "output": '{"lat": 37.5665, "lon": 126.978}'}))
 
         server = asyncio.create_task(serve())
-        _, ev = await chat(token, script(
-            "@say {{system}}") )
-        check("Test Phone (android): location" in answer(ev), "the system prompt lists the device")
+        _, ev = await chat(token, script(call("time_now"), probe))
+        check(answer(ev) == stable and 'Test Phone' not in stable, 'device connection and clock lookup preserve system prompt and tool schemas')
+        _, ev = await chat(token, script(call('device_list'), '@say {{last}}'))
+        check(json.loads(answer(ev)) == [{'name':'Test Phone','platform':'android','tools':['device_location']}],
+              'device_list exposes current allowed capabilities')
         _, ev = await chat(token, script(
             call("device_location", {"device": "Test Phone", "accuracy": "high"}), "@say {{last}}"))
         await server
@@ -1023,6 +1031,18 @@ for line in sys.stdin:
                 call('file_send',{"files": [{'env':'e2e-pc','path':root+'/note.txt','name':'cross.txt'}]}),'@say done'),project=project['id'],on_request=approve)
             results=[e['output'] for e in cross if e['type']=='tool_result']
             check({ENV,'e2e-pc'} <= {x['name'] for x in json.loads(results[0])} and 'cross-host-941' in results[1] and 'node-marker-77' in results[2], 'project lists and uses other hosts for shell and reads')
+            check(all('mcp_tools' not in row for row in json.loads(results[0])),
+                  'direct env_list omits local MCP inventories by default')
+            _, full = await chat(token, script(call('env_list', {'include_mcp_tools': True}), '@say {{last}}'),
+                                 on_request=approve)
+            pc = next(row for row in json.loads(answer(full)) if row['name'] == 'e2e-pc')
+            check(pc['mcp_tools']['fixture'] == ['echo'], 'direct env_list can include MCP tools')
+            program = ("const pc = async args => (await tools.call('env_list', args)).find(e => e.name === 'e2e-pc');"
+                       "const full = await pc({}), brief = await pc({include_mcp_tools:false});"
+                       "return full.mcp_tools.fixture[0] === 'echo' && !('mcp_tools' in brief) ? 'legacy-ok' : 'failed';")
+            _, nested = await chat(token, script(execute('runtime_run', {'calls':['env_list'], 'code':program}),
+                                                 '@say {{last}}'), on_request=approve)
+            check('legacy-ok' in answer(nested), 'code retains full env_list by default and can opt out')
             check(any(e['type']=='request' and e['request'].get('tool')=='env_exec' and e['request']['arguments']['env']=='e2e-pc' for e in cross), 'approval identifies the actual host')
             file_id=next(e['file']['id'] for e in cross if e['type']=='assistant_attachment')
             await chat(token,script(execute('file_copy',{'env':'e2e-pc','id':file_id,'path':root+'/copied.txt'}),'@say done'),cid,on_request=approve)
@@ -1571,9 +1591,11 @@ async def main():
         await note_checks(c, token, h)
         await subagent_checks(c, token, h)
         await schedule_checks(c, token, h)
+        # Compare identical global configuration: MCP/skill checks below mutate the prompt.
+        await device_checks(c, token, h)
         independent = asyncio.gather(
             runtime_checks(c, token, h), conversation_checks(c, token, h), vault_checks(c, h), mcp_checks(c, token, h),
-            browser_checks(c, token, h), device_checks(c, token, h), node_checks(c, token, h),
+            browser_checks(c, token, h), node_checks(c, token, h),
             return_exceptions=True)
         envs = (await c.get(f"{BASE}/api/envs", headers=h)).json()
         check(any(e['name']==ENV and e['state']=='connected' and e['enabled'] for e in envs), "deployed envd connected")

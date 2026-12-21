@@ -16,7 +16,10 @@ use tokio::sync::{mpsc, oneshot};
 use unum_proto::device::{CoreToDevice, DeviceTool, OnlineDevice};
 use uuid::Uuid;
 
-use crate::llm::{FunctionSpec, ToolSpec};
+use crate::{
+    llm::{FunctionSpec, ToolSpec},
+    policy::{self, Decision, Policy},
+};
 
 /// How long a device may take to answer (a location fix can be slow).
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -38,11 +41,22 @@ pub struct Devices {
     conns: Arc<Mutex<BTreeMap<Uuid, Conn>>>,
 }
 
-/// Device tools of one turn.
-pub struct DeviceTurn {
-    pub specs: Vec<ToolSpec>,
-    /// Lines for the system prompt.
-    pub prompt: String,
+// `device_list` is server-owned, never a remotely supplied capability.
+fn capabilities(mut tools: Vec<DeviceTool>) -> Vec<DeviceTool> {
+    tools.retain(|t| t.name != "list" && unum_proto::device::valid_tool_name(&t.name));
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+    tools.dedup_by(|a, b| a.name == b.name);
+    tools
+}
+
+fn sorted(conns: &BTreeMap<Uuid, Conn>) -> Vec<(&Uuid, &Conn)> {
+    let mut rows: Vec<_> = conns.iter().collect();
+    rows.sort_unstable_by_key(|(_, c)| &c.name);
+    rows
+}
+
+fn allowed(policy: &Policy, name: &str) -> bool {
+    policy::rule(policy, name) != Some(Decision::Deny)
 }
 
 impl Devices {
@@ -66,7 +80,7 @@ impl Devices {
             name = format!("{base} {n}");
             n += 1;
         }
-        let tools = tools.into_iter().filter(|t| unum_proto::device::valid_tool_name(&t.name)).collect();
+        let tools = capabilities(tools);
         conns.insert(
             id,
             Conn {
@@ -108,7 +122,7 @@ impl Devices {
 
     pub fn set_tools(&self, id: Uuid, tools: Vec<DeviceTool>) {
         if let Some(c) = self.conns.lock().unwrap().get_mut(&id) {
-            c.tools = tools.into_iter().filter(|t| unum_proto::device::valid_tool_name(&t.name)).collect();
+            c.tools = capabilities(tools);
         }
     }
 
@@ -143,10 +157,8 @@ impl Devices {
     }
 
     pub fn online(&self) -> Vec<OnlineDevice> {
-        self.conns
-            .lock()
-            .unwrap()
-            .iter()
+        sorted(&self.conns.lock().unwrap())
+            .into_iter()
             .map(|(id, c)| OnlineDevice {
                 id: *id,
                 session: c.session,
@@ -161,12 +173,12 @@ impl Devices {
     }
 
     /// One `device_<tool>` spec per capability, with the devices offering it.
-    pub fn prepare(&self, available: impl Fn(&str) -> bool) -> DeviceTurn {
+    pub fn prepare(&self, policy: &Policy) -> Vec<ToolSpec> {
         let conns = self.conns.lock().unwrap();
         let mut by_tool: BTreeMap<String, (DeviceTool, Vec<String>)> = BTreeMap::new();
-        for c in conns.values() {
+        for (_, c) in sorted(&conns) {
             for t in &c.tools {
-                if !available(&format!("device_{}", t.name)) {
+                if !allowed(policy, &format!("device_{}", t.name)) {
                     continue;
                 }
                 by_tool
@@ -177,6 +189,13 @@ impl Devices {
             }
         }
         let mut specs = Vec::new();
+        if allowed(policy, "device_list") {
+            specs.push(crate::agent::spec(
+                "device_list",
+                "List online devices with name, platform and available device_* tool names. Capabilities are enabled locally and only work while online.",
+                json!({"type":"object","properties":{},"additionalProperties":false}),
+            ));
+        }
         for (name, (tool, devices)) in by_tool {
             let mut params = tool.parameters.clone();
             if !params.is_object() {
@@ -202,37 +221,40 @@ impl Devices {
                 },
             });
         }
-        let prompt = if conns.is_empty() {
-            String::new()
-        } else {
-            let mut s = String::from(
-                "\n\nThe user's devices online now (device_* tools run on them, only while they are online):\n",
-            );
-            for c in conns.values() {
-                let tools: Vec<&str> = c
-                    .tools
-                    .iter()
-                    .filter(|t| available(&format!("device_{}", t.name)))
-                    .map(|t| t.name.as_str())
-                    .collect();
-                s += &format!(
-                    "- {} ({}): {}\n",
-                    c.name,
-                    c.platform,
-                    if tools.is_empty() { "no capabilities turned on".to_string() } else { tools.join(", ") }
-                );
-            }
-            s
-        };
-        DeviceTurn { specs, prompt }
+        specs
+    }
+
+    // Do not serialize OnlineDevice: session, connection and updater details are private.
+    fn list(&self, policy: &Policy) -> Value {
+        let conns = self.conns.lock().unwrap();
+        Value::Array(
+            sorted(&conns)
+                .into_iter()
+                .map(|(_, c)| {
+                    let tools: Vec<_> = c
+                        .tools
+                        .iter()
+                        .map(|t| format!("device_{}", t.name))
+                        .filter(|name| allowed(policy, name))
+                        .collect();
+                    json!({"name":c.name,"platform":c.platform,"tools":tools})
+                })
+                .collect(),
+        )
     }
 
     pub fn is_device_tool(name: &str) -> bool {
         name.starts_with("device_")
     }
 
-    /// Runs `device_<tool>` on the device named in `args.device`.
-    pub async fn call(&self, name: &str, args: &Value) -> Result<String> {
+    /// Handle discovery locally; forward only actual device capabilities.
+    pub async fn call(&self, name: &str, args: &Value, policy: &Policy) -> Result<String> {
+        if !allowed(policy, name) {
+            bail!("the user's policy does not allow {name}");
+        }
+        if name == "device_list" {
+            return Ok(self.list(policy).to_string());
+        }
         let tool = name.strip_prefix("device_").context("not a device tool")?;
         let device = args.get("device").and_then(Value::as_str).context("device is required")?;
         let mut arguments = args.clone();
@@ -309,7 +331,7 @@ mod tests {
         let id = d.connect((session, "PC"), "windows".into(), "1.0".into(), Some("idle".into()), vec![], tx);
         let (other, mut other_rx) = mpsc::channel(1);
         let legacy = d.connect((session, "PC"), "web".into(), String::new(), None, vec![], other);
-        assert!(d.prepare(|_| true).specs.is_empty());
+        assert_eq!(d.prepare(&Policy::default()).len(), 1);
         assert!(d.request_update(session).is_err());
         assert!(d.request_update(legacy).is_err());
         d.request_update(id).unwrap();
@@ -325,6 +347,47 @@ mod tests {
         assert!(json!(web).get("update_state").is_none());
         d.drop_session(session);
         assert!(d.request_update(id).is_err());
+    }
+
+    #[tokio::test]
+    async fn discovery_is_live_sorted_minimal_and_policy_filtered() {
+        let d = Devices::default();
+        let mut policy = Policy::default();
+        let specs = d.prepare(&policy);
+        assert_eq!(specs[0].function.name, "device_list");
+        assert_eq!(d.call("device_list", &json!({}), &policy).await.unwrap(), "[]");
+        let (tx, mut rx) = mpsc::channel(1);
+        let id = d.connect(
+            (Uuid::new_v4(), "Z"),
+            "android".into(),
+            "1".into(),
+            Some("idle".into()),
+            vec![tool("list"), tool("z"), tool("a"), tool("a"), tool("location")],
+            tx.clone(),
+        );
+        d.connect((Uuid::new_v4(), "A"), "web".into(), String::new(), None, vec![tool("list")], tx);
+        policy.rules.insert("device_loc*".into(), Decision::Deny);
+        let specs = d.prepare(&policy);
+        assert_eq!(
+            specs.iter().map(|s| s.function.name.as_str()).collect::<Vec<_>>(),
+            ["device_list", "device_a", "device_z"]
+        );
+        let result = d.call("device_list", &json!({}), &policy).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap(),
+            json!([
+                {"name":"A","platform":"web","tools":[]},
+                {"name":"Z","platform":"android","tools":["device_a","device_z"]}
+            ])
+        );
+        assert!(d.call("device_location", &json!({"device":"Z"}), &policy).await.is_err());
+        d.set_tools(id, vec![tool("list")]);
+        assert_eq!(d.prepare(&policy).len(), 1);
+        assert!(d.list(&policy)[1]["tools"].as_array().unwrap().is_empty());
+        policy.rules.insert("device_*".into(), Decision::Deny);
+        assert!(d.prepare(&policy).is_empty());
+        assert!(d.call("device_list", &json!({}), &policy).await.is_err());
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -349,13 +412,13 @@ mod tests {
             tx2,
         );
         let names: Vec<String> = d.online().into_iter().map(|o| o.name).collect();
-        assert!(names.contains(&"Pixel".into()) && names.contains(&"pixel 2".into()));
-        let denied = d.prepare(|_| false);
-        assert!(denied.specs.is_empty() && !denied.prompt.contains("location"));
-        let turn = d.prepare(|_| true);
-        assert_eq!(turn.specs.len(), 1, "invalid names are dropped, same tools merge");
-        assert_eq!(turn.specs[0].function.name, "device_location");
-        assert_eq!(turn.specs[0].function.parameters["required"][0], "device");
+        assert_eq!(names, ["Pixel", "pixel 2"]);
+        let policy = Policy::default();
+        let specs = d.prepare(&policy);
+        assert_eq!(specs.len(), 2, "invalid names are dropped, same tools merge");
+        assert_eq!(specs[1].function.name, "device_location");
+        assert_eq!(specs[1].function.parameters["required"][0], "device");
+        assert_eq!(specs[1].function.parameters["properties"]["device"]["enum"], json!(names));
 
         let d2 = d.clone();
         let answer = tokio::spawn(async move {
@@ -364,11 +427,11 @@ mod tests {
                 d2.result(a, id, true, "here".into());
             }
         });
-        assert_eq!(d.call("device_location", &json!({"device": "Pixel"})).await.unwrap(), "here");
+        assert_eq!(d.call("device_location", &json!({"device": "Pixel"}), &policy).await.unwrap(), "here");
         answer.await.unwrap();
-        assert!(d.call("device_location", &json!({"device": "Nope"})).await.is_err());
+        assert!(d.call("device_location", &json!({"device": "Nope"}), &policy).await.is_err());
         d.set_tools(a, vec![]);
-        let e = d.call("device_location", &json!({"device": "Pixel"})).await.unwrap_err();
+        let e = d.call("device_location", &json!({"device": "Pixel"}), &policy).await.unwrap_err();
         assert!(e.to_string().contains("turned it off"));
     }
 }

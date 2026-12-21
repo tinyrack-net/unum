@@ -1,5 +1,8 @@
 //! OpenAI-compatible Chat Completions, including non-streaming fallbacks.
-use super::{FunctionCall, LlmClient, Message, ToolCall, ToolSpec, Usage, function_type};
+use super::{
+    FunctionCall, LlmClient, Message, Protocol, ToolCall, ToolSpec, Usage, function_type,
+    usage::ProviderUsage,
+};
 use anyhow::{Context, Result, bail, ensure};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -68,7 +71,7 @@ struct StreamOptions {
 #[derive(Deserialize)]
 struct StreamChunk {
     error: Option<serde_json::Value>,
-    usage: Option<Usage>,
+    usage: Option<serde_json::Value>,
     #[serde(default)]
     choices: Vec<StreamChoice>,
 }
@@ -113,7 +116,7 @@ struct FunctionDelta {
 #[derive(Deserialize)]
 struct ChatResponse {
     error: Option<serde_json::Value>,
-    usage: Option<Usage>,
+    usage: Option<serde_json::Value>,
     choices: Vec<Choice>,
 }
 
@@ -233,6 +236,7 @@ impl LlmClient {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.starts_with("text/event-stream"));
+        let mut tokens = ProviderUsage::default();
         if !is_sse {
             let body: ChatResponse = resp.json().await.context("invalid LLM response")?;
             ensure!(body.error.is_none(), "LLM returned an error");
@@ -246,11 +250,13 @@ impl LlmClient {
             if let Some(text) = msg.content.as_deref() {
                 on_text(text);
             }
-            return Ok((msg, body.usage.unwrap_or_default()));
+            if let Some(u) = body.usage {
+                tokens.update(Protocol::Chat, &u);
+            }
+            return Ok((msg, tokens.finish(self)));
         }
 
         let mut finished = false;
-        let mut tokens = Usage::default();
         let mut content = String::new();
         let mut reasoning = String::new();
         let mut calls: Vec<ToolCall> = Vec::new();
@@ -291,7 +297,7 @@ impl LlmClient {
                 };
                 ensure!(chunk.error.is_none(), "LLM stream returned an error");
                 if let Some(u) = chunk.usage {
-                    tokens = u;
+                    tokens.update(Protocol::Chat, &u);
                 }
                 // We request one choice. Never combine unrelated tool deltas.
                 ensure!(chunk.choices.len() <= 1, "unexpected multiple LLM choices");
@@ -365,7 +371,7 @@ impl LlmClient {
                 reasoning_content: (!reasoning.is_empty()).then_some(reasoning),
                 images: vec![],
             },
-            tokens,
+            tokens.finish(self),
         ))
     }
 
@@ -423,6 +429,15 @@ data: {"choices":[],"usage":{"completion_tokens":7}}
         let (msg, usage) = decode(format!("{TEXT}{stop}")).await.unwrap();
         assert_eq!(msg.content.as_deref(), Some("hello"));
         assert_eq!(usage.output, Some(7));
+    }
+
+    #[tokio::test]
+    async fn repeated_stream_usage_is_not_additive() {
+        let snapshot = r#"data: {"choices":[],"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_read_tokens":64,"cached_tokens":64,"cache_write_tokens":0},"completion_tokens":7}}
+
+"#;
+        let (_, usage) = decode(format!("{TEXT}{snapshot}{snapshot}data: [DONE]\n\n")).await.unwrap();
+        assert_eq!((usage.input, usage.output), (Some(100), Some(7)));
     }
 
     #[tokio::test]

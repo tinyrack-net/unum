@@ -18,10 +18,6 @@ import e2e
 BASE, CODE, OUT = sys.argv[1:4]
 
 
-def normalized(text):
-    return re.sub(r'Server time: [^ ]+ ', 'Server time: CLOCK ', text)
-
-
 async def main():
     async with httpx.AsyncClient(base_url=BASE + '/api/') as c:
         url = (await c.get('status')).json()['llm_defaults']['base_url']
@@ -48,12 +44,12 @@ async def main():
         assert not before
         result = (await c.get(path)).raise_for_status()
         assert result.headers['cache-control'] == 'no-store'
-        baseline = normalized(result.json()['text'])
+        baseline = result.json()['text']
         assert baseline
         value = {'enabled': True, 'content': 'Answer concisely.\n한글 日本語'}
         await c.put(key, json=value)
         assert (await c.get(key, headers=second)).json() == value
-        assert normalized((await c.get(path)).json()['text']) == baseline
+        assert (await c.get(path)).json()['text'] == baseline
         assert value['content'] not in baseline
         assert before == (await c.get('conversations')).json()
         cid, reply = await e2e.chat(token, '@say {{system}}')
@@ -61,7 +57,7 @@ async def main():
         await c.put(key, json={**value, 'enabled': False})
         assert (await c.get(key)).json()['content'] == value['content']
         _, reply = await e2e.chat(token, '@say {{system}}', cid)
-        assert normalized(e2e.answer(reply)) == baseline
+        assert e2e.answer(reply) == baseline
         await c.post('auth/logout', headers=second)
         assert (await c.get(path, headers=second)).status_code == 401
         # Replacing instructions while waiting for a tool affects the next model request.
