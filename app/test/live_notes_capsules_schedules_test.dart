@@ -61,6 +61,18 @@ class _Api implements CoreApi {
   }
 
   @override
+  Future<Map<String, dynamic>> capsuleInfo(String name) async => {
+    'name': name,
+    'stored_keys': 0,
+    'manifest': {
+      'tools': {
+        'Archive': {'description': 'Save a copy'},
+        'Read': {'description': 'Read'},
+      },
+    },
+  };
+
+  @override
   Future<List<String>> capsules() async {
     if (failures > 0) {
       failures--;
@@ -198,6 +210,25 @@ void main() {
     session.emit(1);
     await sync(t);
     expect(find.text('Local draft'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('capsule descriptions share the trigger and do not repeat the tool name', (t) async {
+    await _mount(t, (s) => CapsulesSettings(session: s, name: 'Example'));
+    final rows = find.byType(TRCollapsible);
+    expect(rows, findsNWidgets(2));
+    expect(find.text('Read'), findsOneWidget);
+    final first = t.getRect(rows.first);
+    final second = t.getRect(rows.last);
+    final title = t.getRect(find.text('Archive'));
+    final description = t.getRect(find.text('Save a copy'));
+    expect(title.left, description.left);
+    expect(title.left, t.getRect(find.text('Read')).left);
+    expect(first.height - second.height, closeTo(description.bottom - title.bottom, .01));
+    await t.tap(find.text('Save a copy'));
+    await t.pumpAndSettle();
+    expect(t.getRect(rows.first).height, greaterThan(first.height));
+    expect(t.getRect(find.text('Archive')), title);
     await t.pumpWidget(const SizedBox.shrink());
   });
 

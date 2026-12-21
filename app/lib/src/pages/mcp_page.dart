@@ -376,11 +376,7 @@ class _ServerRowState extends State<_ServerRow> {
             embedded: true,
             open: _showTools,
             onOpenChange: (v) => setState(() => _showTools = v),
-            trigger: TRText(
-              context.l10n.mcpToolsHeading(s.tools.length.toString()),
-              variant: TRTextVariant.bodySm,
-              color: TRTextColor.muted,
-            ),
+            trigger: Text(context.l10n.mcpToolsHeading(s.tools.length.toString())),
             content: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: TRSpacing.small,
