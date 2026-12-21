@@ -34,6 +34,7 @@ import 'context_meter.dart';
 import 'context_state.dart';
 
 import 'file_drop.dart';
+import 'paste.dart';
 
 import 'package:flutter/services.dart' show HardwareKeyboard;
 
@@ -156,18 +157,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (mounted) setState(() {});
   }
 
-  bool _paste(KeyEvent e) {
-    if (widget.session.isDemo) return false;
-    final keyboard = HardwareKeyboard.instance;
-    if (_inputFocus.hasFocus &&
-        e is KeyDownEvent &&
-        e.logicalKey == LogicalKeyboardKey.keyV &&
-        (keyboard.isControlPressed || keyboard.isMetaPressed)) {
-      unawaited(_draft.paste());
-    }
-    return false;
-  }
-
   final _input = TextEditingController();
   final _inputFocus = FocusNode();
   final _composerKey = GlobalKey();
@@ -285,7 +274,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   void initState() {
     super.initState();
-    HardwareKeyboard.instance.addHandler(_paste);
     _providerRevision.addListener(_onProvidersChanged);
     _checkProviders();
     _bindDraft(widget.conversationId, initial: true);
@@ -333,7 +321,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   void dispose() {
     _providerRevision.removeListener(_onProvidersChanged);
-    HardwareKeyboard.instance.removeHandler(_paste);
     _draft.removeListener(_draftChanged);
     _finishSend(accepted: false, update: false);
     _current.flush();
@@ -798,6 +785,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
     final ready = _sending == null && _synced && !missingProject;
+    final canAttach = !secureEntry && !_needsModel && !widget.session.isDemo;
     final canSend = ready && _draft.ready;
     final choices = !secureEntry && !_running && canSend && !_input.value.composing.isValid
         ? suggestions(_input.text)
@@ -839,7 +827,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               ? EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))
               : EdgeInsets.zero,
           child: ChatFileDrop(
-            enabled: !secureEntry && !_needsModel && !widget.session.isDemo,
+            enabled: canAttach,
             conversation: (_open, widget.projectId),
             onFiles: (files) {
               _inputFocus.requestFocus();
@@ -971,59 +959,68 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                   _send(item.label);
                                   _inputFocus.requestFocus();
                                 },
-                                child: TRChatComposer(
-                                  leading: secureEntry || widget.session.isDemo ? null : _draft.menu(context),
-                                  attachments: _draft.chips(context),
-                                  canSendEmpty: _draft.hasFiles && _draft.ready,
-                                  accessory: ContextMeter(
-                                    usage: _meter.usage,
-                                    onReady: (open) =>
-                                        widget.session.onScenario(context, 'chat.context', open),
-                                    compact: !ready || _running || secureEntry
-                                        ? null
-                                        : () => _send('/compact'),
-                                  ),
-                                  sendLabel: context.l10n.requestSend,
-                                  stopLabel: context.l10n.chatStop,
+                                child: ChatPaste(
+                                  focus: _inputFocus,
                                   controller: _input,
-                                  focusNode: _inputFocus,
-                                  enabled: !secureEntry,
-                                  running: _running,
-                                  showStopProgress: _synced && !_approvalNeeded.value,
-                                  onStop: _synced && !_stopping ? _stop : null,
-                                  // The draft stays editable while the socket reconnects.
-                                  sendEnabled: canSend,
-                                  placeholder: secureEntry
-                                      ? (_items.whereType<_RequestItem>().any(
-                                              (i) =>
-                                                  i.state is RequestPending &&
-                                                  i.request is BrowserHelpRequest,
-                                            )
-                                            ? context.l10n.chatOpenTheBrowserAbove
-                                            : context.l10n.chatUseTheSecureFormAbove)
-                                      : context.l10n.chatMessageUnum,
-                                  toolbar: ModelSelect(
-                                    key: ValueKey(_providerRevision.value),
-                                    session: widget.session,
-                                    compact: true,
-                                    value: switch (_pendingModel ?? _savedModel) {
-                                      final s? => (provider: s.provider, model: s.model),
-                                      null => null,
+                                  draft: canAttach ? _draft : null,
+                                  builder: (menu, content) => TRChatComposer(
+                                    contextMenuBuilder: menu,
+                                    contentInsertionConfiguration: content,
+                                    leading: secureEntry || widget.session.isDemo
+                                        ? null
+                                        : _draft.menu(context),
+                                    attachments: _draft.chips(context),
+                                    canSendEmpty: _draft.hasFiles && _draft.ready,
+                                    accessory: ContextMeter(
+                                      usage: _meter.usage,
+                                      onReady: (open) =>
+                                          widget.session.onScenario(context, 'chat.context', open),
+                                      compact: !ready || _running || secureEntry
+                                          ? null
+                                          : () => _send('/compact'),
+                                    ),
+                                    sendLabel: context.l10n.requestSend,
+                                    stopLabel: context.l10n.chatStop,
+                                    controller: _input,
+                                    focusNode: _inputFocus,
+                                    enabled: !secureEntry,
+                                    running: _running,
+                                    showStopProgress: _synced && !_approvalNeeded.value,
+                                    onStop: _synced && !_stopping ? _stop : null,
+                                    // The draft stays editable while the socket reconnects.
+                                    sendEnabled: canSend,
+                                    placeholder: secureEntry
+                                        ? (_items.whereType<_RequestItem>().any(
+                                                (i) =>
+                                                    i.state is RequestPending &&
+                                                    i.request is BrowserHelpRequest,
+                                              )
+                                              ? context.l10n.chatOpenTheBrowserAbove
+                                              : context.l10n.chatUseTheSecureFormAbove)
+                                        : context.l10n.chatMessageUnum,
+                                    toolbar: ModelSelect(
+                                      key: ValueKey(_providerRevision.value),
+                                      session: widget.session,
+                                      compact: true,
+                                      value: switch (_pendingModel ?? _savedModel) {
+                                        final s? => (provider: s.provider, model: s.model),
+                                        null => null,
+                                      },
+                                      enabled: !_running && !_loading && !secureEntry,
+                                      onChanged: _chooseModel,
+                                    ),
+                                    scope: _open == null || project == null
+                                        ? null
+                                        : '${project.name} · ${project.env}:${project.path}',
+                                    scopeIcon: project == null ? null : LucideIcons.folder,
+                                    onSend: (text) {
+                                      // The composer clears its field before calling onSend.
+                                      final choice = _commands.highlightedItem;
+                                      _send(
+                                        choice != null && choice.label.startsWith(text) ? choice.label : text,
+                                      );
                                     },
-                                    enabled: !_running && !_loading && !secureEntry,
-                                    onChanged: _chooseModel,
                                   ),
-                                  scope: _open == null || project == null
-                                      ? null
-                                      : '${project.name} · ${project.env}:${project.path}',
-                                  scopeIcon: project == null ? null : LucideIcons.folder,
-                                  onSend: (text) {
-                                    // The composer clears its field before calling onSend.
-                                    final choice = _commands.highlightedItem;
-                                    _send(
-                                      choice != null && choice.label.startsWith(text) ? choice.label : text,
-                                    );
-                                  },
                                 ),
                               ),
                             ],

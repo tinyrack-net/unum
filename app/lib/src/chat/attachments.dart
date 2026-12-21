@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:pasteboard/pasteboard.dart';
 
 import '../files/viewer.dart';
 import '../files/preview.dart' show languages;
@@ -14,6 +13,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../l10n/localization.dart';
+
+String screenshotName(String extension) => 'screenshot-${DateTime.now().microsecondsSinceEpoch}.$extension';
 
 class _Pending {
   _Pending(this.name);
@@ -38,7 +39,9 @@ class DraftAttachments extends ChangeNotifier {
   static int get _now => DateTime.now().millisecondsSinceEpoch;
   static int _deadline(ChatAttachment file) => _deadlines[file] ??= _now + _ttl.inMilliseconds;
 
-  bool get ready => _pending.every((a) => a.file != null && !a.checking && a.error == null);
+  Future<void>? _previousPaste;
+  int _reading = 0;
+  bool get ready => _reading == 0 && _pending.every((a) => a.file != null && !a.checking && a.error == null);
   bool get hasFiles => _pending.isNotEmpty;
 
   List<Map<String, dynamic>> toJson() => [
@@ -129,7 +132,7 @@ class DraftAttachments extends ChangeNotifier {
     if (!ready) throw StateError('Attachments are not ready');
     final sent = _pending.map((a) => a.file!).toList();
     _pending.clear();
-    _generation++;
+    _invalidateReads();
     return sent;
   }
 
@@ -138,8 +141,14 @@ class DraftAttachments extends ChangeNotifier {
     unawaited(api.discardAttachment(a.id).catchError((Object _) {}));
   }
 
-  void clear() {
+  void _invalidateReads() {
     _generation++;
+    _previousPaste = null;
+    _reading = 0;
+  }
+
+  void clear() {
+    _invalidateReads();
     for (final a in _pending) {
       if (a.file != null) _discard(a.file!);
     }
@@ -148,7 +157,7 @@ class DraftAttachments extends ChangeNotifier {
 
   /// Release local state without deleting references saved with the draft.
   void detach() {
-    _generation++;
+    _invalidateReads();
     _pending.clear();
     super.dispose();
   }
@@ -177,12 +186,33 @@ class DraftAttachments extends ChangeNotifier {
     }
   }
 
-  Future<void> paste() => pick(() async {
-    final bytes = await Pasteboard.image;
-    if (bytes != null) return [XFile.fromData(bytes, name: 'clipboard.png', mimeType: 'image/png')];
-    if (kIsWeb) return [];
-    return (await Pasteboard.files()).map((path) => XFile(path)).toList();
-  });
+  // Start each clipboard read immediately, but commit results in paste order
+  // even if the first bitmap takes longer to decode. add() reserves its
+  // chips synchronously; removing a chip need not wait for network I/O.
+  Future<void> readPaste(Future<List<XFile>> Function() reader) async {
+    final generation = _generation;
+    final previous = _previousPaste;
+    final turn = Completer<void>();
+    _previousPaste = turn.future;
+    _reading++;
+    notifyListeners();
+    try {
+      final files = await reader().whenComplete(() async => await previous);
+      if (generation == _generation) unawaited(add(files));
+    } catch (_) {
+      if (generation == _generation) {
+        _pending.add(_Pending(currentMessages.chatAttach)..error = currentMessages.commonSomethingWentWrong);
+      }
+    } finally {
+      turn.complete();
+      if (generation == _generation) {
+        _reading--;
+        if (_reading == 0) _previousPaste = null;
+        notifyListeners();
+      }
+    }
+  }
+
   Future<void> add(List<XFile> files) async {
     if (files.isEmpty) return;
     if (files.length + _pending.length > 10) {
