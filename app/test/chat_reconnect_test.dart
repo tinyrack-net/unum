@@ -294,7 +294,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     final editor = _composer(tester);
-    expect(editor.placeholder, 'Send after this reply');
+    expect(editor.placeholder, 'Send after reply');
     editor.controller!.text = 'follow-up';
     await tester.pump();
     expect(action('Add to queue'), findsOneWidget);
@@ -425,6 +425,23 @@ void main() {
     expect(tester.getRect(editor), origin);
     expect(tester.getTopLeft(find.byType(QueuePanel)).dy, isPositive);
     expect(find.byType(TRPopover), findsNothing);
+    final panel = find.byType(QueuePanel);
+    final input = _composer(tester).controller!;
+    expect(_composer(tester).adaptive, isTrue);
+    for (final text in ['First line\nSecond line', '']) {
+      input.text = text;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      final field = tester.getRect(editor);
+      final queue = tester.getRect(panel);
+      expect(field.left, queue.left);
+      expect(field.right, queue.right);
+      expect(field.top - queue.bottom, QueuePanel.gap);
+      expect(field.bottom, origin.bottom);
+      if (text.isNotEmpty) expect(field.height, greaterThan(origin.height));
+      expect(queue.top, isPositive);
+    }
     await tester.tap(find.text('Queued text 0'));
     socket.frames.add(const QueueEditing('q0'));
     await tester.pump();
@@ -479,7 +496,7 @@ void main() {
       expect(row.top - left.bottom, right.left - left.right);
       expect(row.left, left.left);
       expect(row.right, right.right);
-      if (width == 390) expect(left.height, TRControlMetrics.heightOf(TRUiSize.xl));
+      if (width == 390) expect(left.height, TRControlMetrics.heightOf(TRUiSize.lg));
     });
   }
 

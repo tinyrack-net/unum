@@ -4,7 +4,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../l10n/localization.dart';
-import '../widgets.dart' show secondaryActionSize;
 
 /// The composer dock grows upwards. No overlay, modal barrier or second preview.
 class QueuePanel extends StatefulWidget {
@@ -29,7 +28,12 @@ class _QueuePanelState extends State<QueuePanel> {
     final queue = widget.queue;
     final onChange = widget.onChange;
     final items = queue.pending;
-    final size = secondaryActionSize(context);
+    // Keep the queue controls on the same scale as the adaptive composer actions.
+    final size = switch (TRUiDensityScope.resolveSize(context, null)) {
+      TRUiSize.xl => TRUiSize.lg,
+      TRUiSize.lg => TRUiSize.md,
+      TRUiSize.md || TRUiSize.sm => TRUiSize.sm,
+    };
     final paused = queue.paused;
     final narrow = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
     final title = '${paused ? l.chatQueuePaused : l.chatQueue} · ${items.length}';
@@ -97,7 +101,7 @@ class _QueuePanelState extends State<QueuePanel> {
             toggle,
           if (_expanded && items.isNotEmpty)
             TRUiDensityScope(
-              controlSize: narrow ? TRUiSize.lg : TRUiSize.md,
+              controlSize: size,
               child: ConstrainedBox(
                 constraints: BoxConstraints(
                   maxHeight: (visible - TRMeasurements.measureLg).clamp(
