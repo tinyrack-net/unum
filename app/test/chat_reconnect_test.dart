@@ -408,6 +408,57 @@ void main() {
     expect(progress, findsNothing);
   });
 
+  testWidgets('closing tools at the tail hides jump and resumes following without a drag', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot([
+      for (var i = 0; i < 10; i++) ...[UserItem('question $i'), AssistantItem('previous $i')],
+      const UserItem('inspect'),
+      for (var i = 0; i < 6; i++) ToolItem('$i', 'env_list_dir', {}, ok: true),
+    ], running: true);
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+    }
+
+    await settle();
+    final scroll = tester
+        .widgetList<Scrollable>(find.byType(Scrollable))
+        .map((w) => w.controller)
+        .whereType<TranscriptController>()
+        .single;
+    bool visible() => tester.widget<TRChatJumpButton>(find.byType(TRChatJumpButton)).visible;
+    final header = tester.getCenter(find.byType(TRChatToolDisclosure));
+    expect(visible(), isFalse);
+    await tester.tapAt(header);
+    await settle();
+    expect(scroll.position.extentAfter, greaterThan(1));
+    expect(visible(), isTrue);
+    await tester.tapAt(header);
+    await settle();
+    expect(scroll.position.extentAfter, 0);
+    expect(visible(), isFalse);
+    expect(scroll.follow(), isTrue);
+
+    // Reading a little further up should survive the same toggle.
+    scroll.position.pointerScroll(-40);
+    await settle();
+    final offset = scroll.offset;
+    final shifted = tester.getTopLeft(find.byType(TRChatToolDisclosure)) + const Offset(16, 16);
+    for (var i = 0; i < 2; i++) {
+      await tester.tapAt(shifted);
+      await settle();
+      expect(tester.widget<TRChatToolDisclosure>(find.byType(TRChatToolDisclosure).first).open, i == 0);
+      expect(scroll.offset, offset);
+      expect(visible(), isTrue);
+      expect(scroll.follow(), isFalse);
+    }
+    scroll.position.pointerScroll(40);
+    await settle();
+    expect(visible(), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('tool gaps keep the same group, transcript extent and stop ring', (tester) async {
     final backend = await _mount(tester);
     final socket = backend.sockets.single;

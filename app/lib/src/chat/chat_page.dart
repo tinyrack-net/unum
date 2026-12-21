@@ -142,6 +142,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     live: () => _running && _items.lastOrNull is _AssistantItem,
   );
   final _following = ValueNotifier(true);
+  final _showJump = ValueNotifier(false);
+
+  // Inspection and text selection can pause following even at the tail.
+  void _updateJump() => _showJump.value = !_following.value && !_scroll.atTail;
+
   // Only a locally submitted question gets a viewport. Replayed history
   // continues to open at its real end, without any trailing blank space.
   _UserItem? _anchor;
@@ -418,6 +423,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_updateJump);
+    _following.addListener(_updateJump);
     _cacheSession = widget.session.config;
     _providerRevision.addListener(_onProvidersChanged);
     _checkProviders();
@@ -487,6 +494,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _frameBuffer.dispose();
     _scroll.dispose();
     _following.dispose();
+    _showJump.dispose();
     _approvalNeeded.dispose();
     super.dispose();
   }
@@ -1143,39 +1151,45 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           )
                         : _EmptyState(onPick: _pickSuggestion, project: project)
                   : // Evicting a focused SelectionArea must not restore focus to the composer.
-                    FocusScope(
-                      child: _ConversationTranscript(
-                        key: ObjectKey(_match),
-                        match: _match,
-                        seeking: _seeking,
-                        session: widget.session,
-                        items: _rejected == null ? _items : [..._items, _rejected!.item, _rejected!.error],
-                        rejected: _rejected?.item,
-                        userActions: _userActions,
-                        bottomInset: bottomInset,
-                        itemStart: _itemStart,
-                        turnStart: _turnStart,
-                        snapshotStart: _match ?? _layoutStart,
-                        loadingOlder: _olderRequest != null,
-                        olderFailed: _olderFailed,
-                        loadOlder: _loadOlder,
-                        scroll: _scroll,
-                        following: _following,
-                        running: _running,
-                        online: _synced,
-                        anchor: _anchor,
-                        activity: _activity,
-                        responder: this,
-                        conversation: _open,
-                        approval: _approvalNeeded,
-                        onStopError: (message) => setState(() => _items.add(_ErrorItem(message))),
-                        actions: _actions,
+                    NotificationListener<ScrollMetricsNotification>(
+                      onNotification: (notification) {
+                        if (notification.depth == 0) _updateJump();
+                        return false;
+                      },
+                      child: FocusScope(
+                        child: _ConversationTranscript(
+                          key: ObjectKey(_match),
+                          match: _match,
+                          seeking: _seeking,
+                          session: widget.session,
+                          items: _rejected == null ? _items : [..._items, _rejected!.item, _rejected!.error],
+                          rejected: _rejected?.item,
+                          userActions: _userActions,
+                          bottomInset: bottomInset,
+                          itemStart: _itemStart,
+                          turnStart: _turnStart,
+                          snapshotStart: _match ?? _layoutStart,
+                          loadingOlder: _olderRequest != null,
+                          olderFailed: _olderFailed,
+                          loadOlder: _loadOlder,
+                          scroll: _scroll,
+                          following: _following,
+                          running: _running,
+                          online: _synced,
+                          anchor: _anchor,
+                          activity: _activity,
+                          responder: this,
+                          conversation: _open,
+                          approval: _approvalNeeded,
+                          onStopError: (message) => setState(() => _items.add(_ErrorItem(message))),
+                          actions: _actions,
+                        ),
                       ),
                     ),
               jump: ValueListenableBuilder<bool>(
-                valueListenable: _following,
-                builder: (_, following, _) => TRChatJumpButton(
-                  visible: !following,
+                valueListenable: _showJump,
+                builder: (_, visible, _) => TRChatJumpButton(
+                  visible: visible,
                   label: context.l10n.chatScrollToLatest,
                   onPressed: () {
                     _following.value = true;
