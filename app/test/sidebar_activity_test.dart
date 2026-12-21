@@ -9,6 +9,7 @@ import 'package:unum_app/main.dart';
 import 'package:unum_app/src/activity.dart';
 import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/chat/result_visibility.dart';
+import 'package:unum_app/src/core_client.dart' show TurnPhase;
 import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/demo/demo_session.dart';
 import 'package:unum_app/src/router.dart';
@@ -29,6 +30,36 @@ Future<DemoSession> showChat(WidgetTester t, String scenario, {bool mobile = fal
 }
 
 void main() {
+  testWidgets('progress updates only the affected conversation and selection follows navigation', (t) async {
+    final session = await showChat(t, 'chat.activity');
+    TRNavigationRow row(String title) => t.widget<TRNavigationRow>(
+      find.ancestor(of: find.text(title), matching: find.byType(TRNavigationRow)),
+    );
+    final current = row('Release review');
+    final audit = row('Dependency audit');
+    final other = row('Translation review');
+    expect(current.selected, isTrue);
+    session.activity.seed([
+      for (final item in session.activity.all)
+        item.id == 'audit' ? item.withPhase(TurnPhase.executing) : item,
+    ]);
+    await t.pump();
+    expect(row('Release review'), same(current));
+    expect(row('Translation review'), same(other));
+    expect(row('Dependency audit'), isNot(same(audit)));
+    expect(
+      find.byWidgetPredicate((w) => w is TRTooltip && w.message == 'Working on your request…'),
+      findsOneWidget,
+    );
+    await t.tap(find.text('Dependency audit'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 250));
+    expect(row('Release review').selected, isFalse);
+    expect(row('Dependency audit').selected, isTrue);
+    expect(row('Translation review'), same(other));
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('desktop activity shares the menu slot and returns after dismissal', (t) async {
     final session = await showChat(t, 'chat.activity');
     expect(find.byType(TRChatConnectionDot), findsNothing);
