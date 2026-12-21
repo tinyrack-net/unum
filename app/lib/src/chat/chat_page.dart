@@ -1249,6 +1249,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                     if (queue.pending.isNotEmpty || queue.paused)
                                       TRSurface(
                                         child: QueuePanel(
+                                          dockHeight: _composerHeight,
                                           key: ValueKey(_open),
                                           running: _running,
                                           queue: queue,
@@ -1320,29 +1321,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                   if (showActions) ...[
                                                     TextFieldTapRegion(
                                                       child: TRIconButton(
-                                                        appearance: TRAppearance.ghost,
-                                                        label: trChatComposerEnterSends(defaultTargetPlatform)
-                                                            ? context.l10n.chatSteerShortcut
-                                                            : context.l10n.chatSteer,
-                                                        icon: const Icon(LucideIcons.zap),
-                                                        onPressed: canSend
-                                                            ? () {
-                                                                final text = _input.text.trim();
-                                                                if (!_synced ||
-                                                                    !_running ||
-                                                                    !_draft.ready ||
-                                                                    _adding != null ||
-                                                                    (text.isEmpty && !_draft.hasFiles)) {
-                                                                  return;
-                                                                }
-                                                                _input.clear();
-                                                                _send(text, steer: true);
-                                                              }
-                                                            : null,
-                                                      ),
-                                                    ),
-                                                    TextFieldTapRegion(
-                                                      child: TRIconButton(
                                                         label: context.l10n.chatStop,
                                                         icon: const Icon(LucideIcons.square),
                                                         onPressed: _synced && !_stopping ? _stop : null,
@@ -1372,7 +1350,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                         ? context.l10n.chatOpenTheBrowserAbove
                                                         : context.l10n.chatUseTheSecureFormAbove)
                                                   : queueing
-                                                  ? context.l10n.chatQueueHint
+                                                  ? queue.paused
+                                                        ? context.l10n.chatQueuePausedHint
+                                                        : context.l10n.chatQueueHint
                                                   : context.l10n.chatMessageUnum,
                                               onSend: (text) {
                                                 // The composer clears its field before calling onSend.
@@ -1382,6 +1362,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                     text,
                                                     steer:
                                                         _running &&
+                                                        !_queue.paused &&
                                                         (keys.isControlPressed || keys.isMetaPressed),
                                                   );
                                                   return;
