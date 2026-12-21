@@ -59,7 +59,7 @@ class _Api implements CoreApi {
         'preset': 'custom',
         'base_url': 'https://example.test',
         'model': 'test',
-        'key_source': 'none',
+        'key_source': 'vault',
         'header_names': [],
       },
     ],
@@ -395,6 +395,44 @@ void main() {
     expect(find.text('Default model'), findsWidgets);
     expect(find.text('Use'), findsNothing);
     expect(find.byType(EditableText), findsNothing);
+  });
+  testWidgets('provider row edits directly and only replaces a saved key on input', (tester) async {
+    final session = _Session();
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: ModelSettings(session: session)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(TRMenu), findsNothing);
+    for (final value in ['', '   ', ' replacement ']) {
+      await tester.tap(find.text('Initial connection').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Edit provider'), findsOneWidget);
+      expect(find.text('Remove'), findsNothing);
+      expect(find.textContaining('Leave blank'), findsOneWidget);
+      final fields = find.byType(EditableText);
+      final key = fields.at(2);
+      expect(tester.widget<EditableText>(key).controller.text, isEmpty);
+      expect(tester.widget<EditableText>(key).obscureText, isTrue);
+      if (value.isNotEmpty) await tester.enterText(key, value);
+      await tester.tap(find.text('Save changes'));
+      await tester.pumpAndSettle();
+      final body = session.api.submitted!.toJson();
+      expect(body['keep_credentials'], value.trim().isEmpty);
+      expect(body.containsKey('api_key'), value.trim().isNotEmpty);
+      if (value.trim().isNotEmpty) expect(body['api_key'], 'replacement');
+      session.api.submitted = null;
+    }
+    await tester.tap(find.text('Initial connection').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText).at(1), 'https://changed.test');
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    expect(session.api.submitted, isNull);
+    expect(find.textContaining('Re-enter saved credentials'), findsOneWidget);
   });
   testWidgets('the default model is one select over the providers\' raw model IDs', (tester) async {
     final session = _Session();

@@ -1753,16 +1753,16 @@
   "providerPreset": "Preset",
   "providerSessionHeader": "Use a Chat Completions model. Unum supplies the session header.",
   "providerName": "Connection name",
-  "providerReplace": "Replace saved credentials",
-  "providerKeeping": "Keeping {credentials}. Replace credentials to change the URL.",
-  "@providerKeeping": {
+  "providerKeeping": "Leave blank to keep the saved API key, or enter a new key to replace it.",
+  "providerCredentialsRequired": "Re-enter saved credentials to change the URL or headers.",
+  "providerSecretsWarning": "Saved: {credentials}. Changing the key or headers replaces both. Re-enter anything you want to keep.",
+  "@providerSecretsWarning": {
     "placeholders": {
       "credentials": {
         "type": "String"
       }
     }
   },
-  "providerSecretsWarning": "Saving replaces all secrets. Blank fields remove the saved key and headers.",
   "providerAnthropicKey": "Anthropic API key",
   "providerGoogleKey": "Google API key",
   "providerBearer": "Optional bearer token",
