@@ -21,6 +21,14 @@ import '../session.dart';
 import '../loading.dart';
 import '../widgets.dart';
 
+Widget? _toolDescription(Object? tool, Object? name) {
+  if (tool case {'description': final String description}) {
+    final text = description.trim();
+    if (text.isNotEmpty && text != name) return Text(text);
+  }
+  return null;
+}
+
 class CapsulesSettings extends StatefulWidget {
   const CapsulesSettings({required this.session, this.leading, this.name, super.key});
   final String? name;
@@ -208,17 +216,8 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
                   child: TRCollapsible(
                     embedded: true,
                     disabled: true,
-                    trigger: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: TRSpacing.extraSmall,
-                      children: [
-                        const LoadingLine(.24),
-                        DefaultTextStyle.merge(
-                          style: TRTypography.resolve(context, TRTextVariant.body),
-                          child: LoadingLine(width),
-                        ),
-                      ],
-                    ),
+                    trigger: const LoadingLine(.24),
+                    description: LoadingLine(width),
                     content: const SizedBox.shrink(),
                   ),
                 ),
@@ -257,17 +256,8 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
                   for (final e in tools.entries)
                     TRCollapsible(
                       embedded: true,
-                      trigger: Column(
-                        spacing: TRSpacing.extraSmall,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(e.key.toString()),
-                          if (e.value is Map &&
-                              e.value['description'] is String &&
-                              e.value['description'] != e.key)
-                            TRText(e.value['description'] as String, color: TRTextColor.muted),
-                        ],
-                      ),
+                      trigger: Text(e.key.toString()),
+                      description: _toolDescription(e.value, e.key),
                       content: TRText.selectable(const JsonEncoder.withIndent('  ').convert(e.value)),
                     ),
                 ],
