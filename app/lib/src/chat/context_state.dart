@@ -21,7 +21,17 @@ class ChatContextState {
   }
 
   bool opened(Opened event) {
-    if (!opening || event.id != _id) return false;
+    if (event.id != _id) return false;
+    if (!opening) {
+      // In-place regeneration broadcasts a new transcript to all viewers.
+      final revision = event.revision;
+      if (!event.running || event.requestId != null || revision == null || revision <= (_revision ?? -1)) {
+        return false;
+      }
+      _revision = revision;
+      invalidatePreview(clear: true);
+      return true;
+    }
     final legacy = event.revision == null && event.requestId == null;
     if (!legacy && event.requestId != _opening) return false;
     _revision = event.revision;

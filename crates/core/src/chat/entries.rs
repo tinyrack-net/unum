@@ -1,4 +1,4 @@
-//! Both streams are append-only except for explicitly marked transcript edits.
+//! Both streams append except for marked transcript edits and explicit turn replacements.
 //! The save mutex serializes writers, not live updates. Acknowledge only the
 //! versions actually written, and only after commit (including cancellation).
 use super::*;
@@ -7,6 +7,7 @@ use sqlx::{AnyConnection, any::AnyRow};
 
 #[derive(Default)]
 pub(super) struct Progress {
+    pub(super) replacing: bool,
     pub(super) history_base: usize,
     pub(super) item_base: usize,
     pub(super) turn_base: usize,
@@ -19,6 +20,7 @@ pub(super) struct Progress {
 }
 
 pub(super) struct Delta {
+    replacing: bool,
     pub history: usize,
     pub items: usize,
     generation: u64,
@@ -60,6 +62,18 @@ impl Entry {
 }
 
 impl Progress {
+    // The retained prefix is already on disk. Rewrite just the prompt unless
+    // there are unsaved edits or a legacy conversation still needs migration.
+    pub(super) fn replacement(&self, stored: &Stored) -> Self {
+        let mut progress = Self { replacing: true, ..Self::default() };
+        if self.dirty.is_empty() && self.items >= stored.items.len() && self.history >= stored.history.len() {
+            progress.items = stored.items.len() - 1;
+            progress.history = stored.history.len() - 1;
+            progress.turns = users(&stored.items[..progress.items]);
+        }
+        progress
+    }
+
     pub fn mark(&mut self, index: usize) {
         self.generation += 1;
         self.dirty.insert(index, self.generation);
@@ -87,6 +101,7 @@ impl Progress {
             rows.push(Entry::item(self.items + i, item, &mut turns)?);
         }
         Ok(Delta {
+            replacing: self.replacing,
             turns,
             history: self.history_base + stored.history.len(),
             items: self.item_base + stored.items.len() + extra.len(),
@@ -96,6 +111,7 @@ impl Progress {
     }
 
     pub fn committed(&mut self, delta: &Delta) {
+        self.replacing = false;
         self.turns = delta.turns;
         self.history = delta.history;
         self.items = delta.items;
@@ -120,6 +136,11 @@ impl Delta {
     pub async fn write(&self, conn: &mut AnyConnection, id: Uuid) -> Result<()> {
         // Bound parameters per statement even when branching or importing a long legacy chat.
         let id = id.to_string();
+        // Remove stale tool, checkpoint and turn indexes in the same transaction.
+        if self.replacing {
+            sqlx::query("DELETE FROM conversation_entries WHERE conversation_id=$1 AND ((stream='history' AND position >= $2) OR (stream='items' AND position >= $3))")
+                .bind(&id).bind(self.history as i64).bind(self.items as i64).execute(&mut *conn).await?;
+        }
         for batch in self.rows.chunks(128) {
             let mut sql = String::from(
                 "INSERT INTO conversation_entries(conversation_id,stream,position,payload,turn_number,checkpoint_offset,run_id) VALUES ",
