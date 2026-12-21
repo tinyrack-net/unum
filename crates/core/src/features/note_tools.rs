@@ -2,11 +2,11 @@ use super::notes::Notes;
 use crate::{
     agent::Turn,
     llm::{FunctionSpec, ToolSpec},
-    policy::{self, Decision, Policy},
+    policy::{self, Decision},
 };
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use unum_proto::features::{Access, FeatureSettings};
+use unum_proto::features::Access;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Tool {
@@ -23,7 +23,8 @@ impl Tool {
             Self::Write => "notes_write",
         }
     }
-    pub(super) fn allowed(self, s: &FeatureSettings, p: &Policy) -> bool {
+    pub(super) fn allowed(self, a: &super::Access<'_>) -> bool {
+        let (s, p) = (a.settings, a.policy);
         let access = match self {
             Self::Search | Self::Read => s.notes != Access::Off,
             Self::Write => s.notes == Access::ReadWrite,

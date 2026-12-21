@@ -76,6 +76,7 @@ pub struct Store {
     pub llm_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub(crate) subagents: std::sync::Arc<crate::subagents::Coordinator>,
     pub(crate) features_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    instructions_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     policy_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -85,6 +86,7 @@ impl Store {
             db,
             subagents: Default::default(),
             features_lock: Default::default(),
+            instructions_lock: Default::default(),
             llm_lock: Default::default(),
             policy_lock: Default::default(),
         }
@@ -166,11 +168,32 @@ impl Store {
         Ok(self.get("instructions").await?.unwrap_or_default())
     }
     pub async fn set_instructions(&self, value: &unum_proto::instructions::Instructions) -> Result<()> {
+        let _guard = self.instructions_lock.lock().await;
+        self.put_instructions(value).await
+    }
+    async fn put_instructions(&self, value: &unum_proto::instructions::Instructions) -> Result<()> {
         anyhow::ensure!(
             value.content.chars().count() <= unum_proto::instructions::MAX_CHARS,
             "Instructions exceed 16000 characters"
         );
         self.put("instructions", value).await
+    }
+    /// Compare-and-set for agent edits: `edit` sees the current value only
+    /// while it still matches `revision`, so a concurrent edit is never lost.
+    pub async fn edit_instructions(
+        &self,
+        revision: &str,
+        edit: impl FnOnce(&mut unum_proto::instructions::Instructions) -> Result<()>,
+    ) -> Result<unum_proto::instructions::Instructions> {
+        let _guard = self.instructions_lock.lock().await;
+        let mut value = self.instructions().await?;
+        anyhow::ensure!(
+            instructions_revision(&value.content) == revision,
+            "Instructions changed since they were read; call instructions_read again"
+        );
+        edit(&mut value)?;
+        self.put_instructions(&value).await?;
+        Ok(value)
     }
 
     pub async fn features(&self) -> Result<unum_proto::features::FeatureSettings> {
@@ -385,4 +408,10 @@ pub fn new_setup_code() -> String {
     let mut rng = rand::thread_rng();
     let code: String = (0..8).map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char).collect();
     format!("{}-{}", &code[..4], &code[4..])
+}
+
+/// A short content digest the agent echoes back to edit the instructions.
+pub fn instructions_revision(content: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(content.as_bytes()))[..16].to_owned()
 }

@@ -123,10 +123,10 @@ fn inactive_instructions_are_byte_neutral() {
     system.text.push_str(SYSTEM_PROMPT);
     let original = SYSTEM_PROMPT.to_owned();
     system.custom(&Instructions::default());
-    system.custom(&Instructions { enabled: true, content: " \r\n".into() });
-    system.custom(&Instructions { enabled: false, content: "hidden".into() });
+    system.custom(&Instructions { enabled: true, content: " \r\n".into(), agent_edit: true });
+    system.custom(&Instructions { enabled: false, content: "hidden".into(), agent_edit: true });
     assert_eq!(system.text, original);
-    system.custom(&Instructions { enabled: true, content: "한글\n日本語".into() });
+    system.custom(&Instructions { enabled: true, content: "한글\n日本語".into(), ..Default::default() });
     assert!(system.text.starts_with(&original));
     assert!(system.text.ends_with("한글\n日本語\n"));
 }
@@ -170,7 +170,12 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     mcp.add_local(turn.hub).await?;
     specs.extend(mcp.specs.iter().cloned());
     let settings = turn.store.features().await?;
-    let features = crate::features::Prepared::prepare(&settings, &turn.policy);
+    let features = crate::features::Prepared::prepare(&crate::features::Access {
+        settings: &settings,
+        policy: &turn.policy,
+        instructions: turn.instructions,
+        unattended: turn.conv.unattended(),
+    });
     if !turn.conv.unattended() && settings.subagents.enabled {
         specs.push(crate::subagents::spec());
     }
@@ -302,7 +307,7 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
     let specs: Vec<_> = parent
         .specs
         .iter()
-        .filter(|s| !matches!(s.function.name.as_str(), "subagent_run" | "file_send"))
+        .filter(|s| !matches!(s.function.name.as_str(), "subagent_run" | "file_send" | "instructions_write"))
         .cloned()
         .collect();
     Runner {
@@ -342,16 +347,16 @@ impl Runner<'_> {
         let mut steered = false;
         loop {
             // Freeze one consistent view for the request and its entire batch of calls.
-            let instructions;
+            // Custom instructions stay as the turn began, even if the user or an
+            // instructions_write call changes them, so the system prompt (and the
+            // provider's cached prefix) is stable for the whole turn.
             let live;
             let mut prepared;
             let refreshed;
             let active = if step == 0 {
                 self
             } else {
-                instructions = turn.store.instructions().await?;
                 live = Turn {
-                    instructions: &instructions,
                     policy: turn.store.policy().await?,
                     skill_access: turn.store.skill_access().await,
                     mcp_access: turn.store.mcp_access().await,
@@ -359,9 +364,12 @@ impl Runner<'_> {
                 };
                 prepared = tokio::select! { _=stopped(&mut stop)=>return Ok(Outcome::Cancelled), result=async {live.mcp.rediscover(false).await; prepare(&live).await}=>result? };
                 if worker.is_some() {
-                    prepared
-                        .specs
-                        .retain(|s| !matches!(s.function.name.as_str(), "subagent_run" | "file_send"));
+                    prepared.specs.retain(|s| {
+                        !matches!(
+                            s.function.name.as_str(),
+                            "subagent_run" | "file_send" | "instructions_write"
+                        )
+                    });
                     prepared.system.text.push_str(DELEGATED);
                 }
                 refreshed = Runner {
@@ -629,6 +637,7 @@ fn repeatable_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
                 | "skill_tree"
                 | "notes_search"
                 | "notes_read"
+                | "instructions_read"
         )
 }
 

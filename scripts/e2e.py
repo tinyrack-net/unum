@@ -283,7 +283,9 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     try:
         _, updated = await chat(token, script(call('ask_user', {'question': 'Continue?', 'options': ['Yes', 'No']}),
                                               '@say {{system}}'), cid, on_request=change_instructions)
-        check('UPDATED-WHILE-WAITING' in answer(updated), 'custom instructions reload after a tool in the same turn')
+        check('UPDATED-WHILE-WAITING' not in answer(updated), 'a turn keeps its custom instructions after a tool')
+        _, nxt = await chat(token, '@say {{system}}', cid)
+        check('UPDATED-WHILE-WAITING' in answer(nxt), 'changed custom instructions apply from the next turn')
     finally:
         await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
     sys_prompt = answer(ev)

@@ -48,6 +48,8 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'notes_search' => (LucideIcons.notebook, l.activitySearchNotes),
     'notes_read' => (LucideIcons.notebook, l.activityReadNote),
     'notes_write' => (LucideIcons.notebook, l.activitySaveNote),
+    'instructions_read' => (LucideIcons.scrollText, l.activityReadInstructions),
+    'instructions_write' => (LucideIcons.scrollText, l.activityEditInstructions),
     'env_read_file' => (LucideIcons.fileText, l.activityReadAWorkspaceFile),
     'env_write_file' => (LucideIcons.filePen, l.activitySaveAWorkspaceFile),
     'env_list_dir' => (LucideIcons.folderOpen, l.activityCheckFolderContents),

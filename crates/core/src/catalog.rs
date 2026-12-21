@@ -59,6 +59,7 @@ fn classify(name: &str, mcp: &McpTurn) -> (String, String) {
         "runtime" | "dry" | "fetch" => ("runtime", "Run or test programs; inspect available operations"),
         "schedule" => ("scheduler", "Scheduled tasks, reminders and recurring jobs"),
         "notes" => ("notes", "Persistent notes"),
+        "instructions" => ("instructions", "Read or edit the user's custom instructions"),
         "skill" => ("skills", "Inspect or manage skills"),
         "browser" => ("browser", "Browse websites and interact with pages"),
         "device" => ("devices", "Capabilities offered by online devices"),

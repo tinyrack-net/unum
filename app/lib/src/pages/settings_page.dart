@@ -263,7 +263,7 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
       SettingsCategory.capsules => [l.capsuleTools, l.sourceFiles],
       SettingsCategory.developer => [l.promptInspector, l.demoTitle],
-      SettingsCategory.instructions => [l.instructionsEnable],
+      SettingsCategory.instructions => [l.instructionsEnable, l.instructionsAgentEdit],
     };
     return [c.label(l), c._group.label(l), ...keywords].any((s) => s.toLowerCase().contains(term));
   }
