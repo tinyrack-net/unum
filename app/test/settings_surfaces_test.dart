@@ -90,6 +90,7 @@ void main() {
     const expected = {
       'archive_page': 'Danger Danger Menu Select',
       'asset_documents': 'Dialog Danger Drawer',
+      'browser_page': 'Danger',
       'capsules_page': 'Zone',
       'command_center': 'Dialog Menu',
       'document_toolbar': 'Menu Dialog Menu',

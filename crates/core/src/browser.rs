@@ -6,7 +6,11 @@
 //! from the vault by browser-hub; the agent picks or asks for a credential
 //! and never sees its values.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -49,15 +53,36 @@ fn handoff_result(answer: Result<Option<Answer>, tokio::time::error::Elapsed>, s
     }
 }
 
+// Dropping the ask future also dismisses its card on connected clients.
+async fn ask_while_open(session: &Session, conv: &Conversation, request: RequestKind) -> Option<Answer> {
+    tokio::select! {
+        biased;
+        _ = session.wait_closed() => None,
+        answer = conv.ask(request) => answer,
+    }
+}
+
+#[derive(Default)]
+struct Sessions {
+    active: HashMap<Uuid, Arc<Session>>,
+    // Close, idle eviction and replacement detach a session before its last
+    // save. Include every outstanding handle in reset, without extending its life.
+    live: Vec<Weak<Session>>,
+}
+
 #[derive(Clone)]
 pub struct Browsers {
     services: Option<Arc<Services>>,
-    sessions: Arc<Mutex<HashMap<Uuid, Arc<Session>>>>,
+    vault: ::vault::BrowserVault,
+    sessions: Arc<Mutex<Sessions>>,
 }
 impl Browsers {
     pub fn new(cdp: Option<String>, vault: ::vault::BrowserVault, idle: Duration) -> Self {
         let this = Self {
-            services: cdp.filter(|url| !url.is_empty()).map(|url| Arc::new(Services::new(url, vault))),
+            services: cdp
+                .filter(|url| !url.is_empty())
+                .map(|url| Arc::new(Services::new(url, vault.clone()))),
+            vault,
             sessions: Default::default(),
         };
         if this.configured() {
@@ -68,6 +93,7 @@ impl Browsers {
                     let stale: Vec<_> = sessions
                         .lock()
                         .await
+                        .active
                         .extract_if(|_, s| s.idle_for() > idle || s.disconnected())
                         .map(|(_, s)| s)
                         .collect();
@@ -83,11 +109,18 @@ impl Browsers {
         self.services.is_some()
     }
     async fn existing(&self, conv: Uuid) -> Result<Arc<Session>> {
-        self.sessions.lock().await.get(&conv).filter(|s| !s.disconnected()).cloned().context("browser closed")
+        self.sessions
+            .lock()
+            .await
+            .active
+            .get(&conv)
+            .filter(|s| !s.disconnected())
+            .cloned()
+            .context("browser closed")
     }
     async fn session(&self, conv: Uuid) -> Result<(Arc<Session>, bool)> {
         let mut sessions = self.sessions.lock().await;
-        if let Some(s) = sessions.get(&conv)
+        if let Some(s) = sessions.active.get(&conv)
             && !s.disconnected()
         {
             return Ok((s.clone(), false));
@@ -95,7 +128,9 @@ impl Browsers {
         let services = self.services.clone().context("browser not configured")?;
         let session =
             Arc::new(tokio::time::timeout(Duration::from_secs(120), Session::open(services)).await??);
-        let replaced = sessions.insert(conv, session.clone()).is_some();
+        sessions.live.retain(|s| s.strong_count() > 0);
+        sessions.live.push(Arc::downgrade(&session));
+        let replaced = sessions.active.insert(conv, session.clone()).is_some();
         Ok((session, replaced))
     }
     pub async fn act(&self, conv: Uuid, action: &Action) -> Result<(PageView, bool)> {
@@ -115,8 +150,8 @@ impl Browsers {
         if result.is_err() {
             // The idle reaper may already have removed or replaced this session.
             let mut sessions = self.sessions.lock().await;
-            if sessions.get(&conv.id).is_some_and(|s| Arc::ptr_eq(s, &session)) {
-                sessions.remove(&conv.id);
+            if sessions.active.get(&conv.id).is_some_and(|s| Arc::ptr_eq(s, &session)) {
+                sessions.active.remove(&conv.id);
                 drop(sessions);
                 // Finish disposal even if the turn is stopped during close.
                 let _ = tokio::spawn(async move { session.close().await }).await;
@@ -132,7 +167,8 @@ impl Browsers {
             .map_err(|_| anyhow::anyhow!("could not hand over this page; open the website first"))?;
         let request =
             RequestKind::BrowserHelp { conversation: conv.id, origin: h.origin, public_key: h.public_key };
-        let answer = tokio::time::timeout(Duration::from_secs(600), conv.ask(request)).await;
+        let answer =
+            tokio::time::timeout(Duration::from_secs(600), ask_while_open(session, conv, request)).await;
         // Dropping ask on timeout cancels just this request, not other pending requests.
         handoff_result(answer, *conv.stop_signal().borrow())?;
         // Never reinterpret losing the original session as success.
@@ -142,8 +178,19 @@ impl Browsers {
         Ok(format!("Control returned. Verify the outcome before continuing.\n{}", render(&v, false)))
     }
 
+    pub async fn reset(&self) -> Result<(), ::vault::ApiError> {
+        // Session::open uses the same lock. No new context can restore state
+        // between revoking old writers and committing the Vault deletion.
+        let mut sessions = self.sessions.lock().await;
+        let live: Vec<_> = sessions.live.iter().filter_map(Weak::upgrade).collect();
+        futures::future::join_all(live.iter().map(|s| s.discard())).await;
+        sessions.active.clear();
+        sessions.live.clear();
+        self.vault.reset().await
+    }
+
     pub async fn close(&self, conv: Uuid) {
-        let session = self.sessions.lock().await.remove(&conv);
+        let session = self.sessions.lock().await.active.remove(&conv);
         if let Some(s) = session {
             s.close().await;
         }
@@ -286,7 +333,8 @@ pub async fn call(
             let challenge = session.code_challenge(&refs).await?;
             let request =
                 RequestKind::Verification { origin: challenge.origin, public_key: challenge.public_key };
-            let answer = tokio::time::timeout(Duration::from_secs(180), conv.ask(request)).await;
+            let answer =
+                tokio::time::timeout(Duration::from_secs(180), ask_while_open(&session, conv, request)).await;
             let code = match answer {
                 Ok(Some(Answer::Verification(code))) => code,
                 Err(_) => {
@@ -352,7 +400,7 @@ async fn fill_secret(
                         sign_in: true,
                         secret_kind: SecretKind::Login,
                     };
-                    match conv.ask(request).await {
+                    match ask_while_open(&session, conv, request).await {
                         Some(Answer::Stored(id)) => id,
                         Some(_) => return Ok("The user declined to sign in.".into()),
                         None => bail!("cancelled"),
@@ -363,7 +411,7 @@ async fn fill_secret(
                         origin: origin.clone(),
                         accounts: many.iter().map(|s| s.name.clone()).collect(),
                     };
-                    match conv.ask(q).await {
+                    match ask_while_open(&session, conv, q).await {
                         Some(Answer::Chosen(i)) if i < many.len() => many[i].id,
                         Some(_) => return Ok("The user did not choose a sign-in.".into()),
                         None => bail!("cancelled"),
@@ -380,6 +428,100 @@ async fn fill_secret(
 mod tests {
     use super::*;
     use unum_proto::browser::Element;
+
+    #[tokio::test]
+    async fn reset_clears_persisted_state_without_cdp() -> Result<()> {
+        use unum_proto::browser::{BrowserState, SiteState};
+        let dir = tempfile::tempdir()?;
+        let (_, vault) = Vault::open(dir.path().into(), None, None).await?;
+        let browsers = Browsers::new(None, vault.clone(), Duration::ZERO);
+        let site = "example.org";
+        vault
+            .put_state(SiteState {
+                site: site.into(),
+                state: BrowserState { cookies: vec![json!({"name":"test"})], ..Default::default() },
+            })
+            .await?;
+        assert_eq!(vault.get_state(site).await?.cookies.len(), 1);
+        browsers.reset().await?;
+        assert!(vault.get_state(site).await?.cookies.is_empty());
+        browsers.reset().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reset_disposes_active_and_detached_sessions_before_reopening() -> Result<()> {
+        use axum::{
+            Json, Router,
+            extract::ws::{Message, WebSocketUpgrade},
+            routing::{any, get},
+        };
+        use tokio::sync::Semaphore;
+
+        // Pause the mock Chromium at each disposal so the race is deterministic.
+        let disposing = Arc::new(Semaphore::new(0));
+        let resume = Arc::new(Semaphore::new(0));
+        let (started, release) = (disposing.clone(), resume.clone());
+        let cdp = Router::new()
+            .route(
+                "/json/version",
+                get(|| async {
+                    Json(json!({"webSocketDebuggerUrl":"ws://localhost/devtools/browser/test"}))
+                }),
+            )
+            .route(
+                "/devtools/{*path}",
+                any(move |ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        while let Some(Ok(Message::Text(msg))) = socket.recv().await {
+                            let req: Value = serde_json::from_str(&msg).unwrap();
+                            let result = match req["method"].as_str().unwrap() {
+                                "Target.createBrowserContext" => json!({"browserContextId":"ctx"}),
+                                "Target.createTarget" => json!({"targetId":"page"}),
+                                "Target.disposeBrowserContext" => {
+                                    started.add_permits(1);
+                                    release.acquire().await.unwrap().forget();
+                                    json!({})
+                                }
+                                _ => json!({}),
+                            };
+                            let reply = json!({"id":req["id"],"result":result});
+                            if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, cdp).await.unwrap() });
+        let dir = tempfile::tempdir()?;
+        let (_, vault) = Vault::open(dir.path().into(), None, None).await?;
+        let browsers = Browsers::new(Some(url), vault, Duration::from_secs(600));
+        let id = Uuid::new_v4();
+        let (old, _) = browsers.session(id).await?;
+        // Same window as the idle reaper between extraction and close.
+        browsers.sessions.lock().await.active.remove(&id);
+        let (current, _) = browsers.session(id).await?;
+        let other = browsers.clone();
+        let reset = tokio::spawn(async move { other.reset().await });
+        tokio::time::timeout(Duration::from_secs(5), disposing.acquire_many(2)).await??.forget();
+        let opening = browsers.session(id);
+        tokio::pin!(opening);
+        assert!(futures::poll!(&mut opening).is_pending());
+        assert!(browsers.sessions.try_lock().is_err());
+        resume.add_permits(2);
+        reset.await??;
+        tokio::time::timeout(Duration::from_secs(1), old.wait_closed()).await?;
+        assert!(current.act(Action::Snapshot).await.is_err());
+        let (fresh, replaced) = opening.await?;
+        assert!(!replaced);
+        assert_ne!(fresh.id, old.id);
+        assert_ne!(fresh.id, current.id);
+        server.abort();
+        Ok(())
+    }
 
     #[test]
     fn handoff_only_stops_on_cancellation() {

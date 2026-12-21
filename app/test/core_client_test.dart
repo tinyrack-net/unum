@@ -4,6 +4,28 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Vault excludes legacy browser storage and browser reset accepts 204', () async {
+    final calls = <String>[];
+    final api = CoreApi(
+      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+      client: MockClient((request) async {
+        expect(request.headers['authorization'], 'Bearer test');
+        calls.add('${request.method} ${request.url.path}');
+        if (request.method == 'GET') {
+          return http.Response(
+            '[{"kind":"browser_state"},'
+            '{"kind":"login","id":"a","origin":"https://example.test","name":"Work","fields":[],"updated_at":1}]',
+            200,
+          );
+        }
+        return http.Response('', 204);
+      }),
+    );
+    expect((await api.secrets()).single.name, 'Work');
+    await api.resetBrowser();
+    expect(calls, ['GET /api/vault/secrets', 'POST /api/browser/reset']);
+  });
+
   test('queued drafts carry file IDs, snapshots and promotions carry full attachments', () {
     final file = {'id': 'file', 'name': 'notes.md', 'size': 10, 'mime': 'text/markdown'};
     final entry = {

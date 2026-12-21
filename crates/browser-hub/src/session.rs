@@ -101,8 +101,9 @@ pub struct Session {
     /// Values typed from the vault; masked in everything returned.
     secrets: StdMutex<Vec<String>>,
     used: StdMutex<Instant>,
-    /// One action at a time.
+    /// Serializes actions and permanently revokes stale handles on close.
     busy: Mutex<()>,
+    closed: tokio::sync::watch::Sender<bool>,
 }
 
 impl Session {
@@ -155,6 +156,7 @@ impl Session {
             verification: StdMutex::default(),
             used: StdMutex::new(Instant::now()),
             busy: Mutex::default(),
+            closed: tokio::sync::watch::Sender::new(false),
             viewer: Mutex::default(),
         })
     }
@@ -173,8 +175,26 @@ impl Session {
 
     /// Saves the state and removes the browser.
     pub async fn close(&self) {
+        self.finish(true).await;
+    }
+
+    /// Revoke the session without flushing any state during a browser reset.
+    pub async fn discard(&self) {
+        self.finish(false).await;
+    }
+
+    /// Wake requests waiting for user input even if the session is already closed.
+    pub async fn wait_closed(&self) {
+        let _ = self.closed.subscribe().wait_for(|closed| *closed).await;
+    }
+
+    async fn finish(&self, save: bool) {
         let _busy = self.busy.lock().await;
-        if self.viewer.lock().await.is_none()
+        if self.closed.send_replace(true) {
+            return;
+        }
+        if save
+            && self.viewer.lock().await.is_none()
             && let Err(e) = self.shared.save().await
         {
             warn!(id = %self.id, "could not save browser state: {e:#}");

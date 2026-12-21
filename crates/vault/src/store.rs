@@ -109,7 +109,7 @@ impl Store {
 
     pub async fn list(&self) -> Result<Vec<SecretInfo>> {
         let rows = sqlx::query(
-            "SELECT id, kind, name, origin, fields, created_at, updated_at, last_used_at FROM secrets ORDER BY name",
+            "SELECT id, kind, name, origin, fields, created_at, updated_at, last_used_at FROM secrets WHERE kind <> 'browser_state' ORDER BY name",
         )
             .fetch_all(&self.pool)
             .await?;
@@ -171,7 +171,9 @@ impl Store {
         .bind(now)
         .execute(&self.pool)
         .await?;
-        self.changed();
+        if kind != SecretKind::BrowserState {
+            self.changed();
+        }
         Ok(self.info(id).await?.expect("just inserted"))
     }
 
@@ -186,7 +188,7 @@ impl Store {
         let (names, sealed) = self.seal_fields(id, kind, fields)?;
         let n = sqlx::query(
             "UPDATE secrets SET kind = $2, name = $3, origin = $4, fields = $5, sealed = $6, updated_at = $7 \
-             WHERE id = $1",
+             WHERE id = $1 AND kind <> 'browser_state'",
         )
         .bind(id.to_string())
         .bind(kind_str(kind))
@@ -221,6 +223,15 @@ impl Store {
             .bind(now() as i64)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    pub(super) async fn reset_browser(&self) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM secret_uses WHERE secret_id IN (SELECT id FROM secrets WHERE kind = 'browser_state')")
+            .execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM secrets WHERE kind = 'browser_state'").execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(())
     }
 

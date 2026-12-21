@@ -40,6 +40,9 @@ fn not_found() -> ApiError {
 // ---------------------------------------------------------------------------
 fn validate(req: &PutSecret) -> Result<String, ApiError> {
     let bad = |m: &str| ApiError(StatusCode::BAD_REQUEST, m.into());
+    if req.kind == SecretKind::BrowserState {
+        return Err(bad("browser data is not a credential"));
+    }
     if req.name.trim().is_empty() {
         return Err(bad("name is required"));
     }
@@ -97,6 +100,9 @@ async fn proxied(
 ) -> Result<reqwest::Response, ApiError> {
     let bad = |m: String| ApiError(StatusCode::BAD_REQUEST, m);
     let Some(mut secret) = app.store.open(req.secret).await? else { return Err(not_found()) };
+    if secret.kind == SecretKind::BrowserState {
+        return Err(not_found());
+    }
     // The secret only goes to the origin it was stored for.
     let target = origin_of(&req.url).ok_or_else(|| bad("url must be an http(s) URL".into()))?;
     if target != secret.origin {
@@ -179,7 +185,7 @@ impl Vault {
         Ok(self.0.store.list().await?)
     }
     pub async fn info(&self, id: Uuid) -> Result<SecretInfo, ApiError> {
-        self.0.store.info(id).await?.ok_or_else(not_found)
+        self.0.store.info(id).await?.filter(|s| s.kind != SecretKind::BrowserState).ok_or_else(not_found)
     }
     pub async fn create(&self, req: &PutSecret) -> Result<SecretInfo, ApiError> {
         let origin = validate(req)?;
@@ -190,6 +196,7 @@ impl Vault {
         self.0.store.replace(id, req.kind, req.name.trim(), &origin, &req.fields).await?.ok_or_else(not_found)
     }
     pub async fn delete(&self, id: Uuid) -> Result<(), ApiError> {
+        self.info(id).await?;
         if self.0.store.delete(id).await? { Ok(()) } else { Err(not_found()) }
     }
     pub async fn proxy_stream(

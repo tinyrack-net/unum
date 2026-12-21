@@ -9,6 +9,7 @@ use vault::Vault;
 
 struct Fixture {
     vault: Vault,
+    browser: vault::BrowserVault,
     services: Arc<Services>,
     sessions: HashMap<Uuid, Session>,
 }
@@ -24,6 +25,13 @@ impl Fixture {
                 Ok(Value::Null)
             }
             ("POST", ["proxy"]) => Ok(json!(self.vault.proxy(&from_value(data)?).await?)),
+            ("POST", ["browser", "reset"]) => {
+                for (_, session) in self.sessions.drain() {
+                    session.discard().await;
+                }
+                self.browser.reset().await?;
+                Ok(Value::Null)
+            }
             ("POST", ["sessions"]) => {
                 let s = Session::open(self.services.clone()).await?;
                 let id = s.id;
@@ -37,7 +45,10 @@ impl Fixture {
                 Ok(Value::Null)
             }
             (_, ["sessions", id, op @ ..]) => {
-                let s = &self.sessions[&id.parse::<Uuid>()?];
+                let s = self
+                    .sessions
+                    .get(&id.parse::<Uuid>()?)
+                    .ok_or_else(|| anyhow::anyhow!("browser closed"))?;
                 Ok(match op {
                     ["act"] => json!(s.act(from_value(data)?).await?),
                     ["fill"] => json!(
@@ -67,8 +78,8 @@ impl Fixture {
 #[tokio::main]
 async fn main() -> Result<()> {
     let (vault, access) = Vault::open(std::env::args_os().nth(1).unwrap().into(), None, None).await?;
-    let services = Arc::new(Services::new(std::env::var("TEST_CDP").unwrap_or_default(), access));
-    let mut fixture = Fixture { vault, services, sessions: HashMap::new() };
+    let services = Arc::new(Services::new(std::env::var("TEST_CDP").unwrap_or_default(), access.clone()));
+    let mut fixture = Fixture { vault, browser: access, services, sessions: HashMap::new() };
     for line in std::io::stdin().lock().lines() {
         let (method, path, data): (String, String, Value) = serde_json::from_str(&line?)?;
         let result = match fixture.call(&method, &path, data).await {

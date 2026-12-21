@@ -88,10 +88,10 @@ class Fixtures {
   );
   late final secrets = rows(
     (i) => {
-      'kind': ['login', 'api_token', 'o_auth', 'browser_state'][i % 4],
+      'kind': ['login', 'api_token', 'o_auth'][i % 3],
       'name': name('Studio', i),
       'origin': 'https://studio-$i.invalid',
-      'fields': i % 4 == 0 ? ['username', 'password'] : ['token'],
+      'fields': i % 3 == 0 ? ['username', 'password'] : ['token'],
       if (i.isOdd) 'last_used_at': 1750000100,
     },
   );

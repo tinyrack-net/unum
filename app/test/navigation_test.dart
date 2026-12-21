@@ -387,6 +387,7 @@ void main() {
             SettingsCategory.account => Detail,
             SettingsCategory.thisDevice ||
             SettingsCategory.developer ||
+            SettingsCategory.browser ||
             SettingsCategory.policy ||
             SettingsCategory.notes ||
             SettingsCategory.scheduledTasks ||

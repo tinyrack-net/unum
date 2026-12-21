@@ -33,6 +33,7 @@ import 'subagents_page.dart';
 import 'schedules_page.dart';
 import 'skills_page.dart';
 import 'this_device_page.dart';
+import 'browser_page.dart';
 import 'vault_page.dart';
 
 enum _SettingsGroup {
@@ -65,6 +66,7 @@ enum SettingsCategory {
   archive(_SettingsGroup.workspace, LucideIcons.archive),
   policy(_SettingsGroup.security, LucideIcons.shieldCheck),
   vault(_SettingsGroup.security, LucideIcons.lockKeyhole),
+  browser(_SettingsGroup.security, LucideIcons.globe),
   account(_SettingsGroup.security, LucideIcons.userRound),
   thisDevice(_SettingsGroup.app, LucideIcons.smartphone),
   about(_SettingsGroup.app, LucideIcons.info),
@@ -84,6 +86,7 @@ enum SettingsCategory {
     SettingsCategory.subagents => l.settingsSubagents,
     SettingsCategory.scheduledTasks => l.schedulesTitle,
     SettingsCategory.vault => l.settingsVault,
+    SettingsCategory.browser => l.settingsBrowser,
     SettingsCategory.files => l.settingsFiles,
     SettingsCategory.archive => l.archiveTitle,
     SettingsCategory.environments => l.settingsEnvironments,
@@ -108,6 +111,7 @@ enum SettingsCategory {
     SettingsCategory.archive => l.settingsArchiveDescription,
     SettingsCategory.policy => l.settingsPolicyDescription,
     SettingsCategory.vault => l.settingsVaultDescription,
+    SettingsCategory.browser => l.settingsBrowserDescription,
     SettingsCategory.account => l.settingsAccountDescription,
     SettingsCategory.thisDevice => l.settingsThisDeviceDescription,
     SettingsCategory.about => l.settingsAboutDescription,
@@ -255,6 +259,7 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.mcp => [l.mcpServers, l.mcpAddServer],
       SettingsCategory.environments => [l.environmentsAddEnvironment, l.environmentDisconnect],
       SettingsCategory.skills => [l.skillsNewSkill, l.skillsImport],
+      SettingsCategory.browser => [l.browserResetAction],
       SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
       SettingsCategory.capsules => [l.capsuleTools, l.sourceFiles],
       SettingsCategory.developer => [l.promptInspector, l.demoTitle],
@@ -395,6 +400,7 @@ class SettingsCategoryPage extends StatelessWidget {
       SettingsCategory.notes => NotesPage(session: session, leading: leading),
       SettingsCategory.skills => SkillsSettings(session: session, leading: leading),
       SettingsCategory.mcp => McpSettings(session: session, leading: leading),
+      SettingsCategory.browser => BrowserSettings(session: session, leading: leading),
       SettingsCategory.vault => VaultSettings(session: session, leading: leading),
       SettingsCategory.policy => PolicySettings(session: session, leading: leading),
       SettingsCategory.thisDevice => ThisDeviceSettings(session: session, leading: leading),

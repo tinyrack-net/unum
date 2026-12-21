@@ -151,8 +151,7 @@ check(shot.status_code == 200 and len(shot.json()["jpeg_base64"]) > 1000, "scree
 
 hub.delete(f"/sessions/{sid}")
 listed = vault.get("/secrets").json()
-states = [s for s in listed if s["kind"] == "browser_state"]
-check(len(states) == 1 and states[0]["origin"] == "https://docker.internal", f"state sealed per site ({[s['origin'] for s in states]})")
+check({s['id'] for s in listed} == {secret, other}, 'Vault lists credentials only, not saved browser data')
 
 # Typed values the agent chose are its own; values from the vault are not.
 sid = hub.post("/sessions").json()["id"]
@@ -190,13 +189,14 @@ check(hub.post(base + '/viewer/' + str(uuid.uuid4()), json=packet(2, 'frame')).s
 check(hub.post(viewer, json=packet(3, 'return')).json()['returned'], 'explicit handback')
 check(hub.post(viewer, json=packet(4, 'frame')).status_code == 400 and
       'App signed in' in act(sid, action='snapshot')['text'], 'closed viewer rejected and agent can inspect the result')
-hub.delete(f"/sessions/{sid}")
-
-# Deleting the saved state signs the browser out.
-vault.delete(f"/secrets/{states[0]['id']}")
+hub.post('/browser/reset').raise_for_status()
+check(hub.post(base + '/act', json={'action': 'snapshot'}).status_code != 200, 'reset closes active session')
+check(vault.get('/secrets').json() == listed, 'reset preserves credentials')
 sid = hub.post("/sessions").json()["id"]
 v = act(sid, action="navigate", url=SITE + "/account")
-check("Signed in as" not in v.get("text", ""), "deleting the saved state signs out")
+check("Signed in as" not in v.get("text", ""), "reset signs out")
+v = act(sid, action="navigate", url=SITE + "/app")
+check("App signed out" in v.get("text", ""), "reset clears localStorage")
 hub.delete(f"/sessions/{sid}")
 
 check(httpx.post(os.environ['BASE'] + '/api/presets', json={}).status_code != 200, 'no preset endpoint')
