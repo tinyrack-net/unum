@@ -102,13 +102,13 @@ void main() {
       'notes_page': 'Danger Select Select',
       'policy_page': 'Select Danger',
       'provider_dialog': 'Danger Select Select',
-      'schedules_page': 'Select Select Zone',
+      'schedules_page': 'Select Zone',
       'settings_page': 'Editor Danger Danger Editor Menu',
       'skill_files': 'Menu Menu Danger Dialog Select',
       'skills_page': 'Danger Dialog Dialog Danger',
       'vault_page': 'Danger Editor Menu',
       '../editor': 'AlertDialog',
-      '../settings_framework': 'AlertDialog',
+      '../settings_framework': 'Menu AlertDialog',
       '../device/updates': 'AlertDialog',
       '../files/viewer': 'Viewer',
       '../files/viewer_info': 'Drawer Dialog',
@@ -130,9 +130,17 @@ void main() {
       if (!source.startsWith('../')) {
         expect(
           code,
-          isNot(matches(RegExp(r'\b(?:PageBody|TRCard|TRListCard|showTRAlertDialog)\s*[<(]'))),
+          isNot(matches(RegExp(r'\b(?:PageBody|TRListCard|showTRAlertDialog)\s*[<(]'))),
           reason: source,
         );
+        // Note previews and their matching loading tiles are grid cards, not settings rows.
+        final cards = RegExp(r'\bTRCard\s*[<(]');
+        final sections = source == 'notes_page' ? code.split('class _NoteGrid ') : [code];
+        expect(sections.first, isNot(matches(cards)), reason: source);
+        if (source == 'notes_page') {
+          expect(sections, hasLength(2));
+          expect(cards.allMatches(sections.last), hasLength(2));
+        }
         if (code.contains('Editing(')) {
           expect(code, contains('SettingsEditorController'), reason: source);
           expect(code, contains('protect(widget.session,'), reason: source);
