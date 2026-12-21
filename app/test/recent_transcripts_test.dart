@@ -122,7 +122,8 @@ void main() {
     position().pointerScroll(-480);
     await t.pump();
     final offset = position().pixels;
-    expect(offset, greaterThan(0));
+    expect(offset, lessThan(0));
+    expect(position().extentAfter, closeTo(480, 1));
     await visit('other');
     await visit('demo');
     expect(position().pixels, closeTo(offset, 1));

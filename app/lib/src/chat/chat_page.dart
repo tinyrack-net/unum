@@ -80,6 +80,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   final _items = <_Item>[];
   int _itemStart = 0, _turnStart = 0;
   _Item? _snapshotStart;
+  // The socket page is cached in full, independently of its layout origin.
+  int? _origin;
+  _Item? get _layoutStart {
+    if (_origin case final index?) {
+      final start = _snapshotStart == null ? 0 : _items.indexOf(_snapshotStart!);
+      if (start >= 0 && start + index < _items.length) return _items[start + index];
+    }
+    return _snapshotStart;
+  }
+
   Object? _olderRequest;
   bool _olderFailed = false;
   _Link _link = _Link.connecting;
@@ -389,7 +399,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _itemStart + split,
       _turnStart + _items.take(split).whereType<_UserItem>().length,
       _running,
-      pixels != null && pixels >= 0 && pixels.isFinite ? pixels : null,
+      _origin,
+      pixels != null && pixels.isFinite ? pixels : null,
     );
   }
 
@@ -416,6 +427,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _itemStart = preview?.itemStart ?? 0;
       _turnStart = preview?.turnStart ?? 0;
       _snapshotStart = null;
+      _origin = preview?.origin;
       _olderFailed = false;
       _approvalNeeded.value = false;
       _activity = null;
@@ -578,6 +590,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _items
             ..clear()
             ..addAll(items.map(_fromTranscript));
+          // Lay out the newest turn first. Keep the same origin while reading
+          // a cached page, even if its refresh appends another turn.
+          if (_following.value || _origin == null || _origin! >= _items.length) {
+            final newest = _items.lastIndexWhere((item) => item is _UserItem);
+            _origin = newest > 0 ? newest : null;
+          }
           // A still-pending form may be submitted manually again; never
           // retain the old form's submitted flag or replay its values.
           if (forms.isNotEmpty) {
@@ -697,6 +715,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           if (otherDraft) return;
           if (_loading) {
             _items.clear();
+            _origin = null;
+            _snapshotStart = null;
             _itemStart = _turnStart = 0;
             _following.value = true;
             _scroll.restoreOffset = null;
@@ -906,7 +926,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                 items: _items,
                                 itemStart: _itemStart,
                                 turnStart: _turnStart,
-                                snapshotStart: _snapshotStart,
+                                snapshotStart: _layoutStart,
                                 loadingOlder: _olderRequest != null,
                                 olderFailed: _olderFailed,
                                 loadOlder: _loadOlder,
