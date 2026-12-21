@@ -216,6 +216,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
   CoreApi get api => widget.session.api;
   FileTimeline? timeline;
   Set<_Filter> filters = {};
+  late bool searching = widget.autofocus;
   final search = TextEditingController();
   final popup = TRPopoverController();
   @override
@@ -240,7 +241,12 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
   Widget filterButton() {
     final l = context.l10n;
     Widget trigger(VoidCallback open) => filters.isEmpty
-        ? TRIconButton(label: l.filesFilters, icon: const Icon(LucideIcons.listFilter), onPressed: open)
+        ? TRIconButton(
+            appearance: TRAppearance.ghost,
+            label: l.filesFilters,
+            icon: const Icon(LucideIcons.listFilter),
+            onPressed: open,
+          )
         : TRButton(
             leading: const Icon(LucideIcons.listFilter),
             intent: TRIntent.primary,
@@ -389,20 +395,32 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
     });
   }
 
-  TRPaneTitle densityMenu(AppLocalizations l) => TRPaneTitle.menu(
-    l.settingsFiles,
-    label: l.filesDensity,
-    icon: LucideIcons.grid3x3,
+  Widget viewMenu(AppLocalizations l, bool canSelect) => TRMenu.icon(
+    label: l.chatView,
+    icon: const Icon(LucideIcons.grid3x3),
     menuChildren: [
-      TRMenuGroupLabel(child: Text(l.filesDensity)),
-      for (final d in _Density.values)
-        TRMenuRadioItem<_Density>(
-          groupValue: density,
-          value: d,
-          closeOnActivate: true,
-          onChanged: (_) => resize(d),
-          child: Text(d.label(l)),
-        ),
+      TRMenuItem(
+        leadingIcon: Icon(grid ? LucideIcons.list : LucideIcons.layoutGrid),
+        onPressed: () => setState(() => grid = !grid),
+        child: Text(grid ? l.filesListView : l.filesGridView),
+      ),
+      TRMenuItem(
+        leadingIcon: const Icon(LucideIcons.squareCheck),
+        onPressed: canSelect ? () => setState(() => selecting = true) : null,
+        child: Text(l.filesSelect),
+      ),
+      if (grid) ...[
+        const TRMenuSeparator(),
+        TRMenuGroupLabel(child: Text(l.filesDensity)),
+        for (final d in _Density.values)
+          TRMenuRadioItem<_Density>(
+            groupValue: density,
+            value: d,
+            closeOnActivate: true,
+            onChanged: (_) => resize(d),
+            child: Text(d.label(l)),
+          ),
+      ],
     ],
   );
 
@@ -625,11 +643,18 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
     }
     final gallery = groups.values.expand((group) => group).map(source).toList(growable: false);
     return SettingsPage.workspace(
-      title: selecting
-          ? TRPaneTitle.text(l.filesSelected(selected.length))
-          : grid
-          ? densityMenu(l)
-          : TRPaneTitle.text(l.settingsFiles),
+      title: selecting ? l.filesSelected(selected.length) : l.settingsFiles,
+      tools: selecting
+          ? null
+          : BrowseTools(
+              controller: search,
+              placeholder: l.filesSearch,
+              changed: updateQuery,
+              searching: searching,
+              toggle: () => setState(() => searching = !searching),
+              filter: filterButton(),
+              view: viewMenu(l, !busy && gallery.isNotEmpty),
+            ),
       leading: widget.leading,
       pattern: Workspace(
         selecting
@@ -652,20 +677,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
                   onPressed: busy ? null : () => setState(clearSelection),
                 ),
               ]
-            : [
-                TRPaneAction(
-                  iconOnly: true,
-                  label: grid ? l.filesListView : l.filesGridView,
-                  icon: grid ? LucideIcons.list : LucideIcons.layoutGrid,
-                  onPressed: data == null ? null : () => setState(() => grid = !grid),
-                ),
-                TRPaneAction(
-                  iconOnly: true,
-                  label: l.filesSelect,
-                  icon: LucideIcons.squareCheck,
-                  onPressed: busy || gallery.isEmpty ? null : () => setState(() => selecting = true),
-                ),
-              ],
+            : const [],
       ),
       viewport: LayoutBuilder(
         builder: (context, box) {
@@ -727,7 +739,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
               ? 0
               : 1 + rows.indexWhere((r) => r.group.skip(r.start).take(columns).contains(target));
           const center = ValueKey('files-center');
-          const top = TRSpacing.large;
+          final top = TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge;
           final list = GestureDetector(
             key: viewportKey,
             onScaleStart: (_) => pinched = false,
@@ -774,37 +786,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
               ],
             ),
           );
-          return Column(
-            children: [
-              Padding(
-                padding: EdgeInsets.only(
-                  left: inset,
-                  right: inset,
-                  top: TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge,
-                ),
-                child: centered(
-                  AbsorbPointer(
-                    absorbing: busy && selecting,
-                    child: Row(
-                      spacing: TRSpacing.small,
-                      children: [
-                        Expanded(
-                          child: SettingsSearch.live(
-                            controller: search,
-                            autofocus: widget.autofocus,
-                            placeholder: l.filesSearch,
-                            onChanged: updateQuery,
-                          ),
-                        ),
-                        filterButton(),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              Expanded(child: list),
-            ],
-          );
+          return list;
         },
       ),
     );

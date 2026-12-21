@@ -90,6 +90,13 @@ Future<_Api> _showFiles(WidgetTester t, List<FileTransfer> transfers, {double wi
   return api;
 }
 
+Future<void> viewAction(WidgetTester t, IconData icon) async {
+  await t.tap(find.byIcon(LucideIcons.grid3x3));
+  await t.pumpAndSettle();
+  await t.tap(find.byIcon(icon));
+  await t.pumpAndSettle();
+}
+
 void main() {
   final thumbnails = find.byType(FileThumbnail);
   testWidgets('floating grid, list and selection share the Back surface', (t) async {
@@ -118,18 +125,19 @@ void main() {
     Rect? initial;
     for (final action in [null, LucideIcons.list, LucideIcons.squareCheck]) {
       if (action != null) {
-        await t.tap(find.byIcon(action));
+        await viewAction(t, action);
         await t.pumpAndSettle();
       }
       await t.drag(find.byType(CustomScrollView), const Offset(0, -180));
       await t.pumpAndSettle();
       final surfaces = find.descendant(of: find.byType(TRPaneHeader), matching: find.byType(BackdropFilter));
-      expect(surfaces, findsNWidgets(3));
+      final groups = action == LucideIcons.squareCheck ? 3 : 2;
+      expect(surfaces, findsNWidgets(groups));
       final back = t.getRect(surfaces.first);
       initial ??= back;
       expect(back, initial);
       expect(back.height, TRControlMetrics.heightOf(TRUiSize.xl));
-      for (final i in [1, 2]) {
+      for (var i = 1; i < groups; i++) {
         final rect = t.getRect(surfaces.at(i));
         expect(rect.top, back.top);
         expect(rect.bottom, back.bottom);
@@ -191,13 +199,18 @@ void main() {
     expect(api.writes, ['delete 1', 'delete 2', 'delete 3']);
   });
 
-  testWidgets('list selection clears on search and keeps only selected files', (t) async {
+  testWidgets('list selection cancels before search and keeps only selected files', (t) async {
     final api = await _showFiles(t, [transfer(1), transfer(2), transfer(3)]);
-    await t.tap(find.byIcon(LucideIcons.list));
+    await viewAction(t, LucideIcons.list);
     await t.pumpAndSettle();
-    await t.tap(find.byIcon(LucideIcons.squareCheck));
+    await viewAction(t, LucideIcons.squareCheck);
     await t.pumpAndSettle();
     await t.tap(find.text('1.txt'));
+    await t.pumpAndSettle();
+    await t.tap(find.byIcon(LucideIcons.x));
+    await t.pumpAndSettle();
+    expect(find.byType(EditableText), findsNothing);
+    await t.tap(find.byIcon(LucideIcons.search));
     await t.pumpAndSettle();
     await t.enterText(find.byType(EditableText), 'txt');
     await t.pumpAndSettle();
@@ -249,6 +262,8 @@ void main() {
       transfer(2),
       transfer(3, name: 'match.txt', daysAgo: 1),
     ]);
+    await t.tap(find.byIcon(LucideIcons.search));
+    await t.pumpAndSettle();
     await t.enterText(find.byType(EditableText), 'MATCH');
     await t.pumpAndSettle();
     await t.tap(find.byIcon(LucideIcons.listFilter));
@@ -260,7 +275,7 @@ void main() {
     expect(thumbnails, findsNWidgets(2));
     for (final list in [false, true]) {
       if (list) {
-        await t.tap(find.byIcon(LucideIcons.list));
+        await viewAction(t, LucideIcons.list);
         await t.pumpAndSettle();
         expect(thumbnails, findsNothing);
         expect(find.textContaining('Demo chat'), findsNWidgets(2));

@@ -11,6 +11,7 @@ import 'package:unum_app/src/pages/home_shell.dart';
 import 'package:unum_app/src/pages/notes_page.dart';
 import 'package:unum_app/src/pages/schedules_page.dart';
 import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/widgets.dart' show AppDensity;
 
 class _Session extends AppSession {
   _Session() : super.demo() {
@@ -130,6 +131,69 @@ Future<void> sync(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('preview cards reflow and search keeps a single aligned toolbar', (t) async {
+    await _mount(t, (s) {
+      s.api.folders.add(Project.fromJson({'id': 'p', 'name': 'Work', 'env': 'desktop', 'path': '/work'}));
+      s.api.pending = Completer<(List<Note>, bool)>()
+        ..complete((
+          [
+            for (var i = 0; i < 4; i++)
+              Note.fromJson({
+                'id': '$i',
+                'title': 'Title $i',
+                'content': '## Preview $i\n- Check',
+                'revision': 1,
+              }),
+          ],
+          false,
+        ));
+      return AppDensity(child: NotesPage(session: s, viewer: true));
+    });
+    Rect title(int i) => t.getRect(find.text('Title $i'));
+    expect(title(3).top, title(0).top);
+    expect(find.text('Preview 0\n• Check'), findsOneWidget);
+    await t.binding.setSurfaceSize(const Size(390, 844));
+    await t.pumpAndSettle();
+    expect(title(1).top, title(0).top);
+    expect(title(2).left, title(0).left);
+    expect(title(2).top, greaterThan(title(0).bottom));
+    final add = find.byIcon(LucideIcons.plus);
+    expect(
+      t.widget<TRIconButton>(find.ancestor(of: add, matching: find.byType(TRIconButton))).appearance,
+      TRAppearance.ghost,
+    );
+    final right = t.getCenter(add);
+    await t.tap(find.byIcon(LucideIcons.search));
+    await t.pumpAndSettle();
+    final filter = t.getCenter(find.byIcon(LucideIcons.listFilter));
+    expect(filter.dx, right.dx);
+    expect(t.getCenter(find.byIcon(LucideIcons.arrowLeft)).dy, filter.dy);
+    expect(t.getCenter(find.byType(TRTextField)).dy, filter.dy);
+    expect(find.byIcon(LucideIcons.search), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('task search intersects status and closing keeps status', (t) async {
+    await _mount(t, (s) => SchedulesPage(session: s, viewer: true));
+    await t.binding.setSurfaceSize(const Size(390, 844));
+    await t.pumpAndSettle();
+    expect(t.getCenter(find.byIcon(LucideIcons.plus)).dy, t.getCenter(find.text('Scheduled tasks')).dy);
+    expect(t.getCenter(find.byIcon(LucideIcons.plus)).dx, greaterThan(300));
+    expect(find.byType(EditableText), findsNothing);
+    await t.tap(find.byIcon(LucideIcons.listFilter));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Paused').first);
+    await t.pumpAndSettle();
+    await t.tap(find.byIcon(LucideIcons.search));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), 'missing');
+    await t.pumpAndSettle();
+    expect(find.text('Original'), findsNothing);
+    await t.tap(find.byIcon(LucideIcons.arrowLeft));
+    await t.pumpAndSettle();
+    expect(find.text('Original'), findsOneWidget);
+    expect(find.text('Paused'), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('notes settings only loads access without a list link', (t) async {
     final session = await _mount(t, (s) => NotesPage(session: s));
     final l = t.element(find.byType(NotesPage)).l10n;
@@ -163,6 +227,9 @@ void main() {
 
   testWidgets('note refresh and live search serialize reads and drop stale results and errors', (t) async {
     final session = await _mount(t, (s) => NotesPage(session: s, viewer: true));
+    expect(find.byType(EditableText), findsNothing);
+    await t.tap(find.byIcon(LucideIcons.search));
+    await t.pumpAndSettle();
     final wait = session.api.pending = Completer<(List<Note>, bool)>();
     session.emit(1);
     await sync(t);

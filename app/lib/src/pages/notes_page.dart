@@ -68,6 +68,7 @@ class _NotesPageState extends State<NotesPage>
   }
 
   late final api = widget.session.api;
+  late bool searching = widget.autofocus;
   final search = TextEditingController(), title = TextEditingController(), body = TextEditingController();
   List<Project> projects = [];
   List<Note> notes = [];
@@ -330,6 +331,21 @@ class _NotesPageState extends State<NotesPage>
     String label(String? id) =>
         id == null ? context.l10n.notesGlobal : projects.where((p) => p.id == id).firstOrNull?.name ?? id;
     final l = context.l10n;
+    void changeScope(String? v) {
+      if (v == null || v == (project ?? '')) return;
+      setState(() {
+        project = v.isEmpty ? null : v;
+        if (viewing) {
+          _revision++;
+          final cached = search.text.trim().isEmpty ? widget.session.queries.peek(_firstPage(project)) : null;
+          _listReady = cached != null;
+          notes = cached?.$1 ?? [];
+          more = cached?.$2 ?? false;
+        }
+      });
+      if (viewing) _request();
+    }
+
     Widget scopePicker() => TRSelect<String>.controlled(
       label: l.scheduleScope,
       presentation: TRSelectPresentation.adaptive(context),
@@ -339,31 +355,26 @@ class _NotesPageState extends State<NotesPage>
         TRSelectItem(value: '', label: l.notesGlobal),
         for (final p in projects) TRSelectItem(value: p.id, label: p.name),
       ],
-      onValueChange: (v) {
-        if (v == null || v == (project ?? '')) return;
-        setState(() {
-          project = v.isEmpty ? null : v;
-          if (viewing) {
-            _revision++;
-            final cached = search.text.trim().isEmpty
-                ? widget.session.queries.peek(_firstPage(project))
-                : null;
-            _listReady = cached != null;
-            notes = cached?.$1 ?? [];
-            more = cached?.$2 ?? false;
-          }
-        });
-        if (viewing) _request();
-      },
+      onValueChange: changeScope,
     );
     final hasScope = projects.isNotEmpty || project != null;
     return SettingsPage(
-      searchBar: viewing
-          ? SettingsSearch.live(
+      tools: viewing
+          ? BrowseTools(
               controller: search,
-              autofocus: widget.autofocus,
               placeholder: l.notesSearch,
-              onChanged: (_) => _searchChanged(),
+              changed: (_) => _searchChanged(),
+              searching: searching,
+              toggle: () => setState(() => searching = !searching),
+              filter: !hasScope
+                  ? null
+                  : BrowseTools.choices(
+                      label: l.scheduleScope,
+                      items: {'': l.notesGlobal, for (final p in projects) p.id: p.name},
+                      value: project ?? '',
+                      change: changeScope,
+                      enabled: initialized && !busy,
+                    ),
             )
           : null,
       pattern: editing
@@ -469,13 +480,9 @@ class _NotesPageState extends State<NotesPage>
             ),
           ],
         ] else if (viewing) ...[
-          if (hasScope) ...[
-            TRSettingsForm(children: [scopePicker()]),
-          ],
+          if (project != null) TRText('${l.scheduleScope}: ${label(project)}'),
           if (notes.isEmpty && busy && (!_listReady || appliedSearch != search.text.trim()))
-            const LoadingRegion(
-              child: LoadingRows(settings: true, description: true, trailing: Icon(LucideIcons.chevronRight)),
-            ),
+            const LoadingRegion(child: _NoteGrid()),
           if (notes.isEmpty &&
               ((_listReady && appliedSearch == search.text.trim()) || !busy) &&
               !_waiting &&
@@ -492,23 +499,9 @@ class _NotesPageState extends State<NotesPage>
                 }
               },
             ),
-          if (notes.isNotEmpty)
-            TRSettingsGroup(
-              children: [
-                for (final n in notes)
-                  TRNavigationRow(
-                    label: Text(n.title),
-                    description: Text(
-                      '${label(n.project)} · ${n.content}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    onPressed: () => open(n),
-                  ),
-              ],
-            ),
+          if (notes.isNotEmpty) _NoteGrid(notes: notes, open: open),
           if (appending)
-            const LoadingRegion(child: LoadingRows(settings: true, description: true, widths: [.52, .36]))
+            const LoadingRegion(child: _NoteGrid())
           else if (more)
             ValueListenableBuilder(
               valueListenable: search,
@@ -525,6 +518,106 @@ class _NotesPageState extends State<NotesPage>
             ),
         ],
       ],
+    );
+  }
+}
+
+/// The browser already selects one scope, so cards can use the whole
+/// preview for note content instead of repeating the same project name.
+class _NoteGrid extends StatelessWidget {
+  const _NoteGrid({this.notes, this.open});
+  final List<Note>? notes;
+  final ValueChanged<Note>? open;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      const gap = TRSpacing.medium;
+      final target = box.maxWidth < TRBreakpoints.compact
+          ? TRMeasurements.measureSm
+          : TRMeasurements.measureMd;
+      final columns = ((box.maxWidth + gap) ~/ (target + gap)).clamp(1, 4);
+      final width = (box.maxWidth - gap * (columns - 1)) / columns;
+      final height = MediaQuery.textScalerOf(context)
+          .scale(width.clamp(TRMeasurements.measureSm, TRMeasurements.measureMd));
+      final count = notes?.length ?? columns * 2;
+      Widget tile(int i) {
+        if (i >= count) return const SizedBox.shrink();
+        return AspectRatio(
+          aspectRatio: width / height,
+          child: notes == null
+              ? const TRCard(
+                  padding: TRCardPadding.md,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [LoadingLine(.65), LoadingLine(.96), LoadingLine(.82), LoadingLine(.4)],
+                  ),
+                )
+              : _NotePreview(note: notes![i], onOpen: () => open!(notes![i])),
+        );
+      }
+
+      return Column(
+        spacing: gap,
+        children: [
+          for (var start = 0; start < count; start += columns)
+            Row(
+              spacing: gap,
+              children: [for (var i = 0; i < columns; i++) Expanded(child: tile(start + i))],
+            ),
+        ],
+      );
+    },
+  );
+}
+
+class _NotePreview extends StatelessWidget {
+  const _NotePreview({required this.note, required this.onOpen});
+  final Note note;
+  final VoidCallback onOpen;
+
+  static final _heading = RegExp(r'^#{1,6}\s+', multiLine: true);
+  static final _bullet = RegExp(r'^[-*+]\s+', multiLine: true);
+  @override
+  Widget build(BuildContext context) {
+    final preview = note.content.trim().replaceAll(_heading, '').replaceAll(_bullet, '• ');
+    return FocusableActionDetector(
+      mouseCursor: SystemMouseCursors.click,
+      actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => onOpen())},
+      child: Builder(
+        builder: (context) => Semantics(
+          button: true,
+          child: TRPressTarget(
+            onTap: onOpen,
+            child: TRCard(
+              semanticContainer: false,
+              padding: TRCardPadding.md,
+              focused: Focus.of(context).hasFocus,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: TRSpacing.small,
+                children: [
+                  TRText(
+                    note.title,
+                    variant: TRTextVariant.label,
+                    weight: TRTextWeight.strong,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Expanded(
+                    child: TRText(
+                      preview,
+                      variant: TRTextVariant.bodySm,
+                      color: TRTextColor.muted,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
