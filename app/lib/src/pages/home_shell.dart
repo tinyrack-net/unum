@@ -563,6 +563,7 @@ class _Sidebar extends StatelessWidget {
                             children: [
                               for (final c in conversations.where((c) => c.project == null))
                                 _ConversationRow(
+                                  key: ValueKey(c.id),
                                   conversation: c,
                                   activity: session.activity[c.id],
                                   selected: c.id == open,
@@ -865,6 +866,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
               children: [
                 for (final c in widget.conversations)
                   _ConversationRow(
+                    key: ValueKey(c.id),
                     conversation: c,
                     activity: widget.session.activity[c.id],
                     selected: c.id == widget.openConversation,
@@ -900,14 +902,22 @@ Widget _loadMore(BuildContext context, AppSession session, String? project) => T
 );
 
 class _ItemActions extends StatelessWidget {
-  const _ItemActions({required this.label, required this.actions, required this.child});
+  const _ItemActions({required this.label, required this.actions, required this.child, this.onMenuChanged});
+  final ValueChanged<bool>? onMenuChanged;
   final String label;
   final List<TRMenuItem> actions;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    if (!_mobile(context)) return TRContextMenu(menuChildren: actions, child: child);
+    if (!_mobile(context)) {
+      return TRContextMenu(
+        menuChildren: actions,
+        onOpen: () => onMenuChanged?.call(true),
+        onClose: () => onMenuChanged?.call(false),
+        child: child,
+      );
+    }
     void show() {
       HapticFeedback.selectionClick();
       TRAdaptiveActions.show(context, actions, label: label);
@@ -917,8 +927,9 @@ class _ItemActions extends StatelessWidget {
   }
 }
 
-class _ConversationRow extends StatelessWidget {
+class _ConversationRow extends StatefulWidget {
   const _ConversationRow({
+    super.key,
     required this.conversation,
     required this.activity,
     required this.selected,
@@ -935,32 +946,54 @@ class _ConversationRow extends StatelessWidget {
   final VoidCallback onDelete;
 
   @override
+  State<_ConversationRow> createState() => _ConversationRowState();
+}
+
+class _ConversationRowState extends State<_ConversationRow> {
+  bool _menuOpen = false;
+
+  void _setMenuOpen(bool open) {
+    if (mounted && _menuOpen != open) setState(() => _menuOpen = open);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final conversation = widget.conversation;
+    final activity = widget.activity;
+    final signal = _Signal.of(activity);
     final mobile = _mobile(context);
     final label = context.l10n.commonOptions(conversation.title);
     final actions = [
       TRMenuItem(
         leadingIcon: const Icon(LucideIcons.archive),
-        onPressed: onArchive,
+        onPressed: widget.onArchive,
         child: Text(context.l10n.archiveConversation),
       ),
       TRMenuItem(
         leadingIcon: const Icon(LucideIcons.trash2),
-        onPressed: onDelete,
+        onPressed: widget.onDelete,
         child: Text(context.l10n.commonDelete),
       ),
     ];
     return _ItemActions(
       label: label,
       actions: actions,
+      onMenuChanged: _setMenuOpen,
       child: TRNavigationRow(
         compact: true,
         revealActions: !mobile,
         uiSize: mobile ? TRUiSize.xl : TRUiSize.md,
-        label: _ActivityTitle(conversation.title, _Signal.of(activity), phase: activity?.phase),
-        selected: selected,
+        keepActionsVisible: _menuOpen,
+        // Keep the menu mounted when activity starts or finishes.
+        actionPlaceholder: mobile
+            ? null
+            : signal == null
+            ? const SizedBox.shrink()
+            : _ActivityMarker(signal, phase: activity?.phase),
+        label: _ActivityTitle(conversation.title, mobile ? signal : null, phase: activity?.phase),
+        selected: widget.selected,
         disclosure: false,
-        onPressed: onOpen,
+        onPressed: widget.onOpen,
         trailing: mobile
             ? null
             : TRMenu.icon(
@@ -968,6 +1001,8 @@ class _ConversationRow extends StatelessWidget {
                 label: label,
                 uiSize: TRUiSize.sm,
                 menuChildren: actions,
+                onOpen: () => _setMenuOpen(true),
+                onClose: () => _setMenuOpen(false),
               ),
       ),
     );
@@ -1044,6 +1079,23 @@ class _ActivityTitle extends StatelessWidget {
     final text = Text(title, maxLines: 1, overflow: TextOverflow.ellipsis);
     final status = signal;
     if (status == null) return text;
+    return Row(
+      spacing: TRSpacing.extraSmall,
+      children: [
+        Expanded(child: text),
+        _ActivityMarker(status, phase: phase),
+      ],
+    );
+  }
+}
+
+class _ActivityMarker extends StatelessWidget {
+  const _ActivityMarker(this.status, {this.phase});
+  final _Signal status;
+  final TurnPhase? phase;
+
+  @override
+  Widget build(BuildContext context) {
     final l = context.l10n;
     final label = switch (phase) {
       TurnPhase.preparing => l.activityReviewingYourRequest,
@@ -1055,15 +1107,9 @@ class _ActivityTitle extends StatelessWidget {
       TurnPhase.compacting => l.activityCompacting('').trim(),
       null => status.label(l),
     };
-    return Row(
-      spacing: TRSpacing.extraSmall,
-      children: [
-        Expanded(child: text),
-        Semantics(
-          label: label,
-          child: TRTooltip(message: label, child: status.marker(context)),
-        ),
-      ],
+    return Semantics(
+      label: label,
+      child: TRTooltip(message: label, child: status.marker(context)),
     );
   }
 }
