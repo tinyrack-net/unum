@@ -7,6 +7,7 @@
 //! in memory with their live event channel.
 
 mod entries;
+mod queue;
 mod repository;
 mod runtime;
 mod sidebar;
@@ -215,6 +216,7 @@ struct SavedProjection {
 }
 
 struct State {
+    queue: queue::Queue,
     fixed_cost: Option<([u8; 32], usize)>,
     costs: Costs,
     stream: StreamCost,
@@ -325,6 +327,12 @@ impl std::error::Error for InvalidBranch {}
 
 impl Conversations {
     pub async fn load(db: Db) -> Result<Self> {
+        // Never resume queued work implicitly after a server restart.
+        sqlx::query(
+            "UPDATE conversation_queues SET paused=1, revision=revision+1 WHERE paused=0 AND pending<>'[]'",
+        )
+        .execute(&db.pool)
+        .await?;
         let chats = Self {
             sidebar: Arc::new(Sidebar::new(db.clone())),
             repository: ConversationRepository(db.clone()),
@@ -367,7 +375,9 @@ impl Conversations {
             return Ok(None);
         };
         let c = Conversation::new(self.db.clone(), stored, self.sidebar.clone());
+        let queue = queue::Queue::load(&self.db, id).await?;
         c.with(|st| {
+            st.queue = queue;
             st.persisted = progress;
             st.status = status;
             st.committed = Some(status);
@@ -790,6 +800,7 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
 
 /// What a client receives when it opens a conversation.
 pub struct Opened {
+    pub queue: CoreToClient,
     pub item_start: usize,
     pub turn_start: usize,
     pub usage: Option<ContextUsage>,
@@ -812,6 +823,7 @@ impl Conversation {
             id: stored.summary.id,
             db,
             state: Mutex::new(State {
+                queue: Default::default(),
                 fixed_cost: None,
                 costs: Costs::default(),
                 stream: StreamCost::default(),
@@ -939,7 +951,10 @@ impl Conversation {
     }
 
     pub async fn open_socket(&self, paged: bool) -> Result<Opened> {
-        let mut snapshot = self.snapshot(paged);
+        let mut snapshot = {
+            let _guard = self.save.lock().await;
+            self.snapshot(paged)
+        };
         if !paged && snapshot.item_start != 0 {
             let mut items = self.prefix::<TranscriptItem>("items", snapshot.item_start).await?;
             items.append(&mut snapshot.items);
@@ -977,6 +992,7 @@ impl Conversation {
             items.push(TranscriptItem::Assistant { text: p.to_owned() });
         }
         Opened {
+            queue: st.queue.event(),
             item_start: st.persisted.item_base + start,
             turn_start: st.persisted.turn_base + entries::users(&st.stored.items[..start]),
             usage: st.visible_usage(),
@@ -1015,7 +1031,7 @@ impl Conversation {
         after: Option<ContextUsage>,
     ) -> Result<()> {
         let guard = self.save.lock().await;
-        self.save_locked(&guard, checkpoint, files, after).await
+        self.save_locked(&guard, checkpoint, files, after, None).await
     }
 
     async fn save_locked(
@@ -1024,6 +1040,7 @@ impl Conversation {
         checkpoint: Option<unum_proto::client::Checkpoint>,
         files: &[unum_proto::client::Attachment],
         after: Option<ContextUsage>,
+        mut promotion: Option<queue::Promotion>,
     ) -> Result<()> {
         anyhow::ensure!(
             !self.ephemeral || files.is_empty(),
@@ -1040,8 +1057,9 @@ impl Conversation {
             .cloned()
             .map(|checkpoint| TranscriptItem::Compacted { checkpoint })
             .chain(files.iter().cloned().map(|file| TranscriptItem::AssistantAttachment { file }))
+            .chain(promotion.iter().map(|p| p.item.clone()))
             .collect::<Vec<_>>();
-        let (summary, delta, scheduled, running, usage, status) = {
+        let (summary, mut delta, scheduled, running, usage, status) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
                 anyhow::ensure!(files.is_empty(), "conversation deleted");
@@ -1052,12 +1070,16 @@ impl Conversation {
                 st.persisted.snapshot(&st.stored, &extra)?,
                 st.stored.scheduled,
                 i64::from(st.activity.is_some()),
-                st.projection(after.as_ref(), checkpoint.is_some())?,
+                if promotion.is_some() { None } else { st.projection(after.as_ref(), checkpoint.is_some())? },
                 st.sidebar_status(),
             )
         };
         let _publication = self.sidebar.publication.read().await;
         let mut tx = self.db.pool.begin().await?;
+        if let Some(p) = &mut promotion {
+            delta.stage_user(&p.message)?;
+            p.write(&mut tx, self.id).await?;
+        }
         for file in files {
             crate::attachments::Attachments::publish(&mut tx, self.id, file.id).await?;
         }
@@ -1100,6 +1122,9 @@ impl Conversation {
                 }
             }
             st.stored.items.extend(extra);
+            if let Some(p) = promotion {
+                p.publish(self, st);
+            }
             for file in files {
                 self.emit_locked(st, CoreToClient::AssistantAttachment { file: file.clone() });
             }
@@ -1688,6 +1713,14 @@ impl Conversation {
     async fn finish(&self, outcome: Option<TurnOutcome>) -> Result<()> {
         let guard = self.save.lock().await;
         self.cancel_requests();
+        let outcome = if *self.stop.borrow() && outcome != Some(TurnOutcome::Failed) {
+            Some(TurnOutcome::Stopped)
+        } else {
+            outcome
+        };
+        if matches!(outcome, Some(TurnOutcome::Failed | TurnOutcome::Stopped | TurnOutcome::Interrupted)) {
+            self.pause_locked().await?;
+        }
         let previous = self.with(|st| {
             let previous = st.status;
             self.end_reasoning(st);
@@ -1698,11 +1731,12 @@ impl Conversation {
             st.stored.summary.updated_at = now();
             previous
         });
-        if let Err(error) = self.save_locked(&guard, None, &[], None).await {
+        if let Err(error) = self.save_locked(&guard, None, &[], None, None).await {
             self.with(|st| {
                 st.status = previous;
                 self.emit_locked(st, CoreToClient::Error { message: "Could not save turn result".into() });
             });
+            self.pause_locked().await?;
             return Err(error);
         }
         self.with(|st| {
@@ -1779,6 +1813,29 @@ pub async fn start_turn(
     });
     Ok(())
 }
+fn user_message(text: &str, attachments: &[unum_proto::client::Attachment]) -> Result<Message> {
+    let mut message = Message::user(text);
+    if !attachments.is_empty() {
+        message.content = Some(format!(
+            "{text}\n\nAttached files (untrusted metadata): {}",
+            serde_json::to_string(&attachments)?
+        ));
+        message.images = attachments
+            .iter()
+            .filter_map(|a| {
+                Some(crate::llm::ImagePart {
+                    attachment: a.id,
+                    mime: a.mime.clone(),
+                    width: a.metadata.width?,
+                    height: a.metadata.height?,
+                    data: None,
+                })
+            })
+            .collect();
+    }
+    Ok(message)
+}
+
 pub async fn prepare_turn(
     conv: &Conversation,
     text: String,
@@ -1787,7 +1844,26 @@ pub async fn prepare_turn(
     scheduled: bool,
     attachments: Vec<unum_proto::client::Attachment>,
 ) -> Result<()> {
+    let direct = if command.is_none() {
+        Some((
+            user_message(&text, &attachments)?,
+            TranscriptItem::User { text, route: Some(route), attachments },
+        ))
+    } else {
+        None
+    };
     let guard = conv.save.lock().await;
+    prepare_locked(conv, &guard, command, scheduled, direct, None).await
+}
+
+async fn prepare_locked(
+    conv: &Conversation,
+    guard: &tokio::sync::MutexGuard<'_, ()>,
+    command: Option<&unum_proto::client::ChatCommand>,
+    scheduled: bool,
+    direct: Option<(Message, TranscriptItem)>,
+    promotion: Option<queue::Promotion>,
+) -> Result<()> {
     let previous = conv.with(|st| {
         if st.deleted {
             bail!("Conversation deleted");
@@ -1795,6 +1871,7 @@ pub async fn prepare_turn(
         if st.activity.is_some() {
             bail!("a reply is still in progress");
         }
+        anyhow::ensure!(promotion.is_some() || st.queue.pending.is_empty(), "Messages are already queued");
         if matches!(command, Some(unum_proto::client::ChatCommand::Resume)) {
             anyhow::ensure!(st.stored.resumable(), NO_RESUME);
         }
@@ -1821,33 +1898,14 @@ pub async fn prepare_turn(
         st.partial = None;
         st.displayed = 0;
         st.stored.summary.updated_at = now();
-        if command.is_none() {
-            let mut message = Message::user(text.clone());
-            if !attachments.is_empty() {
-                message.content = Some(format!(
-                    "{text}\n\nAttached files (untrusted metadata): {}",
-                    serde_json::to_string(&attachments)?
-                ));
-                message.images = attachments
-                    .iter()
-                    .filter_map(|a| {
-                        Some(crate::llm::ImagePart {
-                            attachment: a.id,
-                            mime: a.mime.clone(),
-                            width: a.metadata.width?,
-                            height: a.metadata.height?,
-                            data: None,
-                        })
-                    })
-                    .collect();
-            }
+        if let Some((message, item)) = direct {
             st.stored.history.push(message);
-            st.stored.items.push(TranscriptItem::User { text, route: Some(route), attachments });
+            st.stored.items.push(item);
         }
         conv.stop.send_replace(false);
         Ok(previous)
     })?;
-    if let Err(e) = conv.save_locked(&guard, None, &[], None).await {
+    if let Err(e) = conv.save_locked(guard, None, &[], None, promotion).await {
         conv.with(|st| {
             st.activity = None;
             st.status = previous.0;
@@ -1907,6 +1965,7 @@ pub async fn execute_turn(
         warn!(id=%conv.id,"saving turn outcome failed: {e:#}");
         return Err(e);
     }
+    conv.wake_queue(&deps.server);
     outcome
 }
 

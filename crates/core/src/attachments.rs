@@ -217,21 +217,31 @@ impl Attachments {
         if ids.is_empty() {
             return Ok(vec![]);
         }
+        let mut tx = self.db.pool.begin().await?;
+        let out = Self::reserve(&mut tx, conversation, ids, false).await?;
+        tx.commit().await?;
+        self.db.changed("files");
+        Ok(out)
+    }
+
+    pub(crate) async fn reserve(
+        conn: &mut sqlx::AnyConnection,
+        conversation: Uuid,
+        ids: &[Uuid],
+        queued: bool,
+    ) -> Result<Vec<Attachment>> {
         ensure!(ids.len() <= MAX_ATTACHMENTS, "Send at most {MAX_ATTACHMENTS} attachments at once.");
         let mut unique = ids.to_vec();
         unique.sort();
         unique.dedup();
         ensure!(unique.len() == ids.len(), "An attachment was listed twice.");
-        let mut tx = self.db.pool.begin().await?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            let row = sqlx::query("UPDATE attachments SET conversation_id = $1, created_at = $3 WHERE id = $2 AND conversation_id IS NULL AND origin='user' AND removal='' RETURNING *")
-                .bind(conversation.to_string()).bind(id.to_string()).bind(crate::chat::now() as i64).fetch_optional(&mut *tx).await?
+            let row = sqlx::query("UPDATE attachments SET conversation_id = $1, created_at = $3, queued_for = $4 WHERE id = $2 AND conversation_id IS NULL AND queued_for IS NULL AND origin='user' AND removal='' RETURNING *")
+                .bind((!queued).then(|| conversation.to_string())).bind(id.to_string()).bind(crate::chat::now() as i64).bind(queued.then(|| conversation.to_string())).fetch_optional(&mut *conn).await?
                 .context("An attachment is no longer available. Attach it again.")?;
             out.push(row_to(&row)?);
         }
-        tx.commit().await?;
-        self.db.changed("files");
         Ok(out)
     }
 
@@ -290,7 +300,7 @@ impl Attachments {
 
     /// Removes a pending upload (the user took it off the message).
     pub async fn discard(&self, id: Uuid) -> Result<bool> {
-        let done = sqlx::query("UPDATE attachments SET removal='discarded' WHERE id=$1 AND conversation_id IS NULL AND removal=''")
+        let done = sqlx::query("UPDATE attachments SET removal='discarded' WHERE id=$1 AND conversation_id IS NULL AND queued_for IS NULL AND removal=''")
             .bind(id.to_string())
             .execute(&self.db.pool)
             .await?
@@ -390,7 +400,7 @@ impl Attachments {
     /// snapshots stay pending and are swept like abandoned uploads.
     pub async fn publish(db: &mut sqlx::AnyConnection, conversation: Uuid, id: Uuid) -> Result<()> {
         let now = crate::chat::now() as i64;
-        let fresh=sqlx::query("UPDATE attachments SET conversation_id=$1,created_at=$2 WHERE id=$3 AND conversation_id IS NULL AND origin='assistant' AND removal=''")
+        let fresh=sqlx::query("UPDATE attachments SET conversation_id=$1,created_at=$2 WHERE id=$3 AND conversation_id IS NULL AND queued_for IS NULL AND origin='assistant' AND removal=''")
             .bind(conversation.to_string()).bind(now).bind(id.to_string()).execute(&mut *db).await?;
         if fresh.rows_affected() == 0 {
             sqlx::query("INSERT INTO file_resends (id,file_id,conversation_id,sent_at) SELECT $1,id,conversation_id,$2 FROM attachments WHERE id=$3 AND conversation_id=$4 AND removal='' RETURNING id")
@@ -501,7 +511,7 @@ impl Attachments {
         self.expire_sent().await?;
         let cutoff = crate::chat::now().saturating_sub(PENDING_TTL) as i64;
         let rows = sqlx::query(
-            "SELECT id FROM attachments WHERE conversation_id IS NULL AND removal='' AND created_at < $1",
+            "SELECT id FROM attachments WHERE conversation_id IS NULL AND queued_for IS NULL AND removal='' AND created_at < $1",
         )
         .bind(cutoff)
         .fetch_all(&self.db.pool)

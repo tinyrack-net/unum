@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
+import 'package:unum_app/src/chat/queue_panel.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/reply_fade.dart';
@@ -30,6 +33,12 @@ class _Socket extends ChatConnection {
   final frames = StreamController<CoreEvent>();
   final opens = <int>[];
   final writes = <String>[];
+  final adds = <QueuedMessage>[];
+  final changes = <QueueChange>[];
+  @override
+  void queueAdd(QueuedMessage message) => adds.add(message);
+  @override
+  void queueChange(QueueChange change) => changes.add(change);
 
   @override
   Stream<CoreEvent> get events => frames.stream;
@@ -166,6 +175,163 @@ void main() {
     expect(find.byType(TRChatUserBubble), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
+  testWidgets('Enter queues, Ctrl/Cmd Enter steer and rejection restores the draft without ending the run', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    try {
+      final socket = (await _mount(tester)).sockets.single;
+      socket.snapshot(const [UserItem('initial')], running: true);
+      await tester.pump();
+      await tester.pump();
+      for (final modifier in [null, LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.metaLeft]) {
+        final composer = _composer(tester);
+        composer.focusNode!.requestFocus();
+        composer.controller!.text = 'follow-up';
+        await tester.pump();
+        if (modifier != null) await tester.sendKeyDownEvent(modifier);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        if (modifier != null) await tester.sendKeyUpEvent(modifier);
+        expect(socket.adds.last.steer, modifier != null);
+        expect(composer.controller!.text, isEmpty);
+        socket.frames.add(
+          QueueAck(socket.adds.last.id, modifier == LogicalKeyboardKey.metaLeft ? 'Queue is full' : null),
+        );
+        await tester.pump();
+        await tester.pump();
+      }
+      expect(socket.adds.map((m) => m.id).toSet(), hasLength(3));
+      expect(_composer(tester).controller!.text, 'follow-up');
+      _composer(tester).onStop!();
+      expect(socket.writes, ['stop']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('transcript extends behind the composer but keeps the last actions clear', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot([
+      for (var i = 0; i < 10; i++) ...[UserItem('question $i'), AssistantItem('answer $i')],
+    ]);
+    await tester.pumpAndSettle();
+    final viewport = find.byWidgetPredicate((w) => w is Scrollable && w.controller is TranscriptController);
+    final composer = find.byType(TRChatComposer);
+    final footer = find.byType(ReplyActions).last;
+    final position = tester.widget<Scrollable>(viewport).controller!.position;
+    expect(tester.getBottomLeft(viewport).dy, greaterThan(tester.getBottomLeft(composer).dy));
+    expect(tester.getBottomLeft(footer).dy, lessThan(tester.getTopLeft(composer).dy));
+    _composer(tester).controller!.text = 'one\ntwo\nthree';
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(footer).dy, lessThan(tester.getTopLeft(composer).dy));
+    socket.frames.add(const QueueChanged(1, true, [QueuedMessage('q', 'next')]));
+    await tester.pumpAndSettle();
+    final top = tester.getTopLeft(find.byType(QueuePanel)).dy;
+    expect(tester.getBottomLeft(footer).dy, lessThan(top));
+    final before = tester.getRect(composer);
+    await tester.dragFrom(const Offset(390, 180), const Offset(0, 110));
+    await tester.pumpAndSettle();
+    expect(position.extentAfter, greaterThan(60));
+    expect(tester.getTopLeft(footer).dy, greaterThan(top));
+    expect(tester.getRect(composer), before);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('queue shares composer edges and keeps the same gap for 1, 6 and 30 messages', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('initial')], running: true);
+    await tester.pump();
+    await tester.pump();
+    final composer = find.byType(TRChatComposer);
+    final panel = find.byType(QueuePanel);
+    final origin = tester.getTopLeft(composer);
+    final entries = List.generate(30, (i) => QueuedMessage('$i', 'Message $i: ${'long ' * 30}'));
+    for (final count in [1, 6, 30]) {
+      socket.frames.add(QueueChanged(count, false, entries.take(count).toList()));
+      await tester.pump();
+      await tester.pump();
+      expect(tester.getTopLeft(composer), origin);
+      final bar = tester.getRect(panel);
+      final input = tester.getRect(composer);
+      expect(bar.left, input.left);
+      expect(bar.right, input.right);
+      expect(input.top - bar.bottom, TRSpacing.small);
+      final trigger = tester.getRect(
+        find.ancestor(of: find.text('Queue · $count'), matching: find.byType(TextButton)),
+      );
+      expect(tester.widget<TRMenu>(find.descendant(of: panel, matching: find.byType(TRMenu))).round, isTrue);
+      final pauseButton = find.descendant(of: panel, matching: find.byType(TRIconButton));
+      final pause = tester.getRect(pauseButton);
+      expect(tester.widget<TRIconButton>(pauseButton).appearance, TRAppearance.solid);
+      expect(pause.width, pause.height);
+      expect(pause.left - trigger.right, input.top - bar.bottom);
+      expect(trigger.center.dy, pause.center.dy);
+      expect(trigger.height, pause.height);
+      expect(find.text('Queue · $count'), findsOneWidget);
+    }
+    await tester.tap(find.text('Queue · 30'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    final first = tester.getRect(find.byKey(const ValueKey('0')));
+    final second = tester.getRect(find.byKey(const ValueKey('1')));
+    final anchor = tester.getRect(composer);
+    expect(first.left - anchor.left, closeTo(anchor.right - first.right, 0.5));
+    expect(first.left - anchor.left, TRSpacing.extraSmall + TRControlMetrics.borderWidth);
+    expect(second.top - first.bottom, TRSpacing.extraSmall);
+    final options = tester.getRect(
+      find.descendant(of: find.byKey(const ValueKey('0')), matching: find.byType(TRMenu)),
+    );
+    expect(options.right, first.right);
+    expect(options.center.dy, first.center.dy);
+    final last = find.byKey(const ValueKey('29'));
+    expect(tester.getTopLeft(composer), origin);
+    await tester.ensureVisible(last);
+    await tester.pump();
+    expect(last.hitTestable(), findsOneWidget);
+    final bar = tester.getRect(panel);
+    final layerBottom = tester.getBottomRight(last).dy + TRSpacing.extraSmall + TRControlMetrics.borderWidth;
+    expect(bar.top - layerBottom, closeTo(anchor.top - bar.bottom, .5));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('reconnect settles a lost queue ack, stopped queues accept more, applied rows appear once', (
+    tester,
+  ) async {
+    final backend = await _mount(tester);
+    final first = backend.sockets.single;
+    first.snapshot(const [UserItem('initial')], running: true);
+    await tester.pump();
+    await tester.pump();
+    _composer(tester).onSend('follow-up');
+    final message = first.adds.single;
+    _resume(tester);
+    await tester.pump();
+    await tester.pump();
+    final socket = backend.sockets.last;
+    socket.snapshot(const [UserItem('initial')]);
+    socket.frames.add(QueueChanged(5, true, [message]));
+    await tester.pumpAndSettle();
+    expect(_composer(tester).controller!.text, isEmpty);
+    expect(socket.adds, isEmpty);
+    expect(find.byType(QueuePanel), findsOneWidget);
+    _composer(tester).onSend('more');
+    expect(socket.adds.single.text, 'more');
+    expect(socket.writes, isEmpty);
+    final resume = find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Resume');
+    expect(tester.widget<TRIconButton>(resume).appearance, TRAppearance.solid);
+    await tester.tap(resume);
+    expect(socket.changes.single.toJson(), {'type': 'queue_change', 'revision': 5, 'action': 'resume'});
+    socket.frames.add(QueueAck(socket.adds.single.id));
+    socket.frames.add(const QueueChanged(6, false, []));
+    socket.frames.add(QueueApplied(message.id, const UserItem('follow-up'), false));
+    socket.frames.add(const TurnDone());
+    await tester.pumpAndSettle();
+    expect(find.byType(QueuePanel), findsNothing);
+    expect(find.text('follow-up'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   final progress = find.byWidgetPredicate(
     (w) =>
         w is TRChatStatusRow && w.status == TRChatToolStatus.running ||

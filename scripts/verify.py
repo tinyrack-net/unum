@@ -123,6 +123,13 @@ def select(files):
         elif f.startswith("crates/"):
             crate = p.parts[1]
             tasks.add("rust:" + PACKAGES.get(crate, "all"))
+            if f in (
+                "crates/proto/src/client.rs",
+                "crates/core/src/api.rs",
+                "crates/core/src/chat.rs",
+                "crates/core/src/agent.rs",
+            ) or p.stem == "queue":
+                tasks.add("queue")
             if crate == "proto":
                 tasks.update(["dart", "flutter:core_client", "e2e"])
             if "migration" in f or p.name in ("db.rs", "store.rs"):
@@ -143,6 +150,8 @@ def select(files):
                 tasks.add("capture:chat.new")
             if "ui-" + p.stem in SUITES:
                 tasks.add("ui-" + p.stem)
+            if p.stem in ("queue_check", "mock_llm", "e2e"):
+                tasks.add("queue")
             if p.stem in ("mock_llm", "e2e"):
                 tasks.add("e2e")
         elif f.startswith("Cargo."):

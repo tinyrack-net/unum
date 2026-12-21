@@ -1965,6 +1965,71 @@ class ContextUsage extends CoreEvent {
 
 enum ChatCommand { compact, help, resume }
 
+enum QueueAction { remove, edit, move, steer, pause, resume }
+
+class QueuedMessage {
+  const QueuedMessage(this.id, this.text, {this.attachments = const [], this.steer = false});
+  factory QueuedMessage.fromJson(Map<String, dynamic> j) => QueuedMessage(
+    j['id'],
+    j['text'],
+    steer: j['steer'],
+    attachments: [for (final file in j['attachments'] as List? ?? const []) ChatAttachment.fromJson(file)],
+  );
+  final String id, text;
+  final List<ChatAttachment> attachments;
+  final bool steer;
+
+  Map<String, dynamic> toJson() => {
+    'type': 'queue_add',
+    'id': id,
+    'text': text,
+    'steer': steer,
+    'attachments': [for (final file in attachments) file.id],
+  };
+}
+
+class QueueChange {
+  const QueueChange(this.revision, this.action, {this.id, this.text, this.index});
+  final int revision;
+  final QueueAction action;
+  final String? id, text;
+  final int? index;
+
+  Map<String, dynamic> toJson() => {
+    'type': 'queue_change',
+    'revision': revision,
+    'action': action.name,
+    'id': ?id,
+    'text': ?text,
+    'index': ?index,
+  };
+}
+
+class QueueChanged extends CoreEvent {
+  const QueueChanged(this.revision, this.paused, this.pending);
+  final int revision;
+  final bool paused;
+  final List<QueuedMessage> pending;
+}
+
+class QueueAck extends CoreEvent {
+  const QueueAck(this.id, [this.message]);
+  final String id;
+  final String? message;
+}
+
+class QueueError extends CoreEvent {
+  const QueueError(this.message);
+  final String message;
+}
+
+class QueueApplied extends CoreEvent {
+  const QueueApplied(this.id, this.item, this.steer);
+  final String id;
+  final UserItem item;
+  final bool steer;
+}
+
 sealed class CoreEvent {
   const CoreEvent();
 
@@ -1981,6 +2046,12 @@ sealed class CoreEvent {
       resultSeq: j['result_seq'] as int?,
       activity: j['activity'] == null ? null : TurnActivity.fromJson(j['activity']),
     ),
+    'queue_changed' => QueueChanged(j['revision'], j['paused'], [
+      for (final entry in j['pending'] as List) QueuedMessage.fromJson(entry),
+    ]),
+    'queue_ack' => QueueAck(j['id'], j['message']),
+    'queue_error' => QueueError(j['message']),
+    'queue_applied' => QueueApplied(j['id'], TranscriptItem.fromJson(j['item']) as UserItem, j['steer']),
     'compacted' => Compacted(Checkpoint.fromJson(j['checkpoint'])),
     'command_result' => CommandResult(j['text']),
     'context_changed' => const ContextChanged(),
@@ -2220,6 +2291,7 @@ class ChatConnection {
     _channel?.sink.add(
       jsonEncode({
         'type': 'open',
+        'queue': true,
         'id': id,
         'project': project,
         'request_id': requestId,
@@ -2262,6 +2334,18 @@ class ChatConnection {
       }),
     );
   }
+
+  void queueAdd(QueuedMessage message) {
+    final id = _openId;
+    final error = _opening || id == null ? currentMessages.errorConversation : _observer?.sendError(id);
+    if (error != null) {
+      _events.add(QueueAck(message.id, error));
+      return;
+    }
+    _channel?.sink.add(jsonEncode(message.toJson()));
+  }
+
+  void queueChange(QueueChange change) => _channel?.sink.add(jsonEncode(change.toJson()));
 
   void stop() => _channel?.sink.add(jsonEncode({'type': 'stop'}));
 

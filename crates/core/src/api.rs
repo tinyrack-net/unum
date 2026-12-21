@@ -688,6 +688,14 @@ async fn resolve_model(
     ))
 }
 
+pub(crate) async fn queue_deps(
+    app: &AppState,
+    conv: &Conversation,
+) -> anyhow::Result<(chat::TurnDeps, TurnModel)> {
+    let (llm_for, route) = resolve_model(app, Some(conv), None).await.map_err(anyhow::Error::msg)?;
+    Ok((turn_deps(app, conv, llm_for(conv.id)).await?, route))
+}
+
 /// Context usage of the next request of `conv` (or of a new conversation in
 /// `project`) with the model `llm_for` builds.
 async fn estimate_usage(
@@ -987,7 +995,7 @@ async fn chat_session(
             Ok(ClientToCore::Ping) => {
                 let _ = out_tx.send(CoreToClient::Pong).await;
             }
-            Ok(ClientToCore::Open { id, project, request_id, selection }) => {
+            Ok(ClientToCore::Open { id, project, request_id, selection, queue }) => {
                 changes.borrow_and_update();
                 subscribed = request_id.is_some();
                 if let Some(f) = forward.take() {
@@ -1021,6 +1029,11 @@ async fn chat_session(
                             activity: None,
                         })
                         .await;
+                    if queue {
+                        let _ = out_tx
+                            .send(CoreToClient::QueueChanged { revision: 0, paused: false, pending: vec![] })
+                            .await;
+                    }
                     if request_id.is_some() {
                         preview = Some(preview_context(
                             app.clone(),
@@ -1077,6 +1090,9 @@ async fn chat_session(
                         activity: opened.activity,
                     })
                     .await;
+                if queue {
+                    let _ = out_tx.send(opened.queue).await;
+                }
                 forward = Some(follow(opened.events, out_tx.clone(), lagged.clone()));
                 if request_id.is_some() && needs_projection {
                     preview = Some(preview_context(
@@ -1091,6 +1107,34 @@ async fn chat_session(
                 }
                 current = Some(conv);
                 open_failed = false;
+            }
+            Ok(ClientToCore::QueueAdd { id, text, attachments, steer }) => {
+                let message = match &current {
+                    Some(c) => c.queue_add(id, text, attachments, steer).await.err().map(|e| e.to_string()),
+                    None => Some("No conversation is open.".into()),
+                };
+                if message.is_none()
+                    && let Some(c) = &current
+                {
+                    c.wake_queue(&app);
+                }
+                let _ = out_tx.send(CoreToClient::QueueAck { id, message }).await;
+            }
+            Ok(ClientToCore::QueueChange { revision, action, id, text, index }) => {
+                let result = match &current {
+                    Some(c) => c.queue_change(revision, action, id, text, index).await,
+                    None => Err(anyhow::anyhow!("No conversation is open.")),
+                };
+                match result {
+                    Err(e) => {
+                        let _ = out_tx.send(CoreToClient::QueueError { message: e.to_string() }).await;
+                    }
+                    Ok(()) => {
+                        if let Some(c) = &current {
+                            c.wake_queue(&app);
+                        }
+                    }
+                }
             }
             Ok(input @ (ClientToCore::UserMessage { .. } | ClientToCore::ExecuteCommand { .. })) => {
                 use unum_proto::client::ChatCommand;
@@ -1177,8 +1221,10 @@ async fn chat_session(
                 ));
             }
             Ok(ClientToCore::Stop) => {
-                if let Some(c) = &current {
-                    c.stop();
+                if let Some(c) = &current
+                    && let Err(e) = c.stop_queue().await
+                {
+                    let _ = out_tx.send(CoreToClient::QueueError { message: e.to_string() }).await;
                 }
             }
             Ok(ClientToCore::Respond { request, response }) => {
@@ -1192,7 +1238,24 @@ async fn chat_session(
                     send_error(format!("{e:#}")).await;
                 }
             }
-            Err(e) => send_error(format!("bad message: {e}")).await,
+            Err(e) => {
+                // Invalid action/index or attachment IDs are queue failures,
+                // not turn errors. Preserve the add correlation ID if valid.
+                let frame = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
+                let error = match frame["type"].as_str() {
+                    Some("queue_change") => {
+                        CoreToClient::QueueError { message: "Invalid queue change".into() }
+                    }
+                    Some("queue_add") => match frame["id"].as_str().and_then(|id| id.parse().ok()) {
+                        Some(id) => {
+                            CoreToClient::QueueAck { id, message: Some("Invalid queued message".into()) }
+                        }
+                        None => CoreToClient::QueueError { message: "Invalid message ID".into() },
+                    },
+                    _ => CoreToClient::Error { message: format!("bad message: {e}") },
+                };
+                let _ = out_tx.send(error).await;
+            }
         }
     }
     if let Some(f) = forward.take() {

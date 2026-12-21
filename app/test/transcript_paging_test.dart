@@ -323,7 +323,10 @@ void main() {
     expect(pos.extentAfter, 0);
     for (final turn in [50, 25]) {
       pos.jumpTo(pos.minScrollExtent + 90);
+      // Let Android's viewport stretch settle before capturing the anchor.
+      // A single large pump only starts the stretch recovery animation.
       await t.dragFrom(const Offset(450, 220), const Offset(0, 140));
+      await t.pump();
       await t.pump(const Duration(milliseconds: 500));
       await t.pump();
       final anchor = find.text('Question $turn');

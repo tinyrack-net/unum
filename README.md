@@ -417,6 +417,21 @@ first pages, or inert media metadata from the client; embedded posters and
 PCM WAV waveforms do not require starting a player. Unavailable or oversized
 previews retain a type icon. No thumbnail is required for export.
 
+## Messages during a reply
+
+Send while Unum is working to queue a follow-up. Each follow-up starts its own
+turn, in order. Use the lightning button or Ctrl/Cmd+Enter to steer the current
+run instead. Steering takes effect at a model boundary, after the whole tool
+batch (including any outstanding user response), not by cancelling a request
+or undoing an action. If the run has already ended the message stays in the queue.
+
+The queue above the composer is shared across devices. Tap an item to edit it;
+its menu can move, remove or promote it to steering. Pause suspends delivery,
+not the current run. Stop, a failed turn or a server restart pauses pending work
+until you resume it. Attachments stay reserved until delivery or removal.
+Queued text is literal, not a slash command. The queue holds up to 100 messages
+and 1 MiB of text per conversation. Test with `scripts/test queue`.
+
 ## Conversation context
 
 The `LLM token usage` tracing event reports provider counters when available.

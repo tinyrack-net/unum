@@ -49,6 +49,9 @@ extension LocalizedMessages on AppLocalizations {
 
   // Older servers only return English messages. Preserve unknown diagnostics.
   String serverError(String message) => switch (message) {
+    'Queue changed. Try again.' || 'Message no longer queued' || 'Invalid queue position' => chatQueueChanged,
+    'Queue is full' => chatQueueFull,
+    'Conversation unavailable' => errorConversation,
     "Sign-in denied or expired" => authDenied,
     "Identity provider unavailable" => authUnavailable,
     "Too many sign-in attempts" => authRateLimit,

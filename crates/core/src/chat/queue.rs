@@ -1,0 +1,363 @@
+//! Queue edits, direct admission, steering and completion share `save`. Never
+//! hold that lock during an agent run. A wakeup is only a hint: recheck the
+//! head under the lock, even for a submit racing a previous turn's finish.
+use super::*;
+use anyhow::ensure;
+use sha2::{Digest, Sha256};
+use unum_proto::client::{PendingMessage, QueueAction};
+
+#[derive(Clone, Default)]
+pub(super) struct Queue {
+    revision: u64,
+    paused: bool,
+    pub(super) pending: Vec<PendingMessage>,
+}
+
+impl Queue {
+    pub(super) async fn load(db: &Db, id: Uuid) -> Result<Self> {
+        let Some(row) =
+            sqlx::query("SELECT revision,paused,pending FROM conversation_queues WHERE conversation_id=$1")
+                .bind(id.to_string())
+                .fetch_optional(&db.pool)
+                .await?
+        else {
+            return Ok(Self::default());
+        };
+        Ok(Self {
+            revision: row.try_get::<i64, _>("revision")?.try_into()?,
+            paused: row.try_get::<i64, _>("paused")? != 0,
+            pending: serde_json::from_str(&row.try_get::<String, _>("pending")?)?,
+        })
+    }
+    pub(super) fn event(&self) -> CoreToClient {
+        CoreToClient::QueueChanged {
+            revision: self.revision,
+            paused: self.paused,
+            pending: self.pending.clone(),
+        }
+    }
+    async fn write(&mut self, conn: &mut sqlx::AnyConnection, id: Uuid) -> Result<()> {
+        self.revision += 1;
+        sqlx::query("INSERT INTO conversation_queues(conversation_id,revision,paused,pending) VALUES ($1,$2,$3,$4) ON CONFLICT(conversation_id) DO UPDATE SET revision=excluded.revision, paused=excluded.paused, pending=excluded.pending")
+            .bind(id.to_string()).bind(self.revision as i64).bind(i64::from(self.paused)).bind(serde_json::to_string(&self.pending)?)
+            .execute(conn).await?;
+        Ok(())
+    }
+}
+
+pub(super) struct Promotion {
+    queue: Queue,
+    pub(super) item: TranscriptItem,
+    pub(super) message: Message,
+    id: Uuid,
+    steer: bool,
+}
+impl Promotion {
+    fn new(mut queue: Queue, index: usize, route: Option<TurnModel>, steer: bool) -> Result<Self> {
+        let PendingMessage { id, text, attachments, .. } = queue.pending.remove(index);
+        let message = user_message(&text, &attachments)?;
+        Ok(Self { queue, item: TranscriptItem::User { text, attachments, route }, message, id, steer })
+    }
+    pub(super) async fn write(&mut self, conn: &mut sqlx::AnyConnection, chat: Uuid) -> Result<()> {
+        self.queue.write(conn, chat).await?;
+        if let TranscriptItem::User { attachments, .. } = &self.item {
+            for file in attachments {
+                sqlx::query("UPDATE attachments SET conversation_id=$1,queued_for=NULL,created_at=$2 WHERE id=$3 AND queued_for=$1 AND removal='' RETURNING id")
+                    .bind(chat.to_string()).bind(now() as i64).bind(file.id.to_string()).fetch_one(&mut *conn).await?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn publish(self, c: &Conversation, st: &mut State) {
+        if matches!(&self.item, TranscriptItem::User{attachments,..} if !attachments.is_empty()) {
+            c.db.changed("files");
+        }
+        st.stored.history.push(self.message);
+        st.stored.usage = None;
+        st.stream = Default::default();
+        st.revision += 1;
+        c.publish_queue(st, self.queue);
+        c.emit_locked(st, CoreToClient::QueueApplied { id: self.id, item: self.item, steer: self.steer });
+    }
+}
+
+impl Conversation {
+    fn publish_queue(&self, st: &mut State, queue: Queue) {
+        st.queue = queue;
+        self.emit_locked(st, st.queue.event());
+    }
+    fn editable_queue(&self) -> Result<Queue> {
+        self.with(|st| {
+            ensure!(!self.ephemeral && !st.deleted && !st.stored.scheduled, "Conversation unavailable");
+            Ok(st.queue.clone())
+        })
+    }
+    async fn commit_queue(&self, mut tx: sqlx::Transaction<'_, sqlx::Any>, mut queue: Queue) -> Result<()> {
+        queue.write(&mut tx, self.id).await?;
+        tx.commit().await?;
+        self.with(|st| self.publish_queue(st, queue));
+        Ok(())
+    }
+    pub(crate) async fn queue_add(&self, id: Uuid, text: String, ids: Vec<Uuid>, steer: bool) -> Result<()> {
+        let _guard = self.save.lock().await;
+        let mut queue = self.editable_queue()?;
+        ensure!(!text.trim().is_empty() || !ids.is_empty(), "Message is empty");
+        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&(&text, &ids, steer))?));
+        let mut tx = self.db.pool.begin().await?;
+        let existing = sqlx::query_scalar::<_, String>(
+            "SELECT digest FROM queue_receipts WHERE conversation_id=$1 AND id=$2",
+        )
+        .bind(self.id.to_string())
+        .bind(id.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(previous) = existing {
+            ensure!(previous == digest, "Message ID already used");
+            return Ok(());
+        }
+        ensure!(
+            queue.pending.len() < 100
+                && queue.pending.iter().map(|m| m.text.len()).sum::<usize>() + text.len() <= 1024 * 1024,
+            "Queue is full"
+        );
+        let attachments = crate::attachments::Attachments::reserve(&mut tx, self.id, &ids, true).await?;
+        sqlx::query("INSERT INTO queue_receipts(conversation_id,id,digest) VALUES ($1,$2,$3)")
+            .bind(self.id.to_string())
+            .bind(id.to_string())
+            .bind(digest)
+            .execute(&mut *tx)
+            .await?;
+        queue.pending.push(PendingMessage { id, text, attachments, steer });
+        self.commit_queue(tx, queue).await
+    }
+    pub(crate) async fn queue_change(
+        &self,
+        revision: u64,
+        action: QueueAction,
+        id: Option<Uuid>,
+        text: Option<String>,
+        index: Option<usize>,
+    ) -> Result<()> {
+        let _guard = self.save.lock().await;
+        let mut queue = self.editable_queue()?;
+        ensure!(queue.revision == revision, "Queue changed. Try again.");
+        let mut tx = self.db.pool.begin().await?;
+        let pos = || queue.pending.iter().position(|m| Some(m.id) == id).context("Message no longer queued");
+        match action {
+            QueueAction::Pause => queue.paused = true,
+            QueueAction::Resume => queue.paused = false,
+            QueueAction::Move => {
+                let to = index.filter(|i| *i < queue.pending.len()).context("Invalid queue position")?;
+                let item = queue.pending.remove(pos()?);
+                queue.pending.insert(to, item);
+            }
+            QueueAction::Steer => {
+                let i = pos()?;
+                queue.pending[i].steer = true;
+            }
+            QueueAction::Edit => {
+                let i = pos()?;
+                let text = text.context("Missing message")?;
+                ensure!(
+                    !text.trim().is_empty() || !queue.pending[i].attachments.is_empty(),
+                    "Message is empty"
+                );
+                queue.pending[i].text = text;
+                ensure!(
+                    queue.pending.iter().map(|m| m.text.len()).sum::<usize>() <= 1024 * 1024,
+                    "Queue is full"
+                );
+            }
+            QueueAction::Remove => {
+                let item = queue.pending.remove(pos()?);
+                for file in item.attachments {
+                    sqlx::query("UPDATE attachments SET queued_for=NULL WHERE id=$1 AND queued_for=$2")
+                        .bind(file.id.to_string())
+                        .bind(self.id.to_string())
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                if queue.pending.is_empty() {
+                    queue.paused = false;
+                }
+            }
+        }
+        self.commit_queue(tx, queue).await
+    }
+    pub(super) async fn pause_locked(&self) -> Result<()> {
+        let Some(mut queue) = self.with(|st| {
+            (!st.deleted && !st.queue.paused && !st.queue.pending.is_empty()).then(|| st.queue.clone())
+        }) else {
+            return Ok(());
+        };
+        queue.paused = true;
+        self.commit_queue(self.db.pool.begin().await?, queue).await
+    }
+    pub(crate) async fn stop_queue(&self) -> Result<()> {
+        let _guard = self.save.lock().await;
+        self.stop();
+        self.pause_locked().await
+    }
+    pub(crate) async fn apply_steering(&self) -> Result<bool> {
+        if !self.with(|st| st.queue.pending.iter().any(|m| m.steer)) {
+            return Ok(false);
+        }
+        let guard = self.save.lock().await;
+        let Some((queue, i)) = self.with(|st| {
+            if st.deleted || st.activity.is_none() || st.queue.paused || *self.stop.borrow() {
+                return None;
+            }
+            let i = st.queue.pending.iter().position(|m| m.steer)?;
+            Some((st.queue.clone(), i))
+        }) else {
+            return Ok(false);
+        };
+        let promotion = Promotion::new(queue, i, self.route(), true)?;
+        self.save_locked(&guard, None, &[], None, Some(promotion)).await?;
+        Ok(true)
+    }
+    fn ready(&self) -> bool {
+        self.with(|st| {
+            !st.deleted && st.activity.is_none() && !st.queue.paused && !st.queue.pending.is_empty()
+        })
+    }
+    async fn next_turn(&self, app: &Arc<crate::App>) -> Result<Option<TurnDeps>> {
+        let guard = self.save.lock().await;
+        if !self.ready() {
+            return Ok(None);
+        }
+        let attempt = async {
+            let (deps, route) = crate::api::queue_deps(app, self).await?;
+            let head = Promotion::new(self.editable_queue()?, 0, Some(route), false)?;
+            prepare_locked(self, &guard, None, false, None, Some(head)).await?;
+            Ok::<_, anyhow::Error>(deps)
+        }
+        .await;
+        match attempt {
+            Ok(deps) => Ok(Some(deps)),
+            Err(e) => {
+                self.pause_locked().await?;
+                self.notify(CoreToClient::QueueError { message: e.to_string() });
+                Err(e)
+            }
+        }
+    }
+    pub(crate) fn wake_queue(self: &Arc<Self>, app: &Arc<crate::App>) {
+        if !self.ready() {
+            return;
+        }
+        let (conv, app) = (self.clone(), app.clone());
+        tokio::spawn(async move {
+            match conv.next_turn(&app).await {
+                Ok(Some(deps)) => {
+                    let _ = execute_turn(conv, deps, None, None).await;
+                }
+                Err(e) => warn!("queue admission failed: {e:#}"),
+                Ok(None) => {}
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn route() -> TurnModel {
+        TurnModel { provider: Uuid::nil(), model: "mock".into(), context_window: None }
+    }
+    async fn start(c: &Conversation) -> Result<()> {
+        prepare_turn(c, "first".into(), None, route(), false, vec![]).await
+    }
+
+    #[tokio::test]
+    async fn atomic_steering_reservations_and_replay() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let files =
+            crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
+        let chats = Conversations::load(db.clone()).await?;
+        let c = chats.create("test", None).await?;
+        start(&c).await?;
+        let file = files.upload("test.txt", b"test".to_vec()).await?;
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        c.queue_add(a, "later".into(), vec![], false).await?;
+        assert!(c.queue_add(b, "now".into(), vec![file.id, Uuid::new_v4()], true).await.is_err());
+        c.queue_add(b, "now".into(), vec![file.id], true).await?;
+        c.queue_add(b, "now".into(), vec![file.id], true).await?;
+        assert!(c.queue_add(b, "changed".into(), vec![file.id], true).await.is_err());
+        sqlx::query("UPDATE attachments SET created_at=0").execute(&db.pool).await?;
+        assert_eq!(files.expire().await?, 0);
+        assert!(!files.discard(file.id).await?);
+        assert!(files.claim(c.id, &[file.id]).await.is_err());
+        assert!(files.list(c.id).await?.is_empty());
+        let mut events = c.open().events;
+        sqlx::query(
+            "CREATE TRIGGER fail BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END",
+        )
+        .execute(&db.pool)
+        .await?;
+        assert!(c.apply_steering().await.is_err());
+        assert_eq!(c.active_history().2.len(), 1);
+        assert_eq!(c.open().items.len(), 1);
+        assert_eq!(Queue::load(&db, c.id).await?.pending.len(), 2);
+        assert!(files.list(c.id).await?.is_empty());
+        assert!(events.try_recv().is_err());
+        sqlx::query("DROP TRIGGER fail").execute(&db.pool).await?;
+        assert!(c.apply_steering().await?);
+        assert!(!c.apply_steering().await?);
+        assert!(
+            matches!(events.try_recv()?,CoreToClient::QueueChanged{revision:3,pending,..} if pending.len()==1 && pending[0].id==a)
+        );
+        assert!(matches!(events.try_recv()?,CoreToClient::QueueApplied{id,steer:true,..} if id==b));
+        assert_eq!(files.list(c.id).await?.len(), 1);
+        let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
+        restored.queue_add(b, "now".into(), vec![file.id], true).await?;
+        assert!(
+            matches!(restored.open().queue,CoreToClient::QueueChanged{revision:4,paused:true,pending} if pending.len()==1 && pending[0].id==a)
+        );
+        assert_eq!(restored.active_history().2.iter().filter(|m| m.role == "user").count(), 2);
+        assert_eq!(entries::users(&restored.open().items), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn revisions_stop_and_followup_order() -> Result<()> {
+        use QueueAction::*;
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let c = chats.create("test", None).await?;
+        start(&c).await?;
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        c.queue_add(a, "later".into(), vec![], false).await?;
+        c.queue_add(b, "second".into(), vec![], false).await?;
+        let (edit, stale) = tokio::join!(biased; c.queue_change(2,Edit,Some(b),Some("edited".into()),None),c.queue_change(2,Remove,Some(a),None,None));
+        edit?;
+        assert!(stale.is_err());
+        c.queue_change(3, Move, Some(b), None, Some(0)).await?;
+        c.queue_change(4, Steer, Some(b), None, None).await?;
+        c.stop_queue().await?;
+        assert!(!c.apply_steering().await?);
+        c.finish(Some(TurnOutcome::Completed)).await?;
+        assert!(!c.ready());
+        assert!(start(&c).await.is_err());
+        c.queue_change(6, Resume, None, None, None).await?;
+        assert!(c.ready());
+        let mut events = c.open().events;
+        {
+            let guard = c.save.lock().await;
+            let head = Promotion::new(c.editable_queue()?, 0, Some(route()), false)?;
+            prepare_locked(&c, &guard, None, false, None, Some(head)).await?;
+        }
+        assert!(matches!(events.try_recv()?, CoreToClient::QueueChanged { revision: 8, .. }));
+        assert!(
+            matches!(events.try_recv()?,CoreToClient::QueueApplied{id,steer:false,item:TranscriptItem::User{text,..}} if id==b && text=="edited")
+        );
+        assert!(matches!(events.try_recv()?, CoreToClient::Activity { .. }));
+        c.finish(Some(TurnOutcome::Failed)).await?;
+        let q = Queue::load(&db, c.id).await?;
+        assert!(q.paused && q.pending.len() == 1 && q.pending[0].id == a);
+        c.queue_change(q.revision, Remove, Some(a), None, None).await?;
+        c.queue_add(a, "later".into(), vec![], false).await?;
+        assert!(c.editable_queue()?.pending.is_empty());
+        Ok(())
+    }
+}

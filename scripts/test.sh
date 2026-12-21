@@ -13,6 +13,7 @@ export PYTHONUNBUFFERED=1
 declare -A SUITES=(
   [external]='scripts/external-check.sh --reserved'
   [e2e]='uv run -q scripts/e2e.py "$BASE" DEV-SETUP'
+  [queue]='uv run -q scripts/queue_check.py "$BASE" DEV-SETUP'
   [vault]='scripts/vault-check.sh'
   [browser]='scripts/browser-check.sh'
   [mcp-refresh]='uv run -q scripts/mcp_refresh_check.py'
@@ -39,7 +40,7 @@ declare -A SUITES=(
 )
 # android and desktop-windows run on the Windows host (WSL2 with Windows
 # interop only); on other hosts they are skipped.
-ORDER=(android desktop-windows desktop-linux ui-subagents ui-instructions ui-history ui-context ui-drop ui-files ui-models ui-flows ui-tour ui-tour-settings ui-tour-settings-extra e2e ui-flows-phone ui-requests ui-mcp ui-browser ui-projects ui-motion browser vault mcp-refresh)
+ORDER=(android desktop-windows desktop-linux ui-subagents ui-instructions ui-history ui-context ui-drop ui-files ui-models ui-flows ui-tour ui-tour-settings ui-tour-settings-extra e2e queue ui-flows-phone ui-requests ui-mcp ui-browser ui-projects ui-motion browser vault mcp-refresh)
 
 full=1
 if (($#)); then
