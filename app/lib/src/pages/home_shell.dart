@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../device/window_frame.dart';
 
 import 'dart:async';
 import 'dart:math' show pi;
@@ -54,14 +55,23 @@ class HomeShell extends StatefulWidget {
   }
 
   /// Opens the phone drawer or toggles the desktop sidebar.
+  static Widget _toggle(BuildContext context) =>
+      TRAppShellSidebarToggle(icon: const Icon(LucideIcons.panelLeft), label: context.l10n.homeToggleSidebar);
+
   static Widget get menuButton => Builder(
-    builder: (context) => Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const _MenuTrigger(),
-        TRAppShellSidebarToggle(icon: Icon(LucideIcons.panelLeft), label: context.l10n.homeToggleSidebar),
-      ],
-    ),
+    builder: (context) {
+      final shell = context.findAncestorStateOfType<_HomeShellState>();
+      if (WindowPane.integrated(context) && shell != null) {
+        return ListenableBuilder(
+          listenable: shell._shell,
+          builder: (context, _) {
+            if (shell._shell.sidebarMode == TRAppShellSidebarMode.expanded) return const SizedBox.shrink();
+            return WindowPane.leading(_toggle(context), paneWidth: MediaQuery.sizeOf(context).width);
+          },
+        );
+      }
+      return Row(mainAxisSize: MainAxisSize.min, children: [const _MenuTrigger(), _toggle(context)]);
+    },
   );
 
   @override
@@ -430,22 +440,31 @@ class _Sidebar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: TRFloatingPane(
+          child: WindowPane(
             header: TRPaneHeader(
-              title: Row(
-                spacing: TRSpacing.medium,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const _Logo(),
-                  Flexible(
-                    child: TRText(
-                      session.status?.name ?? 'Unum',
-                      variant: TRTextVariant.headingSm,
-                      truncate: true,
+              leadingAlignment: TRPaneHeaderLeadingAlignment.box,
+              leading: WindowPane.integrated(context)
+                  ? WindowPane.leading(
+                      HomeShell._toggle(context),
+                      paneWidth: TRMeasurements.sidebarCompactWidth,
+                    )
+                  : null,
+              title: WindowPane.integrated(context)
+                  ? const SizedBox.shrink()
+                  : Row(
+                      spacing: TRSpacing.medium,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const _Logo(),
+                        Flexible(
+                          child: TRText(
+                            session.status?.name ?? 'Unum',
+                            variant: TRTextVariant.headingSm,
+                            truncate: true,
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                ],
-              ),
               actions: [
                 if (mobile)
                   TRAppShellClose(icon: Icon(LucideIcons.x), label: context.l10n.homeCloseNavigation)

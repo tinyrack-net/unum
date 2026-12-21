@@ -1,3 +1,5 @@
+import 'dart:ui' show AppExitResponse;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
@@ -12,6 +14,7 @@ import 'src/demo/demo_panel.dart';
 import 'src/demo/demo_session.dart';
 import 'src/l10n/localization.dart';
 import 'src/device/desktop.dart';
+import 'src/device/mac_menu.dart';
 import 'src/device/window_frame.dart';
 import 'src/device/mobile_preview.dart';
 import 'src/router.dart';
@@ -61,10 +64,25 @@ class _DemoHostState extends State<DemoHost> {
   late final previewLocale = LocaleController.preview(widget.locale.value);
   ThemeMode theme = ThemeMode.system;
   bool booted = false;
+  AppLifecycleListener? _macLifecycle;
   @override
   void initState() {
     super.initState();
     widget.session.toggleDemo = enter;
+    final device = widget.session.device;
+    if (device.menu != null) {
+      _macLifecycle = AppLifecycleListener(
+        onResume: () {
+          for (final login in device.link.features.whereType<MacLoginFeature>()) {
+            device.link.refreshSystemSetting(login);
+          }
+        },
+        onExitRequested: () async {
+          await device.shutdown();
+          return AppExitResponse.exit;
+        },
+      );
+    }
     if (widget.initial case final initial?) {
       select(initial);
     } else {
@@ -113,6 +131,7 @@ class _DemoHostState extends State<DemoHost> {
 
   @override
   void dispose() {
+    _macLifecycle?.dispose();
     demo?.dispose();
     previewLocale.dispose();
     widget.session.toggleDemo = null;
@@ -162,6 +181,9 @@ class _UnumAppState extends State<UnumApp> {
   void initState() {
     super.initState();
     if (widget.session.isDemo) return;
+    widget.session.device.menu?.openSettings = () {
+      if (widget.session.stage == AppStage.ready) _router.go(Routes.settings);
+    };
     widget.session.activity.open = (id) => _router.go(Routes.conversation(id));
     _updates.start(
       () => _router.routerDelegate.navigatorKey.currentState?.overlay?.context,
@@ -171,6 +193,7 @@ class _UnumAppState extends State<UnumApp> {
 
   @override
   void dispose() {
+    widget.session.device.menu?.openSettings = null;
     widget.session.activity.open = null;
     _updates.dispose();
     _toasts.dispose();
@@ -193,6 +216,7 @@ class _UnumAppState extends State<UnumApp> {
       builder: (context, child) {
         if (currentMessages.localeName != context.l10n.localeName) {
           currentMessages = context.l10n;
+          widget.session.device.menu?.refresh();
           for (final tray in widget.session.device.link.features.whereType<TrayFeature>()) {
             tray.refreshLanguage();
           }

@@ -6,6 +6,7 @@ import 'desktop.dart';
 import 'device_link.dart';
 import 'feature.dart';
 import 'location.dart';
+import 'mac_menu.dart';
 import 'local_server.dart';
 import 'this_computer.dart';
 
@@ -26,21 +27,19 @@ class DeviceFeatures {
 
   static DeviceFeatures create({required Future<void> Function() quit, LocalServer? localServer}) {
     final features = <PlatformFeature>[];
+    final link = DeviceLink(features);
     ThisComputer? computer;
     if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
       computer = ThisComputer();
       features.addAll([TrayFeature(onQuit: quit), LaunchAtLoginFeature()]);
-    } else if (!kIsWeb && Platform.isMacOS && kReleaseMode && ThisComputer.bundled) {
-      computer = ThisComputer();
+    } else if (!kIsWeb && Platform.isMacOS) {
+      if (kReleaseMode && ThisComputer.bundled) computer = ThisComputer();
+      features.addAll([MacMenuFeature(link, computer), MacLoginFeature()]);
     }
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       features.add(LocationFeature());
     }
-    return DeviceFeatures._(
-      DeviceLink(features),
-      computer,
-      computer == null ? null : localServer ?? LocalServer(),
-    );
+    return DeviceFeatures._(link, computer, computer == null ? null : localServer ?? LocalServer());
   }
 
   Future<void> init() async {
@@ -48,11 +47,23 @@ class DeviceFeatures {
     await link.init();
   }
 
+  MacMenuFeature? get menu => link.features.whereType<MacMenuFeature>().firstOrNull;
+  Future<void>? _stopping;
+  Future<void> shutdown() => _stopping ??= _shutdown();
+
+  Future<void> _shutdown() async {
+    menu?.dispose();
+    try {
+      await computer?.stop();
+    } finally {
+      link.dispose();
+      await server?.stop();
+    }
+  }
+
   /// Stops what runs in the background, then exits.
   static Future<void> quitApp(DeviceFeatures f) async {
-    await f.computer?.stop();
-    f.link.dispose();
-    await f.server?.stop();
+    await f.shutdown();
     exit(0);
   }
 }

@@ -1,4 +1,5 @@
 import '../queries.dart';
+import '../device/window_frame.dart';
 import '../settings_framework.dart';
 
 import 'package:unum_app/src/l10n/localization.dart';
@@ -140,9 +141,14 @@ class _SettingsIndexState extends State<_SettingsIndex> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    return TRFloatingPane(
+    return WindowPane(
       header: TRPaneHeader(
-        leading: const _SettingsBack(),
+        leadingAlignment: WindowPane.integrated(context)
+            ? TRPaneHeaderLeadingAlignment.box
+            : TRPaneHeaderLeadingAlignment.glyph,
+        leading: WindowPane.integrated(context)
+            ? WindowPane.leading(const _SettingsBack(), paneWidth: TRMeasurements.measureLg)
+            : const _SettingsBack(),
         title: Text(l.settingsTitle),
         actions: [
           TRIconButton(

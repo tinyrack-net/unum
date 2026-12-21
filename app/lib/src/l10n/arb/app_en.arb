@@ -751,6 +751,11 @@
       }
     }
   },
+  "macMenuTitle": "Keep running in the menu bar",
+  "macMenuDescription": "Closing the window keeps Unum running. Choose Quit Unum to stop it.",
+  "macQuit": "Quit Unum",
+  "macLoginDescription": "Unum opens at login. If the menu bar is enabled, the window stays hidden.",
+  "macLoginApproval": "Allow Unum in System Settings → General → Login Items.",
   "desktopKeepRunningInTheTray": "Keep running in the tray",
   "desktopClosingTheWindowKeepsUnumInThe": "Unum keeps running in the system tray and can still use this computer after you close the window.",
   "desktopOpenUnum": "Open Unum",
