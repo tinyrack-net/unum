@@ -194,11 +194,46 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
+  // Keep the normal draft (including selection and files) entirely separate.
+  // Wait for the socket reservation before presenting an editable field.
+  final _editInput = TextEditingController();
+  final _editFocus = FocusNode();
+  String? _requestingEdit;
+  QueuedMessage? _editing;
+  String? _savingEdit;
+
+  void _clearEdit() {
+    _requestingEdit = null;
+    _editing = null;
+    _savingEdit = null;
+  }
+
+  void _cancelEdit() {
+    final item = _editing;
+    if (item == null || _savingEdit != null) return;
+    _changeQueue(_queue, QueueChange(_queue.revision, QueueAction.cancelEdit, id: item.id));
+    setState(_clearEdit);
+    _inputFocus.requestFocus();
+  }
+
+  void _saveEdit() {
+    final item = _editing;
+    final text = _editInput.text.trim();
+    if (item == null || _savingEdit != null || !_synced || (text.isEmpty && item.attachments.isEmpty)) return;
+    if (text == item.text) return _cancelEdit();
+    setState(() => _savingEdit = text);
+    _changeQueue(_queue, QueueChange(_queue.revision, QueueAction.edit, id: item.id, text: text));
+  }
+
   void _changeQueue(QueueChanged snapshot, QueueChange change) {
     if (!mounted) return;
     if (!_synced || !identical(snapshot, _queue)) {
       TRToast.show(context, message: context.l10n.chatQueueChanged, variant: TRStatusVariant.danger);
       return;
+    }
+    if (change.action == QueueAction.beginEdit) {
+      if (_requestingEdit != null || _editing != null) return;
+      setState(() => _requestingEdit = change.id);
     }
     _write((conn) => conn.queueChange(change));
   }
@@ -228,6 +263,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   void _interrupted() {
+    _clearEdit();
     if (_adding != null && _adding!.draft == _current && _open != null) {
       _checkingAdd = true;
     } else {
@@ -336,7 +372,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   int _resultSeq = 0;
 
   void _refreshResult() {
-    if (_synced && !_running) setState(() => _openChat(reconnect: true));
+    if (_synced && !_running && _editing == null && _requestingEdit == null) {
+      setState(() => _openChat(reconnect: true));
+    }
   }
 
   /// The conversation's model; null for a new chat, which starts with the
@@ -405,6 +443,21 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   bool _lastSlash = false;
 
   KeyEventResult _commandKey(FocusNode node, KeyEvent event) {
+    if (_editing != null) {
+      if (_editInput.value.composing.isValid || event is! KeyDownEvent) return KeyEventResult.ignored;
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        _cancelEdit();
+        return KeyEventResult.handled;
+      }
+      if (trChatComposerEnterSends(defaultTargetPlatform) &&
+          !HardwareKeyboard.instance.isShiftPressed &&
+          (event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+        _saveEdit();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
     if (_input.value.composing.isValid) return KeyEventResult.ignored;
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.tab &&
@@ -487,6 +540,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _sub?.cancel();
     _conn?.close();
     _commands.dispose();
+    _editInput.dispose();
+    _editFocus.dispose();
     _input.dispose();
     _unbindChat?.call();
     _modelMenu.dispose();
@@ -565,6 +620,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     // Leaving before recovery means the pending turn cannot be checked.
     if (!_synced && _sending?.draft == _current) _finishSend(accepted: false);
     if (_checkingAdd) _finishAdd(accepted: false);
+    _clearEdit();
     _queue = const QueueChanged(0, false, []);
     _bindDraft(id);
     _open = id;
@@ -732,10 +788,33 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               variant: TRStatusVariant.danger,
             );
           }
+        case QueueEditing(:final id):
+          if (_requestingEdit != id) return;
+          _requestingEdit = null;
+          final item = _queue.pending.where((m) => m.id == id).firstOrNull;
+          if (item == null) {
+            _changeQueue(_queue, QueueChange(_queue.revision, QueueAction.cancelEdit, id: id));
+            return;
+          }
+          _editing = item;
+          _editInput.value = TextEditingValue(
+            text: item.text,
+            selection: TextSelection.collapsed(offset: item.text.length),
+          );
+          _editFocus.requestFocus();
         case QueueError(:final message):
+          _requestingEdit = null;
+          _savingEdit = null;
           TRToast.show(context, message: context.l10n.serverError(message), variant: TRStatusVariant.danger);
         case QueueChanged():
           _queue = e;
+          if (_editing case final editing?) {
+            final updated = e.pending.where((m) => m.id == editing.id).firstOrNull;
+            if (updated == null || updated.text == _savingEdit) {
+              _clearEdit();
+              _inputFocus.requestFocus();
+            }
+          }
           final accepted = e.pending.any((item) => item.id == _adding?.message.id);
           if (accepted || _checkingAdd) _finishAdd(accepted: accepted);
         case QueueApplied(:final id, :final item):
@@ -1080,7 +1159,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (floating) _measureComposer();
     final ready =
         _sending == null && _adding == null && _synced && !missingProject && (!queueing || _open != null);
-    final canAttach = !secureEntry && !_needsModel && !widget.session.isDemo;
+    final canAttach = _editing == null && !secureEntry && !_needsModel && !widget.session.isDemo;
     final canSend = ready && _draft.ready;
     final choices = !secureEntry && !queueing && canSend && !_input.value.composing.isValid
         ? suggestions(_input.text)
@@ -1246,158 +1325,152 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                           enabled: !_running,
                                         ),
                                       ),
-                                    if (queue.pending.isNotEmpty || queue.paused)
-                                      TRSurface(
-                                        child: QueuePanel(
-                                          key: ValueKey(_open),
-                                          running: _running,
-                                          queue: queue,
-                                          onChange: _synced ? (change) => _changeQueue(queue, change) : null,
-                                        ),
-                                      ),
-                                    TRInlineSuggestions<ChatCommand>(
-                                      controller: _commands,
-                                      open: choices.isNotEmpty,
-                                      sessionKey: _input.text,
-                                      semanticLabel: context.l10n.commandSuggestions,
-                                      acceptOnTab: false,
-                                      items: [
-                                        for (final command in choices)
-                                          TRInlineSuggestionItem(
-                                            value: command,
-                                            label: command.label,
-                                            description: command.description,
-                                            leading: Icon(
-                                              command == ChatCommand.help
-                                                  ? LucideIcons.circleHelp
-                                                  : LucideIcons.terminal,
-                                            ),
-                                            matchedIndices: List.generate(_input.text.length, (i) => i),
+                                    if (_editing case final item?)
+                                      QueueEditor(
+                                        item: item,
+                                        controller: _editInput,
+                                        focus: _editFocus,
+                                        enabled: _synced && _savingEdit == null,
+                                        onSave: _saveEdit,
+                                        onCancel: _cancelEdit,
+                                        onStop: _running && _synced && !_stopping ? _stop : null,
+                                      )
+                                    else ...[
+                                      if (queue.pending.isNotEmpty || queue.paused)
+                                        TRSurface(
+                                          child: QueuePanel(
+                                            key: ValueKey(_open),
+                                            running: _running,
+                                            queue: queue,
+                                            onChange: _synced && _requestingEdit == null && !secureEntry
+                                                ? (change) => _changeQueue(queue, change)
+                                                : null,
                                           ),
-                                      ],
-                                      onSelected: (item) {
-                                        _input.clear();
-                                        _send(item.label);
-                                        _inputFocus.requestFocus();
-                                      },
-                                      child: ChatPaste(
-                                        focus: _inputFocus,
-                                        controller: _input,
-                                        draft: canAttach ? _draft : null,
-                                        builder: (menu, content) => ValueListenableBuilder(
-                                          valueListenable: _input,
-                                          builder: (context, value, _) {
-                                            final showActions =
-                                                _running &&
-                                                !secureEntry &&
-                                                (value.text.trim().isNotEmpty || _draft.hasFiles);
-                                            return TRChatComposer(
-                                              adaptive: true,
-                                              expanded: showActions,
-                                              sendWhileComposing: true,
-                                              contextMenuBuilder: menu,
-                                              contentInsertionConfiguration: content,
-                                              leading: secureEntry || widget.session.isDemo
-                                                  ? null
-                                                  : _draft.menu(context),
-                                              attachments: _draft.chips(context),
-                                              canSendEmpty: _draft.hasFiles && _draft.ready,
-                                              accessory: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                spacing: TRSpacing.small,
-                                                children: [
-                                                  ContextMeter(
-                                                    usage: _meter.usage,
-                                                    onReady: (open) => widget.session.onScenario(
-                                                      context,
-                                                      'chat.context',
-                                                      open,
-                                                    ),
-                                                    compact: !ready || queueing || secureEntry
-                                                        ? null
-                                                        : () => _send('/compact'),
-                                                  ),
-                                                  if (showActions) ...[
-                                                    TextFieldTapRegion(
-                                                      child: TRIconButton(
-                                                        appearance: TRAppearance.ghost,
-                                                        label: trChatComposerEnterSends(defaultTargetPlatform)
-                                                            ? context.l10n.chatSteerShortcut
-                                                            : context.l10n.chatSteer,
-                                                        icon: const Icon(LucideIcons.zap),
-                                                        onPressed: canSend
-                                                            ? () {
-                                                                final text = _input.text.trim();
-                                                                if (!_synced ||
-                                                                    !_running ||
-                                                                    !_draft.ready ||
-                                                                    _adding != null ||
-                                                                    (text.isEmpty && !_draft.hasFiles)) {
-                                                                  return;
-                                                                }
-                                                                _input.clear();
-                                                                _send(text, steer: true);
-                                                              }
-                                                            : null,
-                                                      ),
-                                                    ),
-                                                    TextFieldTapRegion(
-                                                      child: TRIconButton(
-                                                        label: context.l10n.chatStop,
-                                                        icon: const Icon(LucideIcons.square),
-                                                        onPressed: _synced && !_stopping ? _stop : null,
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ],
+                                        ),
+                                      TRInlineSuggestions<ChatCommand>(
+                                        controller: _commands,
+                                        open: choices.isNotEmpty,
+                                        sessionKey: _input.text,
+                                        semanticLabel: context.l10n.commandSuggestions,
+                                        acceptOnTab: false,
+                                        items: [
+                                          for (final command in choices)
+                                            TRInlineSuggestionItem(
+                                              value: command,
+                                              label: command.label,
+                                              description: command.description,
+                                              leading: Icon(
+                                                command == ChatCommand.help
+                                                    ? LucideIcons.circleHelp
+                                                    : LucideIcons.terminal,
                                               ),
-                                              sendLabel: queueing
-                                                  ? context.l10n.chatEnqueue
-                                                  : context.l10n.requestSend,
-                                              stopLabel: context.l10n.chatStop,
-                                              controller: _input,
-                                              focusNode: _inputFocus,
-                                              enabled: !secureEntry,
-                                              running: _running && !showActions,
-                                              showStopProgress: _synced && !_approvalNeeded.value,
-                                              onStop: _synced && !_stopping ? _stop : null,
-                                              // The draft stays editable while the socket reconnects.
-                                              sendEnabled: canSend,
-                                              placeholder: secureEntry
-                                                  ? (_items.whereType<_RequestItem>().any(
-                                                          (i) =>
-                                                              i.state is RequestPending &&
-                                                              i.request is BrowserHelpRequest,
-                                                        )
-                                                        ? context.l10n.chatOpenTheBrowserAbove
-                                                        : context.l10n.chatUseTheSecureFormAbove)
-                                                  : queueing
-                                                  ? context.l10n.chatQueueHint
-                                                  : context.l10n.chatMessageUnum,
-                                              onSend: (text) {
-                                                // The composer clears its field before calling onSend.
-                                                if (queueing) {
-                                                  final keys = HardwareKeyboard.instance;
+                                              matchedIndices: List.generate(_input.text.length, (i) => i),
+                                            ),
+                                        ],
+                                        onSelected: (item) {
+                                          _input.clear();
+                                          _send(item.label);
+                                          _inputFocus.requestFocus();
+                                        },
+                                        child: ChatPaste(
+                                          focus: _inputFocus,
+                                          controller: _input,
+                                          draft: canAttach ? _draft : null,
+                                          builder: (menu, content) => ValueListenableBuilder(
+                                            valueListenable: _input,
+                                            builder: (context, value, _) {
+                                              final showActions =
+                                                  _running &&
+                                                  !secureEntry &&
+                                                  (value.text.trim().isNotEmpty || _draft.hasFiles);
+                                              return TRChatComposer(
+                                                adaptive: true,
+                                                expanded: showActions,
+                                                sendWhileComposing: true,
+                                                contextMenuBuilder: menu,
+                                                contentInsertionConfiguration: content,
+                                                leading: secureEntry || widget.session.isDemo
+                                                    ? null
+                                                    : _draft.menu(context),
+                                                attachments: _draft.chips(context),
+                                                canSendEmpty: _draft.hasFiles && _draft.ready,
+                                                accessory: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  spacing: TRSpacing.small,
+                                                  children: [
+                                                    ContextMeter(
+                                                      usage: _meter.usage,
+                                                      onReady: (open) => widget.session.onScenario(
+                                                        context,
+                                                        'chat.context',
+                                                        open,
+                                                      ),
+                                                      compact: !ready || queueing || secureEntry
+                                                          ? null
+                                                          : () => _send('/compact'),
+                                                    ),
+                                                    if (showActions) ...[
+                                                      TextFieldTapRegion(
+                                                        child: TRIconButton(
+                                                          label: context.l10n.chatStop,
+                                                          icon: const Icon(LucideIcons.square),
+                                                          onPressed: _synced && !_stopping ? _stop : null,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ],
+                                                ),
+                                                sendLabel: queueing
+                                                    ? context.l10n.chatEnqueue
+                                                    : context.l10n.requestSend,
+                                                stopLabel: context.l10n.chatStop,
+                                                controller: _input,
+                                                focusNode: _inputFocus,
+                                                enabled: !secureEntry,
+                                                running: _running && !showActions,
+                                                showStopProgress: _synced && !_approvalNeeded.value,
+                                                onStop: _synced && !_stopping ? _stop : null,
+                                                // The draft stays editable while the socket reconnects.
+                                                sendEnabled: canSend,
+                                                placeholder: secureEntry
+                                                    ? (_items.whereType<_RequestItem>().any(
+                                                            (i) =>
+                                                                i.state is RequestPending &&
+                                                                i.request is BrowserHelpRequest,
+                                                          )
+                                                          ? context.l10n.chatOpenTheBrowserAbove
+                                                          : context.l10n.chatUseTheSecureFormAbove)
+                                                    : queueing
+                                                    ? queue.paused
+                                                          ? context.l10n.chatQueuePausedHint
+                                                          : context.l10n.chatQueueHint
+                                                    : context.l10n.chatMessageUnum,
+                                                onSend: (text) {
+                                                  // The composer clears its field before calling onSend.
+                                                  if (queueing) {
+                                                    final keys = HardwareKeyboard.instance;
+                                                    _send(
+                                                      text,
+                                                      steer:
+                                                          _running &&
+                                                          !_queue.paused &&
+                                                          (keys.isControlPressed || keys.isMetaPressed),
+                                                    );
+                                                    return;
+                                                  }
+                                                  final choice = _commands.highlightedItem;
                                                   _send(
-                                                    text,
-                                                    steer:
-                                                        _running &&
-                                                        (keys.isControlPressed || keys.isMetaPressed),
+                                                    choice != null && choice.label.startsWith(text)
+                                                        ? choice.label
+                                                        : text,
                                                   );
-                                                  return;
-                                                }
-                                                final choice = _commands.highlightedItem;
-                                                _send(
-                                                  choice != null && choice.label.startsWith(text)
-                                                      ? choice.label
-                                                      : text,
-                                                );
-                                              },
-                                            );
-                                          },
+                                                },
+                                              );
+                                            },
+                                          ),
                                         ),
                                       ),
-                                    ),
+                                    ],
                                   ],
                                 ),
                               ),

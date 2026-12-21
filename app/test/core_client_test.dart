@@ -53,6 +53,8 @@ void main() {
       'id': 'm',
       'index': 0,
     });
+    expect((CoreEvent.fromJson({'type': 'queue_editing', 'id': 'm'}) as QueueEditing).id, 'm');
+    expect(const QueueChange(4, QueueAction.cancelEdit, id: 'm').toJson()['action'], 'cancel_edit');
     final applied = CoreEvent.fromJson({
       'type': 'queue_applied',
       'id': 'm',

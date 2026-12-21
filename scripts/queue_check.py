@@ -199,6 +199,10 @@ async def controls(token):
         await owner.send('queue_change', revision=stale, action='remove', id=keep['id'])
         assert (await owner.until('queue_error'))[-1]['message']
         await change('remove', [keep], id=drop['id'])
+        await peer.send('queue_change', revision=revision, action='begin_edit', id=keep['id'])
+        assert (await peer.until('queue_editing'))[-1]['id'] == keep['id']
+        await owner.send('queue_change', revision=revision, action='remove', id=keep['id'])
+        assert (await owner.until('queue_error'))[-1]['message']
         keep = {**keep, 'text': '@say edited'}
         await change('edit', [keep], id=keep['id'], text=keep['text'])
         await change('pause', [keep], paused=True)

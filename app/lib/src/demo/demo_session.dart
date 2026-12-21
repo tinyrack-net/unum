@@ -654,6 +654,11 @@ class _DemoChat extends ChatConnection {
     var paused = _queue.paused;
     final index = items.indexWhere((item) => item.id == change.id);
     switch (change.action) {
+      case QueueAction.beginEdit:
+        _stream.add(QueueEditing(change.id!));
+        return;
+      case QueueAction.cancelEdit:
+        return;
       case QueueAction.pause:
         paused = true;
       case QueueAction.resume:

@@ -960,6 +960,12 @@ async fn chat_session(
         }
     });
 
+    let edit_owner = Uuid::new_v4();
+    let release_edit = |c: &Arc<Conversation>| {
+        if c.release_queue_edit(edit_owner) {
+            c.wake_queue(&app);
+        }
+    };
     let mut current: Option<Arc<Conversation>> = None;
     // A failed Open must not turn a queued follow-up into a new global chat.
     let mut open_failed = false;
@@ -1003,7 +1009,9 @@ async fn chat_session(
                 if let Some(f) = forward.take() {
                     f.abort();
                 }
-                current = None;
+                if let Some(c) = current.take() {
+                    release_edit(&c);
+                }
                 open_failed = true;
                 new_project = None;
                 let Some(id) = id else {
@@ -1124,7 +1132,7 @@ async fn chat_session(
             }
             Ok(ClientToCore::QueueChange { revision, action, id, text, index }) => {
                 let result = match &current {
-                    Some(c) => c.queue_change(revision, action, id, text, index).await,
+                    Some(c) => c.queue_change(edit_owner, revision, action, id, text, index).await,
                     None => Err(anyhow::anyhow!("No conversation is open.")),
                 };
                 match result {
@@ -1132,6 +1140,11 @@ async fn chat_session(
                         let _ = out_tx.send(CoreToClient::QueueError { message: e.to_string() }).await;
                     }
                     Ok(()) => {
+                        if matches!(action, unum_proto::client::QueueAction::BeginEdit)
+                            && let Some(id) = id
+                        {
+                            let _ = out_tx.send(CoreToClient::QueueEditing { id }).await;
+                        }
                         if let Some(c) = &current {
                             c.wake_queue(&app);
                         }
@@ -1259,6 +1272,9 @@ async fn chat_session(
                 let _ = out_tx.send(error).await;
             }
         }
+    }
+    if let Some(c) = current {
+        release_edit(&c);
     }
     if let Some(f) = forward.take() {
         f.abort();

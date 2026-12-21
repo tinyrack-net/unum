@@ -90,6 +90,8 @@ pub enum ClientToCore {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueAction {
+    BeginEdit,
+    CancelEdit,
     Remove,
     Edit,
     Move,
@@ -372,6 +374,9 @@ pub enum CoreToClient {
         revision: u64,
         paused: bool,
         pending: Vec<PendingMessage>,
+    },
+    QueueEditing {
+        id: Uuid,
     },
     QueueAck {
         id: Uuid,
