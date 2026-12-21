@@ -1021,6 +1021,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                   controller: _input,
                                   draft: canAttach ? _draft : null,
                                   builder: (menu, content) => TRChatComposer(
+                                    sendWhileComposing: true,
                                     contextMenuBuilder: menu,
                                     contentInsertionConfiguration: content,
                                     leading: secureEntry || widget.session.isDemo

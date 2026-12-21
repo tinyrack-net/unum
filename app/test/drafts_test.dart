@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -40,6 +41,32 @@ void main() {
       expect(draft.value.selection.extentOffset, draft.value.text.length);
     });
   }
+  testWidgets('Enter submits the entire composing draft, including unfinished Hangul', (t) async {
+    final session = Scenario.find('chat.new')!.create();
+    addTearDown(session.dispose);
+    await t.pumpWidget(
+      LocaleScope(
+        notifier: LocaleController.preview(const Locale('en')),
+        child: UnumApp(session: session),
+      ),
+    );
+    await t.pumpAndSettle();
+    final composer = find.byType(TRChatComposer);
+    await t.showKeyboard(find.descendant(of: composer, matching: find.byType(EditableText)));
+    t.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '안녕ㅎ',
+        selection: TextSelection.collapsed(offset: 3),
+        composing: TextRange(start: 2, end: 3),
+      ),
+    );
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(t.widget<TRChatComposer>(composer).controller!.text, isEmpty);
+    expect(find.text('안녕ㅎ', findRichText: true), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.desktop());
   for (final width in [390.0, 1280.0]) {
     testWidgets('router restores drafts, selection and failed send at $width', (t) async {
       t.view.devicePixelRatio = 1;
