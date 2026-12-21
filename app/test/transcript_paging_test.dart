@@ -64,6 +64,7 @@ class _Backend implements LocalBackend {
   final requests = <int>[];
   final responses = <Completer<http.Response>>[];
   final branches = <Object?>[];
+  final branchPaths = <String>[];
   @override
   late final client = MockClient((req) async {
     if (req.url.path == '/api/conversations/demo/items') {
@@ -73,7 +74,8 @@ class _Backend implements LocalBackend {
       responses.add(response);
       return response.future;
     }
-    if (req.url.path == '/api/conversations/demo/branch') {
+    if (req.url.path == '/api/conversations/demo/branch' || req.url.path == '/api/conversations/demo/edit') {
+      branchPaths.add(req.url.path);
       branches.add(jsonDecode(req.body));
       return http.Response('{}', 400);
     }
@@ -268,6 +270,29 @@ void main() {
     expect(b.branches, [
       {'turn': 26, 'regenerate': false},
     ]);
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('editing a paged prompt submits the absolute turn after confirmation only', (t) async {
+    final b = await _mount(t);
+    b.socket.snapshot(27, 38);
+    await t.pumpAndSettle();
+    final edit = t
+        .widgetList<TRIconButton>(find.byType(TRIconButton))
+        .lastWhere((w) => w.label == 'Edit message');
+    edit.onPressed!();
+    await t.pumpAndSettle();
+    final input = find.descendant(of: find.byType(TRDialog), matching: find.byType(EditableText));
+    expect(t.widget<EditableText>(input).controller.text, 'Question 37');
+    await t.enterText(input, 'Revised');
+    await t.pumpAndSettle();
+    expect(b.branches, isEmpty);
+    expect(b.branchPaths, isEmpty);
+    await t.tap(find.widgetWithText(TRButton, 'Send in new chat'));
+    await t.pumpAndSettle();
+    expect(b.branches, [
+      {'turn': 37, 'regenerate': true, 'edited_text': 'Revised', 'keep_attachments': []},
+    ]);
+    expect(b.branchPaths, ['/api/conversations/demo/edit']);
     await t.pumpWidget(const SizedBox());
   });
   testWidgets('regenerate targets the absolute turn before any history has been loaded', (t) async {

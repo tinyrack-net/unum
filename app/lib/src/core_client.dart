@@ -610,12 +610,25 @@ class CoreApi {
     }
   }
 
-  Future<ConversationSummary> branch(String id, int turn, {required bool regenerate}) async {
+  Future<ConversationSummary> branch(
+    String id,
+    int turn, {
+    required bool regenerate,
+    String? editedText,
+    List<String>? keepAttachments,
+  }) async {
+    // Fail closed against servers that ignore unknown regeneration fields.
+    final action = editedText != null || keepAttachments != null ? 'edit' : 'branch';
     final body = await _json(
       _http.post(
-        config.http('/api/conversations/$id/branch'),
+        config.http('/api/conversations/$id/$action'),
         headers: _headers,
-        body: jsonEncode({'turn': turn, 'regenerate': regenerate}),
+        body: jsonEncode({
+          'turn': turn,
+          'regenerate': regenerate,
+          'edited_text': ?editedText,
+          'keep_attachments': ?keepAttachments,
+        }),
       ),
     );
     return ConversationSummary.fromJson(body as Map<String, dynamic>);

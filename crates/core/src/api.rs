@@ -82,6 +82,8 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/conversations/{id}/restore", post(restore_conversation))
         .route("/conversations/{id}", delete(delete_conversation))
         .route("/conversations/{id}/branch", post(branch_conversation))
+        // An older server would silently ignore edit fields and rerun the original.
+        .route("/conversations/{id}/edit", post(branch_conversation))
         .route("/settings/features", get(note_api::settings).patch(note_api::configure))
         .route("/subagents/{id}/stop", post(stop_subagent))
         .route("/schedules", get(schedules::index).post(schedules::create).put(schedules::configure))
@@ -1955,7 +1957,13 @@ async fn branch_conversation(
         .get(id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown conversation"))?;
-    let (conv, retry) = app.conversations.branch(&source, &req, &app.attachments).await?;
+    let (conv, retry) = app.conversations.branch(&source, &req, &app.attachments).await.map_err(|err| {
+        if err.is::<chat::InvalidBranch>() {
+            ApiError::new(StatusCode::BAD_REQUEST, err)
+        } else {
+            ApiError::from(err)
+        }
+    })?;
     if let Some(unum_proto::client::TranscriptItem::User { text, route, attachments }) = retry {
         let start = async {
             let selection = route.map(|m| ModelSelection::Pinned {

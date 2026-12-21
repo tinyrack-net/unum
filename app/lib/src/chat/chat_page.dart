@@ -31,6 +31,7 @@ import 'subagent_list.dart';
 import 'commands.dart';
 import 'attachments.dart';
 import 'drafts.dart';
+import 'edit_message.dart';
 import '../files/viewer.dart';
 import 'context_meter.dart';
 import 'context_state.dart';
@@ -114,7 +115,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   late final _store = widget.session.drafts;
   late ChatDraft _current;
   DraftAttachments get _draft => _current.files;
-  ({ChatDraft draft, _UserItem item, int turn})? _sending;
+  ({ChatDraft draft, _UserItem item, String original, int turn})? _sending;
+  // Local rejections never enter the paged transcript or its turn numbering.
+  ({_UserItem item, String original, _ErrorItem error})? _rejected;
   bool _stopping = false;
 
   bool get _synced => mounted && _link == _Link.online && !_meter.opening && !_loading;
@@ -295,6 +298,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _bindDraft(widget.conversationId, initial: true);
     _input.addListener(() {
       _current.edit(_input.value);
+      if (_rejected != null) setState(() {});
       if (_input.text.startsWith('/') || _lastSlash) {
         setState(() {
           _lastSlash = _input.text.startsWith('/');
@@ -423,6 +427,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _resultSeq = 0;
     setState(() {
       _anchor = null;
+      _rejected = null;
       _items.clear();
       if (preview != null) _items.addAll(preview.items);
       _itemStart = preview?.itemStart ?? 0;
@@ -569,6 +574,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       switch (e) {
         case Opened(:final items, :final running):
           _anchor = null;
+          _rejected = null;
           _stopping = false;
           _reconcileSend(items, e.turnStart);
           final forms = {
@@ -712,6 +718,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             }
           }
           final otherDraft = _sending != null && _sending!.draft != _current;
+          final pending = _sending;
           _finishSend(accepted: false);
           if (otherDraft) return;
           if (_loading) {
@@ -726,7 +733,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             _running = false;
             if (!_meter.opening && _refreshPending) _previewUsage();
           }
-          _items.add(_ErrorItem(message, turnFailed: _activity != null));
+          if (pending != null) {
+            _rejected = (item: pending.item, original: pending.original, error: _ErrorItem(message));
+          } else {
+            _items.add(_ErrorItem(message, turnFailed: _activity != null));
+          }
           _loading = false;
       }
       if (e is Opened || e is RequestEvent || e is RequestUpdated) {
@@ -757,6 +768,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         return;
       }
       setState(() {
+        _rejected = null;
         _running = true;
         _following.value = true;
       });
@@ -770,8 +782,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (!_draft.ready) return;
     final files = _current.submit(original);
     final item = _UserItem(text, files);
-    _sending = (draft: _current, item: item, turn: _turnStart + _items.whereType<_UserItem>().length);
+    _sending = (
+      draft: _current,
+      item: item,
+      original: original,
+      turn: _turnStart + _items.whereType<_UserItem>().length,
+    );
     setState(() {
+      _rejected = null;
       _anchor = item;
       _items.add(item);
       _activity = null;
@@ -848,7 +866,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   Widget _conversation(BuildContext context) {
     final waiting = _loading && _items.isEmpty;
-    final empty = _items.isEmpty && !_loading && !_running;
+    final empty = _items.isEmpty && _rejected == null && !_loading && !_running;
     final secureEntry = _items.whereType<_RequestItem>().any(
       (item) =>
           item.state is RequestPending &&
@@ -924,7 +942,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                             FocusScope(
                               child: _ConversationTranscript(
                                 session: widget.session,
-                                items: _items,
+                                items: _rejected == null
+                                    ? _items
+                                    : [..._items, _rejected!.item, _rejected!.error],
+                                rejected: _rejected?.item,
+                                userActions: _userActions,
                                 itemStart: _itemStart,
                                 turnStart: _turnStart,
                                 snapshotStart: _layoutStart,
@@ -1103,10 +1125,25 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   bool _branching = false;
 
-  Future<void> _branch(int turn, bool regenerate) async {
+  Future<void> _branch(int turn, bool regenerate, {_UserItem? edit}) async {
     final id = _open;
     if (!_synced || _branching || id == null || _running) return;
-    if (regenerate) {
+    String? editedText;
+    List<String>? keepAttachments;
+    if (edit != null) {
+      final result = await editMessage(context, edit.text, edit.files);
+      if (result == null ||
+          !mounted ||
+          !_synced ||
+          _open != id ||
+          _running ||
+          _branching ||
+          !_items.contains(edit)) {
+        return;
+      }
+      editedText = result.text;
+      keepAttachments = result.keepAttachments;
+    } else if (regenerate) {
       final confirmed = await showTRAlertDialog<bool>(
         context: context,
         builder: (context) => TRAlertDialog(
@@ -1126,7 +1163,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
     setState(() => _branching = true);
     try {
-      final chat = await widget.session.api.branch(id, turn, regenerate: regenerate);
+      final chat = await widget.session.api.branch(
+        id,
+        turn,
+        regenerate: regenerate,
+        editedText: editedText,
+        keepAttachments: keepAttachments,
+      );
       if (!mounted) return;
       widget.session.addConversation(chat);
       if (id == _open) HomeShell.openConversation(context, chat.id);
@@ -1137,11 +1180,64 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
-  Widget _actions(int turn, String text, {required bool latest}) {
-    // Only the active conversation's last failed turn has a resumable checkpoint.
-    // Local errors (e.g. a rejected branch request) are not turn failures.
+  bool get _canRetryDraft {
+    final failed = _rejected;
+    if (failed == null || !_draft.ready || _input.text != failed.original) return false;
+    final refs = _draft.toJson();
+    return refs.length == failed.item.files.length &&
+        failed.item.files.indexed.every((e) => refs[e.$1]['id'] == e.$2.id);
+  }
+
+  Widget _userActions(int turn, _UserItem item, bool latest) {
+    final local = item == _rejected?.item;
+    final enabled = !_branching && !_running && _synced && _sending == null;
     final last = _items.lastOrNull;
-    final retry = latest && last is _ErrorItem && last.turnFailed;
+    final retry = local || (latest && last is _ErrorItem && last.turnFailed);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Grow leftward so the persistent buttons never move when retry appears.
+        if (retry && !_running)
+          TRIconButton(
+            label: context.l10n.routerRetry,
+            appearance: TRAppearance.ghost,
+            uiSize: secondaryActionSize(context),
+            icon: const Icon(LucideIcons.refreshCw),
+            onPressed: !enabled || (local && !_canRetryDraft)
+                ? null
+                : () {
+                    if (!local) {
+                      _send(ChatCommand.resume.label);
+                    } else if (_rejected?.item == item &&
+                        _canRetryDraft &&
+                        _synced &&
+                        !_running &&
+                        !_branching) {
+                      final original = _rejected!.original;
+                      _input.clear();
+                      _send(original);
+                    }
+                  },
+          ),
+        if (item.text.isNotEmpty) CopyIconButton(text: item.text, label: context.l10n.chatCopyMessage),
+        TRIconButton(
+          label: context.l10n.chatEditMessage,
+          appearance: TRAppearance.ghost,
+          uiSize: secondaryActionSize(context),
+          icon: const Icon(LucideIcons.pencil),
+          onPressed: !enabled
+              ? null
+              : local
+              ? _inputFocus.requestFocus
+              : _open == null
+              ? null
+              : () => _branch(turn, true, edit: item),
+        ),
+      ],
+    );
+  }
+
+  Widget _actions(int turn, String text, {required bool latest}) {
     final enabled = !_branching && !_running && _open != null && _synced;
     final actions = Row(
       mainAxisSize: MainAxisSize.min,
@@ -1155,15 +1251,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           onPressed: enabled ? () => _branch(turn, false) : null,
         ),
         TRIconButton(
-          label: retry ? context.l10n.routerRetry : context.l10n.chatRegenerate,
+          label: context.l10n.chatRegenerate,
           appearance: TRAppearance.ghost,
           uiSize: secondaryActionSize(context),
           icon: const Icon(LucideIcons.refreshCw),
-          onPressed: !enabled
-              ? null
-              : retry
-              ? () => _send(ChatCommand.resume.label)
-              : () => _branch(turn, true),
+          onPressed: enabled ? () => _branch(turn, true) : null,
         ),
       ],
     );
@@ -1290,9 +1382,16 @@ class TranscriptLoading extends StatelessWidget {
       children: [
         for (final width in const [.65, .42]) ...[
           _centered(
-            _hPad(_userBubble(FractionallySizedBox(widthFactor: width, child: const LoadingLine(1)))),
+            _hPad(
+              Column(
+                children: [
+                  _userBubble(FractionallySizedBox(widthFactor: width, child: const LoadingLine(1))),
+                  const ReplyActions(child: null),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: TRSpacing.twoExtraLarge),
+          const SizedBox(height: TRSpacing.small),
           _centered(
             _hPad(Column(children: [const LoadingLine(.94), const LoadingLine(.86), LoadingLine(width)])),
           ),
