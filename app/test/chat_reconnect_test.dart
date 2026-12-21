@@ -403,6 +403,40 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('phone keyboard leaves queue, editor and draft controls reachable', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    addTearDown(tester.view.resetViewInsets);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('initial')], running: true);
+    socket.frames.add(
+      QueueChanged(1, false, List.generate(8, (i) => QueuedMessage('q$i', 'Queued text $i'))),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final editor = find.byType(TRChatComposer);
+    final origin = tester.getRect(editor);
+    expect(origin.bottom, lessThanOrEqualTo(420));
+    await tester.tap(find.text('Queued text 0'));
+    await tester.pump();
+    expect(tester.getRect(editor), origin);
+    expect(tester.getTopLeft(find.byType(QueuePanel)).dy, isPositive);
+    expect(find.byType(TRPopover), findsNothing);
+    await tester.tap(find.text('Queued text 0'));
+    socket.frames.add(const QueueEditing('q0'));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.getBottomRight(action('Save')).dy, lessThanOrEqualTo(420));
+    expect(action('Cancel').hitTestable(), findsOneWidget);
+    await tester.tap(action('Cancel'));
+    await tester.pump();
+    expect(tester.getRect(editor), origin);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('short paused queue opens above the editor and removes the selected message', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
