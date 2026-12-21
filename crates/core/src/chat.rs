@@ -312,6 +312,17 @@ fn title_from(text: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
+#[derive(Debug)]
+pub(crate) struct InvalidBranch(&'static str);
+
+impl std::fmt::Display for InvalidBranch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for InvalidBranch {}
+
 impl Conversations {
     pub async fn load(db: Db) -> Result<Self> {
         let chats = Self {
@@ -477,6 +488,28 @@ impl Conversations {
         drop(_save);
         let id = stored.summary.id;
         files.mark_removed(source.id, &mut stored.items).await?;
+        // Filter the private copy before duplicating objects. prepare_turn rebuilds
+        // the retry's model message (including images) from this transcript item.
+        if request.edited_text.is_some() || request.keep_attachments.is_some() {
+            if !request.regenerate {
+                bail!(InvalidBranch("Editing requires regeneration"));
+            }
+            let Some(TranscriptItem::User { text, attachments, .. }) = stored.items.last_mut() else {
+                bail!("Missing user turn");
+            };
+            if let Some(edited) = &request.edited_text {
+                text.clone_from(edited);
+            }
+            if let Some(ids) = &request.keep_attachments {
+                attachments.retain(|a| a.metadata.removal.is_none() && ids.contains(&a.id));
+                if attachments.len() != ids.len() {
+                    bail!(InvalidBranch("Duplicate or unavailable attachment for this turn"));
+                }
+            }
+            if text.trim().is_empty() && !attachments.iter().any(|a| a.metadata.removal.is_none()) {
+                bail!(InvalidBranch("Enter a message or retain an attachment"));
+            }
+        }
         let result = async {
             let mut messages = stored.history.iter_mut().filter(|m| m.role == "user");
             for item in &mut stored.items {
@@ -1882,6 +1915,53 @@ mod recovery_tests {
     use super::*;
     use serde_json::json;
     use unum_proto::client::ChatCommand;
+
+    #[tokio::test]
+    async fn branch_edits_only_the_retry_and_copies_only_kept_files() -> Result<()> {
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db.clone()).await?;
+        let source = chats.create("test", None).await?;
+        let files = crate::attachments::Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
+        let a = files.upload("a.txt", vec![1]).await?;
+        let b = files.upload("b.txt", vec![2]).await?;
+        let attachments = files.claim(source.id, &[a.id, b.id]).await?;
+        source.with(|st| {
+            for (text, attachments) in [("first", vec![]), ("original", attachments), ("later", vec![])] {
+                st.stored.history.push(Message::user(text));
+                st.stored.items.push(TranscriptItem::User { text: text.into(), route: None, attachments });
+            }
+        });
+        for bad in [
+            json!({"turn":1,"regenerate":false,"edited_text":"edit"}),
+            json!({"turn":1,"regenerate":true,"edited_text":" ","keep_attachments":[]}),
+            json!({"turn":1,"regenerate":true,"keep_attachments":[a.id,a.id]}),
+            json!({"turn":0,"regenerate":true,"keep_attachments":[a.id]}),
+        ] {
+            let req = serde_json::from_value(bad)?;
+            assert!(matches!(chats.branch(&source, &req, &files).await, Err(e) if e.is::<InvalidBranch>()));
+        }
+        for (body, expected, names) in [
+            (
+                json!({"turn":1,"regenerate":true,"edited_text":"edit","keep_attachments":[b.id]}),
+                "edit",
+                vec!["b.txt"],
+            ),
+            (json!({"turn":1,"regenerate":true,"keep_attachments":[]}), "original", vec![]),
+            (json!({"turn":1,"regenerate":true}), "original", vec!["a.txt", "b.txt"]),
+        ] {
+            let req = serde_json::from_value(body)?;
+            let (branch, retry) = chats.branch(&source, &req, &files).await?;
+            let Some(TranscriptItem::User { text, attachments, .. }) = retry else { panic!("missing retry") };
+            assert_eq!(text, expected);
+            assert_eq!(attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), names);
+            assert!(attachments.iter().all(|f| f.id != a.id && f.id != b.id));
+            assert_eq!(files.list(branch.id).await?.len(), names.len());
+            assert_eq!(branch.open().items.len(), 1);
+        }
+        assert_eq!(source.open().items.len(), 3);
+        assert_eq!(files.list(source.id).await?.len(), 2);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn attachment_batch_is_atomic_and_ordered() -> Result<()> {

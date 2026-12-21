@@ -55,6 +55,8 @@ class _ConversationTranscript extends StatefulWidget {
     this.approval,
     this.onStopError,
     this.actions,
+    this.userActions,
+    this.rejected,
     this.leading,
   });
   final AppSession session;
@@ -72,6 +74,8 @@ class _ConversationTranscript extends StatefulWidget {
   final String? conversation;
   final ValueNotifier<bool>? approval;
   final ValueChanged<String>? onStopError;
+  final _UserItem? rejected;
+  final Widget Function(int, _UserItem, bool)? userActions;
   final Widget Function(int, String, {required bool latest})? actions;
   final Widget? leading;
   @override
@@ -271,6 +275,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     );
     int? anchorIndex;
     var split = 0;
+    final newestUser = items.lastIndexWhere((i) => i is _UserItem);
     var turn = widget.turnStart - 1;
     final answer = <String>[];
     for (var i = 0; i < items.length; i++) {
@@ -326,6 +331,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         children.add(
           _buildItem(
             item,
+            userActions: item is _UserItem ? widget.userActions?.call(turn, item, i == newestUser) : null,
             endsTurn: endsTurn,
             latest: next == null,
             streaming: next == null && live,
@@ -341,6 +347,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         children.add(SizedBox(height: _gap(item, null)));
         children.add(TRChatResponse(footer: progress));
       } else if (turn >= 0 &&
+          !(latest && widget.rejected != null) &&
           (widget.responder != null || answer.isNotEmpty) &&
           item is! _AssistantItem &&
           (latest || items[i + 1] is _UserItem)) {
@@ -487,13 +494,14 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     }
     return lines * font * TRChatTypography.body.height! +
         TRSpacing.twoExtraLarge +
+        (item is _UserItem ? TRControlMetrics.heightOf(secondaryActionSize(context)) : 0) +
         (item is _AssistantItem ? TRSpacing.extraSmall : 0);
   }
 
   double _gap(_Item previous, _Item? next) {
     if (next is _TaskItem || previous is _TaskItem) return TRSpacing.large;
     if (next is _UserItem) return TRSpacing.twoExtraLarge;
-    if (previous is _UserItem) return TRSpacing.twoExtraLarge;
+    if (previous is _UserItem) return TRSpacing.small;
     if (previous is _RequestItem || next is _RequestItem) return TRSpacing.large;
     if (previous is _ToolItem && next is _ToolItem) return 0;
     return TRSpacing.small;
@@ -506,20 +514,22 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     required bool streaming,
     required Widget? progress,
     Widget? actions,
+    Widget? userActions,
   }) => switch (item) {
     _TaskItem(:final text) => _userBubble(Text(text)),
-    _UserItem(:final text, :final files) =>
-      files.isEmpty
-          ? _userBubble(Text(text))
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              spacing: TRSpacing.small,
-              children: [
-                AttachmentGrid(api, files, alignment: WrapAlignment.end),
-                if (text.isNotEmpty) _userBubble(Text(text)),
-              ],
-            ),
+    _UserItem(:final text, :final files) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        if (files.isNotEmpty) AttachmentGrid(api, files, alignment: WrapAlignment.end),
+        if (files.isNotEmpty && text.isNotEmpty) const SizedBox(height: TRSpacing.small),
+        if (text.isNotEmpty) _userBubble(Text(text)),
+        if (userActions != null)
+          userActions
+        else if (text.isNotEmpty)
+          CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+      ],
+    ),
     _ThoughtItem(:final seconds) => TRChatStatusRow(
       label: '${context.l10n.chatThinking} · ${context.l10n.activitySeconds(seconds.toString())}',
       icon: LucideIcons.brain,

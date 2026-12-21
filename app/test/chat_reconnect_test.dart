@@ -103,6 +103,69 @@ void _resume(WidgetTester tester) {
 }
 
 void main() {
+  Finder action(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('prompt actions remain anchored through failure and resume at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final socket = (await _mount(t)).sockets.single;
+      socket.snapshot(const []);
+      await t.pumpAndSettle();
+      _composer(t).onSend('inspect');
+      final now = DateTime.now();
+      socket.frames.add(TurnActivity(TurnPhase.preparing, null, now, now));
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      final edit = action('Edit message');
+      final copy = action('Copy message');
+      final retry = action('Retry');
+      final bubble = find.byType(TRChatUserBubble);
+      List<Rect> geometry() => [
+        for (final f in [bubble, copy, edit]) t.getRect(f),
+      ];
+      final initial = geometry();
+      expect(t.widget<TRIconButton>(edit).onPressed, isNull);
+      expect(t.widget<TRIconButton>(copy).onPressed, isNotNull);
+      socket.frames.add(const CoreError('503'));
+      socket.frames.add(const TurnDone());
+      await t.pumpAndSettle();
+      expect(geometry(), initial);
+      expect(t.getRect(retry).right, lessThanOrEqualTo(t.getRect(copy).left));
+      await t.tap(retry);
+      await t.pump();
+      expect(geometry(), initial);
+      expect(retry, findsNothing);
+      expect(socket.writes, ['send:inspect', 'command:resume']);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+  testWidgets('rejected first send retries only the unchanged draft and never duplicates the bubble', (
+    t,
+  ) async {
+    final socket = (await _mount(t)).sockets.single;
+    socket.snapshot(const []);
+    await t.pumpAndSettle();
+    _composer(t).onSend('//help');
+    await t.pump();
+    socket.frames.add(const CoreError('rejected'));
+    await t.pumpAndSettle();
+    final controller = _composer(t).controller!;
+    expect(controller.text, '//help');
+    expect(find.byType(TRChatUserBubble), findsOneWidget);
+    controller.text = 'different';
+    await t.pump();
+    expect(t.widget<TRIconButton>(action('Retry')).onPressed, isNull);
+    controller.text = '//help';
+    await t.pump();
+    await t.tap(action('Retry'));
+    await t.pump();
+    expect(socket.writes, ['send:/help', 'send:/help']);
+    expect(controller.text, isEmpty);
+    expect(find.byType(TRChatUserBubble), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
   final progress = find.byWidgetPredicate(
     (w) =>
         w is TRChatStatusRow && w.status == TRChatToolStatus.running ||

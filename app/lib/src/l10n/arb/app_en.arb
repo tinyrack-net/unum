@@ -502,6 +502,10 @@
   "chatHide": "Hide",
   "chatView": "View",
   "commonSomethingWentWrong": "Something went wrong",
+  "chatEditMessage": "Edit message",
+  "chatEditWarning": "Sending this edit starts a new chat from this message. The original chat stays unchanged. Unum may repeat earlier tool actions.",
+  "chatEditKeepAttachments": "Attachments to keep",
+  "chatEditSend": "Send in new chat",
   "chatCopyMessage": "Copy message",
   "chatFailedCount": "{count} failed",
   "@chatFailedCount": {

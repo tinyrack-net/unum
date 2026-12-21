@@ -594,6 +594,10 @@ impl Attachment {
 pub struct BranchRequest {
     pub turn: usize,
     pub regenerate: bool,
+    /// Regeneration only. Omitted fields preserve the original turn.
+    pub edited_text: Option<String>,
+    /// Original attachment IDs to retain in source order; [] removes all.
+    pub keep_attachments: Option<Vec<Uuid>>,
 }
 
 /// `GET /api/conversations/page`. Omitting project selects only global conversations.
