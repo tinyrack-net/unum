@@ -136,6 +136,11 @@ void main() {
         drift = (pos.maxScrollExtent - end).abs().clamp(drift, double.infinity);
       }
       expect(drift, lessThan(1), reason: 'measured end was $end');
+      if (start > 0) {
+        expect(b.requests, [start * 2]);
+        b.responses.single.complete(http.Response(jsonEncode(_page(0, start)), 200));
+        await t.pumpAndSettle();
+      }
       await t.pumpWidget(const SizedBox());
     });
   }
@@ -145,6 +150,73 @@ void main() {
         CoreEvent.fromJson({'type': 'opened', 'id': 'demo', 'running': false, 'items': []}) as Opened;
     expect((opened.itemStart, opened.turnStart), (0, 0));
   });
+  testWidgets('grouped tools trigger fill; a non-advancing page stops automatic requests', (t) async {
+    final b = await _mount(t);
+    b.socket.frames.add(
+      Opened(
+        'demo',
+        [
+          const UserItem('Check the logs'),
+          for (var i = 0; i < 30; i++) ToolItem('$i', 'read', {}, ok: true, output: 'ok'),
+          const AssistantItem('Done'),
+        ],
+        running: false,
+        itemStart: 10,
+        turnStart: 5,
+        requestId: b.socket.request,
+        revision: 1,
+      ),
+    );
+    await t.pump();
+    await t.pump();
+    expect(b.requests, [10]);
+    b.responses.single.complete(http.Response(jsonEncode(_page(5, 5)), 200));
+    await t.pumpAndSettle();
+    expect(find.text('Retry').hitTestable(), findsOneWidget);
+    expect(b.requests, [10]);
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('short pages fill the viewport, refill on resize, and stop at the start', (t) async {
+    final b = await _mount(t);
+    b.socket.snapshot(20, 21);
+    await t.pump();
+    await t.pump();
+    final pos = t
+        .widget<CustomScrollView>(
+          find.byWidgetPredicate((w) => w is CustomScrollView && w.controller is TranscriptController),
+        )
+        .controller!
+        .position;
+    var cursor = 20;
+    Future<void> older() async {
+      expect(b.requests.last, cursor * 2);
+      b.responses.last.complete(http.Response(jsonEncode(_page(cursor - 1, cursor)), 200));
+      cursor--;
+      for (var i = 0; i < 6; i++) {
+        await t.pump();
+      }
+    }
+
+    while (cursor > 0 && !b.responses.last.isCompleted) {
+      await older();
+    }
+    expect(b.requests.length, inInclusiveRange(2, 8));
+    expect(pos.extentBefore, greaterThanOrEqualTo(pos.viewportDimension * .5));
+    expect(pos.extentAfter, 0);
+    expect(find.text('Question 20').hitTestable(), findsOneWidget);
+    await t.binding.setSurfaceSize(const Size(800, 1400));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pump();
+    await t.pump();
+    await t.pump();
+    expect(b.responses.last.isCompleted, isFalse);
+    b.responses.last.complete(http.Response(jsonEncode(_page(0, cursor)), 200));
+    await t.pumpAndSettle();
+    expect(pos.extentBefore, greaterThanOrEqualTo(pos.viewportDimension * .5));
+    expect(pos.extentAfter, 0);
+    expect(find.text('Question 20').hitTestable(), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets('short tail: load once, preserve live text, use absolute turn for branch', (t) async {
     final b = await _mount(t);
     b.socket.snapshot(26, 27, running: true);
@@ -152,10 +224,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     await t.pump();
     final button = find.text('Load more');
-    expect(button.hitTestable(), findsOneWidget);
-    final action = t.widget<TRButton>(find.ancestor(of: button, matching: find.byType(TRButton))).onPressed!;
-    await t.tap(button);
-    action();
+    expect(button, findsNothing);
     await t.pump();
     expect(b.requests, [52]);
     b.socket.frames.add(const AssistantDelta(' live'));
@@ -181,11 +250,11 @@ void main() {
   });
   testWidgets('regenerate targets the absolute turn before any history has been loaded', (t) async {
     final b = await _mount(t);
-    b.socket.snapshot(37, 38);
+    b.socket.snapshot(27, 38);
     await t.pumpAndSettle();
     final regenerate = t
         .widgetList<TRIconButton>(find.byType(TRIconButton))
-        .singleWhere((w) => w.label == 'Regenerate answer');
+        .lastWhere((w) => w.label == 'Regenerate answer');
     regenerate.onPressed!();
     await t.pumpAndSettle();
     await t.tap(find.widgetWithText(TRButton, 'Regenerate answer'));
@@ -224,18 +293,18 @@ void main() {
   testWidgets('reconnect invalidates a pending page even with the same cursor; retry after error', (t) async {
     final b = await _mount(t);
     b.socket.snapshot(1, 2);
-    await t.pumpAndSettle();
-    final button = find.text('Load more');
-    await t.tap(button);
     await t.pump();
+    await t.pump();
+    final button = find.text('Retry');
+    expect(b.requests, [2]);
     b.socket.frames.add(const CoreError(ChatConnection.disconnected));
     await t.pump();
     await t.pump(const Duration(seconds: 1));
     await t.pump();
     b.socket.snapshot(1, 2);
-    await t.pumpAndSettle();
-    await t.tap(button);
     await t.pump();
+    await t.pump();
+    expect(b.requests, [2, 2]);
     b.responses.first.complete(http.Response(jsonEncode(_page(0, 1)), 200));
     b.responses.last.complete(http.Response('{}', 404));
     await t.pumpAndSettle();
