@@ -198,6 +198,7 @@ class _BootLoading extends StatelessWidget {
 ///
 /// * `/` new chat, `/c/<id>` a conversation (global or in a project)
 /// * `/p/<id>` new chat in a project
+/// * `/notes`, `/files`, `/scheduled-tasks` and their detail pages
 /// * `/settings` category list (phones) or the first category (wide)
 /// * `/settings/<category>`
 /// * `/connect`, `/setup`, `/login` before sign-in
@@ -205,19 +206,26 @@ abstract final class Routes {
   static const chat = '/';
   static String conversation(String id) => '/c/$id';
   static String project(String id) => '/p/$id';
+  static const notes = '/notes';
+  static const files = '/files';
+  static const schedules = '/scheduled-tasks';
   static const settings = '/settings';
   static const settingsSearch = '$settings/search';
-  static String viewer(SettingsCategory category) => detail(category, 'browse');
+  static String viewer(SettingsCategory category) => switch (category) {
+    SettingsCategory.notes => notes,
+    SettingsCategory.files => files,
+    SettingsCategory.scheduledTasks => schedules,
+    _ => detail(category, 'browse'),
+  };
   static String settingsCategory(SettingsCategory c) => '/settings/${c.slug}';
   static String detail(SettingsCategory category, String id) =>
       '${settingsCategory(category)}/${Uri.encodeComponent(id)}';
   static String skill(String id) => detail(SettingsCategory.skills, id);
-  static String note(String id, String? project, {bool fromViewer = false}) => Uri.parse(
-    fromViewer
-        ? "${viewer(SettingsCategory.notes)}/${Uri.encodeComponent(id)}"
-        : detail(SettingsCategory.notes, id),
-  ).replace(queryParameters: project == null ? null : {'project': project}).toString();
-  static String schedule(String id) => detail(SettingsCategory.scheduledTasks, id);
+  static String note(String id, String? project) =>
+      Uri.parse('$notes/${Uri.encodeComponent(id)}')
+          .replace(queryParameters: project == null ? null : {'project': project})
+          .toString();
+  static String schedule(String id) => '$schedules/${Uri.encodeComponent(id)}';
   static const connect = '/connect';
   static const setup = '/setup';
   static const login = '/login';
@@ -226,32 +234,102 @@ abstract final class Routes {
 
 // Every full-screen drill-down must be a child of its visible parent.
 // This builds the same stack on cold links, reload and in-app navigation.
-GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
-  GoRoute detail(String path, Widget Function(GoRouterState) build, {List<RouteBase> routes = const []}) =>
-      GoRoute(
-        path: path,
-        onExit: switch (category) {
-          SettingsCategory.skills => (_, _) => session.settingsExits.check(SettingsDraft.skill),
-          SettingsCategory.notes when path != 'browse' => (_, _) => session.settingsExits.check(
-            SettingsDraft.note,
-          ),
-          SettingsCategory.scheduledTasks when path != ':task' => (_, _) => session.settingsExits.check(
-            SettingsDraft.schedule,
-          ),
-          _ => null,
-        },
-        routes: routes,
-        pageBuilder: (context, state) =>
-            settingsPage(context, key: ValueKey(state.matchedLocation), child: build(state)),
-      );
-  GoRoute noteEditor() => detail(
-    ':id',
-    (s) => NotesPage(
-      session: session,
-      id: s.pathParameters['id'],
-      project: s.uri.queryParameters['project'],
-      leading: const SettingsUp(),
+GoRoute _detail(
+  AppSession session,
+  String path,
+  Widget Function(GoRouterState) build, {
+  SettingsDraft? draft,
+  List<RouteBase> routes = const [],
+}) => GoRoute(
+  path: path,
+  onExit: draft == null ? null : (_, _) => session.settingsExits.check(draft),
+  routes: routes,
+  pageBuilder: (context, state) =>
+      settingsPage(context, key: ValueKey(state.matchedLocation), child: build(state)),
+);
+
+List<GoRoute> _libraryRoutes(AppSession session) => [
+  GoRoute(
+    path: Routes.notes,
+    pageBuilder: (_, state) => NoTransitionPage(
+      key: state.pageKey,
+      child: NotesPage(
+        session: session,
+        leading: HomeShell.menuButton,
+        viewer: true,
+        autofocus: state.extra == true,
+      ),
     ),
+    routes: [
+      _detail(
+        session,
+        ':id',
+        (s) => NotesPage(
+          session: session,
+          id: s.pathParameters['id'],
+          project: s.uri.queryParameters['project'],
+          leading: const SettingsUp(),
+        ),
+        draft: SettingsDraft.note,
+      ),
+    ],
+  ),
+  GoRoute(
+    path: Routes.files,
+    pageBuilder: (_, state) => NoTransitionPage(
+      key: state.pageKey,
+      child: FilesSettings(
+        session: session,
+        leading: HomeShell.menuButton,
+        viewer: true,
+        autofocus: state.extra == true,
+      ),
+    ),
+  ),
+  GoRoute(
+    path: Routes.schedules,
+    pageBuilder: (_, state) => NoTransitionPage(
+      key: state.pageKey,
+      child: SchedulesPage(session: session, leading: HomeShell.menuButton, viewer: true),
+    ),
+    routes: [
+      _detail(
+        session,
+        'new',
+        (_) => SchedulesPage(session: session, editor: ScheduleEditor.create, leading: const SettingsUp()),
+        draft: SettingsDraft.schedule,
+      ),
+      _detail(
+        session,
+        ':task',
+        (s) => SchedulesPage(session: session, id: s.pathParameters['task'], leading: const SettingsUp()),
+        routes: [
+          for (final mode in [ScheduleEditor.edit, ScheduleEditor.duplicate])
+            _detail(
+              session,
+              mode.name,
+              (s) => SchedulesPage(
+                session: session,
+                id: s.pathParameters['task'],
+                editor: mode,
+                leading: const SettingsUp(),
+              ),
+              draft: SettingsDraft.schedule,
+            ),
+        ],
+      ),
+    ],
+  ),
+];
+
+GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
+  // Preserve project scope and escaped IDs on pre-library bookmarks.
+  GoRoute legacy(String path) => GoRoute(
+    path: path,
+    redirect: (_, state) {
+      final suffix = state.uri.pathSegments.skip(path.startsWith('browse') ? 3 : 2);
+      return state.uri.replace(pathSegments: ['', category.slug, ...suffix]).toString();
+    },
   );
   return GoRoute(
     path: category.slug,
@@ -267,21 +345,24 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
     ),
     routes: switch (category) {
       SettingsCategory.skills => [
-        detail(':id', (s) => SkillEditorPage(session: session, id: s.pathParameters['id']!)),
-      ],
-      SettingsCategory.files => [
-        detail(
-          'browse',
-          (s) => FilesSettings(
-            session: session,
-            leading: const SettingsUp(),
-            viewer: true,
-            autofocus: s.extra == true,
-          ),
+        _detail(
+          session,
+          ':id',
+          (s) => SkillEditorPage(session: session, id: s.pathParameters['id']!),
+          draft: SettingsDraft.skill,
         ),
       ],
+      SettingsCategory.files => [legacy('browse')],
+      SettingsCategory.notes => [legacy('browse'), legacy('browse/:id'), legacy(':id')],
+      SettingsCategory.scheduledTasks => [
+        legacy('browse'),
+        legacy(':task'),
+        legacy(':task/edit'),
+        legacy(':task/duplicate'),
+      ],
       SettingsCategory.archive => [
-        detail(
+        _detail(
+          session,
           'browse',
           (s) => ArchiveSettings(
             session: session,
@@ -291,46 +372,12 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
           ),
         ),
       ],
-      SettingsCategory.notes => [
-        detail(
-          'browse',
-          (s) => NotesPage(
-            session: session,
-            leading: const SettingsUp(),
-            viewer: true,
-            autofocus: s.extra == true,
-          ),
-          routes: [noteEditor()],
-        ),
-        noteEditor(),
-      ],
       SettingsCategory.capsules => [
-        detail(
+        _detail(
+          session,
           ':name',
           (s) =>
               CapsulesSettings(session: session, name: s.pathParameters['name'], leading: const SettingsUp()),
-        ),
-      ],
-      SettingsCategory.scheduledTasks => [
-        detail(
-          'new',
-          (_) => SchedulesPage(session: session, editor: ScheduleEditor.create, leading: const SettingsUp()),
-        ),
-        detail(
-          ':task',
-          (s) => SchedulesPage(session: session, id: s.pathParameters['task'], leading: const SettingsUp()),
-          routes: [
-            for (final mode in [ScheduleEditor.edit, ScheduleEditor.duplicate])
-              detail(
-                mode.name,
-                (s) => SchedulesPage(
-                  session: session,
-                  id: s.pathParameters['task'],
-                  editor: mode,
-                  leading: const SettingsUp(),
-                ),
-              ),
-          ],
         ),
       ],
       _ => [],
@@ -511,6 +558,7 @@ GoRouter buildRouter(AppSession session) {
                   child: ChatPage(session: session, conversationId: state.pathParameters['id']),
                 ),
               ),
+              ..._libraryRoutes(session),
             ],
           ),
           StatefulShellBranch(

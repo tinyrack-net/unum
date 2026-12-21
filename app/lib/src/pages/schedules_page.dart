@@ -81,7 +81,15 @@ Widget _select(
 enum ScheduleEditor { create, edit, duplicate }
 
 class SchedulesPage extends StatefulWidget {
-  const SchedulesPage({required this.session, this.leading, this.id, this.editor, super.key});
+  const SchedulesPage({
+    required this.session,
+    this.leading,
+    this.id,
+    this.editor,
+    this.viewer = false,
+    super.key,
+  });
+  final bool viewer;
   final String? id;
   final ScheduleEditor? editor;
   final AppSession session;
@@ -235,20 +243,25 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
         },
       );
     }
-    final visible = data?.tasks.where((x) => filter == 'all' || x.state == filter).toList() ?? [];
+    final policy = !widget.viewer && selected == null && !editing;
+    final visible = widget.viewer
+        ? data?.tasks.where((x) => filter == 'all' || x.state == filter).toList() ?? []
+        : const <ScheduledTask>[];
     return SettingsPage(
       key: ValueKey(selected),
-      pattern: selected == null
+      pattern: policy
+          ? const Preferences()
+          : selected == null
           ? Collection(create: (label: context.l10n.scheduleNew, invoke: data == null ? null : () => edit()))
           : const Detail(),
       leading: widget.leading,
-      heading: selected == null
+      heading: policy
           ? const SettingsHeading.category(SettingsCategory.scheduledTasks)
           : SettingsHeading.secondary(context.l10n.schedulesTitle),
       error: error,
       retry: () => run(load),
       children: [
-        if (selected == null && (data != null || busy)) ...[
+        if (policy && (data != null || busy)) ...[
           TRSettingsForm(
             children: [
               TRNavigationRow.toggle(
@@ -287,7 +300,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
                 ),
             ],
           ),
-
+        ] else if (widget.viewer && selected == null && (data != null || busy)) ...[
           TRSettingsForm(
             children: [
               TRSelect<String>.controlled(

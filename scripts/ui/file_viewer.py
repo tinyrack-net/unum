@@ -67,17 +67,18 @@ async def main():
             page.on('pageerror', lambda e: errors.append(str(e)))
             await page.add_init_script(f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
                                        f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));")
-            await page.goto(BASE + '/settings/files/browse')
-            await page.wait_for_selector('flt-semantics-placeholder', state='attached')
-            await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
+            async def visit(path):
+                await page.goto(BASE + path)
+                await page.wait_for_selector('flt-semantics-placeholder', state='attached')
+                await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
+            await visit('/files')
             host = page.locator('flt-semantics-host')
             try:
                 report = host.get_by_label('report.csv', exact=False).or_(host.get_by_text('report.csv', exact=False)).first
                 await report.wait_for(timeout=6000)
                 for name, choice in [('Filters', 'Received'), ('Unlimited', '1 year')]:
                     if name == 'Unlimited':
-                        await host.get_by_role('button', name='Back', exact=True).last.click(timeout=3000)
-                        await page.wait_for_url('**/settings/files')
+                        await visit('/settings/files')
                     await host.get_by_role('button', name=name, exact=False).last.click(timeout=3000)
                     option = host.get_by_text(choice, exact=True).or_(host.get_by_label(choice, exact=True)).first
                     await option.wait_for(timeout=3000)
@@ -94,9 +95,8 @@ async def main():
                         await page.keyboard.press('Escape')
                     await option.wait_for(state='hidden', timeout=3000)
                     if name == 'Unlimited':
-                        await host.get_by_role('button', name='Manage files', exact=False).last.click(timeout=3000)
-                        await page.wait_for_url('**/settings/files/browse')
-                    assert page.url.endswith('/settings/files/browse')
+                        await visit('/files')
+                    assert page.url.endswith('/files')
                 async with page.expect_response(lambda r: r.url.endswith(wave_path) and r.status == 200, timeout=10000):
                     await page.reload()
                     await page.wait_for_selector('flt-semantics-placeholder', state='attached')

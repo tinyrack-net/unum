@@ -118,11 +118,11 @@ Future<void> sync(WidgetTester t) async {
 }
 
 void main() {
-  testWidgets('notes settings only loads access and links to management', (t) async {
+  testWidgets('notes settings only loads access without a list link', (t) async {
     final session = await _mount(t, (s) => NotesPage(session: s));
     final l = t.element(find.byType(NotesPage)).l10n;
     expect(find.text(l.notesAccess), findsOneWidget);
-    expect(find.text(l.manageNotes), findsOneWidget);
+    expect(find.text(l.manageNotes), findsNothing);
     expect(find.byType(EditableText), findsNothing);
     expect(session.api.terms, isEmpty);
     await t.pumpWidget(const SizedBox.shrink());
@@ -226,7 +226,7 @@ void main() {
         t,
         (s) => home
             ? HomeShell(session: s, location: '/', child: const SizedBox.expand())
-            : SchedulesPage(session: s),
+            : SchedulesPage(session: s, viewer: true),
       );
       int reads() => home ? session.api.unreadReads : session.api.scheduleReads;
       final before = reads();
@@ -238,7 +238,7 @@ void main() {
       session.emit(1);
       await sync(t);
       expect(reads(), greaterThan(before));
-      expect(find.text(home ? 'Task updates (${reads()})' : 'Updated task'), findsOneWidget);
+      expect(find.text(home ? '${reads()}' : 'Updated task'), findsOneWidget);
     });
   }
 }

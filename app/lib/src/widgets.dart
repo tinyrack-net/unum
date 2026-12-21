@@ -251,7 +251,10 @@ class PageBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final compact = TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact;
+    final compact =
+        (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass ??
+            TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
+        TRAdaptiveWidthClass.compact;
     final pane = TRFloatingPane(
       keepTitle: keepTitle,
       header: header,

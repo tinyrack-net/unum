@@ -351,21 +351,22 @@ void main() {
           checkHeaderActions(url);
           final expected = switch (c) {
             SettingsCategory.instructions => Editing,
-            SettingsCategory.files || SettingsCategory.archive => Workspace,
+            SettingsCategory.archive => Workspace,
             SettingsCategory.about => Information,
             SettingsCategory.account => Detail,
             SettingsCategory.thisDevice ||
             SettingsCategory.developer ||
             SettingsCategory.policy ||
+            SettingsCategory.notes ||
+            SettingsCategory.scheduledTasks ||
+            SettingsCategory.files ||
             SettingsCategory.subagents => Preferences,
             SettingsCategory.model ||
             SettingsCategory.skills ||
             SettingsCategory.environments ||
             SettingsCategory.mcp ||
             SettingsCategory.vault ||
-            SettingsCategory.notes ||
-            SettingsCategory.capsules ||
-            SettingsCategory.scheduledTasks => Collection,
+            SettingsCategory.capsules => Collection,
           };
           expect(
             t.widget<SettingsPage>(find.byType(SettingsPage)).pattern.runtimeType,
@@ -386,7 +387,9 @@ void main() {
         'scheduled-tasks/t/edit',
         'scheduled-tasks/t/duplicate',
       ]) {
-        final url = '/settings/$suffix';
+        final url = suffix.startsWith('notes/') || suffix.startsWith('scheduled-tasks/')
+            ? '/$suffix'
+            : '/settings/$suffix';
         for (final header in [false, true]) {
           router.go(url);
           await check(url);
@@ -410,7 +413,9 @@ void main() {
         'scheduled-tasks/t/edit',
         'scheduled-tasks/t/duplicate',
       ]) {
-        final url = '/settings/$suffix';
+        final url = suffix.startsWith('notes/') || suffix.startsWith('scheduled-tasks/')
+            ? '/$suffix'
+            : '/settings/$suffix';
         router.go(url);
         await check(url);
         final input = find.byType(EditableText).first;
@@ -424,12 +429,17 @@ void main() {
         await t.enterText(input, original);
         await back(url.substring(0, url.lastIndexOf('/')));
       }
+      for (final path in [Routes.notes, Routes.schedules, Routes.files]) {
+        router.go('/settings$path/browse');
+        await check(path);
+        expect(find.byType(SettingsShell), findsNothing);
+      }
       router.go('/settings/notes/new');
-      await check('/settings/notes/new');
+      await check('/notes/new');
       await t.enterText(find.byType(EditableText).last, 'body only');
       for (final nextWidth in [width == 390 ? 1280.0 : 390.0, width]) {
         t.view.physicalSize = Size(nextWidth, 844);
-        await check('/settings/notes/new');
+        await check('/notes/new');
         expect(t.widget<EditableText>(find.byType(EditableText).last).controller.text, 'body only');
       }
       router.go('/settings/model');
@@ -437,21 +447,21 @@ void main() {
       await t.tap(find.text('Discard'));
       await check('/settings/model');
       router.go('/settings/notes/n');
-      await check('/settings/notes/n');
+      await check('/notes/n');
       await t.enterText(find.byType(EditableText).first, 'saved title');
       session.rejectNoteSave = true;
       await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await t.sendKeyEvent(LogicalKeyboardKey.keyS);
       await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await check('/settings/notes/n');
+      await check('/notes/n');
       expect(find.byType(ErrorAlert), findsOneWidget);
-      await back('/settings/notes/n');
+      await back('/notes/n');
       await t.tap(find.text('Cancel'));
-      await check('/settings/notes/n');
+      await check('/notes/n');
       expect(t.widget<EditableText>(find.byType(EditableText).first).controller.text, 'saved title');
       session.rejectNoteSave = false;
       await t.tap(find.text('Save'));
-      await check('/settings/notes');
+      await check('/notes');
       expect(session.savedNotes.single, {
         'id': 'n',
         'revision': 1,
@@ -466,12 +476,10 @@ void main() {
         ('capsules', 'demo', 'demo'),
         ('scheduled-tasks', 'Example task', 't'),
       ]) {
-        final list = '/settings/$slug';
+        final list = slug == 'notes' || slug == 'scheduled-tasks' ? '/$slug' : '/settings/$slug';
         router.go(list);
         await check(list);
         if (slug == 'notes') {
-          await t.tap(find.text('Manage notes'));
-          await check('$list/browse');
           expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isFalse);
           await t.enterText(find.byType(EditableText), 'Example');
           await t.pump(const Duration(milliseconds: 350));
@@ -481,14 +489,18 @@ void main() {
         await t.pumpAndSettle();
         await t.tap(target);
         if (slug == 'notes') {
-          await check('$list/browse/$id');
-          await back('$list/browse');
+          await check('$list/$id');
+          await back(list);
           expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, 'Example');
         } else {
           await check('$list/$id');
+          await back(list);
         }
-        await back(list);
       }
+      router.go('/');
+      await check('/');
+      router.go('/settings/skills');
+      await check('/settings/skills');
       await back('/settings');
       await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Back').last);
       await t.pump();

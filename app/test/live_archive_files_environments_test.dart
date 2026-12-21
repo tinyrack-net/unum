@@ -105,7 +105,7 @@ void main() {
         expect(find.byType(TRSelect<int>), viewer ? findsNothing : findsOneWidget);
         if (page.key.startsWith('files')) {
           expect(find.byIcon(LucideIcons.listFilter), viewer ? findsOneWidget : findsNothing);
-          expect(find.textContaining('0 B'), viewer ? findsNothing : findsOneWidget);
+          expect(find.textContaining('0 B'), findsNothing);
         }
       }
       session.activity.resources.disconnect();

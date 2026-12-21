@@ -512,94 +512,92 @@ class _Sidebar extends StatelessWidget {
               ],
             ),
             body: Builder(
-              builder: (context) => conversations == null
-                  ? session.conversationError == null
-                        ? const SidebarLoading()
-                        : ListView(
-                            padding: const EdgeInsets.all(inset)
-                                .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
-                            children: [
-                              ErrorAlert(session.conversationError!),
-                              TRButton(
-                                onPressed: session.refreshConversations,
-                                child: Text(context.l10n.routerRetry),
-                              ),
-                            ],
-                          )
-                  : ListView(
-                      key: const PageStorageKey('sidebar'),
-                      padding: EdgeInsets.fromLTRB(inset, TRFloatingPane.topInsetOf(context), inset, inset),
-                      children: [
-                        _SectionLabel(
-                          context.l10n.homeProjects,
-                          action: !mobile && projects.isEmpty
-                              ? null
-                              : TRIconButton(
-                                  icon: const Icon(LucideIcons.folderPlus),
-                                  label: context.l10n.homeNewProject,
-                                  appearance: TRAppearance.ghost,
-                                  uiSize: mobile ? TRUiSize.xl : TRUiSize.sm,
-                                  onPressed: () => _newProject(context),
-                                ),
-                        ),
-                        TRNavigationGroup(
-                          children: [
-                            if (!mobile && projects.isEmpty)
-                              TRNavigationRow(
-                                compact: true,
-                                uiSize: TRUiSize.md,
-                                leading: const Icon(LucideIcons.folderPlus),
-                                label: Text(context.l10n.homeNewProject),
-                                disclosure: false,
-                                onPressed: () => _newProject(context),
-                              ),
-                            for (final p in projects)
-                              _ProjectGroup(
-                                key: PageStorageKey(p.id),
-                                project: p,
-                                session: session,
-                                environment: session.environmentName(p.env),
-                                conversations: byProject[p.id] ?? const [],
-                                openConversation: open,
-                                newChatOpen: _openProject == p.id,
-                                onGo: onGo,
-                                archiveBusy: session.archiveBusy,
-                                onArchive: onArchive,
-                                onDelete: (c) => _delete(context, c),
-                                onRename: () => _renameProject(context, p),
-                                onDeleteProject: () => _deleteProject(context, p),
-                              ),
-                          ],
-                        ),
-                        _SectionLabel(context.l10n.homeConversations),
-                        if (!conversations.any((c) => c.project == null) &&
-                            !session.hasMoreConversations(null))
-                          Padding(
-                            padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
-                            child: TRText(
-                              context.l10n.homeNoConversationsYet,
-                              variant: TRTextVariant.bodySm,
-                              color: TRTextColor.muted,
+              builder: (context) => ListView(
+                key: const PageStorageKey('sidebar'),
+                padding: EdgeInsets.fromLTRB(inset, TRFloatingPane.topInsetOf(context), inset, inset),
+                children: [
+                  _LibraryNavigation(location: location, unread: unread, onGo: onGo),
+                  if (conversations == null) ...[
+                    if (session.conversationError == null)
+                      const _LoadingConversations()
+                    else ...[
+                      ErrorAlert(session.conversationError!),
+                      TRButton(
+                        onPressed: session.refreshConversations,
+                        child: Text(context.l10n.routerRetry),
+                      ),
+                    ],
+                  ] else ...[
+                    _SectionLabel(
+                      context.l10n.homeProjects,
+                      action: !mobile && projects.isEmpty
+                          ? null
+                          : TRIconButton(
+                              icon: const Icon(LucideIcons.folderPlus),
+                              label: context.l10n.homeNewProject,
+                              appearance: TRAppearance.ghost,
+                              uiSize: mobile ? TRUiSize.xl : TRUiSize.sm,
+                              onPressed: () => _newProject(context),
                             ),
-                          )
-                        else
-                          TRNavigationGroup(
-                            children: [
-                              for (final c in conversations.where((c) => c.project == null))
-                                _ConversationRow(
-                                  key: ValueKey(c.id),
-                                  conversation: c,
-                                  activity: session.activity[c.id],
-                                  selected: c.id == open,
-                                  onOpen: () => onGo(Routes.conversation(c.id)),
-                                  onArchive: session.archiveBusy(c.id) ? null : () => onArchive(c),
-                                  onDelete: () => _delete(context, c),
-                                ),
-                              if (session.hasMoreConversations(null)) _loadMore(context, session, null),
-                            ],
+                    ),
+                    TRNavigationGroup(
+                      children: [
+                        if (!mobile && projects.isEmpty)
+                          TRNavigationRow(
+                            compact: true,
+                            uiSize: TRUiSize.md,
+                            leading: const Icon(LucideIcons.folderPlus),
+                            label: Text(context.l10n.homeNewProject),
+                            disclosure: false,
+                            onPressed: () => _newProject(context),
+                          ),
+                        for (final p in projects)
+                          _ProjectGroup(
+                            key: PageStorageKey(p.id),
+                            project: p,
+                            session: session,
+                            environment: session.environmentName(p.env),
+                            conversations: byProject[p.id] ?? const [],
+                            openConversation: open,
+                            newChatOpen: _openProject == p.id,
+                            onGo: onGo,
+                            archiveBusy: session.archiveBusy,
+                            onArchive: onArchive,
+                            onDelete: (c) => _delete(context, c),
+                            onRename: () => _renameProject(context, p),
+                            onDeleteProject: () => _deleteProject(context, p),
                           ),
                       ],
                     ),
+                    _SectionLabel(context.l10n.homeConversations),
+                    if (!conversations.any((c) => c.project == null) && !session.hasMoreConversations(null))
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
+                        child: TRText(
+                          context.l10n.homeNoConversationsYet,
+                          variant: TRTextVariant.bodySm,
+                          color: TRTextColor.muted,
+                        ),
+                      )
+                    else
+                      TRNavigationGroup(
+                        children: [
+                          for (final c in conversations.where((c) => c.project == null))
+                            _ConversationRow(
+                              key: ValueKey(c.id),
+                              conversation: c,
+                              activity: session.activity[c.id],
+                              selected: c.id == open,
+                              onOpen: () => onGo(Routes.conversation(c.id)),
+                              onArchive: session.archiveBusy(c.id) ? null : () => onArchive(c),
+                              onDelete: () => _delete(context, c),
+                            ),
+                          if (session.hasMoreConversations(null)) _loadMore(context, session, null),
+                        ],
+                      ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),
@@ -607,13 +605,6 @@ class _Sidebar extends StatelessWidget {
           padding: const EdgeInsets.all(inset),
           child: TRNavigationGroup(
             children: [
-              if (unread > 0)
-                TRNavigationRow(
-                  leading: const Icon(LucideIcons.bell),
-                  label: Text(context.l10n.scheduleUpdates((unread).toString())),
-                  disclosure: false,
-                  onPressed: () => onGo('/settings/scheduled-tasks'),
-                ),
               if (mobile)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -650,9 +641,55 @@ class _Sidebar extends StatelessWidget {
   }
 }
 
+class _LibraryNavigation extends StatelessWidget {
+  const _LibraryNavigation({this.location, this.unread = 0, this.onGo});
+  final String? location;
+  final int unread;
+  final ValueChanged<String>? onGo;
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    return TRNavigationGroup(
+      children: [
+        for (final (path, icon, label) in [
+          (Routes.notes, LucideIcons.notebook, l.notesTitle),
+          (Routes.schedules, LucideIcons.calendarClock, l.schedulesTitle),
+          (Routes.files, LucideIcons.folder, l.settingsFiles),
+        ])
+          TRNavigationRow(
+            leading: Icon(icon),
+            label: Text(label),
+            disclosure: false,
+            selected: location == path || location?.startsWith('$path/') == true,
+            onPressed: onGo == null ? null : () => onGo!(path),
+            trailing: path == Routes.schedules && unread > 0
+                ? TRBadge(
+                    variant: TRStatusVariant.info,
+                    child: Text('$unread', semanticsLabel: l.scheduleUpdates('$unread')),
+                  )
+                : null,
+          ),
+      ],
+    );
+  }
+}
+
 class SidebarLoading extends StatelessWidget {
   const SidebarLoading({super.key});
 
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      primary: false,
+      padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium)
+          .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
+      children: const [_LibraryNavigation(), _LoadingConversations()],
+    );
+  }
+}
+
+class _LoadingConversations extends StatelessWidget {
+  const _LoadingConversations();
   @override
   Widget build(BuildContext context) {
     final mobile = _mobile(context);
@@ -674,10 +711,8 @@ class SidebarLoading extends StatelessWidget {
             ),
     );
     return LoadingRegion(
-      child: ListView(
-        primary: false,
-        padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium)
-            .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _SectionLabel(context.l10n.homeProjects),
           TRNavigationGroup(

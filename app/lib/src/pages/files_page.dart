@@ -574,7 +574,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
     final data = timeline;
     if (!widget.viewer) {
       return SettingsPage(
-        pattern: Workspace([viewerSearchAction(context, l.filesSearchTitle, SettingsCategory.files)]),
+        pattern: const Preferences(),
         leading: widget.leading,
         heading: const SettingsHeading.category(SettingsCategory.files),
         error: error,
@@ -594,14 +594,6 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
                 onValueChange: changeDays,
               ),
             ],
-          ),
-          viewerLink(
-            context,
-            l.manageFiles,
-            SettingsCategory.files,
-            description: data == null
-                ? (busy ? const LoadingLine(.4) : null)
-                : Text(l.filesTotal(data.count, _bytes(data.bytes))),
           ),
         ],
       );
@@ -638,7 +630,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
           : Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Flexible(child: Text(l.manageFiles, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                Flexible(child: Text(l.settingsFiles, maxLines: 1, overflow: TextOverflow.ellipsis)),
                 if (grid) densityMenu(l),
               ],
             ),

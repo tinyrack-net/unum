@@ -143,7 +143,10 @@ class SettingsPage extends StatelessWidget {
       contentMaxWidth: document ? null : pageMaxWidth,
       paneActions: pattern.actions,
     );
-    final compact = TRAdaptiveLayoutScope.maybeOf(context)?.widthClass == TRAdaptiveWidthClass.compact;
+    final compact =
+        (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass ??
+            TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
+        TRAdaptiveWidthClass.compact;
     if (viewport case final content?) {
       final pane = TRFloatingPane(keepTitle: true, header: header, body: content);
       return compact ? pane : TRUiDensityScope(controlSize: TRUiSize.lg, child: pane);

@@ -41,7 +41,7 @@ void main() {
           'skills/:id',
           'notes/:id',
           'capsules/:name',
-          'scheduled-tasks/new',
+          'scheduled-tasks/browse',
           'scheduled-tasks/:task',
           'scheduled-tasks/:task/edit',
           'scheduled-tasks/:task/duplicate',
@@ -76,10 +76,10 @@ void main() {
       );
       // The signed-in user always has at least the current session.
       if (slug != 'account') {
-        final browse = slug == 'notes' || slug == 'files';
+        final browse = slug == 'notes' || slug == 'files' || slug == 'scheduled-tasks';
         expect(
           Scenario.find(slug == 'environments' ? 'env.empty' : '$id.empty')?.route,
-          browse ? '/settings/$slug/browse' : '/settings/$slug',
+          browse ? '/$slug' : '/settings/$slug',
         );
       }
     }

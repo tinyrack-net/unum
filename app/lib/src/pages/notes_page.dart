@@ -282,10 +282,20 @@ class _NotesPageState extends State<NotesPage>
     final revision = _revision;
     final term = search.text.trim();
     try {
-      final (rows, hasMore) = term.isEmpty && !append
-          ? await widget.session.queries.fetch(_firstPage(project))
-          : await api.searchNotes(project, term, append ? notes.length : 0);
-      if (!mounted || revision != _revision) return;
+      // Keep the loaded range on return from an editor so the list can
+      // retain its scroll position even when the edited note is on page 2+.
+      final target = !append && term == appliedSearch ? notes.length : 0;
+      final rows = <Note>[];
+      bool hasMore;
+      do {
+        final offset = append ? notes.length : rows.length;
+        final page = term.isEmpty && offset == 0
+            ? await widget.session.queries.fetch(_firstPage(project))
+            : await api.searchNotes(project, term, offset);
+        if (!mounted || revision != _revision) return;
+        rows.addAll(page.$1);
+        hasMore = page.$2 && page.$1.isNotEmpty;
+      } while (hasMore && rows.length < target);
       appliedSearch = term;
       _listReady = true;
       notes = append ? [...notes, ...rows] : rows;
@@ -296,7 +306,7 @@ class _NotesPageState extends State<NotesPage>
   }
 
   void open(Note? note) {
-    context.go(Routes.note(note?.id ?? 'new', note == null ? project : note.project, fromViewer: viewing));
+    context.go(Routes.note(note?.id ?? 'new', note == null ? project : note.project));
   }
 
   Future<void> remove(Note note) async {
@@ -375,15 +385,14 @@ class _NotesPageState extends State<NotesPage>
                       onPressed: busy ? null : () => remove(current!),
                     ),
             )
-          : Collection(
-              secondary: [if (!viewing) viewerSearchAction(context, l.notesSearch, SettingsCategory.notes)],
-              create: (label: l.notesNew, invoke: () => open(null)),
-            ),
+          : viewing
+          ? Collection(create: (label: l.notesNew, invoke: () => open(null)))
+          : const Preferences(),
       leading: widget.leading,
       heading: editing
           ? SettingsHeading.secondary(widget.id == 'new' ? l.notesNew : l.notesSingle)
           : viewing
-          ? SettingsHeading.secondary(l.manageNotes)
+          ? SettingsHeading.secondary(l.notesTitle)
           : const SettingsHeading.category(SettingsCategory.notes),
       error: error,
       retry: viewing
@@ -459,7 +468,6 @@ class _NotesPageState extends State<NotesPage>
               ],
             ),
           ],
-          viewerLink(context, l.manageNotes, SettingsCategory.notes),
         ] else if (viewing) ...[
           if (hasScope) ...[
             TRSettingsForm(children: [scopePicker()]),
