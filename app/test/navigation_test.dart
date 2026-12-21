@@ -271,19 +271,19 @@ void main() {
       await t.tap(search);
       await t.pumpAndSettle();
       final filter = find.descendant(
-        of: find.byType(SettingsCategoryList),
+        of: find.byType(SettingsSearchPage),
         matching: find.byType(EditableText),
       );
       await t.enterText(filter, 'signed-in devices');
       await t.pumpAndSettle();
       expect(
-        find.descendant(of: find.byType(SettingsCategoryList), matching: find.text('Account')),
+        find.descendant(of: find.byType(SettingsSearchPage), matching: find.text('Account')),
         findsOneWidget,
       );
       await t.enterText(filter, 'no-such-setting');
       await t.pumpAndSettle();
       expect(find.text('No matching settings'), findsOneWidget);
-      await t.tap(find.byWidgetPredicate((w) => w is TRIconButton && w.label == 'Close').first);
+      await back('/settings', header: true);
       await check('/settings');
       expect(filter, findsNothing);
       if (width < 600) {
@@ -469,11 +469,24 @@ void main() {
         final list = '/settings/$slug';
         router.go(list);
         await check(list);
+        if (slug == 'notes') {
+          await t.tap(find.text('Manage notes'));
+          await check('$list/browse');
+          expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isFalse);
+          await t.enterText(find.byType(EditableText), 'Example');
+          await t.pump(const Duration(milliseconds: 350));
+        }
         final target = find.text(row);
         await t.ensureVisible(target);
         await t.pumpAndSettle();
         await t.tap(target);
-        await check('$list/$id');
+        if (slug == 'notes') {
+          await check('$list/browse/$id');
+          await back('$list/browse');
+          expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, 'Example');
+        } else {
+          await check('$list/$id');
+        }
         await back(list);
       }
       await back('/settings');

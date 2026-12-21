@@ -59,6 +59,8 @@ void main() {
   final pages = <String, Widget Function(_Session)>{
     'archive': (s) => ArchiveSettings(session: s),
     'files': (s) => FilesSettings(session: s),
+    'archive viewer': (s) => ArchiveSettings(session: s, viewer: true),
+    'files viewer': (s) => FilesSettings(session: s, viewer: true),
     'envs': (s) => EnvironmentsPage(session: s, onUnauthorized: () => fail('unauthorized')),
   };
   for (final page in pages.entries) {
@@ -97,6 +99,15 @@ void main() {
       expect(find.byType(SettingsErrorState), findsNothing);
       expect(find.byIcon(LucideIcons.refreshCw), findsNothing);
       expect(session.api.reads, 2);
+      if (page.key != 'envs') {
+        final viewer = page.key.endsWith('viewer');
+        expect(find.byType(SettingsSearch), viewer ? findsOneWidget : findsNothing);
+        expect(find.byType(TRSelect<int>), viewer ? findsNothing : findsOneWidget);
+        if (page.key.startsWith('files')) {
+          expect(find.byIcon(LucideIcons.listFilter), viewer ? findsOneWidget : findsNothing);
+          expect(find.textContaining('0 B'), viewer ? findsNothing : findsOneWidget);
+        }
+      }
       session.activity.resources.disconnect();
       snapshot();
       await t.pump(const Duration(milliseconds: 200));

@@ -75,6 +75,10 @@ class Scenario {
     Scenario('auth.setup', Routes.setup, (l) => l.setupWelcome, AppStage.setup),
     Scenario('auth.login', Routes.login, (l) => l.authSignIn, AppStage.login),
     Scenario('auth.loading', Routes.loading, (l) => l.demoLoading, AppStage.loading),
+    Scenario('settings.search', Routes.settingsSearch, (l) => l.settingsSearch),
+    Scenario('settings.notes.browse', Routes.viewer(SettingsCategory.notes), (l) => l.manageNotes),
+    Scenario('settings.files.browse', Routes.viewer(SettingsCategory.files), (l) => l.manageFiles),
+    Scenario('settings.archive.browse', Routes.viewer(SettingsCategory.archive), (l) => l.manageArchive),
     for (final category in SettingsCategory.values)
       if (category != SettingsCategory.environments)
         Scenario('settings.${category.slug}', Routes.settingsCategory(category), category.label),
@@ -89,7 +93,9 @@ class Scenario {
     ])
       Scenario(
         'settings.${category.slug}.empty',
-        Routes.settingsCategory(category),
+        category == SettingsCategory.files || category == SettingsCategory.notes
+            ? Routes.viewer(category)
+            : Routes.settingsCategory(category),
         (l) => '${category.label(l)} · ${l.demoEmpty}',
       ),
   ];

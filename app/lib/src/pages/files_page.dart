@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'archive_page.dart';
+import 'settings_page.dart' show SettingsCategory;
 import '../files/viewer.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
@@ -178,9 +179,16 @@ String _bytes(int bytes) {
 }
 
 class FilesSettings extends StatefulWidget {
-  const FilesSettings({required this.session, this.leading, super.key});
+  const FilesSettings({
+    required this.session,
+    this.leading,
+    this.viewer = false,
+    this.autofocus = false,
+    super.key,
+  });
   final AppSession session;
   final Widget? leading;
+  final bool viewer, autofocus;
   @override
   State<FilesSettings> createState() => _FilesState();
 }
@@ -251,52 +259,6 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
         : days == 365
         ? l.filesYear
         : l.filesDays(days);
-  }
-
-  Future<void> settings(FileTimeline data) async {
-    final l = context.l10n;
-    var days = data.days;
-    final value = await showTRDialog<int>(
-      context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (ctx, change) => TRDialog(
-          title: Text(l.filesSettings),
-          description: Text(l.filesTotal(data.count, _bytes(data.bytes))),
-          content: TRSettingsForm(
-            children: [
-              TRSelect<int>.controlled(
-                presentation: TRSelectPresentation.adaptive(ctx),
-                label: l.filesRetention,
-                value: days,
-                items: [
-                  for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: durationLabel(d)),
-                ],
-                onValueChange: (v) => change(() => days = v ?? days),
-              ),
-              TRText(l.filesRetentionHelp, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
-            ],
-          ),
-          actions: Wrap(
-            alignment: WrapAlignment.end,
-            runSpacing: TRSpacing.small,
-            spacing: TRSpacing.small,
-            children: [
-              TRButton(
-                appearance: TRAppearance.ghost,
-                onPressed: () => Navigator.pop(c),
-                child: Text(l.commonCancel),
-              ),
-              TRButton(
-                intent: TRIntent.primary,
-                onPressed: days == data.days ? null : () => Navigator.pop(c, days),
-                child: Text(l.commonSave),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (mounted) await changeDays(value);
   }
 
   String query = "";
@@ -418,6 +380,40 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
   Widget build(BuildContext context) {
     final l = context.l10n;
     final data = timeline;
+    if (!widget.viewer) {
+      return SettingsPage(
+        pattern: Workspace([viewerSearchAction(context, l.filesSearchTitle, SettingsCategory.files)]),
+        leading: widget.leading,
+        title: Text(l.settingsFiles),
+        error: error,
+        retry: refresh,
+        children: [
+          TRSettingsForm(
+            children: [
+              TRSelect<int>.controlled(
+                presentation: TRSelectPresentation.adaptive(context),
+                label: l.filesRetention,
+                helperText: l.filesRetentionHelp,
+                value: data?.days,
+                enabled: data != null && !busy,
+                items: [
+                  for (final d in [0, 7, 30, 90, 180, 365]) TRSelectItem(value: d, label: durationLabel(d)),
+                ],
+                onValueChange: changeDays,
+              ),
+            ],
+          ),
+          viewerLink(
+            context,
+            l.manageFiles,
+            SettingsCategory.files,
+            description: data == null
+                ? (busy ? const LoadingLine(.4) : null)
+                : Text(l.filesTotal(data.count, _bytes(data.bytes))),
+          ),
+        ],
+      );
+    }
     final groups = <String, List<FileTransfer>>{};
     final date = DateFormat.yMMMd(l.localeName);
     final today = DateUtils.dateOnly(DateTime.now());
@@ -445,67 +441,49 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
       (groups[day] ??= []).add(t);
     }
     return SettingsPage(
-      pattern: Workspace([
-        TRPaneAction(
-          iconOnly: true,
-          label: l.filesSettings,
-          icon: LucideIcons.settings,
-          onPressed: busy || data == null ? null : () => settings(data),
-        ),
-      ]),
+      pattern: const Workspace([]),
       leading: widget.leading,
-      title: Text(l.settingsFiles),
+      title: Text(l.manageFiles),
       error: error,
       retry: refresh,
-      children: [
-        TRSettingsForm(
-          children: [
-            if (data != null)
-              TRNavigationRow(
-                label: Text(l.filesTotal(data.count, _bytes(data.bytes))),
-                description: Text('${l.filesRetention} · ${durationLabel(data.days)}'),
-                onPressed: busy ? null : () => settings(data),
-              )
-            else if (busy)
-              TRNavigationRow.staticContent(label: Text(l.filesAll), description: const LoadingLine(.4)),
-            Row(
-              spacing: TRSpacing.small,
-              children: [
-                Expanded(
-                  child: SettingsSearch.live(
-                    controller: search,
-                    placeholder: l.filesSearch,
-                    onChanged: updateQuery,
-                  ),
-                ),
-                filterButton(),
-              ],
+      searchBar: Row(
+        spacing: TRSpacing.small,
+        children: [
+          Expanded(
+            child: SettingsSearch.live(
+              controller: search,
+              autofocus: widget.autofocus,
+              placeholder: l.filesSearch,
+              onChanged: updateQuery,
             ),
-            if (filters.isNotEmpty)
-              Wrap(
-                spacing: TRSpacing.small,
-                runSpacing: TRSpacing.small,
-                children: [
-                  for (final f in filters)
-                    TRButton(
-                      uiSize: TRUiSize.sm,
-                      appearance: TRAppearance.outline,
-                      leading: const Icon(LucideIcons.x),
-                      onPressed: () => updateFilters({...filters}..remove(f)),
-                      child: Text(f.label(l)),
-                    ),
-                  TRButton(
-                    uiSize: TRUiSize.sm,
-                    appearance: TRAppearance.ghost,
-                    onPressed: () => updateFilters({}),
-                    child: Text(l.instructionsReset),
-                  ),
-                ],
+          ),
+          filterButton(),
+        ],
+      ),
+      children: [
+        if (filters.isNotEmpty)
+          Wrap(
+            spacing: TRSpacing.small,
+            runSpacing: TRSpacing.small,
+            children: [
+              for (final f in filters)
+                TRButton(
+                  uiSize: TRUiSize.sm,
+                  appearance: TRAppearance.outline,
+                  leading: const Icon(LucideIcons.x),
+                  onPressed: () => updateFilters({...filters}..remove(f)),
+                  child: Text(f.label(l)),
+                ),
+              TRButton(
+                uiSize: TRUiSize.sm,
+                appearance: TRAppearance.ghost,
+                onPressed: () => updateFilters({}),
+                child: Text(l.instructionsReset),
               ),
-            if (data != null && (filters.isNotEmpty || query.isNotEmpty))
-              TRText(l.filesResults(matches), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-          ],
-        ),
+            ],
+          ),
+        if (data != null && (filters.isNotEmpty || query.isNotEmpty))
+          TRText(l.filesResults(matches), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
         if (data == null && busy)
           LoadingRegion(
             child: TRNavigationSection(

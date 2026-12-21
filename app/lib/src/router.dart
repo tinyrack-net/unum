@@ -9,6 +9,8 @@ import 'chat/chat_page.dart';
 import 'pages/connect_page.dart';
 import 'pages/capsules_page.dart';
 import 'pages/notes_page.dart';
+import 'pages/files_page.dart';
+import 'pages/archive_page.dart';
 import 'pages/schedules_page.dart';
 import 'pages/home_shell.dart';
 import 'pages/login_page.dart';
@@ -203,14 +205,17 @@ abstract final class Routes {
   static String conversation(String id) => '/c/$id';
   static String project(String id) => '/p/$id';
   static const settings = '/settings';
+  static const settingsSearch = '$settings/search';
+  static String viewer(SettingsCategory category) => detail(category, 'browse');
   static String settingsCategory(SettingsCategory c) => '/settings/${c.slug}';
   static String detail(SettingsCategory category, String id) =>
       '${settingsCategory(category)}/${Uri.encodeComponent(id)}';
   static String skill(String id) => detail(SettingsCategory.skills, id);
-  static String note(String id, String? project) =>
-      Uri.parse(detail(SettingsCategory.notes, id))
-          .replace(queryParameters: project == null ? null : {'project': project})
-          .toString();
+  static String note(String id, String? project, {bool fromViewer = false}) => Uri.parse(
+    fromViewer
+        ? "${viewer(SettingsCategory.notes)}/${Uri.encodeComponent(id)}"
+        : detail(SettingsCategory.notes, id),
+  ).replace(queryParameters: project == null ? null : {'project': project}).toString();
   static String schedule(String id) => detail(SettingsCategory.scheduledTasks, id);
   static const connect = '/connect';
   static const setup = '/setup';
@@ -226,7 +231,9 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
         path: path,
         onExit: switch (category) {
           SettingsCategory.skills => (_, _) => session.settingsExits.check(SettingsDraft.skill),
-          SettingsCategory.notes => (_, _) => session.settingsExits.check(SettingsDraft.note),
+          SettingsCategory.notes when path != 'browse' => (_, _) => session.settingsExits.check(
+            SettingsDraft.note,
+          ),
           SettingsCategory.scheduledTasks when path != ':task' => (_, _) => session.settingsExits.check(
             SettingsDraft.schedule,
           ),
@@ -236,6 +243,15 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
         pageBuilder: (context, state) =>
             settingsPage(context, key: ValueKey(state.matchedLocation), child: build(state)),
       );
+  GoRoute noteEditor() => detail(
+    ':id',
+    (s) => NotesPage(
+      session: session,
+      id: s.pathParameters['id'],
+      project: s.uri.queryParameters['project'],
+      leading: const SettingsUp(),
+    ),
+  );
   return GoRoute(
     path: category.slug,
     onExit: switch (category) {
@@ -252,16 +268,40 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
       SettingsCategory.skills => [
         detail(':id', (s) => SkillEditorPage(session: session, id: s.pathParameters['id']!)),
       ],
-      SettingsCategory.notes => [
+      SettingsCategory.files => [
         detail(
-          ':id',
-          (s) => NotesPage(
+          'browse',
+          (s) => FilesSettings(
             session: session,
-            id: s.pathParameters['id'],
-            project: s.uri.queryParameters['project'],
             leading: const SettingsUp(),
+            viewer: true,
+            autofocus: s.extra == true,
           ),
         ),
+      ],
+      SettingsCategory.archive => [
+        detail(
+          'browse',
+          (s) => ArchiveSettings(
+            session: session,
+            leading: const SettingsUp(),
+            viewer: true,
+            autofocus: s.extra == true,
+          ),
+        ),
+      ],
+      SettingsCategory.notes => [
+        detail(
+          'browse',
+          (s) => NotesPage(
+            session: session,
+            leading: const SettingsUp(),
+            viewer: true,
+            autofocus: s.extra == true,
+          ),
+          routes: [noteEditor()],
+        ),
+        noteEditor(),
       ],
       SettingsCategory.capsules => [
         detail(
@@ -484,6 +524,14 @@ GoRouter buildRouter(AppSession session) {
                   child: SettingsIndexPage(session: session),
                 ),
                 routes: [
+                  GoRoute(
+                    path: 'search',
+                    pageBuilder: (context, state) => settingsPage(
+                      context,
+                      key: state.pageKey,
+                      child: SettingsSearchPage(session: session),
+                    ),
+                  ),
                   for (final c in SettingsCategory.values) _categoryRoute(session, c),
                   GoRoute(
                     path: 'devices',

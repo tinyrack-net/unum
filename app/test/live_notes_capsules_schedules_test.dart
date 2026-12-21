@@ -43,8 +43,9 @@ class _Api implements CoreApi {
   final terms = <String>[];
   Completer<(List<Note>, bool)>? pending;
 
+  final folders = <Project>[];
   @override
-  Future<List<Project>> projects() async => [];
+  Future<List<Project>> projects() async => folders;
   @override
   Future<String> noteAccess() async => 'read';
   @override
@@ -117,23 +118,76 @@ Future<void> sync(WidgetTester t) async {
 }
 
 void main() {
-  testWidgets('note refresh uses applied search and cannot replace a later submission', (t) async {
+  testWidgets('notes settings only loads access and links to management', (t) async {
     final session = await _mount(t, (s) => NotesPage(session: s));
-    await t.enterText(find.byType(EditableText), 'draft query');
+    final l = t.element(find.byType(NotesPage)).l10n;
+    expect(find.text(l.notesAccess), findsOneWidget);
+    expect(find.text(l.manageNotes), findsOneWidget);
+    expect(find.byType(EditableText), findsNothing);
+    expect(session.api.terms, isEmpty);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('viewer waits 300ms from IME commit even when the text is unchanged', (t) async {
+    final session = await _mount(t, (s) => NotesPage(session: s, viewer: true, autofocus: true));
+    final input = find.byType(EditableText);
+    expect(t.widget<EditableText>(input).focusNode.hasFocus, isTrue);
+    expect(find.text('Notes access'), findsNothing);
+    const composing = TextEditingValue(
+      text: '메모',
+      selection: TextSelection.collapsed(offset: 2),
+      composing: TextRange(start: 0, end: 2),
+    );
+    t.testTextInput.updateEditingValue(composing);
+    await t.pump(const Duration(milliseconds: 500));
+    expect(session.api.terms, ['']);
+    t.testTextInput.updateEditingValue(composing.copyWith(composing: TextRange.empty));
+    await t.pump(const Duration(milliseconds: 299));
+    expect(session.api.terms, ['']);
+    await t.pump(const Duration(milliseconds: 1));
+    expect(session.api.terms, ['', '메모']);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('note refresh and live search serialize reads and drop stale results and errors', (t) async {
+    final session = await _mount(t, (s) => NotesPage(session: s, viewer: true));
     final wait = session.api.pending = Completer<(List<Note>, bool)>();
     session.emit(1);
     await sync(t);
     expect(session.api.pending, isNull);
-    expect(session.api.terms.last, '');
-    expect(find.text('draft query'), findsOneWidget);
-    session.api.title = 'New result';
-    await t.testTextInput.receiveAction(TextInputAction.done);
-    await t.pumpAndSettle();
+    final input = find.byType(EditableText);
+    await t.enterText(input, 'draft');
+    await t.pump(const Duration(milliseconds: 300));
+    expect(session.api.terms, ['', '']);
+    final next = session.api.pending = Completer<(List<Note>, bool)>();
     wait.complete((<Note>[], false));
     await t.pump();
     await t.pump();
+    expect(find.text('Original'), findsOneWidget);
+    expect(session.api.terms.last, 'draft');
+    await t.enterText(input, 'new');
+    await t.pump(const Duration(milliseconds: 200));
+    await t.enterText(input, '  newest  ');
+    await t.pump(const Duration(milliseconds: 300));
+    expect(session.api.terms.last, 'draft');
+    session.api.title = 'New result';
+    next.completeError(const ApiException(503, 'Stale'));
+    await t.pumpAndSettle();
+    expect(find.text('Stale'), findsNothing);
     expect(find.text('New result'), findsOneWidget);
-    expect(session.api.terms.last, 'draft query');
+    expect(session.api.terms, ['', '', 'draft', 'newest']);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('new note lets the author change its initial project', (t) async {
+    await _mount(t, (s) {
+      s.api.folders.add(Project.fromJson({'id': 'p', 'name': 'Work', 'env': 'desktop', 'path': '/work'}));
+      return NotesPage(session: s, id: 'new', project: 'p');
+    });
+    expect(find.text('Work'), findsOneWidget);
+    t.widget<TRSelect<String>>(find.byType(TRSelect<String>)).onValueChange!('');
+    await t.pumpAndSettle();
+    expect(find.text('Global'), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
 

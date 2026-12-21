@@ -135,7 +135,7 @@ async def main():
                 await host.get_by_role('switch', name='Developer options').click()
                 await page.wait_for_url('**/settings')
                 assert (await c.get(path)).status_code == 403
-                await visit('/settings/notes')
+                await visit('/settings/notes/browse')
                 await host.get_by_role('button', name='New note').first.wait_for()
                 note = (await c.post('notes', json={'title': 'Remote note', 'content': 'From another device'})).raise_for_status().json()
                 await host.get_by_role('button', name=re.compile('Remote note')).first.wait_for()
