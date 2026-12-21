@@ -20,7 +20,6 @@ const _destinations = {
   SettingsCategory.subagents: 'subagents',
   SettingsCategory.notes: 'notes',
   SettingsCategory.scheduledTasks: 'scheduled-tasks',
-  SettingsCategory.pods: 'pods',
   SettingsCategory.capsules: 'capsules',
   SettingsCategory.environments: 'environments',
   SettingsCategory.mcp: 'mcp',
@@ -117,6 +116,27 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
+  test('capsule import, export and history are discoverable in settings search', () {
+    final session = _Session();
+    addTearDown(session.dispose);
+    for (final locale in AppLocalizations.supportedLocales) {
+      final l = lookupAppLocalizations(locale);
+      for (final query in [
+        l.capsuleImport,
+        l.capsuleExport,
+        l.capsuleHistory,
+        l.capsuleRestore,
+        l.capsuleOpen,
+        l.capsuleInternet,
+        l.capsulePersonalData,
+      ]) {
+        expect(
+          SettingsCategoryList(session: session, query: query).matches(SettingsCategory.capsules, l),
+          isTrue,
+        );
+      }
+    }
+  });
   testWidgets('delegation can be disabled and re-enabled', (t) async {
     final session = _Session();
     addTearDown(session.dispose);

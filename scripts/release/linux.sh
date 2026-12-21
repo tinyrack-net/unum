@@ -9,6 +9,8 @@ esac
 bundle=app/build/linux/$cpu/release/bundle
 python3 scripts/release/desktop.py verify "linux-$1" "$bundle"
 test -x "$bundle/unum"
+# Do not silently ship a release with only the native form fallback.
+readelf -d "$bundle/unum" | grep -F 'libwebkit2gtk-4.1.so.0' >/dev/null
 mkdir -p out/desktop
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -35,7 +37,7 @@ Package: unum
 Version: ${VERSION/-/~}
 Architecture: $1
 Maintainer: Tinyrack
-Depends: libmpv2, libepoxy0, libgtk-3-0t64, libxi6, libx11-6, libstdc++6, libglib2.0-0t64
+Depends: libwebkit2gtk-4.1-0 (>= 2.38), libmpv2, libepoxy0, libgtk-3-0t64, libxi6, libx11-6, libstdc++6, libglib2.0-0t64
 Description: Unum personal AI assistant with optional local execution environment
 EOF
 base=out/desktop/unum-$VERSION-linux-$1

@@ -383,7 +383,7 @@ class ToolPolicy {
   Map<String, Object?> toJson() => {'rules': rules, 'mode': mode, 'revision': revision};
 }
 
-enum ApprovalScope { once, chat, service }
+enum ApprovalScope { once, chat, service, capsule }
 
 // ---------------------------------------------------------------------------
 // REST client
@@ -397,16 +397,68 @@ class CustomInstructions {
   Map<String, dynamic> toJson() => {'enabled': enabled, 'content': content};
 }
 
+class PodVersion {
+  const PodVersion(this.revision, this.title);
+  final int revision;
+  final String title;
+  factory PodVersion.fromJson(Object? value) => switch (value) {
+    {'revision': int revision, 'title': String title} => PodVersion(revision, title),
+    _ => throw const FormatException('Invalid capsule version'),
+  };
+}
+
+class PodSource extends PodVersion {
+  const PodSource(this.id, super.revision, super.title, this.code, this.files);
+  final String id;
+  final String? code;
+  final Map<String, String> files;
+  factory PodSource.fromJson(Object? value) {
+    if (value case {'id': String id, 'revision': int revision, 'title': String title}) {
+      final code = value['code'];
+      final files = value['files'];
+      if (code is String && files == null) return PodSource(id, revision, title, code, const {});
+      if (files is Map &&
+          code == null &&
+          (files['server.js'] is String ||
+              files['capsule.json'] is String ||
+              files['script.json'] is String)) {
+        return PodSource(
+          id,
+          revision,
+          title,
+          null,
+          Map<String, String>.unmodifiable(files.cast<String, String>()),
+        );
+      }
+    }
+    throw const FormatException('Invalid capsule source');
+  }
+  // Explicit allowlist: never export identity, permissions or runtime data.
+  String exportJson() => jsonEncode({
+    'format': 'unum-capsule-v1',
+    'title': title,
+    if (code != null) 'code': code else 'files': files,
+  });
+}
+
 class PodSummary {
   const PodSummary(
     this.id,
     this.title,
-    this.revision,
-    this.capsuleNames, {
+    this.revision, {
     this.browser = false,
     this.hasBrowser = false,
+    this.hasView = false,
+    this.hasHistory = false,
+    this.tools = const [],
+    this.internet = false,
+    this.personalData = false,
+    this.generation = 0,
   });
-  final bool capsuleNames, browser, hasBrowser;
+  final int generation;
+  final List<String> tools;
+  final bool personalData, internet, browser, hasBrowser, hasView, hasHistory;
+  bool get canRunBrowser => hasView && browser && hasBrowser;
   final String id, title;
   final int revision;
   factory PodSummary.fromJson(Object? json) => switch (json) {
@@ -414,16 +466,26 @@ class PodSummary {
       id,
       title,
       revision,
-      json['capsule_names'] == true,
       browser: json['browser'] == true,
+      hasView: json['has_view'] == true,
+      hasHistory: json['has_history'] == true,
+      tools: switch (json['tools']) {
+        null => const [],
+        final List items when items.every((item) => item is String) => items.cast<String>(),
+        _ => throw const FormatException('Invalid capsule tools'),
+      },
       hasBrowser: json['has_browser'] == true,
+      internet: json['internet'] == true,
+      personalData: json['personal_data'] == true,
+      generation: json['generation'] as int? ?? 0,
     ),
-    _ => throw const FormatException('Invalid pod summary'),
+    _ => throw const FormatException('Invalid capsule summary'),
   };
 }
 
 class PodBundle {
-  const PodBundle(this.revision, this.generation, this.html, this.css, this.js);
+  const PodBundle(this.revision, this.generation, this.html, this.css, this.js, [this.assets = const {}]);
+  final Map<String, String> assets;
   final int revision, generation;
   final String html, css, js;
   factory PodBundle.fromJson(Object? json) => switch (json) {
@@ -434,8 +496,15 @@ class PodBundle {
       'css': String css,
       'js': String js,
     } =>
-      PodBundle(revision, generation, html, css, js),
-    _ => throw const FormatException('Invalid pod bundle'),
+      PodBundle(
+        revision,
+        generation,
+        html,
+        css,
+        js,
+        ((json as Map)['assets'] as Map?)?.cast<String, String>() ?? const {},
+      ),
+    _ => throw const FormatException('Invalid capsule bundle'),
   };
 }
 
@@ -462,7 +531,7 @@ class PodResponse {
       body,
       type,
     ),
-    _ => throw const FormatException('Invalid pod response'),
+    _ => throw const FormatException('Invalid capsule response'),
   };
 }
 
@@ -476,7 +545,7 @@ class PodHttpOutput {
       generation,
       PodResponse.fromJson(response),
     ),
-    _ => throw const FormatException('Invalid pod HTTP result'),
+    _ => throw const FormatException('Invalid capsule HTTP result'),
   };
 }
 
@@ -490,7 +559,7 @@ class PodView {
       generation,
       html,
     ),
-    _ => throw const FormatException('Invalid pod view'),
+    _ => throw const FormatException('Invalid capsule view'),
   };
 }
 
@@ -1031,25 +1100,74 @@ class CoreApi {
   Future<void> deleteSecret(String id) =>
       _json(_http.delete(config.http('/api/vault/secrets/$id'), headers: _headers));
 
-  Future<List<PodSummary>> pods() async {
-    final data = await _json(_metadata(config.http('/api/pods')));
-    if (data is! List) throw const FormatException('Invalid pod list');
-    return data.map(PodSummary.fromJson).toList();
+  Uri _podPath(String id, String suffix) => config.http('/api/capsules/${Uri.encodeComponent(id)}/$suffix');
+  Future<List<PodVersion>> podHistory(String id) async {
+    final list = await _json(_metadata(_podPath(id, 'history')));
+    if (list is! List) throw const FormatException('Invalid capsule history');
+    return list.map(PodVersion.fromJson).toList();
   }
 
-  Future<void> setPodPermissions(PodSummary pod, {required bool capsuleNames, required bool browser}) =>
-      _json(
-        _http.put(
-          config.http('/api/pods/${Uri.encodeComponent(pod.id)}/permissions'),
-          headers: _headers,
-          body: jsonEncode({'revision': pod.revision, 'capsule_names': capsuleNames, 'browser': browser}),
-        ),
-      );
+  Future<PodSource> podSource(String id, int revision) async =>
+      PodSource.fromJson(await _json(_metadata(_podPath(id, 'source?revision=$revision'))));
+  Future<PodSummary> importPod(String sourceJson) async => PodSummary.fromJson(
+    await _json(
+      _http.post(
+        config.http('/api/capsules/-/import'),
+        headers: {..._headers, 'x-unum-capsule-execution': 'allow'},
+        body: utf8.encode(sourceJson),
+      ),
+    ),
+  );
+  Future<PodSummary?> managePod(PodSummary pod, String op, {String? title, int? sourceRevision}) async {
+    final result = await _json(
+      _http.post(
+        _podPath(pod.id, 'manage'),
+        headers: {..._headers, if (op == 'restore' || op == 'duplicate') 'x-unum-capsule-execution': 'allow'},
+        body: jsonEncode({
+          'op': op,
+          'revision': pod.revision,
+          'generation': pod.generation,
+          'title': ?title,
+          'source_revision': ?sourceRevision,
+        }),
+      ),
+    );
+    return op == 'delete' ? null : PodSummary.fromJson(result);
+  }
+
+  Future<List<PodSummary>> capsuleLibrary() async {
+    final data = await _json(_metadata(config.http('/api/capsules/-/library')));
+    if (data is! List) throw const FormatException('Invalid capsule list');
+    final byId = <String, PodSummary>{};
+    for (final value in data) {
+      final item = PodSummary.fromJson(value);
+      byId[item.id] = item;
+    }
+    return byId.values.toList();
+  }
+
+  Future<void> setPodPermissions(
+    PodSummary pod, {
+    bool? browser,
+    required bool internet,
+    required bool personalData,
+  }) => _json(
+    _http.put(
+      _podPath(pod.id, 'permissions'),
+      headers: _headers,
+      body: jsonEncode({
+        'revision': pod.revision,
+        'browser': ?browser,
+        'internet': internet,
+        'personal_data': personalData,
+      }),
+    ),
+  );
 
   Future<PodBundle> podBundle(PodSummary pod) async {
-    final uri = config.http('/api/pods/${Uri.encodeComponent(pod.id)}/browser?revision=${pod.revision}');
+    final uri = config.http('/api/capsules/${Uri.encodeComponent(pod.id)}/browser?revision=${pod.revision}');
     final bundle = PodBundle.fromJson(await _json(_metadata(uri)));
-    if (bundle.revision != pod.revision) throw const FormatException('Unexpected pod revision');
+    if (bundle.revision != pod.revision) throw const FormatException('Unexpected capsule revision');
     return bundle;
   }
 
@@ -1062,7 +1180,7 @@ class CoreApi {
   }) async {
     final data = await _json(
       _http.post(
-        config.http('/api/pods/${Uri.encodeComponent(id)}/${browser ? 'browser' : 'http'}'),
+        config.http('/api/capsules/${Uri.encodeComponent(id)}/${browser ? 'browser' : 'http'}'),
         headers: _headers,
         body: jsonEncode({'revision': revision, 'generation': generation, 'request': request.toJson()}),
       ),
@@ -1079,7 +1197,7 @@ class CoreApi {
   }) async {
     final data = await _json(
       _http.post(
-        config.http('/api/pods/${Uri.encodeComponent(id)}/run'),
+        config.http('/api/capsules/${Uri.encodeComponent(id)}/run'),
         headers: _headers,
         body: jsonEncode({'revision': revision, 'generation': generation, 'fields': fields}),
       ),
@@ -2558,6 +2676,7 @@ class ChatConnection {
   void approve(String request, {ApprovalScope scope = ApprovalScope.once}) => _respond(request, {
     'type': switch (scope) {
       ApprovalScope.once => 'approve',
+      ApprovalScope.capsule => 'approve_capsule',
       ApprovalScope.chat => 'approve_chat',
       ApprovalScope.service => 'approve_service',
     },

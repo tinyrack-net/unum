@@ -61,10 +61,10 @@ class _ToolItem extends _Item {
     output = result;
     savedPod = null;
     // Links are derived from the committed result, never from prose or pending calls.
-    if (name == 'pod_save' && success == true && result.length <= 4096) {
+    if (name == 'capsule_save' && success == true && result.length <= 4096) {
       try {
         final pod = PodSummary.fromJson(jsonDecode(result));
-        if (arguments case {'id': String requested, 'revision': int previous}
+        if (arguments case {'capsule': String requested, 'revision': int previous}
             when requested == pod.id &&
                 previous >= 0 &&
                 pod.revision == previous + 1 &&
@@ -73,6 +73,8 @@ class _ToolItem extends _Item {
                 pod.title.length <= 200) {
           savedPod = pod;
         }
+      } on TypeError {
+        // Malformed optional summary fields must not break the transcript.
       } on FormatException {
         // Truncated or older results remain ordinary tool rows.
       }

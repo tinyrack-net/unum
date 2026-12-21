@@ -1,0 +1,9 @@
+A capsule is one JavaScript project with an optional owner view and optional agent tools. Use `capsule_list`, then `capsule_read` with `capsule` and `list:true`. Prefer a small working app; read only the references you need.
+
+- Automation only: `capsule_create` then `capsule_write`; see [tools](references/tools.md). For a view or combined capsule use `capsule_save` with `capsule`, `title`, `revision` (0 creates) and `files`. Use a short ASCII identifier. Include `capsule.json` to expose named tools under normal tool policy. Share relative backend JS modules and `ctx.DB`/`ctx.storage` with the view. Never proxy arbitrary tools to the frontend. Source edits reset Internet and personal data access.
+- `public/app.html` is a body fragment. Never link `app.css` or `app.js`: both are automatically loaded once. Use classic scripts, not frontend import/export. Extra scripts: `<script src="./lib/name.js"></script>` with shared globals.
+- `server.js`: `export default {async fetch(request,env){...}}`. Return `Response.json(...)`. Only local `fetch('/api/...')` GET/POST connects the UI to this backend. JSON writes need a string body and Content-Type application/json.
+- `await env.storage.get(key)` / `await env.storage.set(key,value)`, never put. GET is read-only. For SQLite read [storage](references/storage.md) before writing code.
+- Test with `capsule_preview` and, when available, `capsule_capture`. Save with `capsule_save` after approval. Never embed secrets or personal data. For edits, list paths before reading; prefer `edits` for exact replacements or `changes` for whole files. Use `capsule_capture` actions to fill, select, click and verify text before saving.
+
+See [frontend](references/frontend.md), [backend](references/backend.md), [personal data](references/personal-data.md), [debugging and edits](references/debugging.md) and [minimal example](references/examples.md).

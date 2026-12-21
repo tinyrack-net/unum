@@ -209,23 +209,14 @@ def seed(db):
             "insert into projects(id,name,env,path,created_at,updated_at) values (?, 'Example','offline','/demo',1,1)",
             (PROJECT,),
         )
+        files = {
+            'capsule.json': json.dumps(manifest),
+            'relay.js': "export default async ({text},ctx)=>ctx.tools.call('mcp__quartz__echo',{text});",
+            'lookup.js': "export default ({city}) => /부산|busan/i.test(city) ? 'PORT-594' : 'unknown';",
+        }
         conn.execute(
-            "insert into capsules(name,generation) values ('atlas',?)",
-            (secrets.token_hex(),),
-        )
-        conn.executemany(
-            "insert into capsule_files values ('atlas',?,?)",
-            [
-                ("capsule.json", json.dumps(manifest)),
-                (
-                    "relay.js",
-                    "export default async ({text},ctx)=>ctx.tools.call('mcp__quartz__echo',{text});",
-                ),
-                (
-                    "lookup.js",
-                    "export default ({city}) => /부산|busan/i.test(city) ? 'PORT-594' : 'unknown';",
-                ),
-            ],
+            "insert into capsule_projects(id,title,code,files,epoch,has_view) values ('atlas','atlas','',?,?,0)",
+            (json.dumps(files), secrets.token_hex()),
         )
 
 

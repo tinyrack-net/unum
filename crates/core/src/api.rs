@@ -113,11 +113,15 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/mcp/{id}/token", axum::routing::put(set_mcp_token))
         .route("/mcp/{id}/refresh", post(refresh_mcp))
         .route("/mcp/{id}/connect", post(connect_mcp))
-        .route("/pods", get(list_pods))
-        .route("/pods/{id}/permissions", put(pod_permission))
-        .route("/pods/{id}/browser", get(pod_browser).post(pod_browser_http))
-        .route("/pods/{id}/http", post(pod_http))
-        .route("/pods/{id}/run", post(run_pod))
+        .route("/capsules/-/library", get(list_pods))
+        .route("/capsules/-/import", post(import_pod))
+        .route("/capsules/{name}/manage", post(manage_pod))
+        .route("/capsules/{name}/history", get(pod_history))
+        .route("/capsules/{name}/source", get(pod_revision))
+        .route("/capsules/{name}/permissions", put(pod_permission))
+        .route("/capsules/{name}/browser", get(pod_browser).post(pod_browser_http))
+        .route("/capsules/{name}/http", post(pod_http))
+        .route("/capsules/{name}/run", post(run_pod))
         .route("/capsules", get(list_capsules))
         .route("/capsules/{name}", get(capsule_info).delete(uninstall_capsule))
         .route("/capsules/{name}/reset", post(reset_capsule))
@@ -1485,10 +1489,56 @@ async fn list_pods(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<unum
 
 fn pod_error(e: anyhow::Error) -> ApiError {
     if e.is::<crate::runtime::pods::Changed>() {
-        ApiError::new(StatusCode::CONFLICT, "Pod changed; reload")
+        ApiError::new(StatusCode::CONFLICT, "Capsule changed; reload")
     } else {
-        ApiError::new(StatusCode::BAD_REQUEST, "Pod unavailable or operation not permitted")
+        ApiError::new(StatusCode::BAD_REQUEST, "Capsule unavailable or operation not permitted")
     }
+}
+
+// Consent is an explicit owner action, never part of portable source. An
+// older client that did not show the warning leaves first-open consent pending.
+fn execution_consent(headers: &axum::http::HeaderMap) -> bool {
+    headers.get("x-unum-capsule-execution").is_some_and(|v| v == "allow")
+}
+async fn import_pod(
+    headers: axum::http::HeaderMap,
+    State(app): State<AppState>,
+    _: Authed,
+    Json(source): Json<unum_proto::pods::PodExport>,
+) -> ApiResult<unum_proto::pods::PodSummary> {
+    Ok(Json(app.runtime.import_pod(source, execution_consent(&headers)).await.map_err(pod_error)?))
+}
+
+async fn manage_pod(
+    headers: axum::http::HeaderMap,
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(change): Json<unum_proto::pods::PodManage>,
+) -> Result<Response, ApiError> {
+    Ok(match app.runtime.manage_pod(&id, change, execution_consent(&headers)).await.map_err(pod_error)? {
+        Some(summary) => Json(summary).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
+}
+
+async fn pod_history(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let history = app.runtime.pod_history(&id).await.map_err(pod_error)?;
+    Ok(([("cache-control", "no-store")], Json(history)).into_response())
+}
+
+async fn pod_revision(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<unum_proto::pods::PodRevisionQuery>,
+) -> Result<Response, ApiError> {
+    let source = app.runtime.pod_revision(&id, query.revision).await.map_err(pod_error)?;
+    Ok(([("cache-control", "no-store")], Json(source)).into_response())
 }
 
 async fn pod_permission(
@@ -1519,7 +1569,10 @@ async fn pod_browser_http(
     Json(input): Json<unum_proto::pods::PodHttpInput>,
 ) -> ApiResult<unum_proto::pods::PodHttpOutput> {
     Ok(Json(
-        app.runtime.pod_http(&id, input, crate::runtime::pods::Access::Browser).await.map_err(pod_error)?,
+        app.runtime
+            .pod_http(&app, &id, input, crate::runtime::pods::Access::Browser)
+            .await
+            .map_err(pod_error)?,
     ))
 }
 
@@ -1531,7 +1584,7 @@ async fn pod_http(
 ) -> ApiResult<unum_proto::pods::PodHttpOutput> {
     Ok(Json(
         app.runtime
-            .pod_http(&id, input, crate::runtime::pods::Access::Owner(&app.store.policy().await?))
+            .pod_http(&app, &id, input, crate::runtime::pods::Access::Owner(&app.store.policy().await?))
             .await
             .map_err(pod_error)?,
     ))
@@ -1543,11 +1596,11 @@ async fn run_pod(
     Path(id): Path<String>,
     Json(input): Json<unum_proto::pods::PodInput>,
 ) -> ApiResult<unum_proto::pods::PodView> {
-    Ok(Json(app.runtime.run_pod(&id, input, &app.store.policy().await?).await.map_err(pod_error)?))
+    Ok(Json(app.runtime.run_pod(&app, &id, input, &app.store.policy().await?).await.map_err(pod_error)?))
 }
 
 async fn list_capsules(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
-    Ok(Json(app.runtime.capsule_names().await?))
+    Ok(Json(app.runtime.schedulable_capsules().await?))
 }
 async fn capsule_info(
     State(app): State<AppState>,

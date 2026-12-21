@@ -74,12 +74,12 @@ class _Api implements CoreApi {
   };
 
   @override
-  Future<List<String>> capsules() async {
+  Future<List<PodSummary>> capsuleLibrary() async {
     if (failures > 0) {
       failures--;
       throw const ApiException(503, 'Unavailable');
     }
-    return [title];
+    return [PodSummary(title, title, 1)];
   }
 
   @override
@@ -281,7 +281,7 @@ void main() {
   });
 
   testWidgets('capsule descriptions share the trigger and do not repeat the tool name', (t) async {
-    await _mount(t, (s) => CapsulesSettings(session: s, name: 'Example'));
+    await _mount(t, (s) => CapsulesSettings(session: s, name: s.api.title));
     final rows = find.byType(TRCollapsible);
     expect(rows, findsNWidgets(2));
     expect(find.text('Read'), findsOneWidget);

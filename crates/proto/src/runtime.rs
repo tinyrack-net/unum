@@ -66,9 +66,12 @@ pub struct FetchResult {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Execution {
-    /// Parent-provided, only for disposable Pod workers. Never part of the JS snapshot.
+    /// Parent-provided Pod or capsule image. Never part of the JS snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pod_db: Option<String>,
+    /// Parent authorization, independent of JS arguments and live host access.
+    #[serde(default)]
+    pub pod_db_write: bool,
     #[serde(default)]
     pub live: bool,
     pub code: String,

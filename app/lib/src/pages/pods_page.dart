@@ -1,89 +1,176 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:go_router/go_router.dart';
-import 'package:html/dom.dart' as dom;
-import 'package:html/parser.dart' show parseFragment;
-import 'package:lucide_flutter/lucide_flutter.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:tinyrack_ui/tinyrack_ui.dart';
+part of 'capsules_page.dart';
 
-import '../core_client.dart';
-import '../l10n/localization.dart';
-import '../loading.dart';
-import '../router.dart';
-import '../session.dart';
-import '../settings_framework.dart';
-import 'pod_browser.dart';
-import 'settings_page.dart';
+enum _Permission { internet, personalData }
 
-class PodsPage extends StatefulWidget {
-  const PodsPage({required this.session, this.id, this.leading, super.key});
+class CapsulesSettings extends StatefulWidget {
+  const CapsulesSettings({
+    required this.session,
+    this.name,
+    this.launch,
+    this.leading,
+    this.pickSource = _pickPodSource,
+    super.key,
+  });
   final AppSession session;
-  final String? id;
+  final Future<XFile?> Function() pickSource;
+  final String? name;
+  final CapsuleLaunch? launch;
   final Widget? leading;
 
   @override
-  State<PodsPage> createState() => _PodsPageState();
+  State<CapsulesSettings> createState() => _CapsulesSettingsState();
 }
 
-class _PodsPageState extends State<PodsPage> with SettingsAsyncAction {
+class _CapsulesSettingsState extends State<CapsulesSettings>
+    with LiveResources, SettingsAsyncAction<CapsulesSettings>, _PodManagement {
   @override
   AppSession get actionSession => widget.session;
-  List<PodSummary>? pods;
+  bool browserAvailable = false;
   PodSummary? pod;
   PodView? view;
 
   @override
   void initState() {
     super.initState();
-    reload();
+    pods = widget.session.queries.peek(Queries.capsuleLibrary);
+    // Only restore the editor from cache. Never execute a cached view or grant.
+    if (widget.name case final name?) {
+      pod = pods?.where((item) => item.id == name && !item.hasView).firstOrNull;
+    }
+    final launch = widget.launch;
+    if (launch != null && !launch.consumed && launch.id == widget.name) {
+      launch.consumed = true;
+      unawaited(
+        reload().then((_) async {
+          if (!mounted ||
+              error != null ||
+              pod?.hasView != true ||
+              pod?.revision != launch.revision ||
+              ModalRoute.of(context)?.isCurrent != true) {
+            return;
+          }
+          await openCapsule(pod!);
+        }),
+      );
+    } else {
+      reload();
+    }
+    if (widget.name == null) {
+      watchResources(widget.session, {'capsules'}, () async {
+        if (busy) throw const RetryResource();
+        final previous = pods;
+        final library = await widget.session.queries.fresh(Queries.capsuleLibrary);
+        if (!mounted) return;
+        if (busy || previous != pods) throw const RetryResource();
+        setState(() {
+          pods = library;
+          error = null;
+        });
+      });
+    }
   }
 
   // A retry always resolves the current revision and starts a new read.
-  void reload() => run(() async {
+  Future<void> reload() => run(() async {
     view = null;
-    final list = await widget.session.api.pods();
+    final list = widget.name == null
+        ? await widget.session.queries.fetch(Queries.capsuleLibrary)
+        : await widget.session.queries.fresh(Queries.capsuleLibrary);
     if (!mounted) return;
     pods = list;
-    if (widget.id == null) return;
-    pod = list.where((p) => p.id == widget.id).firstOrNull;
+    if (widget.name == null) return;
+    pod = list.where((p) => p.id == widget.name).firstOrNull;
     if (pod == null) {
-      error = context.l10n.podUnavailable;
+      error = context.l10n.capsuleUnavailable;
       return;
     }
-    if (!kIsWeb || !pod!.hasBrowser) await loadView();
+    if (!pod!.hasView) return;
+    browserAvailable = pod!.hasBrowser && await podBrowserAvailable();
   });
 
-  Future<void> changePermission(PodSummary current, bool enabled, {required bool browser}) async {
+  bool usesViewer(PodSummary item) => browserAvailable && item.hasBrowser;
+
+  Future<void> toggle(PodSummary current, _Permission permission, bool enabled) async {
     if (enabled) {
-      if (browser ? !kIsWeb || !current.hasBrowser || current.capsuleNames : current.browser) return;
       final l = context.l10n;
+      final (title, warning) = switch (permission) {
+        _Permission.internet => (l.capsuleInternet, l.capsuleInternetWarning),
+        _Permission.personalData => (l.capsulePersonalData, l.capsulePersonalDataWarning),
+      };
       final confirmed = await confirmSettingsDanger(
         context,
-        title: browser ? l.podBrowser : l.podNames,
-        description: browser ? l.podBrowserWarning : l.podNamesWarning,
-        action: browser ? l.podBrowserGrant : l.podGrant,
+        title: title,
+        description: warning,
+        action: l.capsuleGrant,
       );
       if (!confirmed) return;
     }
     if (!mounted || busy || pod != current) return;
     await run(() async {
       view = null;
-      await widget.session.api.setPodPermissions(
-        current,
-        capsuleNames: browser ? current.capsuleNames : enabled,
-        browser: browser ? enabled : current.browser,
-      );
-      pod = null;
+      try {
+        await widget.session.api.setPodPermissions(
+          current,
+          internet: permission == _Permission.internet ? enabled : current.internet,
+          personalData: permission == _Permission.personalData ? enabled : current.personalData,
+        );
+        widget.session.queries.invalidate([Queries.capsuleLibrary, Queries.capsules]);
+        pod = null;
+      } on ApiException catch (e) {
+        if (e.status != 409) rethrow;
+        if (mounted) error = context.l10n.capsuleChanged;
+      }
     });
     if (mounted && error == null) reload();
   }
 
-  Future<void> openBrowser(PodSummary current) async {
-    if (busy || current != pod || !current.browser || current.capsuleNames) return;
+  Future<void> openCapsule(PodSummary current) async {
+    if (busy || current != pod) return;
+    if (!usesViewer(current)) {
+      await run(() => loadView());
+      return;
+    }
+    // Older installations and unconfirmed copies need one owner decision.
+    if (!current.browser) {
+      final l = context.l10n;
+      final ok = await confirmSettingsDanger(
+        context,
+        title: l.capsuleOpen,
+        description: l.capsuleBrowserWarning,
+        action: l.capsuleBrowserGrant,
+      );
+      if (!ok || !mounted || busy || current != pod) return;
+      await run(() async {
+        await widget.session.api.setPodPermissions(
+          current,
+          browser: true,
+          internet: current.internet,
+          personalData: current.personalData,
+        );
+        final list = await widget.session.queries.fresh(Queries.capsuleLibrary);
+        if (!mounted) return;
+        final updated = list.where((p) => p.id == current.id).firstOrNull;
+        if (updated == null || updated.revision != current.revision + 1 || !updated.canRunBrowser) {
+          error = context.l10n.capsuleChanged;
+          return;
+        }
+        pod = updated;
+      });
+      if (!mounted ||
+          error != null ||
+          pod == null ||
+          !pod!.canRunBrowser ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      current = pod!;
+    }
     final api = widget.session.api;
-    final route = MaterialPageRoute<void>(
+    final route = PageRouteBuilder<void>(
+      transitionDuration: Duration.zero,
+      reverseTransitionDuration: Duration.zero,
       fullscreenDialog: true,
-      builder: (_) => _PodViewer(api: api, pod: current),
+      pageBuilder: (_, animation, secondary) => _PodViewer(api: api, pod: current),
     );
     await Navigator.of(context, rootNavigator: true).push(route);
     await route.completed;
@@ -102,81 +189,101 @@ class _PodsPageState extends State<PodsPage> with SettingsAsyncAction {
       );
     } on ApiException catch (e) {
       if (e.status != 409) rethrow;
-      if (mounted) error = context.l10n.podChanged;
+      if (mounted) error = context.l10n.capsuleChanged;
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final list = widget.id == null;
+    final list = widget.name == null;
+    if (pod case final item? when !list && !item.hasView && error == null) {
+      return _ToolCapsuleDetails(
+        session: widget.session,
+        name: item.id,
+        leading: widget.leading,
+        historyAction: item.hasHistory
+            ? () async {
+                await history(item);
+                if (mounted) reload();
+              }
+            : null,
+      );
+    }
     return SettingsPage(
-      pattern: list ? const Collection() : const Detail(),
+      pattern: list
+          ? Collection(
+              secondary: [
+                TRPaneAction(
+                  label: l.capsuleImport,
+                  icon: LucideIcons.upload,
+                  iconOnly: true,
+                  onPressed: busy || widget.session.isDemo ? null : importSource,
+                ),
+              ],
+            )
+          : const Detail(),
       leading: widget.leading,
-      title: Text(pod?.title ?? l.settingsPods),
+      heading: list
+          ? const SettingsHeading.category(SettingsCategory.capsules)
+          : SettingsHeading.secondary(pod?.title ?? l.settingsCapsules),
       error: error,
       retry: list ? reload : null,
       children: [
-        if (pod case final item?)
+        if (pod case final item? when item.hasView && error == null && view == null)
+          TRButton(onPressed: busy ? null : () => openCapsule(item), child: Text(l.capsuleOpen)),
+        if (pod case final item? when item.hasView)
           TRSettingsGroup(
             children: [
               TRNavigationRow.staticContent(
-                leading: const Icon(LucideIcons.shield),
-                label: Text(l.podNames),
-                description: Text(item.browser && !item.capsuleNames ? l.podDisableBrowser : l.podNamesHint),
+                leading: const Icon(LucideIcons.globe),
+                label: Text(l.capsuleInternet),
+                description: Text(l.capsuleInternetHint),
                 trailing: TRSwitch(
-                  checked: item.capsuleNames,
-                  disabled: busy || (item.browser && !item.capsuleNames),
-                  semanticLabel: l.podNames,
-                  onCheckedChange: (v) => changePermission(item, v, browser: false),
+                  checked: item.internet,
+                  disabled: busy,
+                  semanticLabel: l.capsuleInternet,
+                  onCheckedChange: (v) => toggle(item, _Permission.internet, v),
                 ),
               ),
-              // Existing grants can also be revoked on non-web clients.
-              if ((kIsWeb && item.hasBrowser) || item.browser)
-                TRNavigationRow.staticContent(
-                  leading: const Icon(LucideIcons.globe),
-                  label: Text(l.podBrowser),
-                  description: Text(
-                    item.capsuleNames && !item.browser ? l.podDisableNames : l.podBrowserHint,
-                  ),
-                  trailing: TRSwitch(
-                    checked: item.browser,
-                    disabled: busy || (item.capsuleNames && !item.browser),
-                    semanticLabel: l.podBrowser,
-                    onCheckedChange: (v) => changePermission(item, v, browser: true),
-                  ),
+              TRNavigationRow.staticContent(
+                leading: const Icon(LucideIcons.database),
+                label: Text(l.capsulePersonalData),
+                description: Text(l.capsulePersonalDataHint),
+                trailing: TRSwitch(
+                  checked: item.personalData,
+                  disabled: busy,
+                  semanticLabel: l.capsulePersonalData,
+                  onCheckedChange: (v) => toggle(item, _Permission.personalData, v),
                 ),
+              ),
             ],
           ),
         if (list)
           ...settingsCollection(
             items: pods,
             error: error,
-            skeleton: const LoadingRows(
-              leading: Icon(LucideIcons.box),
-              trailing: Icon(LucideIcons.chevronRight),
-            ),
-            empty: SettingsEmptyState(l.podsEmpty),
+            skeleton: const LoadingRows(leading: Icon(LucideIcons.box), trailing: loadingMenu),
+            empty: SettingsEmptyState(l.capsulesEmpty, description: l.capsulesCreateHint),
             content: (items) => [
               TRNavigationGroup(
                 children: [
                   for (final item in items)
                     TRNavigationRow(
-                      leading: const Icon(LucideIcons.box),
+                      leading: Icon(item.hasView ? LucideIcons.box : LucideIcons.blocks),
+                      disclosure: !item.hasView,
                       label: Text(item.title),
-                      onPressed: () => context.go(Routes.detail(SettingsCategory.pods, item.id)),
+                      trailing: item.hasView ? options(item) : null,
+                      onPressed: busy
+                          ? null
+                          : () => context.go(Routes.detail(SettingsCategory.capsules, item.id)),
                     ),
                 ],
               ),
             ],
           )
         else if (error != null)
-          TRButton(onPressed: reload, child: Text(l.podReload))
-        else if (pod case final item? when kIsWeb && item.hasBrowser)
-          TRButton(
-            onPressed: !busy && item.browser && !item.capsuleNames ? () => openBrowser(item) : null,
-            child: Text(l.podOpen),
-          )
+          TRButton(onPressed: reload, child: Text(l.capsuleReload))
         else if (view case final current?)
           _PodDocument(
             key: ObjectKey(current),
@@ -185,7 +292,7 @@ class _PodsPageState extends State<PodsPage> with SettingsAsyncAction {
               if (view == current) run(() => loadView(fields));
             },
           )
-        else
+        else if (pod == null || busy)
           const LoadingRows(),
       ],
     );
@@ -209,18 +316,17 @@ class _PodViewerState extends State<_PodViewer> {
     child: SafeArea(
       child: Column(
         children: [
-          TRPaneHeader(
-            leading: TRIconButton(
-              appearance: TRAppearance.ghost,
-              icon: const Icon(LucideIcons.arrowLeft),
+          TRPaneHeader.standard(
+            leading: TRPaneLeading.icon(
+              icon: LucideIcons.arrowLeft,
               label: context.l10n.commonBack,
               onPressed: () => Navigator.maybePop(context),
             ),
-            title: Text(widget.pod.title),
+            title: TRPaneTitle.text(widget.pod.title),
           ),
           Expanded(
             child: failed
-                ? Center(child: TRText(context.l10n.podBrowserStopped))
+                ? Center(child: TRText(context.l10n.capsuleBrowserStopped))
                 : PodBrowser(
                     api: widget.api,
                     pod: widget.pod,

@@ -1,21 +1,6 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const won = n => n.toLocaleString('ko-KR') + '원';
-  const sum = rows => rows.reduce((s, row) => s + row.amount, 0);
-  const categories = [
-    ['카페', /커피|카페|라떼|스벅|스타벅스|아메리카노|디저트/, '#f6ad44',
-      'M4 6h13v7a6 6 0 0 1-6 6h-1a6 6 0 0 1-6-6zM17 7h2a3 3 0 0 1 0 6h-2M3 22h16'],
-    ['식비', /아침|점심|저녁|식사|식당|밥|고기|치킨|피자|배달|간식|빵|외식|야식/, '#8465ff',
-      'M4 3v6q3 5 6 0V3M7 3v18M19 21V3q-5 3-5 11h5'],
-    ['교통', /지하철|버스|택시|주유|기차|교통|주차|KTX/i, '#20bbad',
-      'M5 6q0-3 3-3h8q3 0 3 3v12H5zM5 11h14M8 18l-3 4m11-4 3 4M9 15h.1M15 15h.1'],
-    ['생활', /마트|장보기|쇼핑|편의점|생필품|쿠팡|다이소|세제|옷/, '#5798fa',
-      'M4 8h16l1 13H3zM8 10V6a4 4 0 0 1 8 0v4'],
-    ['문화', /영화|서점|전시|도서|책|공연|뮤지컬|콘서트|게임/, '#fa7998',
-      'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM15 6v2m0 3v2m0 3v2'],
-    ['기타', /.*/, '#91a0ba', 'M5 12h1m6 0h1m6 0h1']
-  ];
   const node = (tag, text = '') => {
     const el = document.createElement(tag);
     el.textContent = text;

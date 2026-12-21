@@ -104,6 +104,15 @@ def fixtures():
             ),
         ],
         "/api/capsules": ["expenses", "calendar", "bookmarks"],
+        "/api/capsules/-/library": [
+            dict(
+                id=name, title=name, revision=5 if name == "expenses" else 1,
+                generation=0, has_view=False, has_browser=False, browser=False,
+                internet=False, personal_data=False,
+                tools=sorted(tools) if name == "expenses" else [],
+            )
+            for name in ("expenses", "calendar", "bookmarks")
+        ],
         "/api/capsules/expenses": {
             "name": "expenses",
             "stored_keys": 3,

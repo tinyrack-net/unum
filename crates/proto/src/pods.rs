@@ -6,14 +6,17 @@ use std::collections::BTreeMap;
 #[serde(deny_unknown_fields)]
 pub struct PodPermission {
     pub revision: i64,
-    pub capsule_names: bool,
     #[serde(default)]
-    pub browser: bool,
+    pub browser: Option<bool>,
+    #[serde(default)]
+    pub internet: bool,
+    #[serde(default)]
+    pub personal_data: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PodBrowserQuery {
+pub struct PodRevisionQuery {
     pub revision: i64,
 }
 
@@ -25,14 +28,24 @@ pub struct PodBrowser {
     pub html: String,
     pub js: String,
     pub css: String,
+    /// Additional client scripts and styles only, relative to public/.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assets: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PodSummary {
+    pub has_view: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_history: bool,
+    pub tools: Vec<String>,
+    pub generation: i64,
     pub browser: bool,
     pub has_browser: bool,
-    pub capsule_names: bool,
+    pub internet: bool,
+    #[serde(default)]
+    pub personal_data: bool,
     pub id: String,
     pub title: String,
     pub revision: i64,
@@ -99,3 +112,29 @@ pub struct PodHttpOutput {
     pub generation: i64,
     pub response: PodResponse,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PodRevision {
+    pub revision: i64,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PodManage {
+    Rename { revision: i64, generation: i64, title: String },
+    Duplicate { revision: i64, generation: i64, title: Option<String> },
+    Delete { revision: i64, generation: i64 },
+    Restore { revision: i64, generation: i64, source_revision: i64 },
+}
+
+/// Portable source only. Neither identity nor runtime state is transferable.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum PodExport {
+    Single { format: String, title: String, code: String },
+    Project { format: String, title: String, files: BTreeMap<String, String> },
+}
+
+pub type PodBrowserQuery = PodRevisionQuery;

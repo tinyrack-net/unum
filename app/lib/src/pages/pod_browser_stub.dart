@@ -12,3 +12,5 @@ class PodBrowser extends StatelessWidget {
   @override
   Widget build(BuildContext context) => const SizedBox.shrink();
 }
+
+Future<bool> podBrowserAvailable() async => false;

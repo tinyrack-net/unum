@@ -55,8 +55,7 @@ fn classify(name: &str, mcp: &McpTurn) -> (String, String) {
     }
     let group = name.split('_').next().unwrap_or(name);
     let (ns, desc) = match group {
-        "capsule" => ("capsule", "Manage reusable JavaScript tools"),
-        "pod" => ("pod", "Manage source for interactive Pods with private storage"),
+        "capsule" => ("capsule", "Build and test capsules with optional interactive views and agent tools"),
         "runtime" | "dry" | "fetch" => ("runtime", "Run or test programs; inspect available operations"),
         "schedule" => ("scheduler", "Scheduled tasks, reminders and recurring jobs"),
         "notes" => ("notes", "Persistent notes"),

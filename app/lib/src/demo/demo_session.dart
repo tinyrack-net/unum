@@ -146,7 +146,7 @@ class DemoBackend implements LocalBackend {
       {'id': 'workspace', 'name': 'Workspace', 'env': 'sandbox-1', 'path': '/workspace'},
   ];
   late final summaries = [
-    summary('demo', scenario == 'chat.pod' ? 'Counter' : 'Release review'),
+    summary('demo', scenario == 'chat.capsule' ? 'Counter' : 'Release review'),
     if (scenario == 'chat.activity') ...[
       summary('build', 'Build artifacts')..['project'] = 'workspace',
       summary('review', 'Review changes')..['project'] = 'workspace',
@@ -171,23 +171,23 @@ class DemoBackend implements LocalBackend {
       'tests': [const UserItem('Run the tests.'), const ErrorItem('Runtime unavailable')],
       for (final id in ['build', 'review', 'audit', 'translations']) id: [UserItem('Review $id.')],
     },
-    'demo': scenario == 'chat.pod'
+    'demo': scenario == 'chat.capsule'
         ? const [
             UserItem('Make a counter with a step size I can change.'),
-            ToolItem('test', 'pod_preview', {}, ok: true, output: '{"views":["<p>Count: 3</p>"]}'),
+            ToolItem('test', 'capsule_preview', {}, ok: true, output: '{"views":["<p>Count: 3</p>"]}'),
             ToolItem(
               'save',
-              'pod_save',
-              {'id': 'counter-0', 'title': 'Counter 1', 'revision': 0},
+              'capsule_save',
+              {'capsule': 'counter-0', 'title': 'Counter 1', 'revision': 0},
               ok: true,
               output: '{"id":"counter-0","title":"Counter 1","revision":1}',
             ),
             RequestItem(
               'grant',
               ApprovalRequest(
-                tool: 'pod_save',
-                arguments: {'id': 'counter-0', 'title': 'Counter 1', 'revision': 0},
-                summary: 'Create Pod',
+                tool: 'capsule_save',
+                arguments: {'capsule': 'counter-0', 'title': 'Counter 1', 'revision': 0},
+                summary: 'Create capsule',
               ),
               RequestApproved(),
             ),
@@ -279,7 +279,16 @@ class DemoBackend implements LocalBackend {
   final _counters = <String, ({int count, int generation})>{};
   late final _pods = [
     for (var i = 0; i < size(1); i++)
-      {'id': 'counter-$i', 'title': fixtures.name('Counter', i), 'revision': 1, 'capsule_names': false},
+      {
+        'has_view': true,
+        'tools': scenario == 'settings.capsules' ? ['getCount', 'add'] : <String>[],
+        'id': 'counter-$i',
+        'title': fixtures.name('Counter', i),
+        'revision': 1,
+        'browser': false,
+        'internet': false,
+        'personal_data': false,
+      },
   ];
   late final resources = <String, Object>{
     '/api/status': status,
@@ -322,7 +331,11 @@ class DemoBackend implements LocalBackend {
     '/api/vault/secrets': fixtures.secrets,
     '/api/skills': fixtures.skills,
     '/api/mcp': fixtures.servers,
-    '/api/pods': _pods,
+    '/api/capsules/-/library': [
+      ..._pods,
+      if (!flags.contains(DemoFlag.single))
+        for (final name in fixtures.capsules) {'id': name, 'title': name, 'revision': 1, 'has_view': false},
+    ],
     '/api/capsules': fixtures.capsules,
     '/api/settings/providers/demo/models': ['demo', 'demo-fast'],
   };
@@ -451,21 +464,34 @@ class DemoBackend implements LocalBackend {
       if (flags.contains(DemoFlag.error)) return reply({'error': 'Demo · HTTP 503'}, 503);
     }
     _Json body() => jsonDecode(request.body) as _Json;
-    if (request.url.pathSegments case ['api', 'pods', final id, 'permissions'] when method == 'PUT') {
+    if (request.url.pathSegments case ['api', 'capsules', final name]
+        when fixtures.capsules.contains(name) && method == 'GET') {
+      return reply({
+        'name': name,
+        'stored_keys': 0,
+        'source_id': name,
+        'revision': 1,
+        'script': {'code': 'return {};', 'tests': ''},
+      });
+    }
+    if (request.url.pathSegments case ['api', 'capsules', final id, 'permissions'] when method == 'PUT') {
       final pod = _pods.firstWhere((p) => p['id'] == id);
-      if (pod['revision'] != body()['revision']) return reply({'error': 'Pod changed'}, 409);
+      if (pod['revision'] != body()['revision']) return reply({'error': 'Capsule changed'}, 409);
+      final input = body();
       pod['revision'] = (pod['revision'] as int) + 1;
-      pod['capsule_names'] = body()['capsule_names'] as bool;
+      if (input['browser'] case bool granted) pod['browser'] = granted;
+      pod['internet'] = input['internet'] as bool;
+      pod['personal_data'] = input['personal_data'] as bool;
       return reply({});
     }
-    if (request.url.pathSegments case ['api', 'pods', final id, 'run'] when method == 'POST') {
-      if (!_pods.any((pod) => pod['id'] == id)) return reply({'error': 'Unknown pod'}, 404);
+    if (request.url.pathSegments case ['api', 'capsules', final id, 'run'] when method == 'POST') {
+      if (!_pods.any((pod) => pod['id'] == id)) return reply({'error': 'Unknown capsule'}, 404);
       final input = body();
       final fields = input['fields'] as Map;
       var state = _counters[id] ?? (count: 3, generation: 0);
       final revision = _pods.firstWhere((p) => p['id'] == id)['revision'];
       if (input['revision'] != revision || fields.isNotEmpty && input['generation'] != state.generation) {
-        return reply({'error': 'Pod changed'}, 409);
+        return reply({'error': 'Capsule changed'}, 409);
       }
       if (fields.isNotEmpty) {
         final step = int.tryParse(fields['Step'] as String) ?? 1;

@@ -1,5 +1,6 @@
 //! Built-ins contribute instructions only for routes advertised this turn.
 mod note_tools;
+pub(crate) use note_tools::personal_note;
 pub mod notes;
 use crate::{agent::Turn, llm::ToolSpec, policy::Policy};
 use anyhow::{Result, bail, ensure};

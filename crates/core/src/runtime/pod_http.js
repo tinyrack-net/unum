@@ -26,7 +26,7 @@ class URL {
         const url = String(input);
         this.href = url.startsWith('/') ? origin + url : url;
         const match = /^https?:\/\/[^/?#]+([^?#]*)(\?[^#]*)?/i.exec(this.href);
-        if (!match) throw new TypeError('Expected a Pod path or HTTP URL');
+        if (!match) throw new TypeError('Expected a capsule path or HTTP URL');
         this.pathname = match[1] || '/';
         this.search = match[2] || '';
         const pairs = this.search.slice(1).split('&');
@@ -89,9 +89,16 @@ const ASSETS = {async fetch(request) {
 }};
 const {method, path, body, content_type} = args.http;
 const request = new Request(path, {method, body, headers: content_type ? {'content-type': content_type} : {}});
+globalThis.fetch = async (url, options = {}) => {
+    if (Object.keys(options).some(key => key !== 'method') || (options.method ?? 'GET') !== 'GET') {
+        throw new TypeError('Only HTTPS GET is supported');
+    }
+    const result = await fetch(String(url));
+    return new Response(await result.text(), {status: result.status, headers: {'content-type':'application/json'}});
+};
 const mod = await import('./server.js');
-const response = await mod.default.fetch(request, {DB, storage: kv, capsuleNames: args.names, ASSETS});
-if (!(response instanceof Response)) throw new TypeError('Pod fetch must return a Response');
+const response = await mod.default.fetch(request, {DB, storage: kv, UNUM, ASSETS});
+if (!(response instanceof Response)) throw new TypeError('Capsule fetch must return a Response');
 if (args.form) {
     if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/html') {
         throw new Error('GET / and POST / must return successful HTML for native views');

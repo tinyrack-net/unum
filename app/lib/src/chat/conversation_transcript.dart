@@ -393,8 +393,11 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
                 TRNavigationRow(
                   leading: const Icon(LucideIcons.box),
                   label: Text(pod.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  description: Text(context.l10n.podChatLink(pod.id)),
-                  onPressed: () => context.push(Routes.detail(SettingsCategory.pods, pod.id)),
+                  description: Text(context.l10n.capsuleChatLink(pod.id)),
+                  onPressed: () => context.push(
+                    Routes.detail(SettingsCategory.capsules, pod.id),
+                    extra: CapsuleLaunch(pod.id, pod.revision),
+                  ),
                 ),
             ],
           ),

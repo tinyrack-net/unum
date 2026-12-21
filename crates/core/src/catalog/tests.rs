@@ -69,39 +69,80 @@ fn oversized_schema_is_not_silently_truncated() {
 #[test]
 fn pods_expose_only_source_management_and_isolated_previews() {
     let (c, exposed) = catalog(crate::runtime::specs());
-    assert_eq!(search(&c, json!({"namespace":"pod"}))["total"], 4);
-    assert_eq!(search(&c, json!({"query":"포드"}))["matches"][0]["namespace"], "pod");
+    assert_eq!(search(&c, json!({"namespace":"capsule"}))["total"], 11);
+    assert_eq!(search(&c, json!({"query":"캡슐"}))["matches"][0]["namespace"], "capsule");
     let resolve = |name: &str, args: &Value| {
         c.resolve(&exposed, "tool_execute", &json!({"name":name,"arguments":args}).to_string())
     };
     // Runtime management tools are excluded from nested tools.call declarations.
-    for name in ["pod_list", "pod_read", "pod_save", "pod_preview"] {
+    for name in ["capsule_list", "capsule_read", "capsule_save", "capsule_preview", "capsule_capture"] {
         assert!(crate::runtime::is_tool(name));
     }
-    assert!(resolve("pod_preview", &json!({"code":"a","steps":[{"id":"1"}]})).is_ok());
-    assert!(resolve("pod_preview", &json!({})).is_err());
+    assert!(resolve("capsule_preview", &json!({"code":"a","steps":[{"capsule":"1"}]})).is_ok());
+    assert!(resolve("capsule_preview", &json!({})).is_err());
     let files = json!({"server.js":"test","public/index.html":"view"});
     let requests = json!([{"method":"GET","path":"/"}]);
-    assert!(resolve("pod_preview", &json!({"files":files,"requests":requests})).is_ok());
-    assert!(resolve("pod_preview", &json!({"files":files,"code":"legacy"})).is_err());
-    assert!(resolve("pod_preview", &json!({"files":files,"steps":[],"requests":requests})).is_err());
+    assert!(resolve("capsule_preview", &json!({"files":files,"requests":requests})).is_ok());
+    assert!(resolve("capsule_preview", &json!({"files":files,"code":"legacy"})).is_err());
+    assert!(resolve("capsule_preview", &json!({"files":files,"steps":[],"requests":requests})).is_err());
     for key in ["id", "storage", "pod_db", "capsule_names"] {
-        assert!(resolve("pod_preview", &json!({"code":"a", (key):"private"})).is_err());
+        assert!(resolve("capsule_preview", &json!({"code":"a", (key):"private"})).is_err());
     }
-    assert!(resolve("pod_list", &json!({})).is_ok());
-    assert!(resolve("pod_read", &json!({"id":"todo"})).is_ok());
-    assert!(resolve("pod_read", &json!({"id":"todo","storage":true})).is_err());
-    let mut source = json!({"id":"todo","title":"Todo","code":"export default async () => '<p>Hi</p>'"});
-    assert!(resolve("pod_save", &source).is_err());
+    assert!(
+        resolve(
+            "capsule_capture",
+            &json!({"capsule":"todo","revision":2,"viewports":["mobile","tablet","desktop"]})
+        )
+        .is_ok()
+    );
+    for invalid in [
+        json!({"capsule":"todo"}),
+        json!({"files":files,"changes":{"a.js":""}}),
+        json!({"files":files,"viewports":["mobile","mobile"]}),
+        json!({"files":files,"internet":true}),
+    ] {
+        assert!(resolve("capsule_capture", &invalid).is_err());
+    }
+    assert!(resolve("capsule_list", &json!({})).is_ok());
+    assert!(resolve("capsule_read", &json!({"capsule":"todo"})).is_ok());
+    assert!(resolve("capsule_read", &json!({"capsule":"todo","storage":true})).is_err());
+    let patch = json!({"capsule":"todo","revision":2,"edits":[{"path":"public/app.js","oldText":"foo","newText":"bar"}]});
+    for tool in ["capsule_capture", "capsule_save"] {
+        assert!(resolve(tool, &patch).is_ok());
+        for (k, v) in [("revision", json!(0)), ("changes", json!({"file.js":"x"})), ("edits", json!([]))] {
+            let mut bad = patch.clone();
+            bad[k] = v;
+            assert!(resolve(tool, &bad).is_err());
+        }
+    }
+    for action in [
+        json!({"click":"#a","fill":"#b","value":"x"}),
+        json!({"eval":"foo"}),
+        json!({"fill":"#x"}),
+        json!({"click":""}),
+        json!({"click":"#a","value":"x"}),
+    ] {
+        assert!(resolve("capsule_capture", &json!({"files":files,"actions":[action]})).is_err());
+    }
+    let mut patch =
+        json!({"capsule":"todo","revision":2,"title":"Title","changes":{"lib/x.js":"x","old.js":null}});
+    assert!(resolve("capsule_save", &patch).is_ok());
+    patch["revision"] = json!(0);
+    assert!(resolve("capsule_save", &patch).is_err());
+    patch["revision"] = json!(1);
+    patch["files"] = files;
+    assert!(resolve("capsule_save", &patch).is_err());
+    let mut source = json!({"capsule":"todo","title":"Todo","code":"export default async () => '<p>Hi</p>'"});
+    assert!(resolve("capsule_save", &source).is_err());
     source["revision"] = json!(-1);
-    assert!(resolve("pod_save", &source).is_err());
+    assert!(resolve("capsule_save", &source).is_err());
     for revision in [0, 7] {
         source["revision"] = json!(revision);
-        assert_eq!(resolve("pod_save", &source).unwrap().1, source);
+        assert_eq!(resolve("capsule_save", &source).unwrap().1, source);
     }
     for extra in ["storage", "grants", "calls"] {
         let mut invalid = source.clone();
         invalid[extra] = json!([]);
-        assert!(resolve("pod_save", &invalid).is_err());
+        assert!(resolve("capsule_save", &invalid).is_err());
     }
 }

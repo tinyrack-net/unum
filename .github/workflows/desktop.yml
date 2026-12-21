@@ -46,7 +46,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev libmpv-dev libepoxy-dev liblzma-dev squashfs-tools
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev libmpv-dev libepoxy-dev libwebkit2gtk-4.1-dev liblzma-dev squashfs-tools
+          pkg-config --atleast-version=2.38 webkit2gtk-4.1
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: server-${{ inputs.platform }}

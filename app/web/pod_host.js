@@ -1,11 +1,18 @@
-// Trusted host. Never interpolate a Pod file into this page or the bootstrap document.
+// Trusted host. Never interpolate a Capsule file into this page or the bootstrap document.
 (() => {
   'use strict';
   function boot() {
-    addEventListener('message', function start(event) {
+    addEventListener('message', async function start(event) {
       if (event.source !== parent || event.ports.length !== 1) return;
       removeEventListener('message', start);
       const port = event.ports[0];
+      const online = event.data.internet === true;
+      if (event.data.capture === true) {
+        // Peer connections may bypass normal HTTP interception. This is
+        // defense in depth, not a browser-wide guarantee of zero egress.
+        for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCIceTransport'])
+          Object.defineProperty(window, name, {value:undefined});
+      }
       const pending = new Map();
       let id = 0;
       port.onmessage = ({data}) => {
@@ -18,8 +25,11 @@
       };
       // A convenience API only. Validation and authorization happen outside this realm.
       window.fetch = async (path, init = {}) => {
-        if (typeof path !== 'string' || !path.startsWith('/api/') || pending.size >= 8)
-          throw new TypeError('Expected a local Pod API path');
+        const external = online && typeof path === 'string' && path.startsWith('https://');
+        if (typeof path !== 'string' || (!external && !path.startsWith('/api/')) || pending.size >= 8)
+          throw new TypeError('Capsule request not permitted');
+        if (external && (Object.keys(init).some(k => k !== 'method') || (init.method ?? 'GET') !== 'GET'))
+          throw new TypeError('Only public HTTPS GET is supported');
         const method = String(init.method || 'GET').toUpperCase();
         const type = new Headers(init.headers).get('content-type')?.split(';')[0] ?? null;
         const seq = ++id;
@@ -29,18 +39,76 @@
           port.postMessage(packet);
         });
       };
+      const nonce = document.head.querySelector('script').nonce;
+      const run = (source, target) => {
+        const script = document.createElement('script');
+        script.nonce = nonce;
+        script.textContent = source;
+        if (target) target.replaceWith(script);
+        else document.body.append(script);
+      };
+      // innerHTML scripts are inert. Load classic dependencies in document
+      // order over the same authenticated bridge, never in the parent realm.
+      const template = document.createElement('template');
+      template.innerHTML = event.data.html;
+      const dependencies = [...template.content.querySelectorAll('script[src],link[rel~=stylesheet][href]')];
+      const sources = dependencies.map(node => node.getAttribute(node.localName === 'script' ? 'src' : 'href'));
+      for (const node of dependencies) node.removeAttribute('href');
+      document.body.replaceChildren(template.content);
+      const assets = event.data.assets ?? {};
+      if (dependencies.length) {
+        try {
+          for (const [i,node] of dependencies.entries()) {
+            const url = sources[i];
+            const remote = url.startsWith('https://');
+            if (remote && !online) {
+              if (event.data.capture === true) console.warn('Offline: skipped external ' + node.localName);
+              continue;
+            }
+            const path = url.replace(/^(?:\.\/|\/)/, '');
+            const js = node.localName === 'script';
+            const local = path.split(/[?#]/, 1)[0];
+            if (js && node.type === 'module')
+              throw new TypeError(`Capsule frontend uses classic scripts, not type=module: ${local}`);
+            // Entry files are injected once below, even if explicitly listed.
+            if (!remote && local === (js ? 'app.js' : 'app.css')) { node.remove(); continue; }
+            if (!remote && (!Object.hasOwn(assets, path) || !path.endsWith(js ? '.js' : '.css')))
+              throw new TypeError(`Missing or wrong-type Capsule asset: public/${local}`);
+            if (node.hasAttribute('integrity') || (node.localName === 'script' && node.type && !/^(text|application)\/javascript$/i.test(node.type)))
+              throw new TypeError('Unsupported Capsule dependency');
+            const response = remote ? await window.fetch(url) : new Response(assets[path], {
+              headers:{'content-type':js ? 'text/javascript' : 'text/css'}
+            });
+            const type = response.headers.get('content-type');
+            if (!response.ok) throw new TypeError('Capsule dependency unavailable');
+            if (node.localName === 'script' && ['text/javascript','application/javascript'].includes(type)) {
+              run(await response.text(), node);
+            } else if (node.localName === 'link' && type === 'text/css') {
+              const sheet = document.createElement('style');
+              sheet.textContent = await response.text();
+              node.replaceWith(sheet);
+            } else throw new TypeError('Unexpected dependency type');
+          }
+        } catch (error) {
+          console.error(error);
+          if (event.data.capture === true) port.postMessage(null);
+          document.body.textContent = 'Could not load Capsule dependencies.';
+          return;
+        }
+      }
       const style = document.createElement('style');
       style.textContent = event.data.css;
       document.head.append(style);
-      const script = document.createElement('script');
-      script.nonce = document.head.querySelector('script').nonce;
-      script.textContent = event.data.js;
-      document.body.innerHTML = event.data.html;
-      document.body.append(script);
+      run(event.data.js);
+      if (event.data.capture === true) port.postMessage(null);
     });
   }
 
-  window.unumMountPod = (frame, bundle, invoke, stopped) => {
+  window.unumMountPod = (frame, bundle, invoke, stopped, captureReady) => {
+    const payload = JSON.parse(bundle);
+    const capture = typeof captureReady === 'function';
+    payload.capture = capture;
+    const online = !capture && payload.internet === true;
     const {port1, port2} = new MessageChannel();
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(24)), x=>x.toString(16).padStart(2,'0')).join('');
     let active = true, loaded = false, queued = 0, last = 0;
@@ -57,16 +125,18 @@
       dispose();
       stopped();
     }
+    // Submit handlers must run during captures too. CSP form-action 'none' blocks navigation.
     frame.sandbox.value = 'allow-scripts allow-forms';
     frame.referrerPolicy = 'no-referrer';
     frame.allow = "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; display-capture 'none'; fullscreen 'none'; payment 'none'; usb 'none'; serial 'none'";
     frame.onload = () => {
       if (loaded || !active || !frame.contentWindow) return stop();
       loaded = true;
-      frame.contentWindow.postMessage(JSON.parse(bundle), '*', [port2]);
+      frame.contentWindow.postMessage(payload, '*', [port2]);
     };
     port1.onmessageerror = stop;
     port1.onmessage = ({data}) => {
+      if (capture && active && data === null) return captureReady();
       if (performance.now() - start > 10000) { calls = 0; start = performance.now(); }
       if (!active || typeof data !== 'string' || data.length > 70000 || ++queued > 8 || ++calls > 60) return stop();
       chain = chain.then(async () => {
@@ -74,8 +144,9 @@
         const packet = JSON.parse(data);
         if (!Array.isArray(packet) || packet.length !== 5) return stop();
         const [seq,method,path,body,type] = packet;
+        const external = online && method === 'GET' && typeof path === 'string' && path.startsWith('https://') && body === null && type === null;
         if (seq !== ++last || !['GET','POST'].includes(method) || typeof path !== 'string' ||
-            !path.startsWith('/api/') || path.length > 2048 || (body !== null && typeof body !== 'string') ||
+            (!external && !path.startsWith('/api/')) || path.length > 2048 || (body !== null && typeof body !== 'string') ||
             ![null,'application/json','text/plain'].includes(type)) return stop();
         const result = JSON.parse(await invoke(data));
         if (active && frame.isConnected) port1.postMessage([seq, ...result]);

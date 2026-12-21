@@ -141,6 +141,39 @@ void main() {
     ),
   );
 
+  testWidgets('capsule save consents to execution of this version only', (t) async {
+    await t.pumpWidget(approval('capsule_save', {'capsule': 'demo', 'revision': 1}));
+    expect(find.textContaining('JavaScript'), findsOneWidget);
+    await t.tap(find.text('Allow'));
+    await t.pumpAndSettle();
+    expect(responses.replies, ['capsule:req']);
+  });
+  testWidgets('pod capture discloses execution, egress and image sharing before one-time approval', (
+    tester,
+  ) async {
+    for (final entry in {
+      'en': ['unsaved source', 'empty temporary storage', 'JavaScript', 'internet', 'chat', 'model'],
+      'ko': ['저장 전', '빈 임시 저장소', 'JavaScript', '외부로 전송', '대화', '모델'],
+      'ja': ['保存前', '空の一時ストレージ', 'JavaScript', '外部に送信', 'チャット', 'モデル'],
+    }.entries) {
+      final locale = Locale(entry.key);
+      final l = lookupAppLocalizations(locale);
+      await tester.pumpWidget(
+        approval('capsule_capture', {
+          'files': {'public/app.js': 'exampleSource()'},
+        }, locale: locale),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('${l.activityCaptureCapsule}?'), findsOneWidget);
+      expect(find.text(l.approvalCapsuleCapture), findsOneWidget);
+      for (final phrase in entry.value) {
+        expect(l.approvalCapsuleCapture, contains(phrase));
+      }
+      expect(find.textContaining('exampleSource'), findsWidgets);
+      expect(find.byType(TRMenu), findsNothing);
+    }
+  });
+
   testWidgets('localized runtime approval keeps file and HTTPS scope', (tester) async {
     for (final tag in ['ko', 'ja']) {
       await tester.pumpWidget(

@@ -48,6 +48,8 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     menuBar = MenuBar(window: self, messenger: flutterViewController.engine.binaryMessenger)
+    let registrar = flutterViewController.registrar(forPlugin: "UnumCapsule")
+    registrar.register(PodViewFactory(messenger: registrar.messenger), withId: PodViewFactory.type)
     alerts = SystemAlerts(messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()

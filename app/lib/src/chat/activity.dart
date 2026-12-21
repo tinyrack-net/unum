@@ -12,10 +12,9 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
   final l = messages ?? currentMessages;
   final a = args is Map ? args : const {};
   final (icon, label) = switch (name) {
-    'pod_list' => (LucideIcons.box, l.activityListPods),
-    'pod_read' => (LucideIcons.fileCode, l.activityReadPod),
-    'pod_save' => (LucideIcons.box, l.activitySavePod),
-    'pod_preview' => (LucideIcons.circleCheck, l.activityPreviewPod),
+    'capsule_capture' => (LucideIcons.camera, l.activityCaptureCapsule),
+    'capsule_save' => (LucideIcons.box, l.activitySaveCapsule),
+    'capsule_preview' => (LucideIcons.circleCheck, l.activityPreviewCapsule),
     'capsule_list' => (LucideIcons.layers, l.activityInstalledCapsules),
     'capsule_read' || 'capsule_info' || 'capsule_validate' => (LucideIcons.layers, l.commonCapsule),
     'capsule_create' ||
@@ -134,8 +133,8 @@ String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? me
     TurnPhase.reasoning => l.chatThinking,
     TurnPhase.generating => switch (activity.tool) {
       'capsule_create' || 'capsule_edit' || 'capsule_write' => l.activityPreparingCapsule,
-      'pod_save' => l.activityPreparingFileContents,
-      'pod_preview' || 'dry_run' => l.activityPreparingCodeTest,
+      'capsule_save' => l.activityPreparingFileContents,
+      'capsule_preview' || 'capsule_capture' || 'dry_run' => l.activityPreparingCodeTest,
       'runtime_run' => l.activityPreparingCodeRun,
       'env_write_file' || 'file_send' => l.activityPreparingFileContents,
       'ask_user' => l.activityPreparingAQuestion,

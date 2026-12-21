@@ -64,11 +64,7 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
     let (middle, suffix) = rest.split_once("/*TESTS*/").unwrap();
     let js = format!("{prefix}{}{middle}{}{suffix}", req.code, req.tests);
     let db = if let Some(image) = req.pod_db.take() {
-        ensure!(!req.live, "pod DB cannot have live host access");
-        let write = req.args.get("http").map_or_else(
-            || req.args["fields"].as_object().is_some_and(|v| !v.is_empty()),
-            |h| h["method"] == "POST",
-        );
+        let write = std::mem::take(&mut req.pod_db_write);
         Some(std::rc::Rc::new(std::cell::RefCell::new(pod_db::Database::open(&image, write)?)))
     } else {
         None
@@ -127,7 +123,9 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
         ensure!(out.len() <= 1024 * 1024, "output too large");
         let mut output: Output = serde_json::from_str(&out)?;
         output.pod_db = match db {
-            Some(handle) if output.error.is_none() => handle.borrow_mut().finish()?,
+            Some(handle) if output.error.is_none() && output.tests.iter().all(|t| t.error.is_none()) => {
+                handle.borrow_mut().finish()?
+            }
             _ => None,
         };
         Ok(output)
@@ -146,4 +144,34 @@ pub fn run(req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> 
         files: Default::default(),
         storage: Default::default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_parent_can_authorize_sql_writes() -> Result<()> {
+        let mut input = json!({
+            "pod_db": "",
+            "args": {"http":{"method":"POST"}, "fields":{"submit":true}, "pod_db_write":true},
+            "code": "podSql('CREATE TABLE t(n)', '[]');"
+        });
+        let invoke =
+            |v| -> Result<Output> { Ok(run(serde_json::from_value(v)?, |_| panic!("unexpected host call"))) };
+        let denied = invoke(input.clone())?;
+        assert!(denied.error.is_some() && denied.pod_db.is_none());
+        input["args"] = json!({"http":{"method":"GET"}});
+        input["pod_db_write"] = json!(true);
+        for live in [false, true] {
+            input["live"] = json!(live);
+            let allowed = invoke(input.clone())?;
+            assert!(allowed.error.is_none() && allowed.pod_db.is_some());
+        }
+        input["tests"] = json!("test('fails', () => assert(false));");
+        let failed = invoke(input)?;
+        assert!(failed.tests[0].error.is_some() && failed.pod_db.is_none());
+        Ok(())
+    }
 }

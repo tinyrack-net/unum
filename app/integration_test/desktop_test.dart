@@ -22,6 +22,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'resource_sync.dart';
+import 'pod_native.dart';
 
 // From --dart-define (flutter test) or the environment (the prebuilt bundle
 // run by scripts/test.sh, so stacks share one build).
@@ -86,6 +87,7 @@ void main() {
               },
             }))['token']
             as String;
+    await checkNativePod(t, base, token);
     SharedPreferences.setMockInitialValues({'core.url': base, 'core.token': token});
     Directory(root).createSync(recursive: true);
     File('$root/note.txt').writeAsStringSync('desktop-marker-42\n');

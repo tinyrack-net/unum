@@ -88,10 +88,26 @@ impl Cdp {
     }
 
     pub async fn call_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        self.send(None, method, params, timeout).await
+    }
+    /// Flattened child target on this page websocket (out-of-process iframe).
+    pub async fn child_call(&self, session: &str, method: &str, params: Value) -> Result<Value> {
+        self.send(Some(session), method, params, TIMEOUT).await
+    }
+    async fn send(
+        &self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
-        let msg = json!({"id": id, "method": method, "params": params});
+        let mut msg = json!({"id": id, "method": method, "params": params});
+        if let Some(session) = session {
+            msg["sessionId"] = json!(session);
+        }
         if self.tx.send(msg.to_string()).is_err() {
             self.pending.lock().await.remove(&id);
             bail!("the browser connection closed");
@@ -139,6 +155,24 @@ pub struct BrowserContext {
 
 impl BrowserContext {
     pub async fn open(http: &str) -> Result<(Self, Cdp)> {
+        Self::create(http, json!({"disposeOnDetach":true})).await
+    }
+
+    /// Additional context-wide defense for offline targets, including loopback
+    /// and requests outside the page's Network domain. No DIRECT fallback.
+    pub async fn open_offline(http: &str) -> Result<(Self, Cdp)> {
+        Self::create(
+            http,
+            json!({
+                "disposeOnDetach": true,
+                "proxyServer": "http://127.0.0.1:0",
+                "proxyBypassList": "<-loopback>"
+            }),
+        )
+        .await
+    }
+
+    async fn create(http: &str, options: Value) -> Result<(Self, Cdp)> {
         let http = resolve(http).await?;
         let version: Value = reqwest::Client::builder()
             .no_proxy()
@@ -152,7 +186,7 @@ impl BrowserContext {
             .await?;
         let ws = version["webSocketDebuggerUrl"].as_str().context("no browser websocket")?;
         let browser = Cdp::connect(&fix_host(ws, &http)).await?;
-        let result = browser.call("Target.createBrowserContext", json!({"disposeOnDetach":true})).await?;
+        let result = browser.call("Target.createBrowserContext", options).await?;
         let id = result["browserContextId"].as_str().context("missing browser context")?.to_owned();
         browser.call("Browser.setDownloadBehavior", json!({"behavior":"deny","browserContextId":id})).await?;
         let target =

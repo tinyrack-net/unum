@@ -208,7 +208,7 @@ async def shot(page: Page, name: str):
             await page.wait_for_timeout(450)
             if size == "wide" and name == "10-settings-model":
                 row = sem(page).get_by_role("button", name="Options for Server").first
-                assert await row.is_visible()
+                await row.wait_for(state="visible", timeout=5000)
             elif size == "wide":
                 field = sem(page).get_by_role("textbox").first
                 bounds = await field.bounding_box(timeout=3000)
@@ -227,7 +227,7 @@ async def shot(page: Page, name: str):
 
 async def settings_extra(page: Page):
     """Additional settings routes, including the gated developer page."""
-    await click(page, "Settings", exact=True)
+    await click(page, "Settings")
     for label, slug in [("Custom instructions", "instructions"), ("Skills", "skills"),
                         ("MCP services", "mcp"), ("Subagents", "subagents"),
                         ("Files", "files"), ("This device", "this-device"), ("About", "about")]:
@@ -277,17 +277,24 @@ async def capsule_project(page):
     async def project(route):
         await route.fulfill(json={'name':'math', 'stored_keys':0, 'revision':3,
                                   'manifest':{'tools':tools}, 'files':files})
+    async def library(route):
+        await route.fulfill(json=[dict(
+            id='math', title='math', revision=3, generation=0, tools=list(tools),
+            has_view=False, has_browser=False, browser=False, internet=False, personal_data=False,
+        )])
+    await page.route('**/api/capsules/-/library', library)
     await page.route('**/api/capsules/math', project)
     await page.goto(BASE + '/settings/capsules/math')
     await enable_semantics(page)
     await sem(page).get_by_text('double', exact=True).or_(sem(page).get_by_label('double',exact=True)).first.wait_for(timeout=5000)
     await shot(page, '12-settings-capsule-project')
     await page.unroute('**/api/capsules/math', project)
+    await page.unroute('**/api/capsules/-/library', library)
 
 
 async def settings_part(page: Page):
     """Settings, drawer and sign-out screens."""
-    await click(page, "Settings", exact=True)
+    await click(page, "Settings")
     await page.wait_for_timeout(1500)
     await shot(page, "10-settings-model")
     await click(page, "Add provider", exact=True)
@@ -334,7 +341,7 @@ async def settings_part(page: Page):
     await shot(page, "12-scheduled-tasks")
     await click(page, "New task", exact=True)
     await shot(page, "12-schedule-editor")
-    await click(page, "Settings", exact=True)
+    await click(page, "Settings")
     await click(page, "Vault")
     await page.wait_for_timeout(1200)
     await shot(page, "12d-settings-vault")
@@ -425,9 +432,8 @@ async def settings_part(page: Page):
     await page.wait_for_timeout(500)
     await page.set_viewport_size({"width": 1280, "height": 800})
 
-    await page.goto(f"{BASE}/settings/account")
-    await enable_semantics(page)
-    await page.wait_for_timeout(1200)
+    await click(page, "Settings")
+    await click(page, "Account")
     await click(page, "Sign out", exact=True)
     await page.wait_for_timeout(1500)
     await shot(page, "14-login")

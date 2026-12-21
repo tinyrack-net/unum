@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -42,6 +43,7 @@ class ActivityStore extends ChangeNotifier {
   void connect(CoreApi? api) {
     if (identical(_api, api)) return;
     _api = api;
+    _networkEpoch++;
     _retry?.cancel();
     _sync?.cancel();
     _handoff?.cancel();
@@ -61,8 +63,25 @@ class ActivityStore extends ChangeNotifier {
     _lifecycle = AppLifecycleListener(onResume: _listen);
     // Transport hints only: a route is not proof of server reachability.
     // Fall back to heartbeat and lifecycle recovery without plugin support.
+    unawaited(_watchNetwork(api, _networkEpoch));
+    _start(api);
+  }
+
+  int _networkEpoch = 0;
+  Future<void> _watchNetwork(CoreApi api, int epoch) async {
+    final connectivity = Connectivity();
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
+      // connectivity_plus rethrows failed async onListen outside the stream.
+      // Probe NetworkManager first; a missing system bus is normal on WSL.
+      try {
+        await connectivity.checkConnectivity().timeout(const Duration(seconds: 3));
+      } on Exception {
+        return;
+      }
+      if (epoch != _networkEpoch) return;
+    }
     final started = Stopwatch()..start();
-    _network = Connectivity().onConnectivityChanged.listen((routes) {
+    _network = connectivity.onConnectivityChanged.listen((routes) {
       if (_api != api) return;
 
       _handoff?.cancel();
@@ -73,7 +92,6 @@ class ActivityStore extends ChangeNotifier {
         _listen();
       });
     }, onError: (Object _) {});
-    _start(api);
   }
 
   Future<void> _start(CoreApi api) async {

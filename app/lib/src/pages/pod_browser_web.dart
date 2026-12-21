@@ -54,8 +54,8 @@ class _PodBrowserState extends State<PodBrowser> {
     _checking = true;
     try {
       final pod = widget.pod;
-      final pods = await widget.api.pods().timeout(const Duration(seconds: 10));
-      if (!pods.any((p) => p.id == pod.id && p.revision == pod.revision && p.browser && !p.capsuleNames)) {
+      final pods = await widget.api.capsuleLibrary().timeout(const Duration(seconds: 10));
+      if (!pods.any((p) => p.id == pod.id && p.revision == pod.revision && p.canRunBrowser)) {
         _fail();
       }
     } catch (_) {
@@ -66,7 +66,7 @@ class _PodBrowserState extends State<PodBrowser> {
   }
 
   Future<JSString> _invoke(JSString data) async {
-    if (!_active || !mounted) throw StateError('Closed Pod');
+    if (!_active || !mounted) throw StateError('Closed capsule');
     final parts = jsonDecode(data.toDart) as List;
     final pod = widget.pod;
     final result = await widget.api.podHttp(
@@ -81,7 +81,7 @@ class _PodBrowserState extends State<PodBrowser> {
         contentType: parts[4] as String?,
       ),
     );
-    if (!_active || result.revision != pod.revision) throw StateError('Stale Pod');
+    if (!_active || result.revision != pod.revision) throw StateError('Stale capsule');
     _generation = result.generation;
     final r = result.response;
     return jsonEncode([r.status, r.contentType, r.body]).toJS;
@@ -92,12 +92,19 @@ class _PodBrowserState extends State<PodBrowser> {
     frame.style.border = '0';
     frame.title = widget.pod.title;
     try {
+      if (!widget.pod.canRunBrowser) return _fail();
       final bundle = await widget.api.podBundle(widget.pod);
       if (!_active || !mounted) return;
       _generation = bundle.generation;
       _close = _mount(
         frame,
-        jsonEncode({'html': bundle.html, 'css': bundle.css, 'js': bundle.js}).toJS,
+        jsonEncode({
+          'html': bundle.html,
+          'css': bundle.css,
+          'js': bundle.js,
+          'assets': bundle.assets,
+          'internet': widget.pod.internet,
+        }).toJS,
         ((JSString data) => _invoke(data).toJS).toJS,
         _fail.toJS,
       );
@@ -111,3 +118,5 @@ class _PodBrowserState extends State<PodBrowser> {
   Widget build(BuildContext context) =>
       HtmlElementView.fromTagName(tagName: 'iframe', onElementCreated: _start);
 }
+
+Future<bool> podBrowserAvailable() async => true;

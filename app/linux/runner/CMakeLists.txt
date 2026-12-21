@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME}
   "main.cc"
   "my_application.cc"
+  "pod_desktop.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )
 
@@ -24,3 +25,13 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+
+# 2.38 introduced the WebView-wide CSP, WebRTC switch and evaluate_javascript.
+option(UNUM_POD_WEBKIT "Enable Linux Pod views when WebKitGTK is available" ON)
+if(UNUM_POD_WEBKIT)
+  pkg_check_modules(POD_WEBKIT QUIET IMPORTED_TARGET webkit2gtk-4.1>=2.38)
+  if(POD_WEBKIT_FOUND)
+    target_compile_definitions(${BINARY_NAME} PRIVATE UNUM_POD_WEBKIT=1)
+    target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::POD_WEBKIT)
+  endif()
+endif()

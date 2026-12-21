@@ -9,7 +9,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'chat/chat_page.dart';
 import 'pages/connect_page.dart';
-import 'pages/pods_page.dart';
 import 'pages/capsules_page.dart';
 import 'pages/notes_page.dart';
 import 'pages/files_page.dart';
@@ -389,19 +388,16 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
           ),
         ),
       ],
-      SettingsCategory.pods => [
-        _detail(
-          session,
-          ':id',
-          (s) => PodsPage(session: session, id: s.pathParameters['id']!, leading: const SettingsUp()),
-        ),
-      ],
       SettingsCategory.capsules => [
         _detail(
           session,
           ':name',
-          (s) =>
-              CapsulesSettings(session: session, name: s.pathParameters['name'], leading: const SettingsUp()),
+          (s) => CapsulesSettings(
+            session: session,
+            name: s.pathParameters['name'],
+            launch: s.extra is CapsuleLaunch ? s.extra as CapsuleLaunch : null,
+            leading: const SettingsUp(),
+          ),
         ),
       ],
       _ => [],
@@ -829,4 +825,12 @@ class _UnreachableState extends State<_Unreachable> {
       },
     );
   }
+}
+
+// An explicit chat click, never a URL flag or a restored deep link.
+class CapsuleLaunch {
+  CapsuleLaunch(this.id, this.revision);
+  final String id;
+  final int revision;
+  bool consumed = false;
 }
