@@ -687,6 +687,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                   if (phone) _environment(),
                   TRTextField(
                     key: const ValueKey('folder-search'),
+                    textInputAction: TextInputAction.search,
                     controller: _search,
                     enabled: !_new && _env?.state == 'connected',
                     placeholder: l.projectSearch,
