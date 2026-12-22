@@ -766,6 +766,7 @@ scripts/test flutter:chat            # named group or flutter:<test basename wit
 scripts/test rust:unum-core          # one package
 scripts/capture chat.new settings.mcp # mock-only; see scripts/ui/README.md
 scripts/test ui-mcp 'ui-requests*2'  # suites without unrelated checks
+scripts/test-migrations              # legacy conversation upgrade on disposable Postgres (Docker)
 scripts/test external                # disposable Postgres restore and Moto S3
 scripts/test --full                  # legacy scripts/test.sh, including native suites
 scripts/stats [--all]                # timings, failure counts, capture cache (all worktrees)
