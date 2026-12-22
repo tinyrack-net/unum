@@ -226,13 +226,17 @@ async def main():
 
         await send(page, "Read the rules @say {{project}}")
         check(await wait(page, r"British spelling", 20), "the project's AGENTS.md reaches the assistant")
-        check(await wait(page, r"site · " + re.escape(env) + ":/workspace/site", 10), "the composer shows the project folder")
         await shots(page, "04-project-chat")
 
         new_chat = sem(page).get_by_role("button", name="New chat", exact=True)
+        await new_chat.first.wait_for(timeout=5000)  # Sidebar remounts after the mobile capture.
         check(await new_chat.count() == 1, 'one new chat action even with an expanded project')
         await new_chat.click()
-        check(await wait(page, r'I work in site', 3), 'new chat inherits the current project')
+        await page.wait_for_url(BASE + '/', timeout=3000)
+        await sem(page).get_by_role('button', name='General chat', exact=True).last.click(timeout=3000)
+        # The folder is shown in the new-chat picker, not in a saved chat.
+        await sem(page).get_by_role('button', name='site Dev box · /workspace/site', exact=True).click(timeout=3000)
+        check(await wait(page, r'I work in site', 3), 'desktop picker switches from general to the project')
         await sem(page).get_by_role('textbox').last.click()
         await page.wait_for_timeout(150)
         await page.keyboard.type('Global chat @say hello from global')

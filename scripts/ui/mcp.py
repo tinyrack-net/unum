@@ -24,7 +24,7 @@ import time
 
 import httpx
 import websockets
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import Page, async_playwright, expect
 
 BASE = sys.argv[1].rstrip("/")
 OUT = pathlib.Path(sys.argv[2])
@@ -143,26 +143,37 @@ async def main():
             await choose("Internet")
             # Typing an address keeps "Internet" and suggests a name; a typed name wins.
             await fill(page, 0, url)
-            await page.wait_for_timeout(300)
+            address = sem(page).get_by_role("textbox", name=re.compile("^Server URL"))
+            await address.click()
+            await expect(address).to_have_value(url)
             check(await sem(page).get_by_role("radio", name=re.compile("^Internet")).is_checked(),
                   "typing an address keeps Internet")
-            await sem(page).get_by_role("textbox", name=re.compile("^Name")).fill(name)
-            await page.wait_for_timeout(300)
+            title = sem(page).get_by_role("textbox", name=re.compile("^Name"))
+            await title.click()
+            await expect(title).to_have_value(re.compile(r".+"))
+            await title.fill(name)
+            await expect(title).to_have_value(name)
 
         await add("Tokens", f"{HOST}/token/mcp")
         await choose("API key or token")
         token_box = sem(page).get_by_role("textbox", name=re.compile("^Token"))
-        await token_box.fill("test-token-123")
-        await page.wait_for_timeout(300)
+        # Flutter attaches the editable input on focus; filling before then can
+        # leave the controller empty even though the semantics input changed.
+        await token_box.focus()
+        await expect(token_box).to_be_focused()
+        await page.keyboard.type("test-token-123", delay=30)
+        await expect(token_box).to_have_value("test-token-123")
         await shot(page, "01-add-token")
         await sem(page).get_by_role("button", name="Add", exact=True).click()
-        check(await wait(page, r"Tools \([1-9]\d*\)", 10), "token server connected with its tools")
+        connected = await wait(page, r"Tools \([1-9]\d*\)", 15)
+        check(connected, "token server connected with its tools")
 
-        permissions = sem(page).get_by_role('button', name=re.compile('^Permissions Choose')).last
-        await permissions.click(timeout=3500)
+        # Scope to the service, not the Permissions navigation button or its helper copy.
+        service = sem(page).get_by_role('group').filter(has=page.get_by_role('heading', name=re.compile(r'^Tools \(')))
+        permissions = service.get_by_role('button', name=re.compile(r'^Permissions\b'))
+        await permissions.click(timeout=8000)
         check(await wait(page, 'Service permission', 4), 'permissions are attached to the connected service')
         await shot(page, '01b-service-permissions')
-        await permissions.click(timeout=3500)
 
         # OAuth server (the default): sign-in opens in a popup.
         await settings()
@@ -229,7 +240,8 @@ async def main():
         await sem(page).get_by_role("button", name="blue", exact=True).last.click()
         await page.wait_for_timeout(400)
         await sem(page).get_by_role("button", name="Send", exact=True).first.click()
-        check(await wait(page, r"Old asks.*Answered$", 30), "the form card collapses to Answered")
+        # The collapsed card keeps the question title, not the pending service eyebrow.
+        check(await wait(page, r"What should I call you\?.*Answered$", 10), "the form card collapses to Answered")
         check(await wait(page, r"hello Ada \(blue\)", 120), "the answer reached the service")
         await shot(page, "06-form-done")
         # Failure closes the card and resumes the same turn with a safe tool error.

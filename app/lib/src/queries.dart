@@ -85,6 +85,12 @@ class SessionQueries {
     return fresh(key);
   }
 
+  // A permission check must not reuse a library read started before revocation.
+  Future<bool> checkPodBrowserAccess(PodSummary pod) async {
+    final pods = await fresh(Queries.capsuleLibrary).timeout(const Duration(seconds: 10));
+    return pods.any((p) => p.id == pod.id && p.revision == pod.revision && p.canRunBrowser);
+  }
+
   Future<T> fresh<T>(Query<T> key) {
     if (_closed) throw StateError('Session ended');
     final now = _clock.elapsed;

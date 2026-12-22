@@ -257,7 +257,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                           )
                         : PodBrowser(
                             key: ValueKey(instance),
-                            api: widget.session.api,
+                            queries: widget.session.queries,
                             pod: item,
                             onFailure: () {
                               if (mounted) setState(() => failed = true);

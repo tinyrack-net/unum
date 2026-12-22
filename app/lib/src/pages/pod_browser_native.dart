@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../core_client.dart';
+import '../queries.dart';
 
 const _type = 'net.tinyrack.unum/capsule';
 const _desktop = MethodChannel('$_type-desktop');
@@ -66,8 +67,8 @@ String podShell(String host, PodBundle bundle, {bool internet = false}) {
 }
 
 class PodBrowser extends StatefulWidget {
-  const PodBrowser({required this.api, required this.pod, required this.onFailure, super.key});
-  final CoreApi api;
+  const PodBrowser({required this.queries, required this.pod, required this.onFailure, super.key});
+  final SessionQueries queries;
   final PodSummary pod;
   final VoidCallback onFailure;
   @override
@@ -101,7 +102,7 @@ class _PodBrowserState extends State<PodBrowser> with WidgetsBindingObserver {
     try {
       final pod = widget.pod;
       if (!pod.canRunBrowser) return _stop();
-      final bundle = await widget.api.podBundle(pod);
+      final bundle = await widget.queries.api.podBundle(pod);
       final host = await rootBundle.loadString('web/pod_host.js');
       if (!_active) return;
       _generation = bundle.generation;
@@ -158,9 +159,8 @@ class _PodBrowserState extends State<PodBrowser> with WidgetsBindingObserver {
     if (!_active || _checking) return;
     _checking = true;
     try {
-      final pod = widget.pod;
-      final pods = await widget.api.capsuleLibrary().timeout(const Duration(seconds: 10));
-      if (!pods.any((p) => p.id == pod.id && p.canRunBrowser && p.revision == pod.revision)) {
+      final allowed = await widget.queries.checkPodBrowserAccess(widget.pod);
+      if (!allowed) {
         _stop();
       }
     } catch (e) {
@@ -215,7 +215,7 @@ class _PodBrowserState extends State<PodBrowser> with WidgetsBindingObserver {
         return _stop();
       }
       final pod = widget.pod;
-      final result = await widget.api
+      final result = await widget.queries.api
           .podHttp(
             pod.id,
             revision: pod.revision,
