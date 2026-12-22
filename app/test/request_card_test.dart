@@ -141,12 +141,13 @@ void main() {
     ),
   );
 
-  testWidgets('capsule save consents to execution of this version only', (t) async {
+  testWidgets('capsule save does not authorize browser execution', (t) async {
     await t.pumpWidget(approval('capsule_save', {'capsule': 'demo', 'revision': 1}));
     expect(find.textContaining('JavaScript'), findsOneWidget);
     await t.tap(find.text('Allow'));
     await t.pumpAndSettle();
-    expect(responses.replies, ['capsule:req']);
+    expect(find.textContaining('separate consent'), findsOneWidget);
+    expect(responses.replies, ['allow:req']);
   });
   testWidgets('pod capture discloses execution, egress and image sharing before one-time approval', (
     tester,

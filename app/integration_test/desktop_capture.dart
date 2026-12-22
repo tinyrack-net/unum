@@ -46,6 +46,18 @@ Future<void> checkDesktopCapture(WidgetTester t, String base, String token, {Str
       '$out/$prefix-settings.png',
     ]);
   }
+  // Draft captures require interactive browser consent. Allow all never prompts.
+  final policyUrl = Uri.parse('$base/api/settings/policy');
+  final headers = {'authorization': 'Bearer $token', 'content-type': 'application/json'};
+  final policy = jsonDecode((await http.get(policyUrl, headers: headers)).body) as Map;
+  Future<Map> setMode(String mode, Object revision) async {
+    final body = jsonEncode({...policy, 'mode': mode, 'revision': revision});
+    final response = await http.put(policyUrl, headers: headers, body: body);
+    expect(response.statusCode, 200);
+    return jsonDecode(response.body) as Map;
+  }
+
+  final smart = await setMode('smart', policy['revision']);
   final ws = await WebSocket.connect('${base.replaceFirst('http', 'ws')}/ws?token=$token');
   try {
     ws.add(jsonEncode({'type': 'open', 'id': null}));
@@ -119,6 +131,7 @@ Future<void> checkDesktopCapture(WidgetTester t, String base, String token, {Str
     stdout.writeln('ok   $prefix without CDP: one approval, two isolated views and local API actions');
   } finally {
     await ws.close();
+    await setMode(policy['mode'], smart['revision']);
     if (hostName == null) await switchCapture(false);
   }
 }

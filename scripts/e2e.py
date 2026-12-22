@@ -546,7 +546,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     preview = dict(files=files,requests=[dict(method='GET',path='/api/current')])
     _, events = await chat(token,script(call('capsule_preview',preview),'@say done'))
     check('error:' in outputs(events) and 'responses' not in outputs(events), 'preview cannot call live capsule')
-    for name, decision in ((tool,'deny'),('runtime_run','ask')):
+    for name, decision in ((tool,'deny'),('runtime_run','deny')):
         await save('auto', {name:decision})
         check((await run(2)).status_code==400, 'recheck '+name+' policy at invocation')
     await save('auto', {})
@@ -568,11 +568,14 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
              'public/app.js':"console.error('probe-error');fetch('/api/current').then(r=>document.querySelector('main').textContent='blocked '+r.status)"}
     capture=execute('capsule_capture',dict(capsule=initial['id'],revision=before['revision'],changes=changes,
                                       viewports=['mobile','tablet','desktop'],theme='dark'))
+    _, blocked=await chat(token,script(capture,'@say blocked'))
+    check(not requests(blocked) and 'browser consent' in outputs(blocked), 'Allow all never asks for unreviewed drafts or grants browser execution')
+    await save('smart', {})
     _, declined=await chat(token,script(capture,'@say dismissed'))
     check(not any(e['type']=='assistant_attachment' for e in declined), 'dismissed capture creates no images')
     _, ev=await chat(token,script(capture,'@say images={{images}}'),on_request=lambda _: {'type':'approve'})
     shots=[e['file'] for e in ev if e['type']=='assistant_attachment']
-    check([e['request']['tool'] for e in ev if e['type']=='request']==['capsule_capture'], 'capture always asks once in Auto')
+    check([e['request']['tool'] for e in ev if e['type']=='request']==['capsule_capture'], 'Smart capture asks once for the draft')
     check([(x['width'],x['height']) for x in shots]==[(390,844),(768,1024),(1440,900)] and answer(ev)=='images=3',
           'viewport JPEGs reach both chat and mock multimodal model')
     if shots:
@@ -602,7 +605,9 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(not blocked['actionsOk'] and not blocked['api'] and blocked['actions'][0]['error']=='unsupported control','no password field input')
     base=capsules+'/'+saved['id']
     check((await c.get(base+'/source?revision=1',headers=h)).json()['files']==fixture, 'capture does not commit edits')
+    await save('auto', {'capsule_save':'ask','capsule_read':'ask'})
     _, result=await chat(token,script(execute('capsule_save',edit),'@say done'),on_request=lambda _: {'type':'approve'})
+    check(not requests(result) and not json.loads(outputs(result))['browser'], 'Allow all saves without prompting or granting browser access')
     check(json.loads(outputs(result))['revision']==2 and '추가' in (await c.get(base+'/source?revision=2',headers=h)).json()['files']['public/app.html'],'same edit saves once without resending the title')
     live=(await c.post(base+'/http',headers=h,json=dict(revision=2,request=dict(method='GET',path='/api/add')))).json()
     check(live['generation']==0 and json.loads(live['response']['body'])['item']=='empty','interaction writes stay in preview')
@@ -620,7 +625,7 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
           f'Auto reads shared files without prompting ({len(requests(ev))} requests, {outputs(ev)[:150]})')
     await save('auto', {'file_send': 'ask'})
     _, ev = await chat(token, live)
-    check([r['tool'] for r in requests(ev)] == ['runtime_run'], 'explicit Ask on a grant overrides Auto')
+    check(not requests(ev) and '"result":42' in outputs(ev), 'Allow all suppresses explicit Ask on a grant')
     await save('auto', {'runtime_run': 'ask', 'file_send': 'deny'})
     _, ev = await chat(token, live)
     check(not requests(ev) and 'policy denies file_send' in outputs(ev), 'denied grant blocks execution before asking')
@@ -628,13 +633,21 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     nested = script(execute('runtime_run', {'calls':['env_list'], 'code':"return (await tools.call('env_list')).length"}), '@say done')
     await save('auto', {'env_list':'ask'})
     _, ev = await chat(token, nested, on_request=lambda _: {'type':'deny'})
-    check([r['tool'] for r in requests(ev)] == ['env_list'] and 'denied running env_list' in outputs(ev), 'code execution approval never replaces nested permission')
+    check(not requests(ev) and '"result":' in outputs(ev), 'Allow all suppresses nested Ask')
     await save('auto', {'env_list':'deny'})
     _, ev = await chat(token, nested)
     check(calls(ev)==['runtime_run'] and 'TOOL_NOT_FOUND' in outputs(ev), 'code cannot access a denied tool')
     await save('auto', {'env_write_file': 'deny'})
     _, ev = await chat(token, write)
     check('does not allow' in outputs(ev), 'deny overrides Auto')
+    await save('smart', {})
+    project = dict(capsule='permission-chain')
+    def write_js(n):
+        return execute('capsule_write',dict(project,path='demo.js',content=f'export default ()=>{n}'))
+    cid, ev = await chat(token,script(execute('capsule_create',project),write_js(1),write_js(2),'@say done'))
+    check(not requests(ev) and '"revision":3' in outputs(ev), 'Smart creates and populates new capsule without questions')
+    _, ev = await chat(token,script(write_js(3),write_js(4),execute('capsule_delete_file',dict(project,path='demo.js')),'@say done'),cid,on_request=lambda _: {'type':'approve'})
+    check([r['tool'] for r in requests(ev)]==['capsule_write','capsule_delete_file'] and '"revision":6' in outputs(ev), 'Smart shares edit consent for one turn, never deletion')
     await save('smart', {'env_list': 'ask'})
     listing = script(call('env_list'), '@say {{last}}')
     cid, ev = await chat(token, listing, on_request=lambda e: {'type':'approve_chat'})
@@ -755,7 +768,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
             "if(fields.add)await ctx.storage.set('n',++n);return '<p>'+n+'</p>'}")
     source = dict(capsule='tally',title='Tally',revision=0,code=code)
     _, ev = await chat(token,script(execute('capsule_save',source),'@say done'),cid,on_request=lambda _: {'type':'approve'})
-    check([e['request']['tool'] for e in ev if e['type']=='request']==['capsule_save'] and 'revision' in outputs(ev), 'approval creates capsule')
+    check(not any(e['type']=='request' for e in ev) and 'revision' in outputs(ev), 'Smart creates capsule without asking')
     initial = dict(revision=1,fields={})
     check((await c.post(run_url,json=initial)).status_code==401,'capsule requires auth')
     check((await c.post(run_url,headers=h,json=initial)).json()['html']=='<p>0</p>','empty tally on create')

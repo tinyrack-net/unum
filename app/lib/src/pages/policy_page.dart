@@ -27,8 +27,8 @@ class PermissionModePicker extends StatelessWidget {
   final ValueChanged<String> onChanged;
   static List<(String, String, String)> modes(BuildContext context) => [
     ('ask', context.l10n.policyAsk, context.l10n.policyCheckWithMeBeforeMakingChangesReading),
-    ('smart', context.l10n.policySmart, context.l10n.policyHandleRoutineWorkAutomaticallyAskBeforeDeleting),
-    ('auto', context.l10n.policyAuto, context.l10n.policyRunAllowedActionsWithoutAskingEvenIf),
+    ('smart', context.l10n.policySmart, context.l10n.policySmartDescription),
+    ('auto', context.l10n.policyAllowAll, context.l10n.policyAllowAllDescription),
   ];
   @override
   Widget build(BuildContext context) {
@@ -78,6 +78,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
       ('file_send', context.l10n.activitySaveASharedFile),
       ('file_copy', context.l10n.filesCopy),
       ('capsule_list', context.l10n.activityInstalledCapsules),
+      ('capsule_save', context.l10n.activitySaveCapsule),
       ('capsule_create', '${context.l10n.commonCapsule} · ${context.l10n.environmentsCreate}'),
       ('capsule_info', '${context.l10n.commonCapsule} · ${context.l10n.chatView}'),
       ('capsule_read', '${context.l10n.commonCapsule} · ${context.l10n.requestReadFile}'),
@@ -260,7 +261,7 @@ class _PolicySettingsState extends State<PolicySettings> with LiveResources, _Po
       context,
       title: context.l10n.policyResetPermissions,
       action: context.l10n.policyResetAction,
-      description: context.l10n.policyResetToAuto,
+      description: context.l10n.policyResetToAllowAll,
     );
     if (ok == true && mounted) await save(p.change(mode: 'auto', rules: {}));
   }
@@ -311,7 +312,7 @@ class _PolicySettingsState extends State<PolicySettings> with LiveResources, _Po
                     spacing: TRSpacing.large,
                     children: [
                       TRText(
-                        context.l10n.policyExceptionsOverrideTheModeManageIndividualServices,
+                        context.l10n.policyExceptionsDescription,
                         variant: TRTextVariant.bodySm,
                         color: TRTextColor.muted,
                       ),
@@ -394,7 +395,7 @@ class _ServicePermissionsState extends State<ServicePermissions> with LiveResour
         rule(
           '$prefix*',
           context.l10n.policyServicePermission,
-          description: context.l10n.policyIndividualActionsOverrideThisSetting,
+          description: context.l10n.policyServiceRulesDescription,
         ),
         for (final t in s.tools)
           rule(
