@@ -587,12 +587,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
+  Object _viewport = Object();
   final _recent = _RecentTranscripts();
   late final CoreConfig? _cacheSession;
 
   void _rememberTranscript() {
     final id = _open;
     if (id == null || widget.session.conversationRemoved(id) || _sending?.draft == _current) return;
+    _recent.rememberPage(id, _pageTurn);
     // Keep only the socket page, not arbitrarily many prepended pages. The
     // centered viewport already measures offsets relative to this page.
     final split = _snapshotStart == null ? 0 : _items.indexOf(_snapshotStart!);
@@ -617,9 +619,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void _switchTo(String? id) {
     _frameBuffer.flush();
     final sameSession = _cacheSession != null && identical(widget.session.config, _cacheSession);
-    final preview = sameSession && id != null && !widget.session.conversationRemoved(id)
-        ? _recent.take(id)
-        : null;
+    final target = sameSession && id != null && !widget.session.conversationRemoved(id) ? id : null;
+    final preview = target == null ? null : _recent.take(target);
+    final page = target == null ? null : _recent.takePage(target);
     if (sameSession) _rememberTranscript();
     // Leaving before recovery means the pending turn cannot be checked.
     if (!_synced && _sending?.draft == _current) _finishSend(accepted: false);
@@ -632,7 +634,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _resultSeq = 0;
     setState(() {
       _pendingSendScroll = null;
-      _pageTurn = null;
+      _viewport = Object();
+      _pageTurn = page;
       _rejected = null;
       _match = null;
       _seeking = false;
@@ -833,7 +836,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _checkApplied(e);
           // A refresh of the current turn must not drop its reserved space or
           // rebase the scroll coordinates. Never inherit it on a later turn.
-          final samePage = _turnStart == e.turnStart && _itemStart == e.itemStart && _snapshotStart == null;
+          final samePage =
+              _items.isNotEmpty &&
+              _turnStart == e.turnStart &&
+              _itemStart == e.itemStart &&
+              _snapshotStart == null;
           _rejected = null;
           _stopping = false;
           _reconcileSend(items, e.turnStart);
@@ -1163,7 +1170,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final missingProject = _open == null && widget.projectId != null && project == null;
     final queue = _queue;
     final queueing = _queueing;
-    final floating = !empty && !waiting && !_needsModel;
+    final floating = !empty && !_needsModel;
     final bottomInset = floating ? _composerHeight : 0.0;
     if (floating) _measureComposer();
     final ready =
@@ -1174,7 +1181,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         ? suggestions(_input.text)
         : const <ChatCommand>[];
     return WindowPane(
-      key: ValueKey(waiting || empty),
+      key: ValueKey(empty),
       keepTitle: _link != _Link.online,
       header: TRPaneHeader.standard(
         leadingAlignment: WindowPane.integrated(context)
@@ -1215,9 +1222,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       ),
       body: Builder(
         builder: (context) => Padding(
-          padding: waiting || empty
-              ? EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))
-              : EdgeInsets.zero,
+          padding: empty ? EdgeInsets.only(top: TRFloatingPane.topInsetOf(context)) : EdgeInsets.zero,
           child: ChatFileDrop(
             enabled: canAttach,
             conversation: (_open, widget.projectId),
@@ -1232,7 +1237,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                       child: TRButton(onPressed: _monitor.start, child: Text(context.l10n.routerRetry)),
                     )
                   : waiting
-                  ? const _DelayedReveal(delay: Duration(milliseconds: 150), child: TranscriptLoading())
+                  ? Padding(
+                      padding: EdgeInsets.only(top: TRFloatingPane.topInsetOf(context)),
+                      child: _DelayedReveal(
+                        delay: const Duration(milliseconds: 150),
+                        child: TranscriptLoading(bottomInset: bottomInset),
+                      ),
+                    )
                   : empty
                   ? _needsModel
                         ? Center(
@@ -1259,7 +1270,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                       },
                       child: FocusScope(
                         child: _ConversationTranscript(
-                          key: ObjectKey(_match),
+                          key: ObjectKey(_match ?? _viewport),
                           match: _match,
                           seeking: _seeking,
                           session: widget.session,
@@ -1820,14 +1831,15 @@ class _DelayedRevealState extends State<_DelayedReveal> {
 }
 
 class TranscriptLoading extends StatelessWidget {
-  const TranscriptLoading({super.key});
+  const TranscriptLoading({this.bottomInset = 0, super.key});
+  final double bottomInset;
 
   @override
   Widget build(BuildContext context) => LoadingRegion(
     child: ListView(
       primary: false,
       physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.symmetric(vertical: TRSpacing.extraLarge),
+      padding: EdgeInsets.only(top: TRSpacing.extraLarge, bottom: TRSpacing.extraLarge + bottomInset),
       children: [
         for (final width in const [.65, .42]) ...[
           _centered(

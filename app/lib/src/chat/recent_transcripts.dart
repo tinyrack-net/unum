@@ -7,6 +7,17 @@ class _RecentTranscripts {
   static const maxRows = 128;
   final _entries = <String, _RecentTranscript>{};
 
+  // Keep only the absolute turn number even when the transcript itself
+  // cannot be cached. Opened validates it against the latest turn.
+  final _pages = <String, int>{};
+  int? takePage(String id) => _pages.remove(id);
+
+  void rememberPage(String id, int? turn) {
+    if (turn == null || id.length > 256) return;
+    if (_pages.length >= 64) _pages.remove(_pages.keys.first);
+    _pages[id] = turn;
+  }
+
   _RecentTranscript? take(String id) => _entries.remove(id);
 
   void remember(
