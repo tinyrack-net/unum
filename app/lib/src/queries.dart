@@ -29,7 +29,7 @@ abstract final class Queries {
   static final unreadSchedules = Query((a) => a.unreadSchedules());
   static final noteAccess = Query((a) => a.noteAccess());
   static final notes = Query((a) => a.searchNotes(null, '', 0));
-  static final instructions = Query((a) => a.instructions());
+  static final agents = Query((a) => a.agents());
   static final subagentSettings = Query((a) => a.subagentSettings());
 }
 
@@ -50,6 +50,7 @@ class SessionQueries {
   final _entries = <Query<Object?>, _Entry>{};
   final _keys = <(String, Object?), Query<Object?>>{};
   static const _retention = Duration(minutes: 15);
+  final agentRevision = ValueNotifier(0);
   final providerRevision = ValueNotifier(0);
   bool _closed = false;
 
@@ -142,12 +143,13 @@ class SessionQueries {
     }
   }
 
-  Future<CustomInstructions> saveInstructions(CustomInstructions value) async {
-    final saved = await api.instructions(value);
+  Future<AgentProfiles> saveAgents(AgentProfiles value) async {
+    final saved = await api.saveAgents(value);
     if (!_closed) {
-      _entries[Queries.instructions] = _Entry()
+      _entries[Queries.agents] = _Entry()
         ..data = saved
         ..touched = _clock.elapsed;
+      agentRevision.value++;
     }
     return saved;
   }
@@ -195,13 +197,17 @@ class SessionQueries {
       case 'notes':
         invalidate([Queries.notes]);
       case 'instructions':
-        invalidate([Queries.instructions]);
+      case 'agents':
+        invalidate([Queries.agents]);
+        _entries[Queries.agents]?.data = null;
+        agentRevision.value++;
     }
   }
 
   void dispose() {
     if (_closed) return;
     _closed = true;
+    agentRevision.dispose();
     providerRevision.dispose();
     _entries.clear();
     _keys.clear();

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Apple Silicon, CEF 156.0.35+gee5e2fa+chromium-156.0.8078.149 minimal.
+set -euo pipefail
+if [[ $# != 2 || -z $2 || $(uname -sm) != 'Darwin arm64' ]]; then
+  echo 'usage: build-macos MINIMAL.tar.xz SERVER_BUNDLE_CONTENTS' >&2
+  exit 2
+fi
+src=$(cd "$(dirname "$0")" && pwd -P)
+work=$(cd "$src/../.." && pwd -P)/target/native-cef
+mkdir -p "$work" "$2/Helpers"
+dest=$(cd "$2/Helpers" && pwd -P)/'Unum Browser.app'
+if [[ -e $dest || -L $dest ]]; then
+  echo "Refusing to replace $dest" >&2
+  exit 2
+fi
+build=$(mktemp -d "$work/build.XXXXXXXX")
+cp "$1" "$build/minimal.tar.xz"
+cd "$build"
+python3 "$src/sdk.py" darwin-arm64 --verify minimal.tar.xz >/dev/null
+mkdir sdk
+tar -xf minimal.tar.xz --strip-components=1 -C sdk
+cmake -S sdk -B glue -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=Release -DUSE_SANDBOX=ON
+cmake --build glue --target libcef_dll_wrapper --parallel "${JOBS:-8}"
+for target in host helper; do
+  role=-DUNUM_CEF_HOST
+  if [[ $target == helper ]]; then role=-DUNUM_CEF_HELPER; fi
+  clang++ -arch arm64 -mmacosx-version-min=13.0 -std=c++20 -O2 -DNDEBUG \
+    -DCEF_USE_SANDBOX -fno-rtti -fno-exceptions -fobjc-arc -Isdk "$role" \
+    "$src/host-mac.mm" glue/libcef_dll_wrapper/libcef_dll_wrapper.a \
+    -framework Cocoa -framework IOSurface -Wl,-dead_strip -o "$target"
+done
+python3 -I "$src/pack-locales.py" "sdk/Release/Chromium Embedded Framework.framework/Resources" --mac
+python3 -I "$src/package-macos.py"
+"$src/sign-macos" "$build/Unum Browser.app" '' -
+mkdir "$dest"
+ditto 'Unum Browser.app' "$dest"
+codesign --verify --strict --deep "$dest"

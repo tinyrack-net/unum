@@ -4,6 +4,7 @@ import filecmp
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import envd
@@ -21,6 +22,8 @@ def build(platform):
 
 
 def verify(platform, bundle):
+    subprocess.run([sys.executable, Path(__file__).resolve().parents[2] / 'native/browser/bundle.py',
+                    platform, bundle, '--check'], check=True)
     mac = platform.startswith('darwin-')
     binaries = bundle / 'MacOS' if mac else bundle
     web = (bundle / 'Resources' if mac else bundle) / 'web'

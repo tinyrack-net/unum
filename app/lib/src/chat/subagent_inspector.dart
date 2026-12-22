@@ -1,5 +1,62 @@
 part of 'chat_page.dart';
 
+class _AgentTasks extends StatelessWidget {
+  const _AgentTasks({
+    required this.session,
+    required this.conversation,
+    required this.approval,
+    required this.runs,
+    required this.live,
+    required this.onStopError,
+  });
+  final AppSession session;
+  final String? conversation;
+  final ValueNotifier<bool>? approval;
+  final List<SubagentRun> runs;
+  final bool live;
+  final ValueChanged<String>? onStopError;
+
+  @override
+  Widget build(BuildContext host) {
+    return SubagentList(
+      key: ValueKey(runs.first.batch),
+      runs: runs,
+      onSelect: (run) {
+        if (conversation == null && live) return;
+        FocusScope.of(host).unfocus();
+        showWorkspacePanel(
+          host,
+          (close, toggle, expanded) => _Inspector(
+            key: ValueKey(run.id),
+            session: session,
+            conversation: conversation,
+            runs: runs,
+            initial: run,
+            approval: approval,
+            close: close,
+            toggle: toggle,
+            expanded: expanded,
+          ),
+        );
+      },
+      onStopAll: !live
+          ? null
+          : () async {
+              try {
+                await Future.wait([
+                  for (final r in runs)
+                    if (r.active) session.api.stopSubagent(r.id),
+                ]);
+              } on ApiException catch (e) {
+                if (host.mounted) {
+                  onStopError?.call(e.message);
+                }
+              }
+            },
+    );
+  }
+}
+
 class _Inspector extends StatefulWidget {
   const _Inspector({
     super.key,

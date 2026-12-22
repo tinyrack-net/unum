@@ -364,6 +364,7 @@ for line in sys.stdin:
     await t.pumpAndSettle();
     expect(find.text('Create a password'), findsOneWidget);
     expect(server.shared, isFalse);
+    expect(server.backend, BrowserBackend.disabled);
     expect(server.browser, isEmpty);
     expect(session.device.computer!.enabled, isFalse);
     for (final f in [find.byType(EditableText).first, find.byType(EditableText).last]) {
@@ -409,9 +410,10 @@ for line in sys.stdin:
       expect(session.device.computer!.enabled, isFalse);
       expect(server.shared, isFalse);
     }
-    await session.configureServer(false, 'http://127.0.0.1:9222');
+    await session.configureServer(false, BrowserBackend.cdp, 'http://127.0.0.1:9222');
     await t.pumpAndSettle();
     expect(session.stage, AppStage.ready);
+    expect(server.backend, BrowserBackend.cdp);
     expect(server.browser, 'http://127.0.0.1:9222');
     await session.changeServer();
     expect(server.running, isFalse);

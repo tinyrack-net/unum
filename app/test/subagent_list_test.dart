@@ -61,7 +61,7 @@ void main() {
       await show([queued]);
       expect(find.text('Subagents · 0/1'), findsOneWidget);
       expect(find.bySemanticsLabel(RegExp('Queued')), findsOneWidget);
-      expect(find.byType(TRSettingsGroup), findsOneWidget);
+      expect(find.byType(TRDividedRows), findsOneWidget);
       final single = geometry();
       expect(single, hasLength(6));
       await tester.tap(find.byType(TRIconButton));

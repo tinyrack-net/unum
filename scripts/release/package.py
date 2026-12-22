@@ -33,7 +33,9 @@ def resolve(name, commit):
 def render(directory, images):
     compose = directory / 'compose'
     compose.mkdir()
-    for filename in ('compose.external.yaml', 'compose.oidc.yaml', 'postgres-init.sql'):
+    shutil.copytree(DEPLOY / 'security', compose / 'security')
+    for filename in ('compose.external.yaml', 'compose.oidc.yaml', 'postgres-init.sql',
+                     'compose.browser-disabled.yaml', 'compose.browser-external.yaml'):
         shutil.copyfile(DEPLOY / filename, compose / filename)
     template = (DEPLOY / '.env.example').read_text()
     template = re.sub(r'# Local development only:.*?\n\n', '', template, flags=re.S)

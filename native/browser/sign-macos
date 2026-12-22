@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Run before signing the outer app. No keychain changes or identity discovery.
+set -euo pipefail
+if [[ $# != 3 || ${1##*/} != 'Unum Browser.app' || -z $3 ]]; then
+  echo 'usage: sign-macos BROWSER.app KEYCHAIN IDENTITY' >&2
+  exit 2
+fi
+src=$(cd "$(dirname "$0")" && pwd -P)
+app=$1
+frameworks=$app/Contents/Frameworks
+cef=$frameworks/'Chromium Embedded Framework.framework'
+if [[ $3 == - ]]; then
+  # Local builds have no Team ID for Hardened Runtime library validation.
+  [[ -z $2 ]] || exit 2
+  opts=(--sign - --timestamp=none)
+else
+  [[ -n $2 ]] || exit 2
+  opts=(--keychain "$2" --sign "$3" --timestamp --options runtime)
+fi
+sign() { /usr/bin/codesign --force "${opts[@]}" "$@"; }
+for lib in "$cef"/Libraries/*.dylib; do sign "$lib"; done
+sign "$cef"
+helper="$frameworks/Unum Browser Helper"
+for suffix in '' ' (Alerts)' ' (GPU)' ' (Plugin)'; do
+  sign "$helper$suffix.app"
+done
+# V8 needs MAP_JIT only in the renderer. Keep library validation enabled.
+sign --entitlements "$src/renderer.entitlements" "$helper (Renderer).app"
+sign "$app"
+/usr/bin/codesign --verify --deep --strict "$app"

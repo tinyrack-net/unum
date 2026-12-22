@@ -11,7 +11,7 @@ pub(super) struct Queue {
     // Ephemeral routing hint only; never persist or expose session ids.
     sessions: HashMap<Uuid, Uuid>,
     revision: u64,
-    paused: bool,
+    pub(super) paused: bool,
     pub(super) pending: Vec<PendingMessage>,
 }
 
@@ -234,11 +234,31 @@ impl Conversation {
             return Ok(());
         };
         queue.paused = true;
-        self.commit_queue(self.db.pool.begin().await?, queue).await
+        let save = async { self.commit_queue(self.db.pool.begin().await?, queue).await }.await;
+        if save.is_err() {
+            // Keep the live queue fail-closed. Startup also pauses pending rows.
+            self.with(|st| {
+                st.queue.paused = true;
+                self.emit_locked(st, st.queue.event());
+                self.emit_locked(
+                    st,
+                    CoreToClient::QueueError { message: "Could not save queue pause".into() },
+                );
+            });
+        }
+        save
     }
     pub(crate) async fn stop_queue(&self) -> Result<()> {
         let _guard = self.save.lock().await;
-        self.stop();
+        // The composer stops only the foreground turn. Independent workers
+        // retain their own cancellation handles, including pending approvals.
+        self.with(|st| {
+            // Stop can arrive after TurnDone but before an already posted wake.
+            st.hold_reports = true;
+            if st.activity.is_some() {
+                self.stop.send_replace(true);
+            }
+        });
         self.pause_locked().await
     }
     pub(crate) async fn apply_steering(&self) -> Result<bool> {
@@ -274,37 +294,63 @@ impl Conversation {
                     .is_some_and(|head| !st.queue_edit.is_some_and(|(id, _)| id == head.id))
         })
     }
-    async fn next_turn(&self, app: &Arc<crate::App>) -> Result<Option<TurnDeps>> {
+    pub(super) fn report_ready(&self) -> bool {
+        self.with(|st| {
+            !st.deleted
+                && !st.hold_reports
+                && st.activity.is_none()
+                && !st.stored.scheduled
+                && !st.stored.reports.is_empty()
+                && (st.queue.paused || st.queue.pending.is_empty())
+                && !*self.stop.borrow()
+        })
+    }
+    // Treat wakeups as hints. Recheck both queues and resolve the current
+    // model only once, under the admission lock, even with simultaneous wakes.
+    pub(super) async fn next_turn<T>(
+        &self,
+        resolve: impl Future<Output = Result<(T, TurnModel)>>,
+    ) -> Result<Option<(T, Option<Uuid>)>> {
         let guard = self.save.lock().await;
-        if !self.ready() {
+        let report = self.report_ready();
+        if !report && !self.ready() {
             return Ok(None);
         }
         let attempt = async {
-            let (mut deps, route) = crate::api::queue_deps(app, self).await?;
-            let queue = self.editable_queue()?;
-            deps.session = queue.sessions.get(&queue.pending[0].id).copied();
-            let head = Promotion::new(queue, 0, Some(route), false)?;
-            prepare_locked(self, &guard, None, false, None, Some(head)).await?;
-            Ok::<_, anyhow::Error>(deps)
+            let (deps, route) = resolve.await?;
+            let (head, session) = if report {
+                // No synthetic user entry, receipt, attachment or device session.
+                (None, None)
+            } else {
+                let queue = self.editable_queue()?;
+                let session = queue.sessions.get(&queue.pending[0].id).copied();
+                (Some(Promotion::new(queue, 0, Some(route), false)?), session)
+            };
+            prepare_locked(self, &guard, None, false, None, head).await?;
+            Ok::<_, anyhow::Error>(Some((deps, session)))
         }
         .await;
-        match attempt {
-            Ok(deps) => Ok(Some(deps)),
-            Err(e) => {
+        if let Err(e) = &attempt {
+            // Do not hammer a missing model or retry an uncertain admission.
+            self.with(|st| st.hold_reports = true);
+            if report {
+                self.notify(CoreToClient::Error { message: e.to_string() });
+            } else {
                 self.pause_locked().await?;
                 self.notify(CoreToClient::QueueError { message: e.to_string() });
-                Err(e)
             }
         }
+        attempt
     }
     pub(crate) fn wake_queue(self: &Arc<Self>, app: &Arc<crate::App>) {
-        if !self.ready() {
+        if !self.ready() && !self.report_ready() {
             return;
         }
         let (conv, app) = (self.clone(), app.clone());
         tokio::spawn(async move {
-            match conv.next_turn(&app).await {
-                Ok(Some(deps)) => {
+            match conv.next_turn(crate::api::queue_deps(&app, &conv)).await {
+                Ok(Some((mut deps, session))) => {
+                    deps.session = session;
                     let _ = execute_turn(conv, deps, None, None).await;
                 }
                 Err(e) => warn!("queue admission failed: {e:#}"),
@@ -318,7 +364,7 @@ impl Conversation {
 mod tests {
     use super::*;
     fn route() -> TurnModel {
-        TurnModel { provider: Uuid::nil(), model: "mock".into(), context_window: None }
+        TurnModel { agent_id: None, provider: Uuid::nil(), model: "mock".into(), context_window: None }
     }
     async fn start(c: &Conversation) -> Result<()> {
         prepare_turn(c, "first".into(), None, route(), false, vec![]).await

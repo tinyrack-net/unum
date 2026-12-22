@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+enum BrowserBackend { disabled, embedded, cdp }
+
 /// Only instantiated by the native desktop app. The child's stdout,
 /// not a request to a possibly occupied port, proves that it bound the socket.
 class LocalServer {
@@ -26,7 +28,31 @@ class LocalServer {
   String? setupCode;
   void Function()? onUnexpectedExit;
   bool shared = false;
+  BrowserBackend backend = BrowserBackend.disabled;
   String browser = '';
+
+  bool get browserBundled {
+    final root = p.join(p.dirname(executable), 'browser');
+    if (Platform.isWindows) {
+      return File(p.join(root, 'bootstrap.exe')).existsSync() &&
+          File(p.join(root, 'unum_browser.dll')).existsSync();
+    }
+    if (!Platform.isLinux && !Platform.isMacOS) return false;
+    final helper = File(
+      Platform.isMacOS
+          ? p.join(
+              p.dirname(p.dirname(executable)),
+              'Helpers',
+              'Unum Browser.app',
+              'Contents',
+              'MacOS',
+              'Unum Browser',
+            )
+          : p.join(root, 'unum-browser'),
+    );
+    return helper.existsSync() && (helper.statSync().mode & 0x49) != 0; // POSIX execute bits
+  }
+
   static const _key = 'desktop.server.options';
 
   Future<void> start() async {
@@ -34,11 +60,16 @@ class LocalServer {
     final options = jsonDecode(prefs.getString(_key) ?? '{}') as Map;
     shared = options['shared'] == true;
     browser = options['browser'] as String? ?? '';
-    await _launch(shared, browser);
+    // Older versions stored only the optional CDP URL.
+    backend = switch (options['browserBackend']) {
+      null => browser.isEmpty ? BrowserBackend.disabled : BrowserBackend.cdp,
+      String name => BrowserBackend.values.byName(name),
+      _ => throw const FormatException(),
+    };
+    await _launch(shared, backend, browser);
   }
 
   static bool validBrowser(String value) {
-    if (value.isEmpty) return true;
     final u = Uri.tryParse(value);
     return u != null &&
         u.scheme == 'http' &&
@@ -52,26 +83,39 @@ class LocalServer {
         (u.path.isEmpty || u.path == '/');
   }
 
-  Future<void> configure(bool share, String cdp) async {
-    if (!validBrowser(cdp)) throw const FormatException();
+  void _validate(BrowserBackend mode, String cdp) {
+    if (mode == BrowserBackend.cdp && !validBrowser(cdp)) throw const FormatException();
+    if (mode == BrowserBackend.embedded && !browserBundled) {
+      throw StateError('Bundled browser unavailable');
+    }
+  }
+
+  Future<void> configure(bool share, BrowserBackend mode, String cdp) async {
+    _validate(mode, cdp);
     final prefs = await SharedPreferences.getInstance();
     await stop();
     try {
-      await _launch(share, cdp);
-      if (!await prefs.setString(_key, jsonEncode({'shared': share, 'browser': cdp}))) {
+      await _launch(share, mode, cdp);
+      if (!await prefs.setString(
+        _key,
+        jsonEncode({'shared': share, 'browserBackend': mode.name, 'browser': cdp}),
+      )) {
         throw const FileSystemException();
       }
       shared = share;
+      backend = mode;
       browser = cdp;
     } catch (_) {
       await stop();
-      await _launch(shared, browser);
+      await _launch(shared, backend, browser);
       rethrow;
     }
   }
 
-  Future<void> _launch(bool share, String cdp) async {
-    if (running || !validBrowser(cdp)) throw StateError('Invalid local server state');
+  Future<void> _launch(bool share, BrowserBackend mode, String cdp) async {
+    // A removed component must not strand the local server or switch it to CDP.
+    if (mode != BrowserBackend.embedded) _validate(mode, cdp);
+    if (running) throw StateError('Invalid local server state');
     final data = directory ?? Directory(p.join((await getApplicationSupportDirectory()).path, 'server'));
     await data.create(recursive: true);
     final proc = await Process.start(
@@ -86,7 +130,9 @@ class LocalServer {
         Platform.isMacOS
             ? p.join(p.dirname(p.dirname(executable)), 'Resources', 'web')
             : p.join(p.dirname(executable), 'web'),
-        if (cdp.isNotEmpty) ...['--browser-cdp-url', cdp],
+        '--browser-backend',
+        mode.name,
+        if (mode == BrowserBackend.cdp) ...['--browser-cdp-url', cdp],
       ],
       workingDirectory: data.path,
       includeParentEnvironment: false,
@@ -105,6 +151,8 @@ class LocalServer {
             'APPDATA',
             'LOCALAPPDATA',
             'TZ',
+            'DISPLAY',
+            'XAUTHORITY',
             'SSL_CERT_FILE',
             'SSL_CERT_DIR',
           }.contains(entry.key.toUpperCase()))

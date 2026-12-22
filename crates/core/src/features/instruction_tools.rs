@@ -76,7 +76,13 @@ pub fn instructions(tools: &[Tool]) -> String {
 pub(super) async fn call(tool: Tool, turn: &Turn<'_>, args: &Value) -> Result<String> {
     Ok(match tool {
         Tool::Read => {
-            let current = turn.store.instructions().await?;
+            let profiles = turn.store.agent_profiles().await?;
+            let current = profiles
+                .agents
+                .iter()
+                .find(|p| p.id == turn.agent_id && p.enabled && p.agent_edit)
+                .context("Instruction editing disabled")?
+                .instructions();
             json!({"content":current.content,"revision":instructions_revision(&current.content)}).to_string()
         }
         Tool::Write => {
@@ -84,7 +90,9 @@ pub(super) async fn call(tool: Tool, turn: &Turn<'_>, args: &Value) -> Result<St
                 serde_json::from_value(args.clone()).context("invalid arguments")?;
             let saved = turn
                 .store
-                .edit_instructions(&input.revision, |value| apply(&mut value.content, &input))
+                .edit_agent_instructions(turn.agent_id, &input.revision, |value| {
+                    apply(&mut value.content, &input)
+                })
                 .await?;
             json!({
                 "revision": instructions_revision(&saved.content),

@@ -149,6 +149,8 @@ def select(files):
                 tasks.add("flutter:settings")
                 name = p.stem.removesuffix("_page").replace("_", "-")
                 scene = {
+                    "instructions": "settings.agents",
+                    "agent-permissions": "agents.edit",
                     "environments": "env.default",
                     "login": "auth.login",
                     "setup": "auth.setup",
@@ -208,6 +210,8 @@ def select(files):
                 tasks.add("browser")
             if crate in ("env-hub", "envd", "runtime") or "/api" in f:
                 tasks.add("e2e")
+        elif f.startswith("native/browser/"):
+            tasks.update(["rust:browser-hub", "rust:cdp", "browser"])
         elif f.startswith("deploy/") or f == ".dockerignore":
             tasks.update(["compose", "e2e"])
         elif f.startswith("scripts/"):

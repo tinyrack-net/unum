@@ -135,6 +135,9 @@ async def exercise(browser, size, width, height):
     responses = {
         '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                             llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+        '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
+            id='unum', name='Unum', description='', instructions='', model=None,
+            allow_subagent=False, permissions={}, agent_edit=False, enabled=True)]),
         '/api/schedules/unread': 0,
         '/api/conversations/page': dict(items=[]), '/api/settings/features': {},
         '/api/settings/providers': dict(default_id='a', presets=[], providers=[
@@ -186,7 +189,7 @@ async def exercise(browser, size, width, height):
             await page.emulate_media(color_scheme=scheme)
             await page.wait_for_timeout(450)
             await page.screenshot(path=Path(OUT) / f'{size}-{scheme}.png')
-        search = host.get_by_role('textbox', name='Search models')
+        search = host.get_by_role('textbox', name='Search agents or models')
         await search.click()
         await page.wait_for_timeout(150)
         await page.keyboard.type('raw_CODER')
@@ -200,7 +203,7 @@ async def exercise(browser, size, width, height):
         await check_multiline(page, host, size, host.get_by_role('button', name=TARGET).last)
         await page.keyboard.type('test')
         await page.keyboard.press('Enter')
-        assert await asyncio.wait_for(sent, 3) == dict(mode='pinned', provider='b', model=TARGET)
+        assert await asyncio.wait_for(sent, 3) == dict(mode='pinned', agent_id='unum', provider='b', model=TARGET)
         assert not errors, errors
         print(size, 'OK')
     except Exception:

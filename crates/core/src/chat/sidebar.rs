@@ -140,11 +140,13 @@ impl State {
 
     pub(super) fn sidebar_status(&self) -> ConversationActivity {
         let mut status = self.status;
-        if self.activity.is_none() {
-            return status;
-        }
-        let state =
-            if self.waiting.is_empty() { ConversationState::Running } else { ConversationState::Waiting };
+        let state = if !self.waiting.is_empty() {
+            ConversationState::Waiting
+        } else if self.activity.is_some() || !self.background.is_empty() {
+            ConversationState::Running
+        } else {
+            ConversationState::Idle
+        };
         if state != status.state {
             status.state = state;
             status.revision += 1;
@@ -205,7 +207,8 @@ mod tests {
     use serde_json::json;
 
     async fn start(c: &Conversation) -> Result<()> {
-        let route = TurnModel { provider: Uuid::nil(), model: "mock".into(), context_window: None };
+        let route =
+            TurnModel { agent_id: None, provider: Uuid::nil(), model: "mock".into(), context_window: None };
         prepare_turn(c, "question".into(), None, route, false, vec![]).await
     }
 

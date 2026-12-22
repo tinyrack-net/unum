@@ -8,6 +8,7 @@
 //! * [`skills`]: skills shared by core and the client
 //! * [`mcp`]: remote MCP servers
 
+pub mod agents;
 pub mod browser;
 pub mod client;
 pub mod device;

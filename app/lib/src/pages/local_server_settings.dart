@@ -22,6 +22,7 @@ class LocalServerSettings extends StatefulWidget {
 class _LocalServerSettingsState extends State<LocalServerSettings> with SettingsEditorController {
   late final server = widget.session.device.server!;
   late bool shared = server.shared;
+  late BrowserBackend backend = server.backend;
   late final browser = TextEditingController(text: server.browser);
   @override
   void initState() {
@@ -29,7 +30,11 @@ class _LocalServerSettingsState extends State<LocalServerSettings> with Settings
     protect(widget.session, SettingsDraft.server);
   }
 
-  bool get changed => shared != server.shared || browser.text.trim() != server.browser;
+  bool get external => backend == BrowserBackend.cdp;
+  bool get changed =>
+      shared != server.shared ||
+      backend != server.backend ||
+      (external && browser.text.trim() != server.browser);
   @override
   bool get saving => false;
   @override
@@ -44,7 +49,9 @@ class _LocalServerSettingsState extends State<LocalServerSettings> with Settings
   Widget build(BuildContext context) {
     final l = context.l10n;
     final value = browser.text.trim();
-    final valid = LocalServer.validBrowser(value);
+    final available = server.browserBundled;
+    final missing = backend == BrowserBackend.embedded && !available;
+    final valid = !missing && (!external || LocalServer.validBrowser(value));
     return Section(
       title: l.desktopServer,
       description: server.url,
@@ -54,7 +61,7 @@ class _LocalServerSettingsState extends State<LocalServerSettings> with Settings
           onPressed: valid && changed
               ? () {
                   releaseDraft();
-                  widget.session.configureServer(shared, value);
+                  widget.session.configureServer(shared, backend, external ? value : server.browser);
                 }
               : null,
           child: Text(l.desktopRestart),
@@ -72,14 +79,30 @@ class _LocalServerSettingsState extends State<LocalServerSettings> with Settings
               semanticLabel: l.desktopShare,
             ),
           ),
-          TRTextField(
-            label: l.desktopBrowser,
-            controller: browser,
-            placeholder: 'http://127.0.0.1:9222',
-            helperText: [l.desktopBrowserHint, l.desktopRestartHint].join(" "),
-            errorText: valid ? null : l.desktopInvalid,
-            onChanged: (_) => setState(() {}),
+          TRSelect<BrowserBackend>.controlled(
+            presentation: TRSelectPresentation.adaptive(context),
+            label: l.desktopBrowserMode,
+            value: missing ? null : backend,
+            helperText: l.desktopRestartHint,
+            errorText: missing ? l.desktopBrowserMissing : null,
+            items: [
+              TRSelectItem(value: BrowserBackend.disabled, label: l.desktopBrowserDisabled),
+              if (available) TRSelectItem(value: BrowserBackend.embedded, label: l.desktopBrowserBundled),
+              TRSelectItem(value: BrowserBackend.cdp, label: l.desktopBrowserExternal),
+            ],
+            onValueChange: (v) {
+              if (v != null) setState(() => backend = v);
+            },
           ),
+          if (external)
+            TRTextField(
+              label: l.desktopBrowser,
+              controller: browser,
+              placeholder: 'http://127.0.0.1:9222',
+              helperText: l.desktopBrowserHint,
+              errorText: valid || value.isEmpty ? null : l.desktopInvalid,
+              onChanged: (_) => setState(() {}),
+            ),
         ],
       ),
     );

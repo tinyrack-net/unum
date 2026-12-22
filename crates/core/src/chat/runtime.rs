@@ -88,7 +88,8 @@ mod tests {
     #[tokio::test]
     async fn independent_chats_do_not_wait_for_other_turns_to_finish() -> Result<()> {
         let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
-        let route = TurnModel { provider: Uuid::nil(), model: "mock".into(), context_window: None };
+        let route =
+            TurnModel { agent_id: None, provider: Uuid::nil(), model: "mock".into(), context_window: None };
         let mut active = Vec::new();
         // Keep earlier turns live, including scheduled work, without calling a provider.
         for i in 0..32 {

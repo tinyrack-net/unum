@@ -244,7 +244,7 @@ struct Capsule {
     storage: BTreeMap<String, Value>,
 }
 async fn allowed(turn: &Turn<'_>, name: &str) -> Result<Decision> {
-    let current = turn.store.policy().await?;
+    let current = turn.current_policy().await?;
     let decision = crate::policy::decide(&current, name, None, false, false, &Value::Null);
     ensure!(decision != Decision::Deny, "policy denies {name}");
     Ok(decision)
@@ -269,6 +269,25 @@ fn review_limit_counts_escaped_bytes_and_never_truncates() {
 
 fn can_review(policy: &policy::Policy) -> bool {
     policy::decide(policy, "capsule_read", None, false, false, &Value::Null) != Decision::Deny
+}
+
+#[test]
+fn profile_limits_disable_smart_shortcuts_and_source_disclosure() {
+    let mut p = policy::Policy { mode: Mode::Smart, ..Default::default() };
+    policy::restrict(
+        &mut p,
+        &BTreeMap::from([
+            ("runtime_run".into(), Decision::Ask),
+            ("capsule_read".into(), Decision::Deny),
+            ("capsule_write".into(), Decision::Ask),
+            ("capsule__demo__lookup".into(), Decision::Deny),
+        ]),
+    );
+    assert!(!can_review(&p));
+    for name in ["runtime_run", "capsule_write"] {
+        assert_eq!(policy::rule(&p, name), Some(Decision::Ask));
+    }
+    assert_eq!(policy::decide(&p, "capsule__demo__lookup", None, false, false, &Value::Null), Decision::Deny);
 }
 
 async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> {
@@ -399,9 +418,9 @@ pub(crate) async fn call(
     };
     if name == "capsule_capture" {
         ensure!(!turn.conv.unattended(), "interactive capture only");
-        pods::capture::check(turn, args).await?;
+        let ask = pods::capture::check(turn, args).await?;
         let renderer = turn.capture_renderer().context("no unambiguous capture renderer available")?;
-        let current = turn.store.policy().await?;
+        let current = turn.current_policy().await?;
         let mut approval = approval_card(args);
         let fields = approval.as_object_mut().context("expected capture arguments")?;
         fields.remove("capture_device");
@@ -420,17 +439,14 @@ pub(crate) async fn call(
                 .await?;
         }
         let (title, before, files) = pods::capture::prepare(turn, args).await?;
-        if current.mode != Mode::Auto {
+        if ask || current.mode != Mode::Auto {
             attach_review(&mut approval, &title, &before, &files, !before.is_empty());
             approve(turn, name, approval).await?;
-            ensure!(
-                turn.store.policy().await?.revision == current.revision,
-                "Permissions changed; request the tool again"
-            );
+            ensure!(turn.current_policy().await? == current, "Permissions changed; request the tool again");
         }
         return Ok(pods::capture::run(host, turn, args, renderer, files).await?.to_string());
     }
-    let current = turn.store.policy().await?;
+    let current = turn.current_policy().await?;
     let decision = policy::decide(&current, name, None, false, false, args);
     ensure!(decision != Decision::Deny, "policy denies {name}");
     let mut ask = decision == Decision::Ask;
@@ -513,11 +529,8 @@ pub(crate) async fn call(
         }
     }
     let execution_consent = if let Some(card) = card { approve(turn, name, card).await? } else { false };
-    if edit_id.is_some() || name == "capsule_save" || file_edit.is_some() || name == "capsule_create" {
-        ensure!(
-            turn.store.policy().await?.revision == current.revision,
-            "Permissions changed; request the tool again"
-        );
+    if ask || edit_id.is_some() || name == "capsule_save" || file_edit.is_some() || name == "capsule_create" {
+        ensure!(turn.current_policy().await? == current, "Permissions changed; request the tool again");
     }
     if name == "capsule_save" && (args.get("edits").is_some() || args.get("changes").is_some()) {
         allowed(turn, "capsule_read").await?;
@@ -594,7 +607,7 @@ async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &
             WorkerMessage::Call(frame) => frame,
         };
         let reply = match frame {
-            Frame::Search(query) => json!({"value":host.search(&query)?}),
+            Frame::Search(query) => json!({"value":host.search(&query).await?}),
             Frame::Tool { name, arguments } => {
                 ensure!(s.calls.contains(&name), "undeclared tool: {name}; declare exact names in calls");
                 sensitive = true;
@@ -603,6 +616,7 @@ async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &
             }
             Frame::Read { name, offset, length } => {
                 ensure!(s.read.contains(&name) && length <= 512 * 1024, "unapproved file or invalid length");
+                allowed(turn, "file_read").await?;
                 let path = input_path(turn, &name).await?;
                 let size = turn.runtime.store.head(&path).await?.size;
                 let bytes = if offset >= size || length == 0 {
@@ -745,7 +759,7 @@ async fn run(
             && script.fetch.is_empty()
             && script.calls.is_empty()
         {
-            let p = turn.store.policy().await?;
+            let p = turn.current_policy().await?;
             if p.mode == Mode::Smart
                 && policy::rule(&p, "runtime_run").is_none()
                 && selected
@@ -821,7 +835,7 @@ async fn run(
     }
     let args = data.get("args").unwrap_or(&s.args);
     if ask {
-        let policy = turn.store.policy().await?;
+        let policy = turn.current_policy().await?;
         let mut card = json!({"capsule":capsule_name,"tool":selected,"args":args});
         if let Some(summary) = purpose {
             card["summary"] = summary;
@@ -844,10 +858,7 @@ async fn run(
             card["modules"] = json!(modules);
         }
         approve(turn, "runtime_run", card).await?;
-        ensure!(
-            turn.store.policy().await?.revision == policy.revision,
-            "Permissions changed; request the tool again"
-        );
+        ensure!(turn.current_policy().await? == policy, "Permissions changed; request the tool again");
     }
     // Permission or source may have changed while the user was reviewing the call.
     if let (Some(name), Some(stamp)) = (capsule_name.as_ref().and_then(Value::as_str), original.as_deref()) {
@@ -879,10 +890,7 @@ async fn run(
     ensure!(serde_json::to_vec(&req)?.len() <= 2 * 1024 * 1024, "snapshot too large");
     let out = tokio::time::timeout(std::time::Duration::from_secs(145), exchange(host, turn, req, s))
         .await
-        .map_err(|_| {
-            turn.conv.cancel_requests();
-            anyhow::anyhow!("live execution timed out")
-        })??;
+        .map_err(|_| anyhow::anyhow!("live execution timed out"))??;
     if let Some(error) = out.error {
         bail!("{error}")
     }
@@ -891,6 +899,9 @@ async fn run(
         out.files.keys().chain(out.binary_files.keys()).all(|k| s.write.contains(k)),
         "unapproved output file"
     );
+    if !out.files.is_empty() || !out.binary_files.is_empty() {
+        allowed(turn, "file_send").await?;
+    }
     let binary =
         out.binary_files.iter().map(|(k, v)| Ok((k, STANDARD.decode(v)?))).collect::<Result<Vec<_>>>()?;
     if let Some(name) = capsule_name {

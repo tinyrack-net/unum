@@ -30,6 +30,9 @@ use crate::{
 };
 
 use browser_hub::{Services, Session};
+mod backend;
+use backend::Backend;
+pub(crate) use backend::Mode;
 
 /// Only a user cancellation or a stopped turn should abort subsequent tools.
 #[derive(Debug)]
@@ -77,11 +80,14 @@ pub struct Browsers {
     sessions: Arc<Mutex<Sessions>>,
 }
 impl Browsers {
-    pub fn new(cdp: Option<String>, vault: ::vault::BrowserVault, idle: Duration) -> Self {
+    fn new(backend: Option<Backend>, vault: ::vault::BrowserVault, idle: Duration) -> Self {
         let this = Self {
-            services: cdp
-                .filter(|url| !url.is_empty())
-                .map(|url| Arc::new(Services::new(url, vault.clone()))),
+            services: backend.map(|backend| {
+                Arc::new(match backend {
+                    Backend::Cdp(url) => Services::new(url, vault.clone()),
+                    Backend::Embedded(host) => Services::embedded(host, vault.clone()),
+                })
+            }),
             vault,
             sessions: Default::default(),
         };
@@ -106,7 +112,7 @@ impl Browsers {
         this
     }
     pub(crate) fn capture_service(&self) -> Result<&Services> {
-        self.services.as_deref().context("Pod capture needs Chromium")
+        self.services.as_deref().context("Capsule capture needs an isolated renderer")
     }
     pub fn configured(&self) -> bool {
         self.services.is_some()
@@ -341,7 +347,6 @@ pub async fn call(
             let code = match answer {
                 Ok(Some(Answer::Verification(code))) => code,
                 Err(_) => {
-                    conv.cancel_requests();
                     bail!("code request expired")
                 }
                 _ => return Ok("Code declined. Stop signing in.".into()),
@@ -501,7 +506,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, cdp).await.unwrap() });
         let dir = tempfile::tempdir()?;
         let (_, vault) = Vault::open(dir.path().into(), None, None).await?;
-        let browsers = Browsers::new(Some(url), vault, Duration::from_secs(600));
+        let browsers = Browsers::new(Some(Backend::Cdp(url)), vault, Duration::from_secs(600));
         let id = Uuid::new_v4();
         let (old, _) = browsers.session(id).await?;
         // Same window as the idle reaper between extraction and close.

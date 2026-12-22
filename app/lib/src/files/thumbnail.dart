@@ -1,3 +1,5 @@
+import '../text_roles.dart';
+
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -12,7 +14,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-import '../text_roles.dart';
+import '../pages/pod_browser.dart' show StaticHtmlSurface;
+import 'static_html.dart';
 import 'documents.dart';
 import 'file_layout.dart';
 import 'preview.dart';
@@ -23,7 +26,8 @@ part 'thumbnail_document.dart';
 
 /// Inert content only. The caller owns the bounds, label and interaction.
 class FileThumbnail extends StatelessWidget {
-  const FileThumbnail({super.key, required this.source, required this.fallback});
+  const FileThumbnail({super.key, required this.source, required this.fallback, this.renderHtml = false});
+  final bool renderHtml;
   final FileSource source;
   final Widget fallback;
 
@@ -123,6 +127,7 @@ class _ContentState extends State<_Content> {
       final kind = identify(data, file.extension);
       final limit = switch (kind) {
         FileKind.pdf || FileKind.image => binary,
+        FileKind.html when widget.thumbnail.renderHtml => 64 * 1024,
         FileKind.svg => 64 * 1024,
         FileKind.archive => 1024 * 1024,
         FileKind.unknown => 0,
@@ -157,6 +162,22 @@ class _ContentState extends State<_Content> {
         }
         if (size != null && data.length != size) return;
         switch (kind) {
+          case FileKind.html:
+            final text = utf8.decode(data);
+            final document = staticHtml(text);
+            final fallback = _blocks(htmlBlocks(text)) ?? widget.thumbnail.fallback;
+            _document = Builder(
+              builder: (context) {
+                final dark = Theme.of(context).brightness == Brightness.dark;
+                return StaticHtmlSurface(
+                  key: ValueKey(dark),
+                  dark: dark,
+                  document: document,
+                  thumbnail: true,
+                  fallback: fallback,
+                );
+              },
+            );
           case FileKind.image:
             _image = await _firstFrame(data);
           case FileKind.pdf:

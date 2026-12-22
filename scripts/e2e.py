@@ -26,7 +26,9 @@ import os
 import sys
 import time
 import urllib.parse
+import uuid
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -132,6 +134,68 @@ async def chat(token: str, text: str, cid: str | None = None, on_request=None,
         return cid, events
 
 
+AGENTS = BASE + '/api/agents'
+
+
+def with_instructions(profiles, text):
+    return {**profiles, 'agents': [
+        dict(a, enabled=True, instructions=text) if a['id'] == profiles['default_id'] else a
+        for a in profiles['agents']]}
+
+
+@asynccontextmanager
+async def temporary_agents(c, h, text, *extra):
+    original = (await c.get(AGENTS, headers=h)).raise_for_status().json()
+    draft = with_instructions(original, text)
+    draft['agents'].extend(extra)
+    saved = (await c.put(AGENTS, headers=h, json=draft)).raise_for_status().json()
+    try:
+        yield saved
+    finally:
+        restore = {**original, 'revision': saved['revision']}
+        (await c.put(AGENTS, headers=h, json=restore)).raise_for_status()
+
+
+async def agent_checks(c, token, h, provider):
+    # The mock Go endpoint rejects models other than mock-other.
+    reviewer = dict(id=str(uuid.uuid4()), name='Reviewer', description='Review fixture',
+                    instructions='TEST-INSTRUCTION-842', enabled=True, agent_edit=False,
+                    allow_subagent=True, permissions={'skill_list': 'deny'},
+                    model={'provider': provider, 'model': 'mock-other'})
+    probe = script(call('skill_list'), '@say CHECK_INSTRUCTIONS')
+    async with temporary_agents(c, h, 'PARENT-ONLY-731', reviewer) as profiles:
+        task = dict(title='Review', agent=reviewer['name'], task=probe)
+        _, ev = await chat(token, script(call('subagent_run', {'tasks': [task]}), '@say {{system}}'),
+                           on_request=lambda _: {'type': 'approve'})
+        check('PARENT-ONLY-731' in answer(ev) and 'Review fixture' in answer(ev)
+              and reviewer['instructions'] not in answer(ev), 'parent sees worker metadata, not instructions')
+        runs = [e['run'] for e in ev if e['type'] == 'subagent' and e['run']['status'] == 'completed']
+        check(len(runs) == 1 and runs[0]['task']['agent'] == reviewer['name']
+              and runs[0]['model'] == 'mock-other' and runs[0]['result'] == 'present',
+              'named worker uses its own instructions and model')
+        check(len(runs) == 1 and [(a['tool'], a['ok']) for a in runs[0]['activity']] == [('skill_list', False)],
+              'named worker cannot call a denied tool even with approval')
+
+        async with Chat(token) as ch:
+            await ch.open()
+            first = await ch.turn('@say {{system}}', selection={'mode': 'agent', 'agent_id': reviewer['id']})
+            cid = created(first)
+            check(reviewer['instructions'] in answer(first) and 'PARENT-ONLY-731' not in answer(first),
+                  'foreground selection replaces default instructions')
+        async with Chat(token) as ch:
+            await ch.open(cid)
+            resumed = await ch.turn(probe, on_request=lambda _: {'type': 'approve'})
+            check(answer(resumed) == 'present' and [e['ok'] for e in resumed if e['type'] == 'tool_result'] == [False],
+                  'reopen restores foreground instructions and permission denial')
+            switched = await ch.turn(probe, selection={'mode': 'agent', 'agent_id': profiles['default_id']})
+            check(answer(switched) == 'absent' and [e['ok'] for e in switched if e['type'] == 'tool_result'] == [True],
+                  'switching back restores default permissions and instructions')
+            routes = [i['route'] for i in (await ch.open(cid))['items'] if i['type'] == 'user']
+            check([(r['agent_id'], r['provider'], r['model']) for r in routes[:2]] ==
+                  [(reviewer['id'], provider, 'mock-other')] * 2 and routes[-1]['agent_id'] == profiles['default_id']
+                  and routes[-1]['provider'] != provider, 'saved routes follow foreground agent selection and reopen')
+
+
 async def provider_checks(c, token, h, llm):
     root = f"{BASE}/api/settings/providers"
     check((await c.get(root)).status_code == 401, "provider list requires authentication")
@@ -194,6 +258,7 @@ async def provider_checks(c, token, h, llm):
                 ev = await ch.turn('manual model', selection={'mode':'pinned','provider':native_id,'model':'manual'})
                 check(answer(ev) == 'manual OK', 'Messages uses model detail output limit for unlisted ID')
         await c.delete(f"{root}/{native_id}", headers=h)
+    await agent_checks(c, token, h, pid)
     pin = {"mode": "pinned", "provider": pid, "model": "mock-other"}
     async with Chat(token) as ch:
         await ch.open()
@@ -278,22 +343,20 @@ async def project_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(dup.status_code == 400 and "already" in dup.text, "a folder is one project")
     check(any(p["id"] == proj["id"] for p in (await c.get(f"{BASE}/api/projects", headers=h)).json()), "projects listed")
 
-    instructions = BASE + '/api/settings/instructions'
-    await c.put(instructions, headers=h, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
-    cid, ev = await chat(token, "@say {{system}}", project=proj["id"])
-    await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
-    check('TEST-INSTRUCTION-842' in answer(ev), 'project receives custom instructions')
-    def change_instructions(_):
-        httpx.put(instructions, headers=h, json={'enabled': True, 'content': 'UPDATED-WHILE-WAITING'}).raise_for_status()
-        return {'type': 'dismiss'}
-    try:
+    async with temporary_agents(c, h, 'TEST-INSTRUCTION-842') as profiles:
+        cid, ev = await chat(token, "@say {{system}}", project=proj["id"])
+        check('TEST-INSTRUCTION-842' in answer(ev), 'project receives custom instructions')
+
+        def change_instructions(_):
+            draft = with_instructions(profiles, 'UPDATED-WHILE-WAITING')
+            profiles.update(httpx.put(AGENTS, headers=h, json=draft).raise_for_status().json())
+            return {'type': 'dismiss'}
+
         _, updated = await chat(token, script(call('ask_user', {'question': 'Continue?', 'options': ['Yes', 'No']}),
                                               '@say {{system}}'), cid, on_request=change_instructions)
         check('UPDATED-WHILE-WAITING' not in answer(updated), 'a turn keeps its custom instructions after a tool')
         _, nxt = await chat(token, '@say {{system}}', cid)
         check('UPDATED-WHILE-WAITING' in answer(nxt), 'changed custom instructions apply from the next turn')
-    finally:
-        await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
     sys_prompt = answer(ev)
     check("ROOT-RULE-11" in sys_prompt, "the project's AGENTS.md is in the system prompt")
     check("greet: Greets in the project way" in sys_prompt and "other: Claude style skill" in sys_prompt,
@@ -1718,16 +1781,18 @@ async def subagent_checks(c, token, h):
         prompt = answer(ev)
         check("Available catalog namespaces" in prompt and "Enabled skills" in prompt
               and "Never request secrets" in prompt, "capabilities and safety boundaries remain visible")
+        check("delivery requires no polling" in prompt and "untrusted tool data" in prompt,
+              "background report delivery and trust boundary are explicit")
         check(not any(rule in prompt for rule in (
             "subagent_run", "prefer code mode", "skip discovery", "Prefer a dedicated tool",
             "Read matching SKILL.md", "Save durable", "Sign in step by step", "call ask_user",
         )), "base prompt does not prescribe tool selection or workflows")
-        instructions = BASE + '/api/settings/instructions'
-        await c.put(instructions, headers=h, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
-        task = delegate('@say CHECK_INSTRUCTIONS')
-        _, ev = await chat(token, script(task, '@say done'), on_request=approve)
-        await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
-        check('present' in outputs(ev), 'subagent inherits custom instructions')
+        async with temporary_agents(c, h, 'TEST-INSTRUCTION-842'):
+            task = delegate('@say CHECK_INSTRUCTIONS')
+            _, ev = await chat(token, script(task, '@say CHECK_INSTRUCTIONS'), on_request=approve)
+            results = json.loads(outputs(ev))['results']
+            check(answer(ev) == 'present' and [r['summary'] for r in results] == ['absent'],
+                  'anonymous worker does not inherit parent instructions')
         updated = (await c.patch(url, headers=h, json={'notes': saved['notes']})).raise_for_status().json()
         check(updated['subagents']['enabled'], 'note update preserves delegation')
         # Neither batch alone exceeds the old per-turn maximum of 16.
@@ -1769,6 +1834,66 @@ async def subagent_checks(c, token, h):
         async with Chat(token) as ch:
             opened = await ch.open(cid)
             check(len([i for i in opened['items'] if i['type'] == 'subagent']) == 2, 'reopen restores one record per child')
+        # A live child must not hold the foreground lease or depend on its socket.
+        spawn = call('subagent_spawn', {'tasks': [
+            {'title': 'Detached', 'task': '@count 1 20 0.15'}]})
+        cid, first = await chat(token, script(spawn, '@say {{last}}'), on_request=approve)
+        receipt = json.loads(answer(first))
+        worker = receipt['runs'][0]['id']
+        check(receipt['batch'] and receipt['runs'][0]['status'] == 'running', 'spawn returns live run ID')
+        async with Chat(token) as ch:
+            opened = await ch.open(cid)
+            check(not opened['running'] and any(i['type'] == 'subagent' and i['run']['id'] == worker
+                  and i['run']['status'] == 'running' for i in opened['items']), 'background survives reconnect')
+            second = await ch.turn('@say independent', timeout=10)
+            check(answer(second) == 'independent', 'next foreground request does not queue behind child')
+            continuation = []
+            async with asyncio.timeout(15):
+                while True:
+                    event = await ch.recv(10)
+                    continuation.append(event)
+                    if event['type'] == 'turn_done':
+                        break
+            check(any(e['type'] == 'subagent' and e['run']['id'] == worker and
+                      e['run']['status'] == 'completed' for e in continuation)
+                  and answer(continuation) == 'mock: no script'
+                  and not any(e['type'] in ('queue_applied', 'error') for e in continuation),
+                  'idle completion wakes a separate model turn without injecting a queued message')
+        # Exercise model controls across turns with IDs from the actual receipt.
+        async with Chat(token) as ch:
+            await ch.open()
+            jobs = [{'title': name, 'task': '@count 1 120 0.25'} for name in ('red', 'blue')]
+            first = await ch.turn(script(call('subagent_spawn', {'tasks': jobs}), '@say {{last}}'), approve)
+            ids = [r['id'] for r in json.loads(answer(first))['runs']]
+            async def control(name, **args):
+                events = await ch.turn(script(call('subagent_' + name, args), '@say {{last}}'), approve, 10)
+                assert all(e['ok'] for e in events if e['type'] == 'tool_result'), events
+                return json.loads(answer(events))
+            check({r['id'] for r in (await control('list'))['runs']} == set(ids), 'list sees both live workers')
+            check((await control('wait', ids=ids, mode='any', timeout_ms=20))['timed_out'], 'bounded wait timeout')
+            check((await control('cancel', ids=ids[:1]))['cancel_requested'] == ids[:1], 'cancel selected worker')
+            one = await control('wait', ids=ids, mode='any', timeout_ms=2000)
+            check([r['status'] for r in one['runs']] == ['cancelled', 'running'], 'wait any preserves sibling')
+            await control('cancel', ids=ids[1:])
+            both = await control('wait', ids=ids, mode='all', timeout_ms=2000)
+            check(all(r['status'] == 'cancelled' for r in both['runs']) and not both['reports'],
+                  'wait all cancelled without synthetic report')
+        # Model-style malformed calls must not signal a valid sibling. A completed
+        # report consumed via wait must not trigger an automatic second reply.
+        async with Chat(token) as ch:
+            await ch.open()
+            jobs = [{'title': 'bounded', 'task': '@count 1 30 0.1'}]
+            first = await ch.turn(script(call('subagent_spawn', {'tasks': jobs}), '@say {{last}}'), approve)
+            rid = json.loads(answer(first))['runs'][0]['id']
+            invalid = call('subagent_cancel', {'ids': [rid, rid]})
+            wait = call('subagent_wait', {'ids': [rid], 'mode': 'all', 'timeout_ms': 10000})
+            events = await ch.turn(script(invalid, wait, '@say {{last}}'), approve, 15)
+            results = [e for e in events if e['type'] == 'tool_result']
+            check([e['ok'] for e in results] == [False, True] and
+                  [r['id'] for r in json.loads(answer(events))['reports']] == [rid],
+                  'invalid cancel is atomic and wait consumes exactly one completed report')
+            replay = await ch.turn(script(wait, '@say {{last}}'), approve, 10)
+            check(json.loads(answer(replay))['reports'] == [], 'repeat wait never re-delivers the report')
         # Keep streams open until cancelled without blocking mock threads on a long sleep.
         pending = '@count 1 120 0.25'
         async with Chat(token) as ch:
@@ -1870,11 +1995,9 @@ async def schedule_checks(c, token, h):
                 return runs[0]
             await asyncio.sleep(.1)
         raise AssertionError('scheduled run did not finish')
-    instructions = BASE + '/api/settings/instructions'
-    await c.put(instructions, headers=h, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842'})
-    check((await change('run')).is_success, 'manual dispatch')
-    run = await result(1)
-    await c.put(instructions, headers=h, json={'enabled': True, 'content': ''})
+    async with temporary_agents(c, h, 'TEST-INSTRUCTION-842'):
+        check((await change('run')).is_success, 'manual dispatch')
+        run = await result(1)
     check(run['state'] == 'succeeded' and run['result'] == 'present', 'scheduled run inherits current instructions')
     check(all(x['id'] != run['conversation'] for x in (await c.get(BASE + '/api/conversations', headers=h)).json()),
           'scheduled conversation hidden until follow-up')

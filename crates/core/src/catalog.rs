@@ -22,24 +22,24 @@ struct Entry {
 }
 
 fn direct(name: &str) -> bool {
-    matches!(
-        name,
-        "ask_user"
-            | "request_credential"
-            | "device_list"
-            | "time_now"
-            | "env_list"
-            | "env_exec"
-            | "env_read_file"
-            | "env_write_file"
-            | "env_list_dir"
-            | "skill_list"
-            | "skill_read"
-            | "file_list"
-            | "file_read"
-            | "file_send"
-            | "subagent_run"
-    )
+    crate::subagents::is_tool(name)
+        || matches!(
+            name,
+            "ask_user"
+                | "request_credential"
+                | "device_list"
+                | "time_now"
+                | "env_list"
+                | "env_exec"
+                | "env_read_file"
+                | "env_write_file"
+                | "env_list_dir"
+                | "skill_list"
+                | "skill_read"
+                | "file_list"
+                | "file_read"
+                | "file_send"
+        )
 }
 
 fn classify(name: &str, mcp: &McpTurn) -> (String, String) {
@@ -106,10 +106,6 @@ impl Catalog {
         groups
     }
 
-    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        self.entries.retain(|name, _| keep(name));
-    }
-
     pub fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(name)
     }
@@ -144,6 +140,10 @@ impl Catalog {
         let args: Value = serde_json::from_str(raw)
             .map_err(|_| anyhow::anyhow!("INVALID_ARGUMENTS: expected JSON object"))?;
         let (name, args) = if name == "tool_execute" {
+            ensure!(
+                exposed.iter().any(|s| s.function.name == name),
+                "TOOL_NOT_FOUND: tool_execute unavailable"
+            );
             let call: Execute = serde_json::from_value(args).map_err(|_| {
                 anyhow::anyhow!("INVALID_ARGUMENTS: expected {{name:string,arguments:object}}")
             })?;

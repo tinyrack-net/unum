@@ -1,0 +1,7 @@
+# Omit the bundled browser, even when all profiles are enabled.
+services:
+  browser: !reset null
+  core:
+    environment:
+      BROWSER_BACKEND: disabled
+      BROWSER_CDP_URL: ""

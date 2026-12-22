@@ -32,16 +32,23 @@ class _Session implements AppSession {
 }
 
 class _Api implements CoreApi {
-  CustomInstructions saved = const CustomInstructions(content: 'original');
+  AgentProfiles data = const AgentProfiles(
+    revision: 1,
+    defaultId: 'a',
+    agents: [AgentProfile(id: 'a', name: 'Unum', instructions: 'original')],
+  );
+  AgentProfile get saved => data.agents.first;
   @override
-  Future<CustomInstructions> instructions([CustomInstructions? value]) async {
-    if (value != null) {
-      writesToInstructions++;
-      await saving?.future;
-      saved = value;
-    }
-    return saved;
+  Future<AgentProfiles> agents() async => data;
+  @override
+  Future<AgentProfiles> saveAgents(AgentProfiles value) async {
+    writesToInstructions++;
+    await saving?.future;
+    return data = value;
   }
+
+  @override
+  Future<List<McpServerInfo>> mcpServers() async => [];
 
   Completer<void>? saving;
   int writesToInstructions = 0;
@@ -261,11 +268,13 @@ void main() {
       MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
-        home: Scaffold(body: InstructionsPage(session: session)),
+        home: Scaffold(
+          body: InstructionsPage(session: session, id: 'a'),
+        ),
       ),
     );
     await t.pumpAndSettle();
-    await t.enterText(find.byType(EditableText), 'draft');
+    await t.enterText(find.byType(EditableText).at(2), 'draft');
     await t.pumpAndSettle();
     final save = t.widget<TRButton>(find.widgetWithText(TRButton, 'Save')).onPressed!;
     final pending = session.api.saving = Completer<void>();
@@ -289,7 +298,7 @@ void main() {
     session.api.saving = null;
     await t.tap(find.text('Save'));
     await t.pumpAndSettle();
-    expect(session.api.saved.content, 'draft');
+    expect(session.api.saved.instructions, 'draft');
     expect(await session.settingsExits.check(SettingsDraft.instructions), isTrue);
   });
   test('disposing an outgoing editor cannot unguard its replacement', () async {
@@ -308,11 +317,13 @@ void main() {
       MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
-        home: Scaffold(body: InstructionsPage(session: session)),
+        home: Scaffold(
+          body: InstructionsPage(session: session, id: 'a'),
+        ),
       ),
     );
     await tester.pumpAndSettle();
-    final field = find.byType(EditableText);
+    final field = find.byType(EditableText).at(2);
     Future<void> press(String name) async {
       final button = find.widgetWithText(TRButton, name).last;
       await tester.ensureVisible(button);
@@ -323,18 +334,20 @@ void main() {
 
     await tester.enterText(field, '🍎' * 16001);
     await tester.pumpAndSettle();
-    expect(find.text('16001 / 16000'), findsOneWidget);
+    expect(find.textContaining('16001 / 16000'), findsOneWidget);
     expect(tester.widget<TRButton>(find.widgetWithText(TRButton, 'Save')).onPressed, isNull);
     expect(find.text('Cancel'), findsNothing);
     expect(find.text('Reset'), findsNothing);
     await tester.enterText(field, 'original');
     await tester.ensureVisible(find.byType(TRSwitch).first);
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Use custom instructions'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Use custom instructions'));
     await tester.pumpAndSettle();
     await press('Save');
     expect(session.api.saved.enabled, isFalse);
-    expect(session.api.saved.content, 'original');
+    expect(session.api.saved.instructions, 'original');
   });
   testWidgets('agent editing is saved with the instructions and needs them enabled', (tester) async {
     final session = _Session();
@@ -342,13 +355,17 @@ void main() {
       MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
-        home: Scaffold(body: InstructionsPage(session: session)),
+        home: Scaffold(
+          body: InstructionsPage(session: session, id: 'a'),
+        ),
       ),
     );
     await tester.pumpAndSettle();
-    TRSwitch edit() => tester.widget<TRSwitch>(find.byType(TRSwitch).last);
-    expect(find.byType(TRSwitch), findsNWidgets(2));
+    TRSwitch edit() => tester.widget<TRSwitch>(find.byType(TRSwitch).at(1));
+    expect(find.byType(TRSwitch), findsNWidgets(5));
     expect(edit().checked, isFalse);
+    await tester.ensureVisible(find.text('Let Unum edit instructions'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Let Unum edit instructions'));
     await tester.pumpAndSettle();
     expect(edit().checked, isTrue);
@@ -357,12 +374,12 @@ void main() {
     expect(session.api.saved.agentEdit, isTrue);
     expect(session.api.saved.toJson()['agent_edit'], isTrue);
     // Turning instructions off also turns off and locks agent editing.
+    await tester.ensureVisible(find.text('Use custom instructions'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Use custom instructions'));
     await tester.pumpAndSettle();
     expect(edit().checked, isFalse);
     expect(edit().onCheckedChange == null || edit().disabled, isTrue);
-    // Older servers omit the field.
-    expect(CustomInstructions.fromJson({'enabled': true, 'content': ''}).agentEdit, isFalse);
   });
   testWidgets('phone model settings keep Add provider beside the title', (tester) async {
     tester.view.devicePixelRatio = 1;

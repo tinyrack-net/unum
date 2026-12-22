@@ -41,12 +41,52 @@ Future<String> _shell(Map<String, dynamic> bundle) async {
 <script data-bundle="${base64Encode(bytes)}">${script.replaceAll('</script>', r'<\/script>')}</script></body></html>''';
 }
 
+String staticFileShell(
+  String document, {
+  required bool dark,
+  required bool thumbnail,
+  bool snapshot = false,
+}) {
+  // Only the trusted parent signals readiness. Never install pod_host, a
+  // message listener, or a reply path. File bytes are data, not shell markup.
+  final data = base64Encode(utf8.encode(document));
+  return '''<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src about:; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">
+<style>body{margin:0}iframe{display:block;width:100vw;height:100vh;border:none}</style></head>
+<body><script>
+const frame = document.createElement('iframe');
+frame.setAttribute('sandbox', '');
+frame.style.colorScheme = '${dark ? 'dark' : 'light'}';
+frame.referrerPolicy = 'no-referrer';
+if ($thumbnail) frame.setAttribute('inert','');
+frame.srcdoc = new TextDecoder().decode(Uint8Array.from(atob('$data'), c=>c.charCodeAt(0)));
+frame.onload = () => {
+  const channel = window.UnumCapsule || window.chrome?.webview || window.webkit?.messageHandlers?.UnumCapsule;
+  ${snapshot ? "setTimeout(() => channel.postMessage('done:{}'), 150);" : "channel.postMessage('ready');"}
+};
+document.body.append(frame);
+</script></body></html>''';
+}
+
 typedef _Shot = ({String jpeg, Map<String, dynamic> info});
 
 class CaptureRenderer {
   // One native surface and one inbound MethodChannel handler per isolate.
   static _Capture? _active;
   _Capture? _owned;
+
+  static int _snapshotId = 0;
+  Future<Uint8List?> staticThumbnail(String document, {required bool dark}) async {
+    if (_active != null || !await captureSupported() || _active != null) return null;
+    final shot = await _run(
+      _Capture('file-${++_snapshotId}', null, dark),
+      Future.value(staticFileShell(document, dark: dark, thumbnail: true, snapshot: true)),
+      512,
+      512,
+    );
+    return base64Decode(shot.jpeg);
+  }
 
   Future<({String jpeg, Map<String, dynamic> info})> render({
     required String id,
@@ -61,10 +101,13 @@ class CaptureRenderer {
     if (id.isEmpty || id.length > 128 || width < 1 || width > 4096 || height < 1 || height > 4096) {
       throw ArgumentError('Invalid capture parameters');
     }
-    final job = _Capture(id, request, dark);
+    return _run(_Capture(id, request, dark), _shell(bundle), width, height);
+  }
+
+  Future<_Shot> _run(_Capture job, Future<String> shell, int width, int height) async {
     _active = _owned = job;
     try {
-      unawaited(job.start(bundle, width, height));
+      unawaited(job.start(shell, width, height));
       return await job.result.future.timeout(const Duration(seconds: 10));
     } finally {
       _owned = null;
@@ -82,7 +125,7 @@ class CaptureRenderer {
 class _Capture {
   _Capture(this.id, this.request, this.dark);
   final String id;
-  final Future<String> Function(String) request;
+  final Future<String> Function(String)? request;
   final bool dark;
   final result = Completer<_Shot>();
   bool started = false, closed = false, pending = false, taking = false;
@@ -93,9 +136,9 @@ class _Capture {
     if (live) result.completeError(error);
   }
 
-  Future<void> start(Map<String, dynamic> bundle, int width, int height) async {
+  Future<void> start(Future<String> shell, int width, int height) async {
     try {
-      final html = await _shell(bundle);
+      final html = await shell;
       if (!live) return;
       _channel.setMethodCallHandler(message);
       started = true;
@@ -132,6 +175,8 @@ class _Capture {
         result.complete((jpeg: base64Encode(bytes), info: info));
         return;
       }
+      final request = this.request;
+      if (request == null) throw StateError('Static document cannot request data');
       final packet = jsonDecode(data);
       if (packet is! List ||
           packet.length != 5 ||

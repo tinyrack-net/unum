@@ -67,7 +67,11 @@ class _Session extends AppSession {
           ],
           'presets': [],
         },
-        '/api/settings/instructions' => {'enabled': true, 'content': ''},
+        '/api/agents' => const AgentProfiles(
+          revision: 1,
+          defaultId: 'a',
+          agents: [AgentProfile(id: 'a', name: 'Unum')],
+        ).toJson(),
         '/api/settings/skills' => {'access': 'read'},
         '/api/settings/mcp' => {'access': 'use'},
         '/api/settings/policy' => {'rules': {}, 'revision': 0, 'mode': 'auto'},
@@ -163,7 +167,7 @@ void main() {
     expect(find.text('Chat 23').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('scrolled phone sidebar hides the brand from the first swipe frame', (t) async {
+  testWidgets('scrolled phone sidebar hides the brand throughout the swipe and route handoff', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
     addTearDown(t.view.resetPhysicalSize);
@@ -203,8 +207,14 @@ void main() {
     await t.pump();
     expect(brandOpacity(), 0);
     await swipe.up();
-    await t.pumpAndSettle();
-    expect(brandOpacity(), 0);
+    // The swipe preview is replaced by a modal route after the spring settles.
+    // Skipping directly to pumpAndSettle misses a one-frame flash at handoff.
+    final preview = t.element(list);
+    do {
+      await t.pump(const Duration(milliseconds: 16));
+      expect(brandOpacity(), 0);
+    } while (t.binding.hasScheduledFrame);
+    expect(t.element(list), isNot(same(preview)));
   });
 
   testWidgets('phone navigation opens by header tap with IME or deliberate right swipe', (t) async {
@@ -535,7 +545,7 @@ void main() {
           expect(t.widget<SettingsCategoryPage>(find.byType(SettingsCategoryPage)).category, c);
           checkHeaderActions(url);
           final expected = switch (c) {
-            SettingsCategory.instructions => Editing,
+            SettingsCategory.agents => Collection,
             SettingsCategory.archive => Workspace,
             SettingsCategory.about => Information,
             SettingsCategory.account => Detail,
@@ -589,7 +599,7 @@ void main() {
         }
       }
       for (final suffix in [
-        'instructions',
+        'agents/a',
         'notes/new',
         'notes/n',
         'scheduled-tasks/new',
@@ -601,19 +611,21 @@ void main() {
             : '/settings/$suffix';
         router.go(url);
         await check(url);
-        final input = find.byType(EditableText).first;
+        final input = suffix == 'agents/a'
+            ? find.byType(EditableText).at(2)
+            : find.byType(EditableText).first;
         final original = t.widget<EditableText>(input).controller.text;
         await t.enterText(input, 'unsaved draft');
-        if (suffix == 'instructions' && width >= 600) {
+        if (suffix == 'agents/a' && width >= 600) {
           t.widget<EditableText>(input).focusNode.unfocus();
           await t.pumpAndSettle();
         }
-        await back(url, header: suffix != 'instructions' || width >= 600);
+        await back(url, header: suffix != 'agents/a' || width >= 600);
         expect(find.text('Discard changes?'), findsOneWidget);
         await t.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Cancel')));
         await check(url);
         expect(t.widget<EditableText>(input).controller.text, 'unsaved draft');
-        if (suffix == 'instructions') {
+        if (suffix == 'agents/a') {
           expect(t.widget<EditableText>(input).focusNode.hasPrimaryFocus, isTrue);
           expect(t.testTextInput.isVisible, isTrue);
           t.testTextInput.enterText('unsaved draft continued');

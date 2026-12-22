@@ -13,7 +13,7 @@ import 'capture_scene.dart';
 // the app actually renders the intended page (redirects, feature gates).
 const patterns = <SettingsCategory, Type>{
   SettingsCategory.model: Collection,
-  SettingsCategory.instructions: Editing,
+  SettingsCategory.agents: Collection,
   SettingsCategory.skills: Collection,
   SettingsCategory.subagents: Preferences,
   SettingsCategory.notes: Preferences,
@@ -54,6 +54,9 @@ void main() {
       t.view.physicalSize = Size(width, 844);
       addTearDown(t.view.reset);
       await mount(t, 'chat.agents');
+      await t.tap(find.byKey(const ValueKey('agents-pill')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 350));
       Finder action(String label) =>
           find.byWidgetPredicate((w) => w is TRIconButton && w.label == label).first;
       final stop = t.getSize(action('Stop all agents'));
@@ -104,6 +107,16 @@ void main() {
       await tester.pump(const Duration(seconds: 16));
     });
   }
+  testWidgets('agents list separates loading, failure and ready', (tester) async {
+    for (final suffix in ['.loading', '.error', '']) {
+      await mount(tester, 'settings.agents$suffix');
+      expect(find.byType(LoadingRegion), suffix == '.loading' ? findsWidgets : findsNothing);
+      expect(find.byType(SettingsErrorState), suffix == '.error' ? findsOneWidget : findsNothing);
+      expect(find.text('Default'), suffix.isEmpty ? findsOneWidget : findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 16));
+  });
   for (final base in [
     'settings.mcp',
     'settings.skills',

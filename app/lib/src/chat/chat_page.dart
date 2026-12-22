@@ -339,7 +339,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   bool _measuringComposer = false;
 
   // The scrollable extends to the bottom of the pane. Only its trailing
-  // scroll padding follows the actual editor, attachment strip and queue.
+  // scroll padding follows the actual editor, attachments, pills and open
+  // panel. The jump button sits above this box, outside the measurement,
+  // so showing it never shifts the tail or covers a trigger.
   void _measureComposer() {
     if (_measuringComposer) return;
     _measuringComposer = true;
@@ -384,12 +386,55 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
-  /// The conversation's model; null for a new chat, which starts with the
-  /// default model.
+  /// Last committed route; a new chat follows the default profile until sent.
   ModelSelection? _savedModel;
 
-  /// A model the user chose that the server has not saved yet.
+  /// Explicit agent or model selection awaiting the next user message.
   ModelSelection? _pendingModel;
+  AgentProfiles? _profiles;
+
+  ModelSelection? get _currentModel {
+    final selection = _pendingModel ?? _savedModel;
+    if (selection != null || _open != null) return selection;
+    final id = _profiles?.defaultId;
+    return id == null ? null : ModelSelection.agent(id);
+  }
+
+  late final _agentRevision = widget.session.queries.agentRevision;
+
+  void _onAgentsChanged() {
+    final data = widget.session.queries.peek(Queries.agents);
+    if (data == null) {
+      unawaited(_loadProfiles());
+      return;
+    }
+    _applyProfiles(data);
+  }
+
+  void _applyProfiles(AgentProfiles data) {
+    setState(() {
+      _profiles = data;
+      final pendingId = _pendingModel?.agentId;
+      if (pendingId != null && !data.agents.any((a) => a.id == pendingId)) {
+        _pendingModel = null;
+      }
+      _meter.invalidatePreview(clear: !_running);
+      _refreshPending = true;
+      if (!_running && !_meter.opening) _previewUsage();
+    });
+  }
+
+  Future<void> _loadProfiles() async {
+    final revision = _agentRevision.value;
+    try {
+      final data = await widget.session.queries.fetch(Queries.agents);
+      if (!mounted || revision != _agentRevision.value) return;
+      _applyProfiles(data);
+    } on ApiException catch (e) {
+      // Older servers have no profile catalog. Keep model selection available.
+      if (mounted && e.unauthorized) await widget.session.unauthorized();
+    }
+  }
 
   /// No provider is configured yet: the chat offers model setup instead of
   /// the composer.
@@ -415,8 +460,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       if (!mounted || revision != _providerRevision.value) return;
       setState(() {
         _needsModel = data.providers.isEmpty;
-        if (_pendingModel != null && !data.providers.any((p) => p.id == _pendingModel!.provider)) {
-          _pendingModel = null;
+        if (_pendingModel?.provider != null && !data.providers.any((p) => p.id == _pendingModel!.provider)) {
+          final id = _pendingModel!.agentId;
+          _pendingModel = id == null ? null : ModelSelection.agent(id);
           _refreshPending = true;
         }
         if (_refreshPending && !_running && !_meter.opening) _previewUsage();
@@ -486,8 +532,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _scroll.addListener(_updateJump);
     _following.addListener(_updateJump);
     _cacheSession = widget.session.config;
+    _agentRevision.addListener(_onAgentsChanged);
     _providerRevision.addListener(_onProvidersChanged);
     _checkProviders();
+    _profiles = widget.session.queries.peek(Queries.agents);
+    _loadProfiles();
     _bindDraft(widget.conversationId, initial: true);
     _input.addListener(() {
       _current.edit(_input.value);
@@ -511,6 +560,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     super.didUpdateWidget(old);
     final id = widget.conversationId;
     if (id == null && _open == null && widget.projectId != old.projectId) {
+      _pendingModel = null;
+      _savedModel = null;
       _bindDraft(null);
       _openChat();
       return;
@@ -537,6 +588,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   @override
   void dispose() {
+    _agentRevision.removeListener(_onAgentsChanged);
     _providerRevision.removeListener(_onProvidersChanged);
     _draft.removeListener(_draftChanged);
     _finishAdd(accepted: false, update: false);
@@ -905,6 +957,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _store.created(origin, conversation.id);
           widget.session.addConversation(conversation);
           if (origin != _current) return;
+          // The server has applied the new-chat default. Keep that route even
+          // after the conversation acquires an id and settings change.
+          _savedModel = _currentModel;
           _open = conversation.id;
           _meter.created(conversation.id);
           // Give the new chat its address without rebuilding the page.
@@ -1022,8 +1077,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
   }
 
-  void _chooseModel(ModelChoice choice) {
-    final result = ModelSelection(choice.provider, choice.model);
+  void _chooseModel(ModelSelection result) {
     setState(() {
       _pendingModel = result;
       _meter.invalidatePreview(clear: true);
@@ -1159,6 +1213,13 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   );
 
   Widget _conversation(BuildContext context) {
+    final current = _currentModel;
+    // The profile's enabled flag controls its instructions, not availability.
+    final profiles = _profiles?.agents ?? const <AgentProfile>[];
+    final agent =
+        profiles.where((a) => a.id == current?.agentId).firstOrNull ??
+        profiles.where((a) => a.id == _profiles?.defaultId).firstOrNull;
+    final model = current?.provider == null ? agent?.model : current;
     final waiting = _loading && _items.isEmpty;
     final empty = _items.isEmpty && _rejected == null && !_loading && !_running;
     final secureEntry = _items.whereType<_RequestItem>().any(
@@ -1172,6 +1233,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
     final queue = _queue;
+    // Background runs can outlive their parent turn and span multiple batches.
+    final activeRuns = [
+      for (final item in _items.whereType<_RunItem>())
+        if (item.run.active) item.run,
+    ];
+    final conversation = _open;
+    void stopError(String message) {
+      if (mounted && _open == conversation) setState(() => _items.add(_ErrorItem(message)));
+    }
+
     final queueing = _queueing;
     final floating = !empty && !_needsModel;
     final bottomInset = floating ? _composerHeight : 0.0;
@@ -1200,15 +1271,24 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         trailing: TRPaneTrailing.icons(
           ModelSelect(
             controller: _modelMenu,
-            key: ValueKey(_providerRevision.value),
+            key: ValueKey((_providerRevision.value, _agentRevision.value)),
             session: widget.session,
             compact: true,
-            value: switch (_pendingModel ?? _savedModel) {
-              final s? => (provider: s.provider, model: s.model),
-              null => null,
+            agents: profiles,
+            agent: agent,
+            onAgent: (a) => _chooseModel(ModelSelection.agent(a.id)),
+            value: switch (model) {
+              ModelSelection(provider: final provider?, model: final id?) => (provider: provider, model: id),
+              _ => null,
             },
             enabled: !_needsModel && !queueing && !_loading && !secureEntry,
-            onChanged: _chooseModel,
+            onChanged: (choice) => _chooseModel(
+              ModelSelection(
+                choice.provider,
+                choice.model,
+                agentId: current?.agentId == null ? null : agent?.id ?? current?.agentId,
+              ),
+            ),
           ),
           !widget.fromSearch && TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
               ? TRIconButton(
@@ -1296,7 +1376,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           responder: this,
                           conversation: _open,
                           approval: _approvalNeeded,
-                          onStopError: (message) => setState(() => _items.add(_ErrorItem(message))),
+                          onStopError: stopError,
                           actions: _actions,
                         ),
                       ),
@@ -1356,16 +1436,28 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                         onStop: _running && _synced && !_stopping ? _stop : null,
                                       )
                                     else ...[
-                                      if (queue.pending.isNotEmpty || queue.paused)
-                                        TRSurface(
-                                          child: QueuePanel(
-                                            key: ValueKey(_open),
-                                            running: _running,
-                                            queue: queue,
-                                            onChange: _synced && _requestingEdit == null && !secureEntry
-                                                ? (change) => _changeQueue(queue, change)
-                                                : null,
+                                      if (queue.pending.isNotEmpty || queue.paused || activeRuns.isNotEmpty)
+                                        QueuePanel(
+                                          key: ValueKey(_open),
+                                          running: _running,
+                                          queue: queue,
+                                          activeCount: activeRuns.length,
+                                          awaitingApproval: activeRuns.any(
+                                            (r) => r.status == 'waiting_for_approval',
                                           ),
+                                          agents: activeRuns.isEmpty
+                                              ? null
+                                              : _AgentTasks(
+                                                  session: widget.session,
+                                                  conversation: conversation,
+                                                  approval: _approvalNeeded,
+                                                  runs: activeRuns,
+                                                  live: true,
+                                                  onStopError: stopError,
+                                                ),
+                                          onChange: _synced && _requestingEdit == null && !secureEntry
+                                              ? (change) => _changeQueue(queue, change)
+                                              : null,
                                         ),
                                       TRInlineSuggestions<ChatCommand>(
                                         controller: _commands,

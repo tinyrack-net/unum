@@ -16,6 +16,7 @@ ditto app/build/macos/Build/Products/Release/Unum.app "$app"
 install -m755 "$UNUM_ENVD" "$app/Contents/MacOS/envd"
 install -m755 "$UNUM_SERVER" "$app/Contents/MacOS/unum-server"
 ditto app/build/web "$app/Contents/Resources/web"
+python3 native/browser/bundle.py darwin-arm64 "$app/Contents"
 python3 scripts/release/desktop.py verify darwin-arm64 "$app/Contents"
 ln -s /Applications "$work/volume/Applications"
 password=$(openssl rand -hex 32)
@@ -35,6 +36,7 @@ done < <(find "$app/Contents/Frameworks" -type f -print0)
 while IFS= read -r -d '' framework; do
   sign "$framework"
 done < <(find "$app/Contents/Frameworks" -depth -type d -name '*.framework' -print0)
+bash native/browser/sign-macos "$app/Contents/Helpers/Unum Browser.app" "$keychain" "$APPLE_DEVELOPER_ID"
 sign "$app/Contents/MacOS/envd"
 sign "$app/Contents/MacOS/unum-server"
 sign "$app"

@@ -15,8 +15,8 @@ import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
-import 'package:flutter/widgets.dart' show Scrollable;
-import 'package:tinyrack_ui/tinyrack_ui.dart' show TRNavigationPane, TRSwitch;
+import 'package:flutter/widgets.dart' show EditableText, Scrollable, ValueKey, debugPrint;
+import 'package:tinyrack_ui/tinyrack_ui.dart' show TRChatComposer, TRIconButton, TRNavigationPane, TRSwitch;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'resource_sync.dart';
@@ -68,6 +68,7 @@ void main() {
     expect(session.device.link.online, isTrue);
 
     await checkResourceSync(t, session, base, token);
+    await _backgroundPills(t);
     // Phone layout: Settings is in the drawer.
     await t.tap(find.bySemanticsLabel('Open navigation'));
     await t.pumpAndSettle();
@@ -122,4 +123,88 @@ void main() {
     await _until(t, () => !session.device.link.enabled(location));
     expect(location, isA<PlatformFeature>());
   });
+}
+
+// Drive the real composer and socket against the isolated scripted mock. Do
+// not register TestTextInput: the inset check must come from Android's IME.
+Future<void> _backgroundPills(WidgetTester t) async {
+  final composer = find.byType(TRChatComposer);
+  final field = find.descendant(of: composer, matching: find.byType(EditableText));
+  final queue = find.byKey(const ValueKey('queue-pill'));
+  final agents = find.byKey(const ValueKey('agents-pill'));
+  Finder action(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
+  final stop = action('Stop');
+  final workers = find.bySemanticsLabel('Subagents · 2 active');
+  final followUp = find.text('Summarize findings');
+  final stopAll = action('Stop all agents');
+
+  Future<void> visible(Finder f) async {
+    await _until(t, () => f.hitTestable().evaluate().isNotEmpty, seconds: 8);
+    expect(f.hitTestable(), findsOneWidget);
+  }
+
+  Future<void> send(String text, String label) async {
+    await visible(field);
+    t.widget<EditableText>(field).controller.text = text;
+    await t.pump();
+    await visible(action(label));
+    await t.tap(action(label));
+    await t.pump();
+  }
+
+  Future<void> capture(String state) async {
+    await t.pump(const Duration(milliseconds: 400));
+    debugPrint('android pills: $state');
+    // Leave a frame on screen for the host's adb screencap poll.
+    await t.pump(const Duration(seconds: 2));
+  }
+
+  final args = jsonEncode({
+    'tasks': [
+      for (final title in ['Audit layout', 'Verify colors']) {'title': title, 'task': '@slow 1 Checking*90'},
+    ],
+  });
+  await send('@call subagent_spawn $args\n@slow 0.8 Reviewing updates*100', 'Send');
+  final approve = find.text('Allow once');
+  await _until(t, () => agents.evaluate().isNotEmpty || approve.evaluate().isNotEmpty, seconds: 8);
+  if (approve.evaluate().isNotEmpty) await t.tap(approve);
+  await visible(agents);
+  expect(workers, findsOneWidget);
+  await send('Summarize findings', 'Add to queue');
+  await send('Compare revisions', 'Add to queue');
+  await visible(queue);
+  await visible(stop);
+  expect(t.getRect(queue).right, lessThan(t.getRect(agents).left));
+  await capture('foreground');
+  await t.tap(queue);
+  await visible(followUp);
+  await visible(find.text('Compare revisions'));
+  await capture('queue');
+  await t.tap(agents);
+  await visible(stopAll);
+  expect(followUp, findsNothing);
+  await visible(field);
+  await t.tap(field);
+  await _until(t, () => t.view.viewInsets.bottom > 0, seconds: 8);
+  await capture('keyboard');
+  expect(t.view.viewInsets.bottom, isPositive);
+  expect(
+    t.getRect(composer).bottom,
+    lessThanOrEqualTo((t.view.physicalSize.height - t.view.viewInsets.bottom) / t.view.devicePixelRatio + 1),
+  );
+  expect(stopAll.hitTestable(), findsOneWidget);
+  await visible(stop);
+  await t.tap(stop);
+  await _until(t, () => stop.evaluate().isEmpty, seconds: 8);
+  expect(stop, findsNothing);
+  expect(workers, findsOneWidget);
+  await t.tap(queue);
+  await visible(find.text('Send queued messages'));
+  expect(stopAll, findsNothing);
+  expect(followUp.hitTestable(), findsOneWidget);
+  await capture('stopped');
+  await t.tap(queue);
+  t.widget<EditableText>(field).focusNode.unfocus();
+  await _until(t, () => t.view.viewInsets.bottom == 0);
+  debugPrint('android pills: passed');
 }

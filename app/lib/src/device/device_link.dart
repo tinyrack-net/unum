@@ -66,7 +66,7 @@ class DeviceLink extends ChangeNotifier {
   Iterable<PlatformFeature> get settingsFeatures => features.where((f) => f is! CaptureFeature || !_hosting);
 
   bool enabled(PlatformFeature f) => f is CaptureFeature && _hosting
-      ? supported(f) && _config?.token != null && _localServer!.browser.isEmpty
+      ? supported(f) && _config?.token != null && _localServer!.backend == BrowserBackend.disabled
       : _enabled[f.id] ?? false;
 
   bool supported(PlatformFeature f) => _supported[f.id] ?? false;

@@ -67,60 +67,67 @@ class PolicySettings extends StatefulWidget {
   State<PolicySettings> createState() => _PolicySettingsState();
 }
 
+Map<String, List<(String, String)>> permissionGroups(BuildContext context) => {
+  context.l10n.policyFilesWorkspaces: [
+    ('env_exec', context.l10n.policyRunCommands),
+    ('env_write_file', context.l10n.policyCreateOrReplaceFiles),
+    ('env_read_file', context.l10n.policyReadFiles),
+    ('env_list_dir', context.l10n.policyBrowseFolders),
+    ('file_list', context.l10n.activityFindSharedFiles),
+    ('file_read', context.l10n.activityReadASharedFile),
+    ('file_send', context.l10n.activitySaveASharedFile),
+    ('file_copy', context.l10n.filesCopy),
+    ('capsule_list', context.l10n.activityInstalledCapsules),
+    ('capsule_save', context.l10n.activitySaveCapsule),
+    ('capsule_create', '${context.l10n.commonCapsule} · ${context.l10n.environmentsCreate}'),
+    ('capsule_info', '${context.l10n.commonCapsule} · ${context.l10n.chatView}'),
+    ('capsule_read', '${context.l10n.commonCapsule} · ${context.l10n.requestReadFile}'),
+    ('capsule_write', '${context.l10n.commonCapsule} · ${context.l10n.policyCreateOrReplaceFiles}'),
+    ('capsule_edit', context.l10n.activityEditCapsule),
+    ('capsule_delete_file', '${context.l10n.commonCapsule} · ${context.l10n.skillsRemoveFile}'),
+    ('capsule_validate', context.l10n.activityTestCapsule),
+    ('capsule__*', context.l10n.capsuleTools),
+    ('runtime_run', context.l10n.activityRunCode),
+    ('dry_run', context.l10n.activityTestCode),
+  ],
+  context.l10n.settingsSubagents: [
+    ('subagent_run', context.l10n.profileRun),
+    ('subagent_spawn', context.l10n.profileSpawn),
+  ],
+  context.l10n.notesTitle: [
+    ('notes_search', context.l10n.activitySearchNotes),
+    ('notes_read', context.l10n.policyNotesRead),
+    ('notes_write', context.l10n.policyNotesWrite),
+  ],
+  context.l10n.customInstructions: [
+    ('instructions_read', context.l10n.activityReadInstructions),
+    ('instructions_write', context.l10n.activityEditInstructions),
+  ],
+  context.l10n.searchChats: [
+    ('chats_search', context.l10n.activitySearchChats),
+    ('chats_read', context.l10n.activityReadChat),
+  ],
+  context.l10n.policyWebDevices: [
+    ('fetch', context.l10n.activityContactAWebsite),
+    ('browser_*', context.l10n.policyUseTheBrowser),
+    ('device_*', context.l10n.policyUseFeaturesSharedByMyDevices),
+    ('mcp__*', context.l10n.policyUseConnectedServices),
+    ('env_service:*', context.l10n.localMcp),
+  ],
+  context.l10n.policySkillsConnections: [
+    ('skill_write', context.l10n.policyCreateOrUpdateSkills),
+    ('skill_edit', context.l10n.policyEditSkillText),
+    ('skill_move', context.l10n.policyMoveSkillFile),
+    ('skill_delete', context.l10n.policyDeleteSkills),
+    ('mcp_add', context.l10n.policyAddAService),
+  ],
+};
+String serviceToolKey(String prefix, String name) =>
+    '$prefix${utf8.encode(name).map((v) => v.toRadixString(16).padLeft(2, '0')).join()}';
+
 // Both settings screens save the same versioned document. Never optimistically
 // display a grant: a concurrent edit or failed write must leave the old value.
 mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveResources<T> {
-  Map<String, List<(String, String)>> get _groups => {
-    context.l10n.policyFilesWorkspaces: [
-      ('env_exec', context.l10n.policyRunCommands),
-      ('env_write_file', context.l10n.policyCreateOrReplaceFiles),
-      ('env_read_file', context.l10n.policyReadFiles),
-      ('env_list_dir', context.l10n.policyBrowseFolders),
-      ('file_list', context.l10n.activityFindSharedFiles),
-      ('file_read', context.l10n.activityReadASharedFile),
-      ('file_send', context.l10n.activitySaveASharedFile),
-      ('file_copy', context.l10n.filesCopy),
-      ('capsule_list', context.l10n.activityInstalledCapsules),
-      ('capsule_save', context.l10n.activitySaveCapsule),
-      ('capsule_create', '${context.l10n.commonCapsule} · ${context.l10n.environmentsCreate}'),
-      ('capsule_info', '${context.l10n.commonCapsule} · ${context.l10n.chatView}'),
-      ('capsule_read', '${context.l10n.commonCapsule} · ${context.l10n.requestReadFile}'),
-      ('capsule_write', '${context.l10n.commonCapsule} · ${context.l10n.policyCreateOrReplaceFiles}'),
-      ('capsule_edit', context.l10n.activityEditCapsule),
-      ('capsule_delete_file', '${context.l10n.commonCapsule} · ${context.l10n.skillsRemoveFile}'),
-      ('capsule_validate', context.l10n.activityTestCapsule),
-      ('capsule__*', context.l10n.capsuleTools),
-      ('runtime_run', context.l10n.activityRunCode),
-      ('dry_run', context.l10n.activityTestCode),
-    ],
-    context.l10n.notesTitle: [
-      ('notes_search', context.l10n.activitySearchNotes),
-      ('notes_read', context.l10n.policyNotesRead),
-      ('notes_write', context.l10n.policyNotesWrite),
-    ],
-    context.l10n.customInstructions: [
-      ('instructions_read', context.l10n.activityReadInstructions),
-      ('instructions_write', context.l10n.activityEditInstructions),
-    ],
-    context.l10n.searchChats: [
-      ('chats_search', context.l10n.activitySearchChats),
-      ('chats_read', context.l10n.activityReadChat),
-    ],
-    context.l10n.policyWebDevices: [
-      ('fetch', context.l10n.activityContactAWebsite),
-      ('browser_*', context.l10n.policyUseTheBrowser),
-      ('device_*', context.l10n.policyUseFeaturesSharedByMyDevices),
-      ('mcp__*', context.l10n.policyUseConnectedServices),
-      ('env_service:*', context.l10n.localMcp),
-    ],
-    context.l10n.policySkillsConnections: [
-      ('skill_write', context.l10n.policyCreateOrUpdateSkills),
-      ('skill_edit', context.l10n.policyEditSkillText),
-      ('skill_move', context.l10n.policyMoveSkillFile),
-      ('skill_delete', context.l10n.policyDeleteSkills),
-      ('mcp_add', context.l10n.policyAddAService),
-    ],
-  };
   Map<String, String> get _labels => {
     'auto': context.l10n.policyAlwaysAllow,
     'ask': context.l10n.policyAskFirst,
@@ -267,7 +274,8 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
   @override
   Widget build(BuildContext context) {
     final p = policy;
-    final known = _groups.values.expand((g) => g).map((r) => r.$1).toSet();
+    final groups = permissionGroups(context);
+    final known = groups.values.expand((g) => g).map((r) => r.$1).toSet();
     final others =
         p?.rules.keys
             .where((k) => !known.contains(k) && !k.startsWith('service:') && !k.startsWith('read:service:'))
@@ -308,7 +316,7 @@ class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveR
                     mainAxisSize: MainAxisSize.max,
                     children: [
                       AppText.support(context.l10n.policyExceptionsDescription),
-                      for (final group in _groups.entries)
+                      for (final group in groups.entries)
                         Section(
                           title: group.key,
                           child: TRDividedRows(
@@ -394,7 +402,7 @@ class _ServicePermissionsState extends State<ServicePermissions>
         ),
         for (final t in s.tools)
           rule(
-            '$prefix${utf8.encode(t.name).map((v) => v.toRadixString(16).padLeft(2, '0')).join()}',
+            serviceToolKey(prefix, t.name),
             t.name.replaceAll('_', ' '),
             readOnly: t.readOnly,
             description: t.readOnly ? context.l10n.policyReportedAsReadOnly : t.description,

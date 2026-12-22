@@ -165,7 +165,16 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
                     let changed = !req.method().is_safe()
                         && matches!(
                             req.uri().path().split('/').nth(1),
-                            Some("settings" | "skills" | "mcp" | "envs" | "capsules" | "files" | "projects")
+                            Some(
+                                "agents"
+                                    | "settings"
+                                    | "skills"
+                                    | "mcp"
+                                    | "envs"
+                                    | "capsules"
+                                    | "files"
+                                    | "projects"
+                            )
                         );
                     let response = next.run(req).await;
                     if changed && response.status().is_success() {
@@ -645,17 +654,20 @@ async fn list_env_dir(
 // ---------------------------------------------------------------------------
 // Chat WebSocket
 
-async fn turn_deps(app: &AppState, conv: &Conversation, llm: LlmClient) -> anyhow::Result<chat::TurnDeps> {
-    turn_deps_with_instructions(app, conv, llm, app.store.instructions().await?).await
-}
-
-async fn turn_deps_with_instructions(
+pub(crate) async fn turn_deps(
     app: &AppState,
     conv: &Conversation,
     llm: LlmClient,
-    instructions: unum_proto::instructions::Instructions,
+    agent_id: Option<Uuid>,
 ) -> anyhow::Result<chat::TurnDeps> {
+    let profiles = app.store.agent_profiles().await?;
+    let profile = profiles.resolve(agent_id);
+    anyhow::ensure!(agent_id.is_none_or(|id| id == profile.id), "Agent removed. Select another agent.");
+    let instructions = profile.instructions();
+    let mut policy = app.store.policy().await?;
+    crate::policy::restrict(&mut policy, &profile.permissions);
     Ok(chat::TurnDeps {
+        agent_id: profile.id,
         session: None,
         instructions,
         server: app.clone(),
@@ -663,7 +675,7 @@ async fn turn_deps_with_instructions(
         llm,
         runtime: app.runtime.clone(),
         store: app.store.clone(),
-        policy: app.store.policy().await.map_err(|_| anyhow::anyhow!("Could not load permissions."))?,
+        policy,
         skills: app.skills.clone(),
         skill_access: app.store.skill_access().await,
         mcp: app.mcp.clone(),
@@ -683,6 +695,21 @@ async fn turn_deps_with_instructions(
     })
 }
 
+pub(crate) async fn profile_llm(
+    app: &AppState,
+    profile: &unum_proto::agents::AgentProfile,
+    conversation: Uuid,
+) -> anyhow::Result<LlmClient> {
+    let settings = app.store.llm().await?;
+    let provider = match &profile.model {
+        Some(m) => settings.providers.iter().find(|p| p.id == m.provider),
+        None => settings.selected(),
+    }
+    .ok_or_else(|| anyhow::anyhow!("Configure a model for this agent"))?;
+    let model = profile.model.as_ref().map_or(&provider.model, |m| &m.model);
+    Ok(LlmClient::provider(provider, &app.vault, conversation).for_model(&app.models, model.clone(), None))
+}
+
 /// The client for a conversation's next turn, by id, and the route to save.
 ///
 /// A conversation keeps the model it used last. Only a removed provider
@@ -693,8 +720,21 @@ async fn resolve_model(
     selection: Option<ModelSelection>,
 ) -> Result<(impl Fn(Uuid) -> LlmClient + use<>, TurnModel), String> {
     let settings = app.store.llm().await.map_err(|_| "the server is not set up".to_owned())?;
+    let profiles = app.store.agent_profiles().await.map_err(|_| "Could not load agents")?;
+    let previous = conv.and_then(|c| c.route());
+    let requested = match &selection {
+        Some(ModelSelection::Agent { agent_id }) => Some(*agent_id),
+        Some(ModelSelection::Pinned { agent_id, .. }) => *agent_id,
+        _ => None,
+    };
+    let prior = previous.as_ref().and_then(|m| m.agent_id);
+    let profile = profiles.resolve(requested.or(prior));
+    if requested.is_some_and(|id| id != profile.id) {
+        return Err("Agent removed. Select another agent.".into());
+    }
+    let agent_id = Some(profile.id);
     let saved = match selection {
-        Some(ModelSelection::Pinned { provider, model, context_window }) => {
+        Some(ModelSelection::Pinned { provider, model, context_window, .. }) => {
             let model = model.trim();
             if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
                 return Err("Choose a valid model ID.".into());
@@ -705,13 +745,30 @@ async fn resolve_model(
             if context_window.is_some_and(|n| !(1024..=100_000_000).contains(&n)) {
                 return Err("Invalid context window".into());
             }
-            Some(TurnModel { provider, model: model.to_owned(), context_window })
+            Some(TurnModel { agent_id, provider, model: model.to_owned(), context_window })
         }
-        _ => conv.and_then(|c| c.route()),
+        _ if requested.is_none() && previous.is_some() && prior.is_none_or(|id| id == profile.id) => previous,
+        _ => match &profile.model {
+            Some(m) if !settings.providers.iter().any(|p| p.id == m.provider) => {
+                return Err("This agent’s provider was removed. Choose another model.".into());
+            }
+            Some(m) => Some(TurnModel {
+                agent_id,
+                provider: m.provider,
+                model: m.model.clone(),
+                context_window: None,
+            }),
+            None => None,
+        },
     };
     let (connection, model, override_window) =
         settings.route(saved.as_ref()).ok_or_else(|| "Configure a default model".to_owned())?;
-    let route = TurnModel { provider: connection.id, model: model.clone(), context_window: override_window };
+    let route = TurnModel {
+        agent_id,
+        provider: connection.id,
+        model: model.clone(),
+        context_window: override_window,
+    };
     let connection = connection.clone();
     let app = app.clone();
     Ok((
@@ -731,7 +788,7 @@ pub(crate) async fn queue_deps(
     conv: &Conversation,
 ) -> anyhow::Result<(chat::TurnDeps, TurnModel)> {
     let (llm_for, route) = resolve_model(app, Some(conv), None).await.map_err(anyhow::Error::msg)?;
-    Ok((turn_deps(app, conv, llm_for(conv.id)).await?, route))
+    Ok((turn_deps(app, conv, llm_for(conv.id), route.agent_id).await?, route))
 }
 
 /// Context usage of the next request of `conv` (or of a new conversation in
@@ -740,6 +797,7 @@ async fn estimate_usage(
     app: &AppState,
     conv: Option<&Conversation>,
     project: Option<Uuid>,
+    agent_id: Option<Uuid>,
     llm_for: impl Fn(Uuid) -> LlmClient,
 ) -> Result<unum_proto::client::ContextUsage, String> {
     let draft;
@@ -750,7 +808,7 @@ async fn estimate_usage(
             &draft
         }
     };
-    let deps = turn_deps(app, conv, llm_for(conv.id)).await.map_err(|e| format!("{e:#}"))?;
+    let deps = turn_deps(app, conv, llm_for(conv.id), agent_id).await.map_err(|e| format!("{e:#}"))?;
     crate::agent::usage(&deps.turn(conv)).await.map_err(|e| format!("{e:#}"))
 }
 
@@ -769,7 +827,9 @@ fn preview_context(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let result = match resolve_model(&app, conv.as_deref(), selection).await {
-            Ok((llm_for, _)) => estimate_usage(&app, conv.as_deref(), project, llm_for).await,
+            Ok((llm_for, route)) => {
+                estimate_usage(&app, conv.as_deref(), project, route.agent_id, llm_for).await
+            }
             Err(e) => Err(e),
         };
         if conv.as_ref().is_some_and(|c| c.context_revision() != revision) {
@@ -916,7 +976,9 @@ impl CompactChat {
         for item in items {
             match item {
                 TranscriptItem::Subagent { run } => *run = run.compact(),
-                TranscriptItem::Tool { id, name, arguments, ok, output, .. } if name == "subagent_run" => {
+                TranscriptItem::Tool { id, name, arguments, ok, output, .. }
+                    if matches!(name.as_str(), "subagent_run" | "subagent_spawn") =>
+                {
                     *arguments = serde_json::json!({});
                     match ok {
                         None => {
@@ -937,7 +999,9 @@ impl CompactChat {
                 self.pending.clear();
                 self.compact_items(items);
             }
-            CoreToClient::ToolCall { id, name, arguments, .. } if name == "subagent_run" => {
+            CoreToClient::ToolCall { id, name, arguments, .. }
+                if matches!(name.as_str(), "subagent_run" | "subagent_spawn") =>
+            {
                 self.pending.insert(*id);
                 *arguments = serde_json::json!({});
             }
@@ -1252,7 +1316,7 @@ async fn chat_session(
                     },
                 };
                 let llm = llm_for(conv.id);
-                let mut deps = match turn_deps(&app, &conv, llm).await {
+                let mut deps = match turn_deps(&app, &conv, llm, route.agent_id).await {
                     Ok(d) => d,
                     Err(e) => {
                         send_error(e.to_string()).await;
@@ -2268,12 +2332,13 @@ async fn regenerate(
     let id = source.id;
     let plan = app.conversations.regeneration(&source, &req, &app.attachments).await.map_err(branch_error)?;
     let selection = plan.route().map(|m| ModelSelection::Pinned {
+        agent_id: m.agent_id,
         provider: m.provider,
         model: m.model,
         context_window: m.context_window,
     });
     let (llm, model) = resolve_model(&app, Some(&source), selection).await.map_err(anyhow::Error::msg)?;
-    let mut deps = turn_deps(&app, &source, llm(id)).await?;
+    let mut deps = turn_deps(&app, &source, llm(id), model.agent_id).await?;
     deps.session = Some(session);
     plan.start(model).await?;
     let summary = source.summary();

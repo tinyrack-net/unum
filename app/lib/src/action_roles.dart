@@ -14,6 +14,11 @@ abstract final class AppAction {
   static const inlineRemoval = TRAppearance.ghost;
   static const editorRemoval = TRAppearance.outline;
 
+  static TRIntent panel({required bool open, required bool warning}) => warning
+      ? TRIntent.warning
+      : open
+      ? TRIntent.primary
+      : TRIntent.neutral;
   static TRIntent approval({required bool destructive}) => destructive ? AppAction.destructive : commit;
   static TRIntent request({required bool destructive, required bool sensitive}) => destructive
       ? AppAction.destructive

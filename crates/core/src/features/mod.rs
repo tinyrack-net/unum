@@ -52,8 +52,8 @@ macro_rules! registry {
                         // Access can change while waiting for approval.
                         let access = Access {
                             settings: &turn.store.features().await?,
-                            policy: &turn.store.policy().await?,
-                            instructions: &turn.store.instructions().await?,
+                            policy: &turn.current_policy().await?,
+                            instructions: turn.instructions,
                             unattended: turn.conv.unattended(),
                         };
                         ensure!(tool.allowed(&access), "feature unavailable");

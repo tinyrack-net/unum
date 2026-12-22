@@ -54,8 +54,10 @@ impl<'a> CodeHost<'a> {
         self.bytes -= output.len();
         Ok(serde_json::from_str(&output).unwrap_or(Value::String(output)))
     }
-    pub(crate) fn search(&mut self, query: &Value) -> Result<Value> {
+    pub(crate) async fn search(&mut self, query: &Value) -> Result<Value> {
         self.charge()?;
+        let r = self.runner;
+        authorize(r.turn, r.mcp, "tool_search", query, r.worker).await?;
         self.result(self.runner.catalog.search(query)?)
     }
     pub(crate) fn validate(&self, calls: &[String]) -> Result<()> {
@@ -66,15 +68,16 @@ impl<'a> CodeHost<'a> {
                 "TOOL_NOT_FOUND: unavailable or policy does not allow {name}"
             );
             ensure!(
-                !matches!(
-                    name,
-                    "tool_execute"
-                        | "tool_search"
-                        | "subagent_run"
-                        | "ask_user"
-                        | "request_credential"
-                        | "browser_request_help"
-                ) && (!crate::runtime::is_tool(name) || name.starts_with("capsule__")),
+                !crate::subagents::is_tool(name)
+                    && !matches!(
+                        name,
+                        "tool_execute"
+                            | "tool_search"
+                            | "ask_user"
+                            | "request_credential"
+                            | "browser_request_help"
+                    )
+                    && (!crate::runtime::is_tool(name) || name.starts_with("capsule__")),
                 "not callable from code: {name}"
             );
         }

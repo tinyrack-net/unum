@@ -452,19 +452,59 @@ enum ApprovalScope { once, chat, service, capsule }
 // ---------------------------------------------------------------------------
 // REST client
 
-class CustomInstructions {
-  const CustomInstructions({this.enabled = true, this.content = '', this.agentEdit = false});
-  CustomInstructions.fromJson(Map j)
-    : enabled = j['enabled'] as bool,
-      content = j['content'] as String,
-      agentEdit = j['agent_edit'] as bool? ?? false;
+class AgentProfile {
+  const AgentProfile({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.instructions = '',
+    this.model,
+    this.allowSubagent = false,
+    this.permissions = const {},
+    this.agentEdit = false,
+    this.enabled = true,
+  });
   static const limit = 16000;
-  final bool enabled;
-  final String content;
+  final String id, name, description, instructions;
+  final ModelSelection? model;
+  final bool allowSubagent, agentEdit, enabled;
+  final Map<String, String> permissions;
 
-  /// Unum may read and edit these instructions with tools.
-  final bool agentEdit;
-  Map<String, dynamic> toJson() => {'enabled': enabled, 'content': content, 'agent_edit': agentEdit};
+  AgentProfile.fromJson(Map j)
+    : id = j['id'] as String,
+      name = j['name'] as String,
+      description = j['description'] as String,
+      instructions = j['instructions'] as String,
+      model = j['model'] == null
+          ? null
+          : ModelSelection(j['model']['provider'] as String, j['model']['model'] as String),
+      allowSubagent = j['allow_subagent'] as bool,
+      permissions = Map<String, String>.from(j['permissions'] as Map),
+      agentEdit = j['agent_edit'] as bool? ?? false,
+      enabled = j['enabled'] as bool;
+
+  Map<String, dynamic> toJson() => {
+    'id': id, 'name': name, 'description': description, 'instructions': instructions,
+    // Profile pins are not conversation routes.
+    'model': model == null ? null : {'provider': model!.provider, 'model': model!.model},
+    'allow_subagent': allowSubagent, 'permissions': permissions, 'agent_edit': agentEdit, 'enabled': enabled,
+  };
+}
+
+class AgentProfiles {
+  const AgentProfiles({required this.revision, required this.defaultId, required this.agents});
+  AgentProfiles.fromJson(Map j)
+    : revision = j['revision'] as int,
+      defaultId = j['default_id'] as String,
+      agents = [for (final a in j['agents'] as List) AgentProfile.fromJson(a as Map)];
+  final int revision;
+  final String defaultId;
+  final List<AgentProfile> agents;
+  Map<String, dynamic> toJson() => {
+    'revision': revision,
+    'default_id': defaultId,
+    'agents': [for (final a in agents) a.toJson()],
+  };
 }
 
 class PodVersion {
@@ -813,13 +853,12 @@ class CoreApi {
 
   // Conversations --------------------------------------------------------------
 
-  Future<CustomInstructions> instructions([CustomInstructions? value]) async {
-    final uri = config.http('/api/settings/instructions');
-    return CustomInstructions.fromJson(
-      await _json(
-        value == null ? _metadata(uri) : _http.put(uri, headers: _headers, body: jsonEncode(value.toJson())),
-      ) as Map,
-    );
+  Future<AgentProfiles> agents() async =>
+      AgentProfiles.fromJson(await _json(_metadata(config.http('/api/agents'))) as Map);
+
+  Future<AgentProfiles> saveAgents(AgentProfiles value) async {
+    await _json(_http.put(config.http('/api/agents'), headers: _headers, body: jsonEncode(value.toJson())));
+    return agents();
   }
 
   Future<void> diagnostics(bool enabled) => _json(
@@ -1961,11 +2000,13 @@ sealed class TranscriptItem {
 
 /// The model a turn used. A conversation keeps it for later turns.
 class TurnModel {
-  const TurnModel(this.provider, this.model, {this.contextWindow});
+  const TurnModel(this.provider, this.model, {this.contextWindow, this.agentId});
+  final String? agentId;
   final int? contextWindow;
   TurnModel.fromJson(Map<String, dynamic> j)
     : provider = j['provider'] as String,
       model = j['model'] as String,
+      agentId = j['agent_id'] as String?,
       contextWindow = j['context_window'] as int?;
   final String provider, model;
 }
@@ -1973,13 +2014,17 @@ class TurnModel {
 /// A model chosen for a conversation. Sent only when the user changes it;
 /// otherwise the server keeps the conversation's model.
 class ModelSelection {
-  const ModelSelection(this.provider, this.model, {this.contextWindow});
-  final String provider, model;
+  const ModelSelection(String this.provider, String this.model, {this.contextWindow, this.agentId});
+
+  /// Let the server resolve this profile's model, including its system fallback.
+  const ModelSelection.agent(String this.agentId) : provider = null, model = null, contextWindow = null;
+  final String? provider, model, agentId;
   final int? contextWindow;
   Map<String, dynamic> toJson() => {
-    'mode': 'pinned',
-    'provider': provider,
-    'model': model,
+    'mode': provider == null ? 'agent' : 'pinned',
+    'agent_id': ?agentId,
+    'provider': ?provider,
+    'model': ?model,
     'context_window': ?contextWindow,
   };
 
@@ -1988,7 +2033,12 @@ class ModelSelection {
     final route = items.reversed.whereType<UserItem>().firstOrNull?.route;
     return route == null
         ? null
-        : ModelSelection(route.provider, route.model, contextWindow: route.contextWindow);
+        : ModelSelection(
+            route.provider,
+            route.model,
+            contextWindow: route.contextWindow,
+            agentId: route.agentId,
+          );
   }
 }
 

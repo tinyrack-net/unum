@@ -81,6 +81,8 @@ void main() {
           'devices',
           'features',
           ':unknown',
+          'instructions',
+          'agents/:id',
           'skills/:id',
           'mcp/:id',
           'mcp/:id/edit',
@@ -118,6 +120,7 @@ void main() {
         '/scheduled-tasks/:task/edit',
         '/scheduled-tasks/:task/duplicate',
         '/search/settings/mcp/:id/edit',
+        '/search/settings/agents/:id',
         '/search/settings/skills/:id',
       ],
       _Role.viewer: ['/capsules/:id', '/search/capsules/:id'],
@@ -181,6 +184,9 @@ void main() {
   test('inventory adaptive overlay entry points, including shared editors', () {
     // One entry per call site. Repeated kinds represent distinct operations.
     const expected = {
+      'instructions_page': 'Danger',
+      'agent_permissions': 'Select',
+      'local_server_settings': 'Select',
       'archive_page': 'Danger Danger Menu Select',
       'asset_documents': 'Dialog Danger Drawer',
       'browser_page': 'Danger',

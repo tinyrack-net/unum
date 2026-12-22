@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 
 import '../core_client.dart';
 import '../session.dart';
+import 'architecture.dart';
 import 'fixtures.dart';
 import 'options.dart';
 import 'requests.dart';
@@ -150,6 +151,7 @@ class DemoBackend implements LocalBackend {
   ];
   late final summaries = [
     summary('demo', switch (scenario) {
+      'chat.html' => 'Unum architecture',
       'chat.capsule' => 'Counter',
       'chat.request.ledger' => '가계부 · 월별 지출 분석',
       _ => 'Release review',
@@ -178,75 +180,81 @@ class DemoBackend implements LocalBackend {
       'tests': [const UserItem('Run the tests.'), const ErrorItem('Runtime unavailable')],
       for (final id in ['build', 'review', 'audit', 'translations']) id: [UserItem('Review $id.')],
     },
-    'demo': scenario == 'chat.capsule'
-        ? const [
-            UserItem('Make a counter with a step size I can change.'),
-            ToolItem('test', 'capsule_preview', {}, ok: true, output: '{"views":["<p>Count: 3</p>"]}'),
-            ToolItem(
-              'save',
-              'capsule_save',
-              {'capsule': 'counter-0', 'title': 'Counter 1', 'revision': 0},
-              ok: true,
-              output: '{"id":"counter-0","title":"Counter 1","revision":1}',
-            ),
-            RequestItem(
-              'grant',
-              ApprovalRequest(
-                tool: 'capsule_save',
-                arguments: {'capsule': 'counter-0', 'title': 'Counter 1', 'revision': 0},
-                summary: 'Create capsule',
+    if (scenario == 'chat.html')
+      'demo': [
+        const UserItem('Show how Unum runs a shell command.'),
+        AssistantAttachmentItem(architectureAttachment),
+      ]
+    else
+      'demo': scenario == 'chat.capsule'
+          ? const [
+              UserItem('Make a counter with a step size I can change.'),
+              ToolItem('test', 'capsule_preview', {}, ok: true, output: '{"views":["<p>Count: 3</p>"]}'),
+              ToolItem(
+                'save',
+                'capsule_save',
+                {'capsule': 'counter-0', 'title': 'Counter 1', 'revision': 0},
+                ok: true,
+                output: '{"id":"counter-0","title":"Counter 1","revision":1}',
               ),
-              RequestApproved(),
-            ),
-            AssistantItem('Your counter is ready. Change **Step**, then choose **Add** or **Subtract**.'),
-          ]
-        : [
-            if (scenario == 'chat.long' || flags.contains(DemoFlag.longChat))
-              for (var i = 1; i <= 50; i++) ...[
-                UserItem('Review #$i'),
-                AssistantItem('**#$i** · ${'Report ' * 30}'),
-              ],
-            UserItem(
-              scenario == 'chat.request.ledger'
-                  ? '가계부에 월별 지출을 비교하는 차트를 추가해 줘. 카테고리별로 골라서 볼 수 있으면 좋겠어.'
-                  : 'Review the release checklist.',
-              attachments: scenario == 'chat.attachments' || flags.contains(DemoFlag.files)
-                  ? attachments
-                  : const [],
-            ),
-            if (const {'chat.history', 'chat.tools', 'chat.running'}.contains(scenario) ||
-                flags.contains(DemoFlag.tools))
-              ...toolBatch,
-            if (scenario == 'chat.agents') ...agentBatch(),
-            if (scenario == 'chat.attachments')
-              const AssistantAttachmentItem(
-                ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
-              ),
-            if (scenario == 'chat.history')
-              const AssistantItem('One test failed. I’ll check the log before the release.')
-            else if (scenario == 'chat.approval')
-              const RequestItem(
-                'review',
+              RequestItem(
+                'grant',
                 ApprovalRequest(
-                  tool: 'read',
-                  arguments: {'path': 'README.md'},
-                  summary: 'Read README.md',
-                  rememberChat: true,
+                  tool: 'capsule_save',
+                  arguments: {'capsule': 'counter-0', 'title': 'Counter 1', 'revision': 0},
+                  summary: 'Create capsule',
                 ),
-                RequestPending(),
-              )
-            else if (demoRequests[scenario.replaceFirst('chat.request.', '')] case final request?
-                when scenario.startsWith('chat.request.'))
-              RequestItem('review', request, const RequestPending())
-            else if (scenario == 'chat.error')
-              const ErrorItem('429 · Too many requests')
-            else if (scenario == 'chat.streaming' || scenario == 'chat.queue')
-              const AssistantItem('Checking **release notes**…')
-            else if (!const {'chat.waiting', 'chat.running'}.contains(scenario))
-              const AssistantItem(
-                '## Release checklist\n\n- **Build** complete\n- Review translations\n\n| Platform | Status |\n| --- | --- |\n| Web | Ready |\n| Mobile | Pending |\n\n```dart\nvoid main() => runApp(const App());\n```',
+                RequestApproved(),
               ),
-          ],
+              AssistantItem('Your counter is ready. Change **Step**, then choose **Add** or **Subtract**.'),
+            ]
+          : [
+              if (scenario == 'chat.long' || flags.contains(DemoFlag.longChat))
+                for (var i = 1; i <= 50; i++) ...[
+                  UserItem('Review #$i'),
+                  AssistantItem('**#$i** · ${'Report ' * 30}'),
+                ],
+              UserItem(
+                scenario == 'chat.request.ledger'
+                    ? '가계부에 월별 지출을 비교하는 차트를 추가해 줘. 카테고리별로 골라서 볼 수 있으면 좋겠어.'
+                    : 'Review the release checklist.',
+                attachments: scenario == 'chat.attachments' || flags.contains(DemoFlag.files)
+                    ? attachments
+                    : const [],
+              ),
+              if (const {'chat.history', 'chat.tools', 'chat.running'}.contains(scenario) ||
+                  flags.contains(DemoFlag.tools))
+                ...toolBatch,
+              if (scenario == 'chat.agents') ...agentBatch(),
+              if (scenario == 'chat.attachments')
+                const AssistantAttachmentItem(
+                  ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
+                ),
+              if (scenario == 'chat.history')
+                const AssistantItem('One test failed. I’ll check the log before the release.')
+              else if (scenario == 'chat.approval')
+                const RequestItem(
+                  'review',
+                  ApprovalRequest(
+                    tool: 'read',
+                    arguments: {'path': 'README.md'},
+                    summary: 'Read README.md',
+                    rememberChat: true,
+                  ),
+                  RequestPending(),
+                )
+              else if (demoRequests[scenario.replaceFirst('chat.request.', '')] case final request?
+                  when scenario.startsWith('chat.request.'))
+                RequestItem('review', request, const RequestPending())
+              else if (scenario == 'chat.error')
+                const ErrorItem('429 · Too many requests')
+              else if (scenario == 'chat.streaming' || scenario == 'chat.queue')
+                const AssistantItem('Checking **release notes**…')
+              else if (!const {'chat.waiting', 'chat.running'}.contains(scenario))
+                const AssistantItem(
+                  '## Release checklist\n\n- **Build** complete\n- Review translations\n\n| Platform | Status |\n| --- | --- |\n| Web | Ready |\n| Mobile | Pending |\n\n```dart\nvoid main() => runApp(const App());\n```',
+                ),
+            ],
   };
   late final queues = <String?, QueueChanged>{
     if (scenario == 'chat.queue')
@@ -468,7 +476,11 @@ class DemoBackend implements LocalBackend {
     },
     '/api/diagnostics/prompt': {'text': '# Unum Demo'},
     '/api/schedules/unread': 0,
-    '/api/settings/instructions': const CustomInstructions().toJson(),
+    '/api/agents': const AgentProfiles(
+      revision: 1,
+      defaultId: 'c06840cd-3515-4100-947d-633b039c7ba0',
+      agents: [AgentProfile(id: 'c06840cd-3515-4100-947d-633b039c7ba0', name: 'Unum')],
+    ).toJson(),
     '/api/settings/policy': ToolPolicy(rules: {}, mode: 'auto').toJson(),
     '/api/settings/skills': {'access': 'read_write'},
     '/api/settings/mcp': {'access': 'manage'},
@@ -770,6 +782,16 @@ class DemoBackend implements LocalBackend {
       }
     }
     if (method == 'GET' && path == '/api/files') return reply(fixtures.timeline);
+    if (scenario == 'chat.html' &&
+        method == 'GET' &&
+        path == '/api/attachments/${architectureAttachment.id}') {
+      return http.Response.bytes(
+        architectureBytes,
+        200,
+        request: request,
+        headers: {'content-type': 'text/html; charset=utf-8'},
+      );
+    }
     if (method == 'GET' && path == '/api/attachments/report') {
       return http.Response('# Release review', 200, request: request);
     }
@@ -826,13 +848,15 @@ class DemoBackend implements LocalBackend {
           return reply({'env': env, 'pairing_token': 'DEMO'});
       }
     }
+    if (method == 'PUT' && path == '/api/agents') {
+      final input = body();
+      final revision = (resources[path] as _Json)['revision'] as int;
+      if (input['revision'] != revision) return reply({'error': 'Demo · HTTP 409'}, 409);
+      resources[path] = {...input, 'revision': revision + 1};
+      return http.Response('', 204, request: request);
+    }
     if (method == 'PUT' &&
-        const {
-          '/api/settings/instructions',
-          '/api/settings/skills',
-          '/api/settings/mcp',
-          '/api/settings/policy',
-        }.contains(path)) {
+        const {'/api/settings/skills', '/api/settings/mcp', '/api/settings/policy'}.contains(path)) {
       return reply(resources[path] = body());
     }
     if (method == 'PATCH' && path == '/api/settings/features') {

@@ -65,7 +65,7 @@ class _Api implements CoreApi {
   Future<String> mcpAccess() async => 'use';
 
   int previews = 0;
-  Completer<CustomInstructions>? pending;
+  Completer<AgentProfiles>? pending;
   String content = 'initial';
 
   @override
@@ -75,12 +75,15 @@ class _Api implements CoreApi {
   }
 
   @override
-  Future<CustomInstructions> instructions([CustomInstructions? value]) async {
-    if (value != null) fail('Background sync must not write');
+  Future<AgentProfiles> agents() async {
     final read = pending;
     pending = null;
     if (read != null) return read.future;
-    return CustomInstructions(content: content);
+    return AgentProfiles(
+      revision: 1,
+      defaultId: 'a',
+      agents: [AgentProfile(id: 'a', name: 'Unum', instructions: content)],
+    );
   }
 
   @override
@@ -157,20 +160,26 @@ void main() {
   });
 
   testWidgets('instructions refresh clean text but not a draft begun during a read', (t) async {
-    final s = await _mount(t, (s) => InstructionsPage(session: s));
-    final field = find.byType(EditableText);
+    final s = await _mount(t, (s) => InstructionsPage(session: s, id: 'a'));
+    final field = find.byType(EditableText).at(2);
     String text() => t.widget<EditableText>(field).controller.text;
     s.api.content = 'updated';
     s.emit(1);
     await t.pump(const Duration(seconds: 2));
     await t.pumpAndSettle();
     expect(text(), 'updated');
-    final read = s.api.pending = Completer<CustomInstructions>();
+    final read = s.api.pending = Completer<AgentProfiles>();
     s.emit(2);
     await t.pump(const Duration(seconds: 2));
     expect(s.api.pending, isNull);
     await t.enterText(field, 'local draft');
-    read.complete(const CustomInstructions(content: 'elsewhere'));
+    read.complete(
+      const AgentProfiles(
+        revision: 2,
+        defaultId: 'a',
+        agents: [AgentProfile(id: 'a', name: 'Unum', instructions: 'elsewhere')],
+      ),
+    );
     await t.pumpAndSettle();
     expect(text(), 'local draft');
     await t.pumpWidget(const SizedBox.shrink());

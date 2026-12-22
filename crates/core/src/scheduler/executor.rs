@@ -27,21 +27,35 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
     let settings = app.store.llm().await?;
     let provider = settings.selected().context("Configure a default model")?;
     let conv = app.conversations.create_run(&d.name, d.project_id, true).await?;
-    let llm = LlmClient::provider(provider, &app.vault, conv.id).for_model(
-        &app.models,
-        model.clone().unwrap_or_else(|| provider.model.clone()),
-        None,
-    );
-    let route = TurnModel { provider: provider.id, model: llm.model.clone(), context_window: None };
+    let profiles = app.store.agent_profiles().await?;
+    let profile = profiles.resolve(None);
+    let mut policy = app.store.policy().await?;
+    crate::policy::restrict(&mut policy, &profile.permissions);
+    let llm = if model.is_none() && script.is_none() {
+        crate::api::profile_llm(app, profile, conv.id).await?
+    } else {
+        LlmClient::provider(provider, &app.vault, conv.id).for_model(
+            &app.models,
+            model.clone().unwrap_or_else(|| provider.model.clone()),
+            None,
+        )
+    };
+    let route = TurnModel {
+        agent_id: Some(profile.id),
+        provider: llm.provider_id,
+        model: llm.model.clone(),
+        context_window: None,
+    };
     let deps = chat::TurnDeps {
         session: None,
-        instructions: app.store.instructions().await?,
+        agent_id: profile.id,
+        instructions: profile.instructions(),
         server: app.clone(),
         hub: app.hub.clone(),
         llm,
         runtime: app.runtime.clone(),
         store: app.store.clone(),
-        policy: app.store.policy().await?,
+        policy,
         skills: app.skills.clone(),
         skill_access: app.store.skill_access().await,
         mcp: app.mcp.clone(),

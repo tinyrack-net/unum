@@ -1,8 +1,50 @@
 //! Only the server classifies actions. Model descriptions never confer permission.
 use serde_json::Value;
+use std::collections::BTreeMap;
 pub use unum_proto::policy::{Decision, Mode, Policy};
 
+fn strictest(a: Decision, b: Decision) -> Decision {
+    use Decision::*;
+    match (a, b) {
+        (Deny, _) | (_, Deny) => Deny,
+        (Ask, _) | (_, Ask) => Ask,
+        _ => Auto,
+    }
+}
+
+/// Ceilings are cumulative, not exceptions. In particular a more specific
+/// child rule must never shadow a parent wildcard, or vice versa.
+pub fn restrict(p: &mut Policy, permissions: &BTreeMap<String, Decision>) {
+    for (key, &d) in permissions {
+        if d != Decision::Auto {
+            p.ceilings.entry(key.clone()).and_modify(|v| *v = strictest(*v, d)).or_insert(d);
+        }
+    }
+}
+
+pub fn ceiling(p: &Policy, name: &str, service: Option<&str>) -> Decision {
+    p.ceilings
+        .iter()
+        .filter_map(|(key, &d)| {
+            let matches =
+                |s: &str| key == s || key.strip_suffix('*').is_some_and(|prefix| s.starts_with(prefix));
+            let applies = service.is_some_and(|id| {
+                matches(id) || id.rsplit_once(':').is_some_and(|(server, _)| key == server)
+            });
+            (matches(name) || applies).then_some(d)
+        })
+        .fold(Decision::Auto, strictest)
+}
+
 pub fn rule(p: &Policy, name: &str) -> Option<Decision> {
+    let base = global_rule(p, name);
+    match ceiling(p, name, None) {
+        Decision::Auto => base,
+        cap => Some(strictest(base.unwrap_or(Decision::Auto), cap)),
+    }
+}
+
+fn global_rule(p: &Policy, name: &str) -> Option<Decision> {
     p.rules.get(name).copied().or_else(|| {
         p.rules
             .iter()
@@ -14,7 +56,7 @@ pub fn rule(p: &Policy, name: &str) -> Option<Decision> {
 
 /// Service rules are tied to the connection id, not a reusable display name.
 pub fn override_for(p: &Policy, name: &str, service: Option<&str>) -> Option<Decision> {
-    rule(p, service.unwrap_or(name))
+    global_rule(p, service.unwrap_or(name))
 }
 
 // Never infer safety from the first word of arbitrary shell input. Only simple
@@ -37,10 +79,37 @@ pub fn decide(
     sandbox: bool,
     args: &Value,
 ) -> Decision {
+    let mut cap = ceiling(p, name, service);
+    if service.is_none() && (name == "subagent_spawn" || crate::subagents::is_control(name)) {
+        cap = strictest(cap, ceiling(p, "subagent_run", None));
+        cap = strictest(cap, ceiling(p, "subagent_spawn", None));
+    }
+    strictest(cap, global_decision(p, name, service, read_only, sandbox, args))
+}
+
+pub(crate) fn global_decision(
+    p: &Policy,
+    name: &str,
+    service: Option<&str>,
+    read_only: bool,
+    sandbox: bool,
+    args: &Value,
+) -> Decision {
     use Decision::*;
+    // Background delegation cannot sidestep existing delegation restrictions.
+    if (name == "subagent_spawn" || crate::subagents::is_control(name)) && service.is_none() {
+        let parent = if name == "subagent_spawn" { "subagent_run" } else { "subagent_spawn" };
+        let inherited = global_decision(p, parent, None, false, false, args);
+        return match (inherited, global_rule(p, name)) {
+            (Deny, _) | (_, Some(Deny)) => Deny,
+            (Ask, _) | (_, Some(Ask)) if p.mode != Mode::Auto => Ask,
+            _ => Auto,
+        };
+    }
     // A remembered read stops applying if the service changes its annotations.
     if read_only
         && let Some(key) = service
+        && override_for(p, name, service) != Some(Deny)
         && !p.rules.contains_key(key)
         && p.rules.get(&format!("read:{key}")) == Some(&Decision::Auto)
     {
@@ -57,7 +126,9 @@ pub fn decide(
     if read_only
         || matches!(
             name,
-            "ask_user"
+            "tool_search"
+                | "tool_execute"
+                | "ask_user"
                 | "dry_run"
                 | "request_credential"
                 | "time_now"
@@ -112,6 +183,81 @@ pub fn decide(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn ceilings_survive_auto_remembered_reads_and_nested_delegation() {
+        use Decision::*;
+        let mut p = Policy::default();
+        p.rules.insert("read:service:123:buy".into(), Auto);
+        p.rules.insert("env_exec".into(), Deny);
+        restrict(
+            &mut p,
+            &BTreeMap::from([
+                ("service:123:*".into(), Ask),
+                ("env_*".into(), Ask),
+                ("subagent_run".into(), Ask),
+            ]),
+        );
+        let check = |p: &Policy, n: &str, k: Option<&str>| decide(p, n, k, true, false, &Value::Null);
+        assert_eq!(check(&p, "mcp__shop__buy", Some("service:123:buy")), Ask);
+        p.rules.insert("service:123:*".into(), Deny);
+        assert_eq!(check(&p, "mcp__shop__buy", Some("service:123:buy")), Deny);
+        p.rules.remove("service:123:*");
+        assert_eq!(check(&p, "env_exec", None), Deny);
+        assert_eq!(check(&p, "subagent_wait", None), Ask);
+        restrict(
+            &mut p,
+            &BTreeMap::from([
+                ("mcp__shop__buy".into(), Deny),
+                ("env_list".into(), Auto),
+                ("subagent_spawn".into(), Deny),
+            ]),
+        );
+        assert_eq!(check(&p, "mcp__shop__buy", Some("service:123:buy")), Deny);
+        assert_eq!(check(&p, "env_list", None), Ask);
+        assert_eq!(check(&p, "subagent_wait", None), Deny);
+        assert_eq!(check(&p, "subagent_run", None), Ask);
+        let saved: Policy = serde_json::from_value(json!(p)).unwrap();
+        assert!(saved.ceilings.is_empty());
+        assert_eq!(saved.rules, p.rules);
+    }
+    #[test]
+    fn profile_service_and_tool_rules_intersect_without_granting_global_access() {
+        use Decision::*;
+        for mode in [Mode::Auto, Mode::Smart, Mode::Ask] {
+            let mut p = Policy { mode, ..Default::default() };
+            let name = "mcp__shop__buy";
+            let service = "service:123:627579";
+            let decide = |p: &Policy| super::decide(p, name, Some(service), true, false, &Value::Null);
+            restrict(&mut p, &BTreeMap::from([("service:123".into(), Ask)]));
+            assert_eq!(decide(&p), Ask);
+            p.rules.insert(service.into(), Deny);
+            assert_eq!(decide(&p), Deny);
+            p.rules.insert(service.into(), Auto);
+            restrict(&mut p, &BTreeMap::from([(name.into(), Deny)]));
+            restrict(&mut p, &BTreeMap::from([(name.into(), Ask)]));
+            assert_eq!(decide(&p), Deny);
+        }
+    }
+    #[test]
+    fn controls_cannot_relax_delegation_policy() {
+        for tool in crate::subagents::controls() {
+            let name = tool.function.name;
+            for mode in [Mode::Auto, Mode::Smart, Mode::Ask] {
+                for target in ["subagent_run", "subagent_spawn", name.as_str()] {
+                    let mut p = Policy { mode, ..Default::default() };
+                    for key in ["subagent_run", "subagent_spawn", name.as_str()] {
+                        p.rules.insert(key.into(), Decision::Auto);
+                    }
+                    for rule in [Decision::Ask, Decision::Deny] {
+                        p.rules.insert(target.into(), rule);
+                        let expected =
+                            if mode == Mode::Auto && rule == Decision::Ask { Decision::Auto } else { rule };
+                        assert_eq!(decide(&p, &name, None, false, false, &Value::Null), expected);
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn device_list_is_a_read_but_respects_overrides() {
         let mut p = Policy { mode: Mode::Ask, ..Default::default() };

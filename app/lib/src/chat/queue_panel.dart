@@ -9,125 +9,166 @@ import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../text_roles.dart';
 
-/// The composer dock grows upwards. No overlay, modal barrier or second preview.
+enum _Panel { queue, agents }
+
+/// The whole dock participates in composer measurement, including the animated
+/// reveal. Keep the triggers next to the editor while the list grows upwards.
 class QueuePanel extends StatefulWidget {
-  const QueuePanel({required this.queue, required this.running, required this.onChange, super.key});
+  const QueuePanel({
+    required this.queue,
+    required this.running,
+    required this.onChange,
+    this.agents,
+    this.activeCount = 0,
+    this.awaitingApproval = false,
+    super.key,
+  });
 
   static const gap = TRLayoutGap.inline;
   final QueueChanged queue;
   final bool running;
   final ValueChanged<QueueChange>? onChange;
+  final Widget? agents;
+  final int activeCount;
+  final bool awaitingApproval;
 
   @override
   State<QueuePanel> createState() => _QueuePanelState();
 }
 
 class _QueuePanelState extends State<QueuePanel> {
+  _Panel _panel = _Panel.queue;
   bool _expanded = false;
   QueueChanged? _dragSnapshot;
+  bool get _hasQueue => widget.queue.pending.isNotEmpty || widget.queue.paused;
+
+  @override
+  void didUpdateWidget(QueuePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_panel == _Panel.queue ? !_hasQueue : widget.agents == null) _expanded = false;
+  }
 
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
     final queue = widget.queue;
-    final onChange = widget.onChange;
-    final items = queue.pending;
-    // Keep the queue controls on the same scale as the adaptive composer actions.
     final size = UnumSize.composer(context);
-    final paused = queue.paused;
-    final narrow = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
-    final title = '${paused ? l.chatQueuePaused : l.chatQueue} · ${items.length}';
-    final next = items.where((m) => m.steer && widget.running && !paused).firstOrNull ?? items.firstOrNull;
-    final toggle = Semantics(
-      expanded: _expanded,
-      child: TRButton(
+    Widget pill(_Panel panel, String label, IconData icon, int count, {bool warning = false}) {
+      final open = _expanded && _panel == panel;
+      return TRButton(
+        key: ValueKey('${panel.name}-pill'),
         uiSize: size,
-        onPressed: () => setState(() => _expanded = !_expanded),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: TRLayoutGap.inline,
-          children: [
-            if (!paused) const Icon(LucideIcons.listOrdered),
-            if (!paused && (_expanded || !narrow))
-              Text(title)
-            else
-              Semantics(label: title, excludeSemantics: true, child: Text('${items.length}')),
-            if (!paused)
-              Expanded(
-                child: _expanded || next == null
-                    ? const SizedBox.shrink()
-                    : AppText.support(_label(next), truncate: true),
-              ),
-            TRDisclosureIndicator(open: _expanded, upward: true, uiSize: size),
-          ],
-        ),
-      ),
-    );
+        intent: AppAction.panel(open: open, warning: warning),
+        leading: Icon(icon),
+        onPressed: () => setState(() {
+          _panel = panel;
+          _expanded = !open;
+        }),
+        child: Semantics(label: label, expanded: open, excludeSemantics: true, child: Text('$count')),
+      );
+    }
+
     final view = MediaQueryData.fromView(View.of(context));
     final visible = view.size.height - view.viewInsets.bottom - view.padding.vertical;
+    final height = (visible - TRMeasurements.measureLg).clamp(
+      TRMeasurements.measureXs,
+      TRMeasurements.measureLg,
+    );
     return TextFieldTapRegion(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (paused)
-            // Keep both pills flush even when the translated action wraps.
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: QueuePanel.gap,
-                children: [
-                  toggle,
-                  Expanded(
-                    child: TRButton(
-                      uiSize: size,
-                      multiline: true,
-                      onPressed: onChange == null
-                          ? null
-                          : () => onChange(QueueChange(queue.revision, QueueAction.resume)),
-                      child: Text(l.chatQueueResume, textAlign: TextAlign.center),
-                    ),
-                  ),
-                ],
-              ),
-            )
-          else
-            toggle,
           TRDisclosureRegion(
-            open: _expanded && items.isNotEmpty,
+            open: _expanded,
             child: Padding(
-              padding: const EdgeInsets.only(top: QueuePanel.gap),
-              child: TRUiDensityScope(
-                controlSize: size,
+              padding: const EdgeInsets.only(bottom: QueuePanel.gap),
+              child: TRSurface(
                 child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: (visible - TRMeasurements.measureLg).clamp(
-                      TRMeasurements.measureXs,
-                      TRMeasurements.measureSm,
-                    ),
-                  ),
-                  child: ReorderableListView.builder(
-                    primary: false,
-                    shrinkWrap: true,
-                    buildDefaultDragHandles: false,
-                    itemCount: items.length,
-                    itemBuilder: (context, index) => _row(context, items[index], index),
-                    onReorderStart: (_) => _dragSnapshot = queue,
-                    onReorderItem: (from, to) {
-                      if (from == to || !identical(queue, _dragSnapshot) || !identical(queue, widget.queue)) {
-                        return;
-                      }
-                      onChange?.call(
-                        QueueChange(queue.revision, QueueAction.move, id: items[from].id, index: to),
-                      );
-                    },
-                  ),
+                  constraints: BoxConstraints(maxHeight: height),
+                  // Compact message controls must not override the host's
+                  // touch density for the independent agent list.
+                  child: _panel == _Panel.agents
+                      ? SingleChildScrollView(primary: false, child: widget.agents)
+                      : TRUiDensityScope(controlSize: size, child: _messages(context)),
                 ),
               ),
             ),
           ),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: QueuePanel.gap,
+            runSpacing: QueuePanel.gap,
+            children: [
+              if (_hasQueue)
+                pill(
+                  _Panel.queue,
+                  '${queue.paused ? l.chatQueuePaused : l.chatQueue} · ${queue.pending.length}',
+                  queue.paused ? LucideIcons.circlePause : LucideIcons.listOrdered,
+                  queue.pending.length,
+                  warning: queue.paused,
+                ),
+              if (widget.agents != null)
+                pill(
+                  _Panel.agents,
+                  widget.awaitingApproval
+                      ? '${l.agentsActive('${widget.activeCount}')} · ${l.statusWaiting}'
+                      : l.agentsActive('${widget.activeCount}'),
+                  widget.awaitingApproval ? LucideIcons.circleAlert : LucideIcons.bot,
+                  widget.activeCount,
+                  warning: widget.awaitingApproval,
+                ),
+            ],
+          ),
         ],
       ),
+    );
+  }
+
+  Widget _messages(BuildContext context) {
+    final queue = widget.queue;
+    final onChange = widget.onChange;
+    final items = queue.pending;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: QueuePanel.gap,
+      children: [
+        if (!queue.paused)
+          TRButton(
+            appearance: AppAction.auxiliary,
+            leading: const Icon(LucideIcons.pause),
+            onPressed: onChange == null
+                ? null
+                : () => onChange(QueueChange(queue.revision, QueueAction.pause)),
+            child: Text(context.l10n.commonPause),
+          )
+        else
+          TRButton(
+            multiline: true,
+            onPressed: onChange == null
+                ? null
+                : () => onChange(QueueChange(queue.revision, QueueAction.resume)),
+            child: Text(context.l10n.chatQueueResume, textAlign: TextAlign.center),
+          ),
+        if (items.isNotEmpty)
+          Flexible(
+            child: ReorderableListView.builder(
+              primary: false,
+              shrinkWrap: true,
+              buildDefaultDragHandles: false,
+              itemCount: items.length,
+              itemBuilder: (context, index) => _row(context, items[index], index),
+              onReorderStart: (_) => _dragSnapshot = queue,
+              onReorderItem: (from, to) {
+                if (from == to || !identical(queue, _dragSnapshot) || !identical(queue, widget.queue)) {
+                  return;
+                }
+                onChange?.call(QueueChange(queue.revision, QueueAction.move, id: items[from].id, index: to));
+              },
+            ),
+          ),
+      ],
     );
   }
 

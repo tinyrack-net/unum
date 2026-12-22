@@ -90,6 +90,13 @@ jobs:
         run: |
           [[ -z "$UPDATE_KEY" || "$UPDATE_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]
           echo "key=$UPDATE_KEY" >> "$GITHUB_OUTPUT"
+      - name: Cache pinned CEF Minimal archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/native-cef/cache
+          key: cef-minimal-${{ inputs.platform }}-${{ hashFiles('native/browser/cef.lock.json') }}
+      - name: Verify browser SDK before packaging
+        run: python native/browser/sdk.py ${{ inputs.platform }} target/native-cef/cache
       - name: Build native release
         working-directory: app
         run: |

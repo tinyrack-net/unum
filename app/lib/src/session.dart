@@ -320,26 +320,28 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   void _serverStopped() {
     device.computer?.signedOut();
     _attempt++;
+    final server = device.server;
+    error = server != null && server.backend == BrowserBackend.embedded && !server.browserBundled
+        ? currentMessages.desktopBrowserMissing
+        : currentMessages.desktopFailure;
     if (config?.local == true) {
       recovery.reset();
-      error = currentMessages.desktopFailure;
       _set(AppStage.unreachable);
       recovery.start(immediate: true);
       return;
     }
     config = null;
-    error = currentMessages.desktopFailure;
     _set(AppStage.connect);
   }
 
-  Future<void> configureServer(bool share, String browser) async {
+  Future<void> configureServer(bool share, BrowserBackend backend, String browser) async {
     final c = config!;
     if (!c.local) throw StateError('Not a local server');
     final server = device.server!;
     _set(AppStage.loading);
     await device.computer?.signedOut();
     try {
-      await server.configure(share, browser);
+      await server.configure(share, backend, browser);
     } catch (_) {
       if (!server.running) return _serverStopped();
       await open(c);
