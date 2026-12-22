@@ -15,3 +15,16 @@ class PodBrowser extends StatelessWidget {
 }
 
 Future<bool> podBrowserAvailable() async => false;
+
+class StaticHtmlSurface extends StatelessWidget {
+  const StaticHtmlSurface({
+    required String document,
+    required this.fallback,
+    bool thumbnail = false,
+    required bool dark,
+    super.key,
+  });
+  final Widget fallback;
+  @override
+  Widget build(BuildContext context) => fallback;
+}

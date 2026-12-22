@@ -120,3 +120,38 @@ class _PodBrowserState extends State<PodBrowser> {
 }
 
 Future<bool> podBrowserAvailable() async => true;
+
+class StaticHtmlSurface extends StatelessWidget {
+  const StaticHtmlSurface({
+    required this.document,
+    required this.fallback,
+    this.thumbnail = false,
+    required this.dark,
+    super.key,
+  });
+  final String document;
+  final Widget fallback;
+  final bool thumbnail, dark;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = dark ? 'dark' : 'light';
+    return HtmlElementView.fromTagName(
+      key: ValueKey((document, scheme, thumbnail)),
+      tagName: 'iframe',
+      onElementCreated: (element) {
+        final frame = element as web.HTMLIFrameElement;
+        frame.setAttribute('sandbox', '');
+        frame.referrerPolicy = 'no-referrer';
+        frame.style.border = '0';
+        frame.style.setProperty('color-scheme', scheme);
+        if (thumbnail) {
+          frame.style.pointerEvents = 'none';
+          frame.setAttribute('inert', '');
+          frame.setAttribute('scrolling', 'no');
+        }
+        frame.srcdoc = document.toJS;
+      },
+    );
+  }
+}
