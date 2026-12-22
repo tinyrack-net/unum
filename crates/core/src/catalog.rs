@@ -10,9 +10,11 @@ mod search;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone)]
 pub struct Catalog {
     entries: BTreeMap<String, Entry>,
 }
+#[derive(Clone)]
 struct Entry {
     spec: ToolSpec,
     namespace: String,
@@ -55,7 +57,7 @@ fn classify(name: &str, mcp: &McpTurn) -> (String, String) {
     }
     let group = name.split('_').next().unwrap_or(name);
     let (ns, desc) = match group {
-        "capsule" => ("capsule", "Manage saved JavaScript programs"),
+        "capsule" => ("capsule", "Build and test capsules with optional interactive views and agent tools"),
         "runtime" | "dry" | "fetch" => ("runtime", "Run or test programs; inspect available operations"),
         "schedule" => ("scheduler", "Scheduled tasks, reminders and recurring jobs"),
         "notes" => ("notes", "Persistent notes"),
@@ -101,6 +103,10 @@ impl Catalog {
             groups.entry(e.namespace.as_str()).or_insert((e.summary.as_str(), 0)).1 += 1;
         }
         groups
+    }
+
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.entries.retain(|name, _| keep(name));
     }
 
     pub fn contains(&self, name: &str) -> bool {

@@ -16,6 +16,7 @@ pub mod features;
 pub mod hub;
 pub mod instructions;
 pub mod mcp;
+pub mod pods;
 pub mod policy;
 pub mod runtime;
 pub mod schedules;

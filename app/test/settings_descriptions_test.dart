@@ -62,7 +62,7 @@ void main() {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(360, 800);
       Offset? origin;
-      for (final category in SettingsCategory.values) {
+      for (final category in SettingsCategory.destinations) {
         final scene = Scenario.all.firstWhere((s) => s.route == Routes.settingsCategory(category));
         final position = await check(t, category, locale, scene);
         origin ??= position;
@@ -72,15 +72,15 @@ void main() {
   }
 
   testWidgets('collection states never replace or move the introduction', (t) async {
-    final scene = Scenario.find('settings.capsules')!;
+    final scene = Scenario.find('settings.skills')!;
     Offset? origin;
     for (final state in [
       scene,
       scene.withFlags({DemoFlag.loading}),
       scene.withFlags({DemoFlag.error}),
-      Scenario.find('settings.capsules.empty')!,
+      Scenario.find('settings.skills.empty')!,
     ]) {
-      final position = await check(t, SettingsCategory.capsules, const Locale('ko'), state);
+      final position = await check(t, SettingsCategory.skills, const Locale('ko'), state);
       origin ??= position;
       expect(position, origin);
     }

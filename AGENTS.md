@@ -3,8 +3,15 @@
 Read `README.md` for the architecture. Keep these invariants:
 
 * One unum-server process owns the API, env-hub, Vault and browser modules.
-  Run model-generated JavaScript only in disposable `unum-server runtime`
-  children. The parent authorizes all host calls. This is crash isolation,
+  Run agent and capsule backend JavaScript only in disposable
+  `unum-server runtime` children. Sole frontend exception: capsule HTML/CSS/JS
+  may run in an isolated, unprivileged browser context, never in the Unum
+  document. Require explicit owner consent per source revision for browser
+  execution with possible network egress; otherwise keep the inert renderer.
+  Do not expose Unum credentials, arbitrary host calls or privileged bindings.
+  Restrict the bridge to the approved capsule, session, view and revision; disable
+  it on navigation, revocation or disposal. The parent authorizes all host
+  calls. This is crash isolation,
   not a separate OS security boundary. Environment operations go through env-hub.
 * No service mounts a container runtime socket or manages containers.
 * Server persistence must work without PVCs: structured state in SQLite or
@@ -93,7 +100,8 @@ Read `README.md` for the architecture. Keep these invariants:
 * In user-facing text call the assistant Unum and the credential store
   Vault (ko: 볼트, ja: ボールト). A saved JavaScript program running in Unum
   is a capsule (ko: 캡슐, ja: カプセル), distinct from the Unum client and
-  external apps. Use capsule_* tools, the capsule argument and capsule routes
+  external apps. A capsule may have an owner view, tools, or both.
+  Use capsule_* tools, the capsule argument and capsule routes
   and storage names without aliases. Update all three ARB locales together.
 
 ## Client

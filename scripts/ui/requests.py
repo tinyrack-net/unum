@@ -58,8 +58,10 @@ async def wait(page: Page, pred, timeout=120):
 async def send(page: Page, text: str):
     await sem(page).get_by_role("textbox", name="Message Unum").click()
     await page.wait_for_timeout(200)
-    await page.keyboard.type(text)
-    await page.keyboard.press("Enter")
+    # Insert the complete mock script as one edit; per-key typing can trigger
+    # composer suggestions halfway through a fixture and consume Enter.
+    await page.keyboard.insert_text(text)
+    await sem(page).get_by_role("button", name="Send", exact=True).click()
 
 
 async def shots(page: Page, name: str, measure=None):

@@ -40,7 +40,7 @@ void main() {
           ':unknown',
           'skills/:id',
           'notes/:id',
-          'capsules/:name',
+          'capsules/:id',
           'scheduled-tasks/browse',
           'scheduled-tasks/:task',
           'scheduled-tasks/:task/edit',
@@ -53,7 +53,7 @@ void main() {
 
   test('each category and collection state is reachable in the offline demo', () {
     final routes = Scenario.all.map((s) => s.route).toSet();
-    for (final category in SettingsCategory.values) {
+    for (final category in SettingsCategory.destinations) {
       expect(routes, contains(Routes.settingsCategory(category)));
     }
     for (final slug in [
@@ -68,7 +68,7 @@ void main() {
       'environments',
     ]) {
       final id = slug == 'environments' ? 'env.default' : 'settings.$slug';
-      expect(Scenario.find(id)?.route, '/settings/$slug');
+      expect(Scenario.find(id)?.route, slug == 'capsules' ? Routes.capsules : '/settings/$slug');
       expect(
         availableFlags(id),
         containsAll([DemoFlag.loading, DemoFlag.error, DemoFlag.longNames]),
@@ -76,7 +76,7 @@ void main() {
       );
       // The signed-in user always has at least the current session.
       if (slug != 'account') {
-        final browse = slug == 'notes' || slug == 'files' || slug == 'scheduled-tasks';
+        final browse = slug == 'capsules' || slug == 'notes' || slug == 'files' || slug == 'scheduled-tasks';
         expect(
           Scenario.find(slug == 'environments' ? 'env.empty' : '$id.empty')?.route,
           browse ? '/$slug' : '/settings/$slug',
@@ -92,6 +92,7 @@ void main() {
       'asset_documents': 'Dialog Danger Drawer',
       'browser_page': 'Danger',
       'capsules_page': 'Zone',
+      'capsule_create': 'Dialog',
       'command_center': 'Dialog Menu',
       'document_toolbar': 'Menu Dialog Menu',
       'environments_page': 'Danger Editor Viewer Editor Danger Menu',
@@ -100,15 +101,17 @@ void main() {
       'local_mcp': 'Editor Danger Menu Select',
       'mcp_page': 'Editor Editor Danger Menu Select',
       'notes_page': 'Danger Select Select',
+      'pod_management': 'Menu Dialog Select Select Dialog Danger Dialog Danger Danger Danger Select Select',
+      'pods_page': 'Danger Danger',
       'policy_page': 'Select Danger',
       'provider_dialog': 'Danger Select Select',
-      'schedules_page': 'Select Select Zone',
+      'schedules_page': 'Select Zone',
       'settings_page': 'Editor Danger Danger Editor Menu',
       'skill_files': 'Menu Menu Danger Dialog Select',
       'skills_page': 'Danger Dialog Dialog Danger',
       'vault_page': 'Danger Editor Menu',
       '../editor': 'AlertDialog',
-      '../settings_framework': 'AlertDialog',
+      '../settings_framework': 'Menu AlertDialog',
       '../device/updates': 'AlertDialog',
       '../files/viewer': 'Viewer',
       '../files/viewer_info': 'Drawer Dialog',
@@ -130,9 +133,21 @@ void main() {
       if (!source.startsWith('../')) {
         expect(
           code,
-          isNot(matches(RegExp(r'\b(?:PageBody|TRCard|TRListCard|showTRAlertDialog)\s*[<(]'))),
+          isNot(matches(RegExp(r'\b(?:PageBody|TRListCard|showTRAlertDialog)\s*[<(]'))),
           reason: source,
         );
+        // Note previews and their matching loading tiles are grid cards, not settings rows.
+        final cards = RegExp(r'\bTRCard\s*[<(]');
+        final sections = switch (source) {
+          'notes_page' => code.split('class _NoteGrid '),
+          'capsule_grid' => code.split('class _CapsuleGrid '),
+          _ => [code],
+        };
+        expect(sections.first, isNot(matches(cards)), reason: source);
+        if (source == 'notes_page' || source == 'capsule_grid') {
+          expect(sections, hasLength(2));
+          expect(cards.allMatches(sections.last), hasLength(2));
+        }
         if (code.contains('Editing(')) {
           expect(code, contains('SettingsEditorController'), reason: source);
           expect(code, contains('protect(widget.session,'), reason: source);

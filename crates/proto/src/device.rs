@@ -58,6 +58,20 @@ pub enum DeviceToCore {
     Tools {
         tools: Vec<DeviceTool>,
     },
+    /// Independent local opt-in after Hello, never a tool capability.
+    CaptureAvailable {
+        enabled: bool,
+    },
+    CaptureRequest {
+        id: Uuid,
+        packet: String,
+    },
+    CaptureResult {
+        id: Uuid,
+        ok: bool,
+        jpeg: String,
+        info: serde_json::Value,
+    },
     /// Answer to [`CoreToDevice::Call`].
     Result {
         id: Uuid,
@@ -76,6 +90,18 @@ pub enum CoreToDevice {
         id: Uuid,
         tool: String,
         arguments: serde_json::Value,
+    },
+    /// One offline view; only public frontend files and test actions.
+    CaptureStart {
+        id: Uuid,
+        bundle: serde_json::Value,
+        width: u32,
+        height: u32,
+        dark: bool,
+    },
+    CaptureReply {
+        id: Uuid,
+        reply: String,
     },
     /// The turn was stopped; the device may abandon the call.
     Cancel {
@@ -120,6 +146,26 @@ pub struct DeviceUpdateResponse {
 mod tests {
     use super::*;
     use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn capture_is_separate_from_hello_and_tool_calls() {
+        let id = Uuid::nil();
+        for frame in [
+            json!({"type":"capture_available","enabled":true}),
+            json!({"type":"capture_request","id":id,"packet":"[1,\"GET\",\"/api/a\",null,null]"}),
+            json!({"type":"capture_result","id":id,"ok":true,"jpeg":"abc","info":{"dark":true}}),
+            json!({"type":"capture_result","id":id,"ok":false,"jpeg":"","info":{}}),
+        ] {
+            assert_eq!(to_value(from_value::<DeviceToCore>(frame.clone()).unwrap()).unwrap(), frame);
+        }
+        for frame in [
+            json!({"type":"capture_start","id":id,"bundle":{"internet":false},"width":390,"height":844,"dark":true}),
+            json!({"type":"capture_reply","id":id,"reply":"[200,\"text/plain\",\"ok\"]"}),
+            json!({"type":"cancel","id":id}),
+        ] {
+            assert_eq!(to_value(from_value::<CoreToDevice>(frame.clone()).unwrap()).unwrap(), frame);
+        }
+    }
 
     #[test]
     fn device_update_wire_contract() {

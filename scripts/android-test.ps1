@@ -43,7 +43,7 @@ function Accept-SystemPrompt {
 Set-Location (Split-Path $PSScriptRoot -Parent)
 Set-Location app
 flutter pub get 2>&1 | Out-Null
-cmd /c "flutter build apk --flavor play --debug --target-platform android-x64 -t integration_test/android_test.dart --dart-define=UNUM_TEST_BASE=http://10.0.2.2:$Port 2>&1" | Select -Last 1 | Out-Null
+cmd /c "flutter build apk --flavor play --debug --target-platform android-x64 -t integration_test/android_test.dart --dart-define=UNUM_TEST_BASE=http://10.0.2.2:$Port 2>&1" | Select -Last 25
 Need 'apk build'
 & $adb install -r -g build\app\outputs\flutter-apk\app-play-debug.apk | Out-Null; Need 'install'
 & $adb logcat -c
@@ -56,13 +56,34 @@ $log = @()
 for ($i = 0; $i -lt 120; $i++) {
   # UIAutomator toggles accessibility while dumping the view hierarchy.
   # Do not start it during layout tests: their semantics handles must stay stable.
-  if ($i % 3 -eq 0 -and ($log -match 'resource sync:')) { Accept-SystemPrompt }
+  if ($i % 3 -eq 0 -and ($log -match 'resource sync:')) {
+    # Avoid opening a UIAutomator accessibility session while Flutter is
+    # finishing the test if Android is not showing a system prompt.
+    $focused = & $adb shell dumpsys window | Select-String 'mCurrentFocus='
+    if ($focused -match 'permissioncontroller|com.google.android.gms') { Accept-SystemPrompt }
+  }
   $log = & $adb logcat -d -s flutter:I
+  if (!$captured -and ($log -match 'native pod round trip')) {
+    $captured = $true
+    if ((& $adb shell dumpsys window | Select-String 'mCurrentFocus=.*net.tinyrack.unum')) {
+      $capture = New-Object System.Diagnostics.Process
+      $capture.StartInfo.FileName = $adb
+      $capture.StartInfo.Arguments = "-s $env:ANDROID_SERIAL exec-out screencap -p"
+      $capture.StartInfo.UseShellExecute = $false
+      $capture.StartInfo.RedirectStandardOutput = $true
+      if ($capture.Start()) {
+        $image = [IO.File]::Create("$PSScriptRoot\..\pod-android.png")
+        try { $capture.StandardOutput.BaseStream.CopyTo($image) } finally { $image.Dispose() }
+        $capture.WaitForExit()
+      }
+      $capture.Dispose()
+    }
+  }
   if ($log -match 'All tests passed|Some tests failed') { break }
   Start-Sleep 1
 }
 Stop-Job $feed; Remove-Job $feed -Force
-$log | Select-String -Pattern 'All tests passed|Some tests failed|Expected|Actual|reason|Exception|finder|resource sync|package:unum_app|integration_test.*dart' | % { $_.Line }
+$log | Select-String -Pattern 'All tests passed|Some tests failed|Expected|Actual|SemanticsHandle|reason|Exception|finder|native pod|Native Pod|resource sync|package:unum_app|integration_test.*dart' | % { $_.Line }
 & $adb shell am force-stop net.tinyrack.unum | Out-Null
 if ($log -match 'All tests passed') { 'ok   android test'; exit 0 }
 if (-not ($log -match 'tests failed')) { 'FAIL android test: no result within 120 s' }

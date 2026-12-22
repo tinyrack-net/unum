@@ -706,6 +706,7 @@ class _LibraryNavigation extends StatelessWidget {
         ),
         for (final (path, icon, label) in [
           (Routes.notes, LucideIcons.notebook, l.notesTitle),
+          (Routes.capsules, LucideIcons.blocks, l.settingsCapsules),
           (Routes.schedules, LucideIcons.calendarClock, l.schedulesTitle),
           (Routes.files, LucideIcons.folder, l.settingsFiles),
         ])

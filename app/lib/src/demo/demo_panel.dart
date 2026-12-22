@@ -51,9 +51,13 @@ class Scenario {
     Scenario('chat.error', '/c/demo', (l) => l.demoError),
     Scenario('chat.attachments', '/c/demo', (l) => l.demoAttachments),
     Scenario('chat.history', '/c/demo', (_) => 'Paged history'),
+    Scenario('chat.capsule', '/c/demo', (l) => l.settingsCapsules),
     Scenario('chat.tools', '/c/demo', (l) => l.demoTools),
     Scenario('chat.agents', '/c/demo', (l) => l.settingsSubagents),
     Scenario('chat.context', '/c/demo', (l) => l.chatContext),
+    Scenario('settings.capsules', Routes.capsules, (l) => l.settingsCapsules),
+    Scenario('settings.capsules.empty', Routes.capsules, (l) => '${l.settingsCapsules} · ${l.demoEmpty}'),
+    Scenario('capsules.counter', Routes.capsule('counter-0'), (l) => '${l.settingsCapsules} · Counter'),
     Scenario('model.create', '/settings/model', (l) => l.providerAdd),
     Scenario('model.edit', '/settings/model', (l) => l.providerEdit),
     Scenario('mcp.create', '/settings/mcp', (l) => l.mcpAddServer),
@@ -85,7 +89,7 @@ class Scenario {
     Scenario('settings.files.browse', Routes.files, (l) => l.manageFiles),
     Scenario('settings.scheduled-tasks.browse', Routes.schedules, (l) => l.schedulesTitle),
     Scenario('settings.archive.browse', Routes.viewer(SettingsCategory.archive), (l) => l.manageArchive),
-    for (final category in SettingsCategory.values)
+    for (final category in SettingsCategory.destinations)
       if (category != SettingsCategory.environments)
         Scenario('settings.${category.slug}', Routes.settingsCategory(category), category.label),
     for (final category in [
@@ -95,7 +99,6 @@ class Scenario {
       SettingsCategory.mcp,
       SettingsCategory.scheduledTasks,
       SettingsCategory.files,
-      SettingsCategory.capsules,
     ])
       Scenario(
         'settings.${category.slug}.empty',

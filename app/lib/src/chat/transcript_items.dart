@@ -59,6 +59,26 @@ class _ToolItem extends _Item {
   void finish(bool? success, String result) {
     ok = success;
     output = result;
+    savedPod = null;
+    // Links are derived from the committed result, never from prose or pending calls.
+    if (name == 'capsule_save' && success == true && result.length <= 4096) {
+      try {
+        final pod = PodSummary.fromJson(jsonDecode(result));
+        if (arguments case {'capsule': String requested, 'revision': int previous}
+            when requested == pod.id &&
+                previous >= 0 &&
+                pod.revision == previous + 1 &&
+                RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$').hasMatch(pod.id) &&
+                pod.title.trim().isNotEmpty &&
+                pod.title.length <= 200) {
+          savedPod = pod;
+        }
+      } on TypeError {
+        // Malformed optional summary fields must not break the transcript.
+      } on FormatException {
+        // Truncated or older results remain ordinary tool rows.
+      }
+    }
     // A successful transport can carry a failed test report.
     if (success == true && name == 'dry_run') {
       try {
@@ -75,6 +95,7 @@ class _ToolItem extends _Item {
   final Object? arguments;
   bool? ok;
   String? output;
+  PodSummary? savedPod;
 
   // ListView recycles off-screen rows. Keep explicit choices with the call,
   // including when a second call turns an open single row into a group.

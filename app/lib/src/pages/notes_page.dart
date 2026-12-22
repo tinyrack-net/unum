@@ -530,44 +530,17 @@ class _NoteGrid extends StatelessWidget {
   final ValueChanged<Note>? open;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) {
-      const gap = TRSpacing.medium;
-      final target = box.maxWidth < TRBreakpoints.compact
-          ? TRMeasurements.measureSm
-          : TRMeasurements.measureMd;
-      final columns = ((box.maxWidth + gap) ~/ (target + gap)).clamp(1, 4);
-      final width = (box.maxWidth - gap * (columns - 1)) / columns;
-      final height = MediaQuery.textScalerOf(context)
-          .scale(width.clamp(TRMeasurements.measureSm, TRMeasurements.measureMd));
-      final count = notes?.length ?? columns * 2;
-      Widget tile(int i) {
-        if (i >= count) return const SizedBox.shrink();
-        return AspectRatio(
-          aspectRatio: width / height,
-          child: notes == null
-              ? const TRCard(
-                  padding: TRCardPadding.md,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [LoadingLine(.65), LoadingLine(.96), LoadingLine(.82), LoadingLine(.4)],
-                  ),
-                )
-              : _NotePreview(note: notes![i], onOpen: () => open!(notes![i])),
-        );
-      }
-
-      return Column(
-        spacing: gap,
-        children: [
-          for (var start = 0; start < count; start += columns)
-            Row(
-              spacing: gap,
-              children: [for (var i = 0; i < columns; i++) Expanded(child: tile(start + i))],
+  Widget build(BuildContext context) => TRPreviewGrid(
+    itemCount: notes?.length,
+    itemBuilder: (context, i) => notes == null
+        ? const TRCard(
+            padding: TRCardPadding.md,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [LoadingLine(.65), LoadingLine(.96), LoadingLine(.82), LoadingLine(.4)],
             ),
-        ],
-      );
-    },
+          )
+        : _NotePreview(note: notes![i], onOpen: () => open!(notes![i])),
   );
 }
 

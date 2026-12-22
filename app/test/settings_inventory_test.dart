@@ -21,7 +21,6 @@ const _destinations = {
   SettingsCategory.subagents: 'subagents',
   SettingsCategory.notes: 'notes',
   SettingsCategory.scheduledTasks: 'scheduled-tasks',
-  SettingsCategory.capsules: 'capsules',
   SettingsCategory.environments: 'environments',
   SettingsCategory.mcp: 'mcp',
   SettingsCategory.files: 'files',
@@ -152,6 +151,29 @@ void main() {
     await t.pumpAndSettle();
   });
 
+  test('capsules are absent from settings and settings search', () {
+    final session = _Session();
+    addTearDown(session.dispose);
+    for (final locale in AppLocalizations.supportedLocales) {
+      final l = lookupAppLocalizations(locale);
+      for (final query in [
+        '',
+        l.settingsCapsules,
+        l.capsuleImport,
+        l.capsuleExport,
+        l.capsuleHistory,
+        l.capsuleRestore,
+        l.capsuleOpen,
+        l.capsuleInternet,
+        l.capsulePersonalData,
+      ]) {
+        expect(
+          SettingsCategoryList(session: session, query: query).matches(SettingsCategory.capsules, l),
+          isFalse,
+        );
+      }
+    }
+  });
   testWidgets('delegation can be disabled and re-enabled', (t) async {
     final session = _Session();
     addTearDown(session.dispose);
@@ -452,7 +474,7 @@ void main() {
   });
 
   test('every settings destination has a unique, stable deep link', () {
-    expect(_destinations.keys, unorderedEquals(SettingsCategory.values));
+    expect(_destinations.keys, unorderedEquals(SettingsCategory.destinations));
     expect(_destinations.values.toSet(), hasLength(_destinations.length));
     for (final entry in _destinations.entries) {
       expect(Routes.settingsCategory(entry.key), '/settings/${entry.value}');

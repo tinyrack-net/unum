@@ -55,7 +55,7 @@ const listPaths = {
   'settings.mcp': '/api/mcp',
   'settings.archive': '/api/conversations/archived',
   'settings.files': '/api/files',
-  'settings.capsules': '/api/capsules',
+  'settings.capsules': '/api/capsules/-/library',
   'settings.vault': '/api/vault/secrets',
   'settings.scheduled-tasks': '/api/schedules',
   'settings.account': '/api/sessions',

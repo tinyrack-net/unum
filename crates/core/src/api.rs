@@ -114,6 +114,15 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/mcp/{id}/token", axum::routing::put(set_mcp_token))
         .route("/mcp/{id}/refresh", post(refresh_mcp))
         .route("/mcp/{id}/connect", post(connect_mcp))
+        .route("/capsules/-/library", get(list_pods))
+        .route("/capsules/-/import", post(import_pod))
+        .route("/capsules/{name}/manage", post(manage_pod))
+        .route("/capsules/{name}/history", get(pod_history))
+        .route("/capsules/{name}/source", get(pod_revision))
+        .route("/capsules/{name}/permissions", put(pod_permission))
+        .route("/capsules/{name}/browser", get(pod_browser).post(pod_browser_http))
+        .route("/capsules/{name}/http", post(pod_http))
+        .route("/capsules/{name}/run", post(run_pod))
         .route("/capsules", get(list_capsules))
         .route("/capsules/{name}", get(capsule_info).delete(uninstall_capsule))
         .route("/capsules/{name}/reset", post(reset_capsule))
@@ -416,12 +425,11 @@ async fn list_models(app: &App, client: LlmClient) -> ApiResult<Vec<String>> {
         .await
         .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "the LLM server did not answer"))?
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("could not list models: {e:#}")))?;
-    // Remember reported windows across restarts; a failed write only
-    // loses the hint.
-    let windows: Vec<(String, usize)> =
-        models.iter().filter_map(|(id, n)| n.map(|n| (client.window_key(id), n))).collect();
-    let _ = app.models.record_windows(windows).await;
-    Ok(Json(models.into_iter().map(|(id, _)| id).collect()))
+    // Discovery metadata is a hint; failure to persist it must not hide models.
+    let limits: Vec<_> =
+        models.iter().map(|(id, window, output)| (client.window_key(id), *window, *output)).collect();
+    let _ = app.models.record_limits(limits).await;
+    Ok(Json(models.into_iter().map(|(id, _, _)| id).collect()))
 }
 
 async fn login(State(app): State<AppState>, Json(req): Json<LoginRequest>) -> ApiResult<AuthResponse> {
@@ -621,6 +629,7 @@ async fn turn_deps_with_instructions(
     instructions: unum_proto::instructions::Instructions,
 ) -> anyhow::Result<chat::TurnDeps> {
     Ok(chat::TurnDeps {
+        session: None,
         instructions,
         server: app.clone(),
         hub: app.hub.clone(),
@@ -848,7 +857,7 @@ async fn activity_events(
 
 async fn ws_handler(
     State(app): State<AppState>,
-    _: Authed,
+    Authed(session): Authed,
     Extension(context_updates): Extension<tokio::sync::watch::Sender<()>>,
     Extension(changes): Extension<ConversationChanges>,
     axum::extract::Query(options): axum::extract::Query<ChatOptions>,
@@ -858,6 +867,7 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| {
         chat_session(
             app,
+            session.id,
             socket,
             changes,
             context_updates.subscribe(),
@@ -920,6 +930,7 @@ impl CompactChat {
 /// task (see [`chat`]), so closing the socket does not cancel a reply.
 async fn chat_session(
     app: AppState,
+    session: Uuid,
     socket: WebSocket,
     mut archive_changes: broadcast::Receiver<()>,
     mut changes: tokio::sync::watch::Receiver<()>,
@@ -1120,7 +1131,9 @@ async fn chat_session(
             }
             Ok(ClientToCore::QueueAdd { id, text, attachments, steer }) => {
                 let message = match &current {
-                    Some(c) => c.queue_add(id, text, attachments, steer).await.err().map(|e| e.to_string()),
+                    Some(c) => {
+                        c.queue_add(id, text, attachments, steer, session).await.err().map(|e| e.to_string())
+                    }
                     None => Some("No conversation is open.".into()),
                 };
                 if message.is_none()
@@ -1212,13 +1225,14 @@ async fn chat_session(
                     },
                 };
                 let llm = llm_for(conv.id);
-                let deps = match turn_deps(&app, &conv, llm).await {
+                let mut deps = match turn_deps(&app, &conv, llm).await {
                     Ok(d) => d,
                     Err(e) => {
                         send_error(e.to_string()).await;
                         continue;
                     }
                 };
+                deps.session = Some(session);
                 if let Err(e) = chat::start_turn(conv, deps, text, command, route, attachments).await {
                     send_error(format!("{e:#}")).await;
                 }
@@ -1397,10 +1411,25 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
     info!(device = %session.name, %platform, "device online");
     let id = app.devices.connect((session.id, &session.name), platform, app_version, update_state, tools, tx);
     app.store.db.changed("sessions");
+    // A sign-out can race the initial hello after the HTTP upgrade.
+    if !matches!(
+        sqlx::query("SELECT 1 FROM sessions WHERE id=$1")
+            .bind(session.id.to_string())
+            .fetch_optional(&app.store.db.pool)
+            .await,
+        Ok(Some(_))
+    ) {
+        app.devices.disconnect(id);
+        return;
+    }
+    let devices = app.devices.clone();
     // The writer ends when the registry drops this connection (session
     // revoked, signed out); that ends the socket too.
     let mut writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
+            if !devices.may_send_capture(id, &msg) {
+                continue;
+            }
             let Ok(text) = serde_json::to_string(&msg) else { continue };
             if sink.send(Message::Text(text.into())).await.is_err() {
                 break;
@@ -1428,10 +1457,17 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
                 app.devices.set_update_state(id, update_state);
                 app.store.db.changed("sessions");
             }
+            Ok(DeviceToCore::CaptureAvailable { enabled }) => app.devices.capture_available(id, enabled),
+            Ok(DeviceToCore::CaptureRequest { id: call, packet }) => {
+                app.devices.capture_request(id, call, packet)
+            }
+            Ok(DeviceToCore::CaptureResult { id: call, ok, jpeg, info }) => {
+                app.devices.capture_result(id, call, ok, jpeg, info)
+            }
             Ok(DeviceToCore::Tools { tools }) => app.devices.set_tools(id, tools),
             Ok(DeviceToCore::Result { id: call, ok, output }) => app.devices.result(id, call, ok, output),
             Ok(DeviceToCore::Hello { .. }) => {}
-            Err(e) => warn!("bad device message: {e}"),
+            Err(_) => warn!("bad device message"),
         }
     }
     app.devices.disconnect(id);
@@ -1492,8 +1528,124 @@ fn bad_request(e: anyhow::Error) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"))
 }
 
+async fn list_pods(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<unum_proto::pods::PodSummary>> {
+    Ok(Json(app.runtime.pods().await?))
+}
+
+fn pod_error(e: anyhow::Error) -> ApiError {
+    if e.is::<crate::runtime::pods::Changed>() {
+        ApiError::new(StatusCode::CONFLICT, "Capsule changed; reload")
+    } else {
+        ApiError::new(StatusCode::BAD_REQUEST, "Capsule unavailable or operation not permitted")
+    }
+}
+
+// Consent is an explicit owner action, never part of portable source. An
+// older client that did not show the warning leaves first-open consent pending.
+fn execution_consent(headers: &axum::http::HeaderMap) -> bool {
+    headers.get("x-unum-capsule-execution").is_some_and(|v| v == "allow")
+}
+async fn import_pod(
+    headers: axum::http::HeaderMap,
+    State(app): State<AppState>,
+    _: Authed,
+    Json(source): Json<unum_proto::pods::PodExport>,
+) -> ApiResult<unum_proto::pods::PodSummary> {
+    Ok(Json(app.runtime.import_pod(source, execution_consent(&headers)).await.map_err(pod_error)?))
+}
+
+async fn manage_pod(
+    headers: axum::http::HeaderMap,
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(change): Json<unum_proto::pods::PodManage>,
+) -> Result<Response, ApiError> {
+    Ok(match app.runtime.manage_pod(&id, change, execution_consent(&headers)).await.map_err(pod_error)? {
+        Some(summary) => Json(summary).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
+}
+
+async fn pod_history(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let history = app.runtime.pod_history(&id).await.map_err(pod_error)?;
+    Ok(([("cache-control", "no-store")], Json(history)).into_response())
+}
+
+async fn pod_revision(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<unum_proto::pods::PodRevisionQuery>,
+) -> Result<Response, ApiError> {
+    let source = app.runtime.pod_revision(&id, query.revision).await.map_err(pod_error)?;
+    Ok(([("cache-control", "no-store")], Json(source)).into_response())
+}
+
+async fn pod_permission(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(change): Json<unum_proto::pods::PodPermission>,
+) -> Result<StatusCode, ApiError> {
+    app.runtime.set_pod_permission(&id, change, &app.store.policy().await?).await.map_err(pod_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Always JSON, never reflect guest status, content type, cookies or HTML onto Unum's origin.
+async fn pod_browser(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<unum_proto::pods::PodBrowserQuery>,
+) -> Result<Response, ApiError> {
+    let bundle = app.runtime.pod_browser(&id, query.revision).await.map_err(pod_error)?;
+    Ok(([("cache-control", "no-store")], Json(bundle)).into_response())
+}
+
+async fn pod_browser_http(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(input): Json<unum_proto::pods::PodHttpInput>,
+) -> ApiResult<unum_proto::pods::PodHttpOutput> {
+    Ok(Json(
+        app.runtime
+            .pod_http(&app, &id, input, crate::runtime::pods::Access::Browser)
+            .await
+            .map_err(pod_error)?,
+    ))
+}
+
+async fn pod_http(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(input): Json<unum_proto::pods::PodHttpInput>,
+) -> ApiResult<unum_proto::pods::PodHttpOutput> {
+    Ok(Json(
+        app.runtime
+            .pod_http(&app, &id, input, crate::runtime::pods::Access::Owner(&app.store.policy().await?))
+            .await
+            .map_err(pod_error)?,
+    ))
+}
+
+async fn run_pod(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(id): Path<String>,
+    Json(input): Json<unum_proto::pods::PodInput>,
+) -> ApiResult<unum_proto::pods::PodView> {
+    Ok(Json(app.runtime.run_pod(&app, &id, input, &app.store.policy().await?).await.map_err(pod_error)?))
+}
+
 async fn list_capsules(State(app): State<AppState>, _: Authed) -> ApiResult<Vec<String>> {
-    Ok(Json(app.runtime.capsule_names().await?))
+    Ok(Json(app.runtime.schedulable_capsules().await?))
 }
 async fn capsule_info(
     State(app): State<AppState>,
@@ -2064,7 +2216,7 @@ fn branch_error(err: anyhow::Error) -> ApiError {
 
 async fn regenerate_conversation(
     State(app): State<AppState>,
-    _: Authed,
+    Authed(session): Authed,
     Path(id): Path<Uuid>,
     Json(req): Json<unum_proto::client::BranchRequest>,
 ) -> ApiResult<ConversationSummary> {
@@ -2075,11 +2227,14 @@ async fn regenerate_conversation(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown conversation"))?;
     // A disconnected HTTP client must not cancel a rewrite between swapping
     // the live state, committing it, and starting the turn.
-    tokio::spawn(async move { regenerate(app, source, req).await }).await.map_err(anyhow::Error::from)?
+    tokio::spawn(async move { regenerate(app, session.id, source, req).await })
+        .await
+        .map_err(anyhow::Error::from)?
 }
 
 async fn regenerate(
     app: AppState,
+    session: Uuid,
     source: Arc<Conversation>,
     req: unum_proto::client::BranchRequest,
 ) -> ApiResult<ConversationSummary> {
@@ -2091,7 +2246,8 @@ async fn regenerate(
         context_window: m.context_window,
     });
     let (llm, model) = resolve_model(&app, Some(&source), selection).await.map_err(anyhow::Error::msg)?;
-    let deps = turn_deps(&app, &source, llm(id)).await?;
+    let mut deps = turn_deps(&app, &source, llm(id)).await?;
+    deps.session = Some(session);
     plan.start(model).await?;
     let summary = source.summary();
     tokio::spawn(async move {

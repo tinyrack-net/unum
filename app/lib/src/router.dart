@@ -208,7 +208,7 @@ class _BootLoading extends StatelessWidget {
 ///
 /// * `/` new chat, `/c/<id>` a conversation (global or in a project)
 /// * `/p/<id>` new chat in a project
-/// * `/notes`, `/files`, `/scheduled-tasks` and their detail pages
+/// * `/notes`, `/capsules`, `/files`, `/scheduled-tasks` and their detail pages
 /// * `/settings` category list (phones) or the first category (wide)
 /// * `/settings/<category>`
 /// * `/connect`, `/setup`, `/login` before sign-in
@@ -218,12 +218,16 @@ abstract final class Routes {
   static String conversation(String id) => '/c/$id';
   static String project(String id) => '/p/$id';
   static const notes = '/notes';
+  static const capsules = '/capsules';
+  static String capsule(String id) => '$capsules/${Uri.encodeComponent(id)}';
+  static String capsuleManage(String id) => '${capsule(id)}/manage';
   static const files = '/files';
   static const schedules = '/scheduled-tasks';
   static const settings = '/settings';
   static const settingsSearch = '$settings/search';
   static String viewer(SettingsCategory category) => switch (category) {
     SettingsCategory.notes => notes,
+    SettingsCategory.capsules => capsules,
     SettingsCategory.files => files,
     SettingsCategory.scheduledTasks => schedules,
     _ => detail(category, 'browse'),
@@ -257,10 +261,22 @@ GoRoute _detail(
   routes: routes,
   pageBuilder: (context, state) => settingsPage(
     context,
-    key: ValueKey(state.matchedLocation),
+    // A search can open another instance of the current capsule.
+    key: state.extra is CapsuleLaunch ? state.pageKey : ValueKey(state.matchedLocation),
     child: state.uri.path.startsWith('${Routes.search}/')
         ? TRSurface.page(child: SafeArea(child: build(state)))
         : build(state),
+  ),
+);
+
+GoRoute _capsuleDetail(AppSession session, String path) => _detail(
+  session,
+  path,
+  (s) => CapsulesSettings(
+    session: session,
+    name: s.pathParameters['id'],
+    leading: const SettingsUp(),
+    launch: s.extra is CapsuleLaunch ? s.extra as CapsuleLaunch : null,
   ),
 );
 
@@ -288,6 +304,16 @@ List<GoRoute> _libraryRoutes(AppSession session) => [
         ),
         draft: SettingsDraft.note,
       ),
+    ],
+  ),
+  GoRoute(
+    path: Routes.capsules,
+    pageBuilder: (_, state) => NoTransitionPage(
+      key: state.pageKey,
+      child: CapsulesSettings(session: session, leading: HomeShell.menuButton),
+    ),
+    routes: [
+      for (final path in [':id', ':id/manage']) _capsuleDetail(session, path),
     ],
   ),
   GoRoute(
@@ -338,6 +364,11 @@ List<GoRoute> _libraryRoutes(AppSession session) => [
   ),
 ];
 
+List<GoRoute> _legacyCapsules(String prefix) => [
+  GoRoute(path: '${prefix}capsules', redirect: (_, _) => Routes.capsules),
+  GoRoute(path: '${prefix}capsules/:id', redirect: (_, s) => Routes.capsuleManage(s.pathParameters['id']!)),
+];
+
 GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
   // Preserve project scope and escaped IDs on pre-library bookmarks.
   GoRoute legacy(String path) => GoRoute(
@@ -386,14 +417,6 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
             viewer: true,
             autofocus: s.extra == true,
           ),
-        ),
-      ],
-      SettingsCategory.capsules => [
-        _detail(
-          session,
-          ':name',
-          (s) =>
-              CapsulesSettings(session: session, name: s.pathParameters['name'], leading: const SettingsUp()),
         ),
       ],
       _ => [],
@@ -568,22 +591,15 @@ GoRouter buildRouter(AppSession session) {
             'scheduled-tasks/:task',
             (s) => SchedulesPage(session: session, id: s.pathParameters['task'], leading: const SettingsUp()),
           ),
-          _detail(
-            session,
-            'settings/capsules/:name',
-            (s) => CapsulesSettings(
-              session: session,
-              name: s.pathParameters['name'],
-              leading: const SettingsUp(),
-            ),
-          ),
+          _capsuleDetail(session, 'capsules/:id'),
+          ..._legacyCapsules('settings/'),
           _detail(
             session,
             'settings/skills/:id',
             (s) => SkillEditorPage(session: session, id: s.pathParameters['id']!),
             draft: SettingsDraft.skill,
           ),
-          for (final c in SettingsCategory.values)
+          for (final c in SettingsCategory.destinations)
             _detail(
               session,
               'settings/${c.slug}',
@@ -673,7 +689,8 @@ GoRouter buildRouter(AppSession session) {
                       child: SettingsSearchPage(session: session),
                     ),
                   ),
-                  for (final c in SettingsCategory.values) _categoryRoute(session, c),
+                  ..._legacyCapsules(''),
+                  for (final c in SettingsCategory.destinations) _categoryRoute(session, c),
                   GoRoute(
                     path: 'devices',
                     redirect: (_, _) => Routes.settingsCategory(SettingsCategory.account),
@@ -821,4 +838,12 @@ class _UnreachableState extends State<_Unreachable> {
       },
     );
   }
+}
+
+// An explicit user click, never a URL flag or a restored deep link.
+class CapsuleLaunch {
+  CapsuleLaunch(this.id, this.revision);
+  final String id;
+  final int? revision;
+  bool consumed = false;
 }

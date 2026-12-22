@@ -418,7 +418,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         final server = device.server!;
         if (server.url != c.baseUrl || !server.bundled) return false;
         await server.start();
-        if (attempt != _attempt) return false;
+        if (attempt != _attempt || !identical(c, config)) return true;
         if (server.setupCode != null) {
           await open(c.withToken(null));
           return stage != AppStage.unreachable;
@@ -639,6 +639,11 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     await _forgetDeveloper();
     _attempt++;
     signedOut = false;
+    // Drop the capture channel and stop recovery before stopping the child.
+    // Otherwise its disconnect can race a reconnect during server switching.
+    device.link.onOffline = null;
+    _set(AppStage.loading);
+    recovery.reset();
     await device.computer?.signedOut();
     await device.server?.stop();
     await _store.clear();
@@ -1212,7 +1217,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     stage = s;
     // The device connection follows the signed-in session.
     activity.connect(!isDemo && s == AppStage.ready ? api : null);
-    device.link.connectTo(!isDemo && s == AppStage.ready ? config : null);
+    final signedIn = !isDemo && s == AppStage.ready ? config : null;
+    device.link.connectTo(signedIn, host: signedIn?.local == true ? device.server : null);
     notifyListeners();
   }
 }

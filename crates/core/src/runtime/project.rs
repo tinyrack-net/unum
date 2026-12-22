@@ -11,7 +11,7 @@ fn check_sources(files: &BTreeMap<String, String>) -> Result<()> {
     Ok(())
 }
 
-fn ident(s: &str) -> bool {
+pub(super) fn ident(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 26
         && !s.contains("__")
@@ -55,7 +55,7 @@ impl Snapshot {
         Ok(script_digest(&json!([tool, self.files])))
     }
 }
-fn manifest(files: &BTreeMap<String, String>) -> Result<BTreeMap<String, Value>> {
+pub(super) fn manifest(files: &BTreeMap<String, String>) -> Result<BTreeMap<String, Value>> {
     let root: Value = serde_json::from_str(files.get("capsule.json").context("missing capsule.json")?)
         .context("invalid capsule.json")?;
     let tools: BTreeMap<String, Value> =
@@ -87,6 +87,7 @@ impl Snapshot {
     pub(super) fn script(&self, tool: Option<&str>, args: &Value, validate: bool) -> Result<Script> {
         let Some(tool) = tool else {
             ensure!(!self.files.contains_key("capsule.json"), "select a capsule tool");
+            ensure!(!self.has_view, "no capsule tool declared");
             return self.legacy();
         };
         let d = definition(
@@ -104,7 +105,7 @@ impl Snapshot {
             "const fn=(await import({entry}))[{export}]; if(typeof fn !== 'function') throw Error('Missing exported function: '+{entry}+' '+{export});"
         );
         if !validate {
-            code.push_str("return fn(args,{storage,files,fetch,console,tools});");
+            code.push_str("return fn(args,{storage,files,fetch,console,tools,DB});");
         }
         let tests = match d.tests {
             None => String::new(),
@@ -148,6 +149,7 @@ impl Snapshot {
 impl Resources {
     pub async fn save_sources(&self, name: &str, req: unum_proto::runtime::PutCapsuleSources) -> Result<()> {
         let mut s = self.snapshot(name).await?;
+        ensure!(!s.has_view, "use capsule_save for interactive capsules");
         ensure!(
             req.revision == s.revision && req.source_id == script_digest(&json!(s.files)),
             "capsule changed; read again"
@@ -176,26 +178,13 @@ impl Resources {
             s.files.insert("script.json".into(), serde_json::to_string(&script)?);
             check_sources(&s.files)?;
         }
-        let mut tx = self.db.pool.begin().await?;
-        let changed = sqlx::query(
-            "UPDATE capsules SET generation=$1,revision=revision+1 WHERE name=$2 AND generation=$3",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(name)
-        .bind(s.generation)
-        .execute(&mut *tx)
-        .await?;
+        self.write_automation(name, &s).await
+    }
+    async fn write_automation(&self, name: &str, s: &Snapshot) -> Result<()> {
+        ensure!(!s.has_view, "use capsule_save for interactive capsules");
+        let changed=sqlx::query("UPDATE capsule_projects SET files=$1,revision=revision+1 WHERE id=$2 AND has_view=0 AND (epoch || ':' || revision || ':' || generation)=$3")
+        .bind(serde_json::to_string(&s.files)?).bind(name).bind(&s.generation).execute(&self.db.pool).await?;
         ensure!(changed.rows_affected() == 1, "capsule changed; read again");
-        sqlx::query("DELETE FROM capsule_files WHERE capsule=$1").bind(name).execute(&mut *tx).await?;
-        for (p, src) in s.files {
-            sqlx::query("INSERT INTO capsule_files(capsule,path,content) VALUES($1,$2,$3)")
-                .bind(name)
-                .bind(p)
-                .bind(src)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
         self.db.changed("capsules");
         Ok(())
     }
@@ -236,25 +225,30 @@ impl Resources {
         Ok((digest, pins))
     }
     pub async fn capsule_specs(&self) -> Result<Vec<ToolSpec>> {
+        self.specs_filtered(false).await
+    }
+    pub(super) async fn isolated_capsule_tools(&self) -> Result<Vec<String>> {
+        Ok(self.specs_filtered(true).await?.into_iter().map(|s| s.function.name).collect())
+    }
+    async fn specs_filtered(&self, isolated: bool) -> Result<Vec<ToolSpec>> {
         let mut specs = Vec::new();
-        // Discovery needs manifest text and entry paths only, never module source or private state.
-        let rows: Vec<(String, String, String)> = sqlx::query_as(
-            "SELECT f.capsule, f.path, CASE WHEN f.path='capsule.json' THEN f.content ELSE '' END
-             FROM capsule_files f ORDER BY f.capsule, f.path",
-        )
-        .fetch_all(&self.db.pool)
-        .await?;
-        let mut catalog = BTreeMap::<String, BTreeMap<String, String>>::new();
-        for (capsule, path, content) in rows {
-            catalog.entry(capsule).or_default().insert(path, content);
-        }
-        for (capsule, files) in catalog {
+        // Parse manifests without evaluating user code or loading KV and DB.
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT id,files FROM capsule_projects ORDER BY id")
+            .fetch_all(&self.db.pool)
+            .await?;
+        for (capsule, raw_files) in rows {
+            let files: BTreeMap<String, String> = serde_json::from_str(&raw_files)?;
             if !ident(&capsule) {
                 continue;
             }
             let Ok(tools) = manifest(&files) else { continue };
             for (name, raw) in tools {
                 let Ok(d) = definition(&files, &name, raw) else { continue };
+                if isolated
+                    && !(d.read.is_empty() && d.write.is_empty() && d.fetch.is_empty() && d.calls.is_empty())
+                {
+                    continue;
+                }
                 if jsonschema::validator_for(&d.input_schema).is_err() {
                     continue;
                 }
@@ -274,18 +268,9 @@ impl Resources {
         let name = field(args, "capsule")?;
         if op == "capsule_create" {
             ensure!(ident(name), "use 1–26 letters, numbers, hyphens or single internal underscores");
-            let mut tx = self.db.pool.begin().await?;
-            sqlx::query("INSERT INTO capsules(name,generation) VALUES($1,$2)")
-                .bind(name)
-                .bind(Uuid::new_v4().to_string())
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("INSERT INTO capsule_files(capsule,path,content) VALUES($1,'capsule.json',$2)")
-                .bind(name)
-                .bind(r#"{"tools":{}}"#)
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
+            let created=sqlx::query("INSERT INTO capsule_projects(id,title,code,files,epoch,has_view) SELECT $1,$1,'',$2,$3,0 WHERE NOT EXISTS(SELECT 1 FROM capsule_ids WHERE id=$1)")
+                .bind(name).bind(json!({"capsule.json":"{\"tools\":{}}"}).to_string()).bind(Uuid::new_v4().to_string()).execute(&self.db.pool).await?;
+            ensure!(created.rows_affected() == 1, "reserved capsule name");
             self.db.changed("capsules");
             return Ok(json!({"revision":1}));
         }
@@ -296,12 +281,15 @@ impl Resources {
         }
         let mut s = self.snapshot(name).await?;
         if op == "capsule_validate" {
+            if s.has_view && !s.files.contains_key("capsule.json") {
+                return Ok(json!({"ok":true,"tools":[],"hint":"Use capsule_preview for request handlers"}));
+            }
             return s.validate().await;
         }
+        ensure!(!s.has_view, "use capsule_save for interactive capsules");
         let p = path(field(args, "path")?)?;
         let current = || s.files.get(p).context("file not found");
         let content = match op {
-            "capsule_read" => return Ok(json!({"content":current()?,"revision":s.revision})),
             "capsule_write" => Some(field(args, "content")?.to_owned()),
             "capsule_edit" => {
                 let old = field(args, "oldText")?;
@@ -328,27 +316,25 @@ impl Resources {
                 "file or capsule too large"
             );
         }
-        let mut tx = self.db.pool.begin().await?;
-        let changed = sqlx::query(
-            "UPDATE capsules SET generation=$1,revision=revision+1 WHERE name=$2 AND generation=$3",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(name)
-        .bind(s.generation)
-        .execute(&mut *tx)
-        .await?;
-        ensure!(changed.rows_affected() == 1, "capsule changed; read again");
         if let Some(src) = content {
-            sqlx::query("INSERT INTO capsule_files(capsule,path,content) VALUES($1,$2,$3) ON CONFLICT(capsule,path) DO UPDATE SET content=excluded.content").bind(name).bind(p).bind(src).execute(&mut *tx).await?;
-        } else {
-            sqlx::query("DELETE FROM capsule_files WHERE capsule=$1 AND path=$2")
-                .bind(name)
-                .bind(p)
-                .execute(&mut *tx)
-                .await?;
+            s.files.insert(p.to_owned(), src);
         }
-        tx.commit().await?;
-        self.db.changed("capsules");
+        self.write_automation(name, &s).await?;
         Ok(json!({"revision":s.revision+1}))
     }
+}
+
+// A view may opt into the same statically declared tools as an automation.
+pub(super) fn view_tools(files: &BTreeMap<String, String>) -> Result<Vec<String>> {
+    if !files.contains_key("capsule.json") {
+        return Ok(vec![]);
+    }
+    let mut names = vec![];
+    for (name, raw) in manifest(files)? {
+        let d = definition(files, &name, raw)?;
+        ensure!(!path(&d.entry)?.starts_with("public/"), "tool entry must be private");
+        jsonschema::validator_for(&d.input_schema)?;
+        names.push(name);
+    }
+    Ok(names)
 }

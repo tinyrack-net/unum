@@ -43,8 +43,8 @@ fn builtins() -> impl Iterator<Item = Skill> {
         (
             4,
             "capsule-development",
-            "Build, test and reuse capsules.",
-            include_str!("../skills/capsule-development.md"),
+            "Build, test and edit capsules: interactive apps, automation tools, or both.",
+            include_str!("../skills/capsule-development/SKILL.md"),
         ),
         (
             5,
@@ -54,22 +54,46 @@ fn builtins() -> impl Iterator<Item = Skill> {
         ),
     ]
     .into_iter()
-    .map(|(id, name, description, body)| Skill {
-        summary: SkillSummary {
-            id: Uuid::from_u128(id),
-            name: name.into(),
-            description: description.into(),
-            enabled: true,
-            source: SkillSource::System,
-            files: vec![],
-            updated_at: 0,
-            revision: format!("system-{id}"),
-        },
-        metadata: String::new(),
-        body: body.into(),
-        directories: vec![],
-        files: vec![],
+    .map(|(id, name, description, body)| {
+        let files = if name == "capsule-development" { capsule_references() } else { vec![] };
+        Skill {
+            summary: SkillSummary {
+                id: Uuid::from_u128(id),
+                name: name.into(),
+                description: description.into(),
+                enabled: true,
+                source: SkillSource::System,
+                files: files.iter().map(|f| f.path.clone()).collect(),
+                updated_at: 0,
+                revision: format!("system-{id}"),
+            },
+            metadata: String::new(),
+            body: body.into(),
+            directories: vec![],
+            files,
+        }
     })
+}
+
+fn capsule_references() -> Vec<SkillFile> {
+    macro_rules! reference {
+        ($name:literal) => {
+            SkillFile {
+                path: concat!("references/", $name, ".md").into(),
+                content: include_str!(concat!("../skills/capsule-development/references/", $name, ".md"))
+                    .into(),
+            }
+        };
+    }
+    vec![
+        reference!("backend"),
+        reference!("debugging"),
+        reference!("examples"),
+        reference!("frontend"),
+        reference!("personal-data"),
+        reference!("storage"),
+        reference!("tools"),
+    ]
 }
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)

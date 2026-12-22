@@ -272,6 +272,7 @@ pub struct CredentialField {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RequestResponse {
     Approve,
+    ApproveCapsule,
     ApproveChat,
     ApproveService,
     Deny,

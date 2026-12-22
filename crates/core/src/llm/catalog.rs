@@ -1,5 +1,4 @@
-//! What the server knows about a model: its context window and whether it
-//! accepts images.
+//! Provider-specific input window, output ceiling and image support.
 //!
 //! A turn's window comes from, in order: the conversation's own override,
 //! the window the provider reported for the model (stored, so it survives a
@@ -19,6 +18,7 @@ pub const FALLBACK_WINDOW: usize = 32_768;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModelInfo {
     pub window: Option<usize>,
+    pub output: Option<usize>,
     /// `Some(false)` once the model rejected an image.
     pub vision: Option<bool>,
 }
@@ -30,14 +30,19 @@ pub struct Catalog {
 
 impl Catalog {
     pub async fn load(db: Db) -> Result<Self> {
-        let rows =
-            sqlx::query("SELECT key, window_size, vision FROM model_catalog").fetch_all(&db.pool).await?;
+        let rows = sqlx::query("SELECT key, window_size, output_limit, vision FROM model_catalog")
+            .fetch_all(&db.pool)
+            .await?;
         let cache = rows
             .iter()
             .map(|r| {
                 let window = r.get::<Option<i64>, _>("window_size").and_then(|n| usize::try_from(n).ok());
                 let vision = r.get::<Option<i64>, _>("vision").map(|v| v != 0);
-                (r.get::<String, _>("key"), ModelInfo { window, vision })
+                let output = r
+                    .get::<Option<i64>, _>("output_limit")
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0);
+                (r.get::<String, _>("key"), ModelInfo { window, output, vision })
             })
             .collect();
         Ok(Self { db, cache: Mutex::new(cache) })
@@ -49,27 +54,33 @@ impl Catalog {
 
     async fn write(&self, key: &str, info: ModelInfo) -> Result<()> {
         sqlx::query(
-            "INSERT INTO model_catalog (key, window_size, vision, updated_at) VALUES ($1, $2, $3, $4) \
+            "INSERT INTO model_catalog (key, window_size, vision, updated_at, output_limit) VALUES ($1, $2, $3, $4, $5) \
              ON CONFLICT (key) DO UPDATE SET window_size = excluded.window_size, vision = excluded.vision, \
-             updated_at = excluded.updated_at",
+             updated_at = excluded.updated_at, output_limit = excluded.output_limit",
         )
         .bind(key)
         .bind(info.window.map(|n| n as i64))
         .bind(info.vision.map(i64::from))
         .bind(crate::chat::now() as i64)
+        .bind(info.output.map(|n| n as i64))
         .execute(&self.db.pool)
         .await?;
         Ok(())
     }
 
-    /// Records the windows a provider reported while listing its models.
-    pub async fn record_windows(&self, entries: impl IntoIterator<Item = (String, usize)>) -> Result<()> {
-        for (key, window) in entries {
+    /// Record independently reported input windows and output ceilings.
+    pub async fn record_limits(
+        &self,
+        entries: impl IntoIterator<Item = (String, Option<usize>, Option<usize>)>,
+    ) -> Result<()> {
+        for (key, window, output) in entries {
             let changed = {
                 let mut cache = self.cache.lock().unwrap();
                 let info = cache.entry(key.clone()).or_default();
-                let changed = info.window != Some(window);
-                info.window = Some(window);
+                let prior = *info;
+                info.window = window.or(info.window);
+                info.output = output;
+                let changed = prior != *info;
                 changed.then_some(*info)
             };
             if let Some(info) = changed {
@@ -165,14 +176,19 @@ mod tests {
         let c = Catalog::load(db.clone()).await?;
         assert_eq!(c.resolve("k", "mock-model", None), (FALLBACK_WINDOW, WindowSource::Fallback));
         assert_eq!(c.resolve("k", "claude-x", None), (200_000, WindowSource::Known));
-        c.record_windows([("k".to_owned(), 500_000)]).await?;
+        c.record_limits([("k".to_owned(), Some(500_000), Some(64_000)), ("other".into(), None, Some(32000))])
+            .await?;
         assert_eq!(c.resolve("k", "claude-x", None), (500_000, WindowSource::Provider));
         assert_eq!(c.resolve("k", "claude-x", Some(64_000)), (64_000, WindowSource::Configured));
         c.record_vision("k", false).await?;
         drop(c);
         // A restart keeps what was learned.
         let c = Catalog::load(Db::connect(&url).await?).await?;
-        assert_eq!(c.get("k"), ModelInfo { window: Some(500_000), vision: Some(false) });
+        assert_eq!(
+            c.get("k"),
+            ModelInfo { window: Some(500_000), output: Some(64_000), vision: Some(false) }
+        );
+        assert_eq!(c.get("other").output, Some(32000));
         let _ = std::fs::remove_dir_all(dir);
         Ok(())
     }

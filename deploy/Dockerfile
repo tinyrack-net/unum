@@ -10,6 +10,7 @@ FROM rust:1-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
+COPY app/web/pod_host.js app/web/pod_action.js app/web/pod_layout.js ./app/web/
 # Worktrees share this target cache. A checkout can predate the cached
 # binaries even when the source differs, so refresh workspace inputs.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

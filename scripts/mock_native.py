@@ -17,6 +17,10 @@ def native(handler):
         if vendor == 'gemini':
             handler.send_json(200, {'models': [{'name': 'models/embed', 'supportedGenerationMethods': ['embedContent']},
                                                {'name': 'models/native', 'supportedGenerationMethods': ['generateContent']}]})
+        elif handler.path == '/anthropic/models/manual':
+            handler.send_json(200, {'id': 'manual', 'max_tokens': 37000})
+        elif vendor == 'anthropic':
+            handler.send_json(200, {'data': [{'id': 'native', 'max_input_tokens': 200000, 'max_tokens': 53123}]})
         else:
             handler.send_json(200, {'data': [{'id': 'native'}]})
         return True
@@ -48,8 +52,13 @@ def reply(vendor, path, b):
             assert contents[-1]['parts'][0]['functionResponse']['name'] == 'env_list'
             parts = [{'text': 'native 완료'}]
         return [{'candidates': [{'content': {'parts': parts}, 'finishReason': 'STOP'}]}]
+    if vendor == 'anthropic' and b['model'] == 'manual':
+        assert b['max_tokens'] == 37000 and b['stream']
+        return [{'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'manual OK'}},
+                {'type': 'message_stop'}]
     assert b['model'] == 'native' and b['stream']
     if vendor == 'anthropic':
+        assert b['max_tokens'] == 53123
         assert path == '/anthropic/messages' and b['system'] and b['tools'][0]['input_schema']
         if len(b['messages']) == 1:
             return [{'type': 'content_block_start', 'index': 1, 'content_block': {

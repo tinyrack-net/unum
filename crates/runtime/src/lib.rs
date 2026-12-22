@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 use unum_proto::runtime::{Execution, Frame, Output, WorkerMessage};
+mod pod_db;
 struct Relative;
 impl rquickjs::loader::Resolver for Relative {
     fn resolve<'js>(
@@ -62,6 +63,12 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
     let (prefix, rest) = include_str!("bootstrap.js").split_once("/*SCRIPT*/").unwrap();
     let (middle, suffix) = rest.split_once("/*TESTS*/").unwrap();
     let js = format!("{prefix}{}{middle}{}{suffix}", req.code, req.tests);
+    let db = if let Some(image) = req.pod_db.take() {
+        let write = std::mem::take(&mut req.pod_db_write);
+        Some(std::rc::Rc::new(std::cell::RefCell::new(pod_db::Database::open(&image, write)?)))
+    } else {
+        None
+    };
     let engine = Runtime::new()?;
     if !req.modules.is_empty() {
         let mut loader = rquickjs::loader::BuiltinLoader::default();
@@ -85,6 +92,14 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
         ctx.globals()
             .set("encodeBytes", Function::new(ctx.clone(), |bytes: Vec<u8>| STANDARD.encode(bytes))?)?;
         ctx.globals().set("decodeBytes", Function::new(ctx.clone(), |s: String| STANDARD.decode(s).ok())?)?;
+        if let Some(handle) = db.clone() {
+            ctx.globals().set(
+                "podSql",
+                Function::new(ctx.clone(), move |sql: String, params: String| -> Option<String> {
+                    handle.borrow_mut().call(&sql, &params).ok()
+                })?,
+            )?;
+        }
         if req.live {
             ctx.globals().set(
                 "hostCall",
@@ -106,12 +121,20 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
             .catch(&ctx)
             .map_err(|e| anyhow!("{e}"))?;
         ensure!(out.len() <= 1024 * 1024, "output too large");
-        Ok(serde_json::from_str(&out)?)
+        let mut output: Output = serde_json::from_str(&out)?;
+        output.pod_db = match db {
+            Some(handle) if output.error.is_none() && output.tests.iter().all(|t| t.error.is_none()) => {
+                handle.borrow_mut().finish()?
+            }
+            _ => None,
+        };
+        Ok(output)
     })
 }
 
 pub fn run(req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> Output {
     execute(req, host).unwrap_or_else(|err| Output {
+        pod_db: None,
         log: String::new(),
         tests: vec![],
         trace: vec![],
@@ -121,4 +144,34 @@ pub fn run(req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> 
         files: Default::default(),
         storage: Default::default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_parent_can_authorize_sql_writes() -> Result<()> {
+        let mut input = json!({
+            "pod_db": "",
+            "args": {"http":{"method":"POST"}, "fields":{"submit":true}, "pod_db_write":true},
+            "code": "podSql('CREATE TABLE t(n)', '[]');"
+        });
+        let invoke =
+            |v| -> Result<Output> { Ok(run(serde_json::from_value(v)?, |_| panic!("unexpected host call"))) };
+        let denied = invoke(input.clone())?;
+        assert!(denied.error.is_some() && denied.pod_db.is_none());
+        input["args"] = json!({"http":{"method":"GET"}});
+        input["pod_db_write"] = json!(true);
+        for live in [false, true] {
+            input["live"] = json!(live);
+            let allowed = invoke(input.clone())?;
+            assert!(allowed.error.is_none() && allowed.pod_db.is_some());
+        }
+        input["tests"] = json!("test('fails', () => assert(false));");
+        let failed = invoke(input)?;
+        assert!(failed.tests[0].error.is_some() && failed.pod_db.is_none());
+        Ok(())
+    }
 }

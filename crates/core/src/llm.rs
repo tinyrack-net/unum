@@ -40,6 +40,9 @@ pub struct LlmClient {
     provider_id: uuid::Uuid,
     binding: String,
     pub model: String,
+    // Messages requires a positive generation limit even when the caller
+    // requested no cap. Never use the input context window as that limit.
+    messages_output: std::sync::Arc<tokio::sync::OnceCell<usize>>,
     pub window: usize,
     pub window_source: unum_proto::client::WindowSource,
 }
@@ -124,6 +127,9 @@ impl LlmClient {
         override_window: Option<usize>,
     ) -> Self {
         self.model = model;
+        self.messages_output = std::sync::Arc::new(tokio::sync::OnceCell::new_with(
+            catalog.get(&self.window_key(&self.model)).output,
+        ));
         (self.window, self.window_source) =
             catalog.resolve(&self.window_key(&self.model), &self.model, override_window);
         self
@@ -135,6 +141,7 @@ impl LlmClient {
         Self {
             transport: Transport::provider(p, vault, session),
             model: p.model.clone(),
+            messages_output: Default::default(),
             window: default_window(&p.model),
             window_source: default_source(&p.model),
             protocol: Protocol::from_preset(&p.preset),
@@ -150,6 +157,7 @@ impl LlmClient {
         Self {
             binding: binding(&base_url, "bifrost", None),
             transport: Transport::bifrost(base_url, api_key),
+            messages_output: Default::default(),
             window: default_window(&model),
             window_source: default_source(&model),
             model,

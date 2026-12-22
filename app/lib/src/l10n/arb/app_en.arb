@@ -184,8 +184,94 @@
   "browserResetWarning": "This closes all active Unum browser sessions and deletes cookies and site data for all sites. Credentials in Vault are kept.",
   "browserResetDone": "Browser data reset.",
   "capsulesPermissionsHint": "Your Unum permissions also apply when a capsule runs.",
+  "capsuleEditInfo": "Edit info",
+  "capsuleDescription": "Description",
+  "capsuleIcon": "Icon",
+  "capsuleColor": "Color",
+  "capsulePermissions": "Permissions",
+  "capsuleSourceCode": "Source code",
+  "capsuleAutomatic": "Automatic",
+  "capsuleCreate": "New capsule",
+  "capsuleCreatePrompt": "What would you like to build?",
+  "capsuleCreateHint": "For example, track my water intake and show weekly trends.",
+  "capsuleStartChat": "Start chat",
+  "capsuleCreationMessage": "Create a capsule for the following request:\n\n{request}",
+  "capsuleSearch": "Search capsules",
+  "capsuleNoResults": "No capsules found.",
+  "capsuleAutomation": "Automation",
+  "capsuleRefresh": "Refresh",
+  "capsuleIconLabel": "{key, select, blocks{Blocks} wallet{Wallet} book{Book} dumbbell{Exercise} timer{Timer} sprout{Sprout} chart{Chart} calendar{Calendar} check{Check} heart{Heart} music{Music} coffee{Coffee} briefcase{Briefcase} plane{Plane} code{Code} star{Star} other{Automatic}}",
+  "capsuleColorLabel": "{key, select, blue{Blue} indigo{Indigo} violet{Violet} pink{Pink} red{Red} orange{Orange} emerald{Emerald} teal{Teal} other{Automatic}}",
+  "@capsuleIconLabel": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "@capsuleColorLabel": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "@capsuleCreationMessage": {
+    "placeholders": {
+      "request": {
+        "type": "String"
+      }
+    }
+  },
   "capsulesCreateHint": "Ask Unum to create and test a capsule.",
   "settingsModel": "Language model",
+  "capsuleUnavailable": "This capsule is no longer available.",
+  "capsuleChanged": "This capsule changed. Reload before continuing.",
+  "capsuleGrant": "I understand, allow access",
+  "capsuleInternet": "Internet",
+  "capsuleInternetHint": "Load CDN libraries in the frontend and use public HTTPS APIs from the frontend and backend.",
+  "capsuleInternetWarning": "External scripts can read displayed data and request changes through the capsule backend. They may change later or send previously stored data to external sites. Only allow capsules you trust.",
+  "capsulePersonalData": "Personal data access",
+  "capsulePersonalDataHint": "This capsule can use Unum tools to access personal data. While this is on, only you can access this capsule and you cannot make it public.",
+  "capsulePersonalDataWarning": "Only the capsule backend can use Unum tools to read, create, change or delete personal data and use connected services. The frontend can only use what the backend exposes. Personal data may be sent to external sites even with Internet off. Turning this off does not erase copies or undo changes or deletions.\n\nWhile this is on, only you can access this capsule and you cannot make it public.",
+  "capsuleBrowserWarning": "Opening this version runs JavaScript. Even with Internet off, the browser may transmit data. Only allow code you trust.",
+  "capsuleBrowserGrant": "Allow and open",
+  "activityCaptureCapsule": "Capture capsule screenshot",
+  "activitySaveCapsule": "Save capsule",
+  "activityPreviewCapsule": "Test capsule",
+  "deviceCapsuleCapture": "Capsule screenshots",
+  "deviceCapsuleCaptureHint": "Let this server use this computer for approved capsule screenshots until you sign out or switch servers. JavaScript may send data over the network. Screenshots go to the chat and may be shared with the model.",
+  "approvalCaptureDevice": "The capsule will run on “{device}”. Any network traffic will come from that computer.",
+  "@approvalCaptureDevice": {"placeholders": {"device": {"type": "String"}}},
+  "approvalCapsuleCapture": "Unum will run the selected or unsaved source and any test actions with empty temporary storage. JavaScript in the browser may send data over the internet. Unum will add the screenshot to this chat and send it to the model if it supports images.",
+  "approvalCapsuleSave": "Saving allows JavaScript to run when you open this version. It can read or change saved data and may transmit it even with Internet off. Other permissions reset.",
+  "capsuleChatLink": "Open capsule · {id}",
+  "capsuleOpen": "Open capsule",
+  "capsuleBrowserStopped": "The capsule stopped. Go back to open it again.",
+  "capsuleRename": "Rename capsule",
+  "capsuleDuplicate": "Duplicate source only",
+  "capsuleDeleteWarning": "This permanently deletes the source, version history, database and key-value data.",
+  "capsuleHistory": "Version history",
+  "capsuleVersion": "Version",
+  "capsuleCurrent": "Current",
+  "capsuleRestore": "Restore version",
+  "capsuleRestorePrompt": "Restore version {revision}?",
+  "capsuleRestoreWarning": "Restoring turns off Internet and personal data access but keeps the current database and key-value data. You allow JavaScript to run when you open the restored version. Data may be transmitted even with Internet off.",
+  "capsuleExport": "Export source (.json)",
+  "capsuleExportWarning": "Only source is exported, not stored data or permissions. The source itself may contain private information, including secrets. Review it before sharing.",
+  "capsuleImport": "Import capsule (.json)",
+  "capsuleImportPrompt": "Import “{name}”?",
+  "capsuleImportTools": "Tools provided: {count}",
+  "@capsuleImportTools": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "capsuleImportWarning": "Only source is imported. It will not run now. You allow JavaScript when you open this version. Data may be transmitted even with Internet off. Only import trusted files.",
+  "capsuleInvalidFile": "Choose a valid UTF-8 capsule JSON file.",
+  "capsuleReload": "Reload capsule",
   "settingsCapsules": "Capsules",
   "settingsFiles": "Files",
   "filesCopy": "Copy to environment",

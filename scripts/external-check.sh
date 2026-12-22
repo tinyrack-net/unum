@@ -58,6 +58,17 @@ curl -fsS "${user[@]}" --json '{"name":"desktop","provider":"node"}' "$core/api/
 curl -fsS "${user[@]}" -X DELETE "$core/api/envs/sandbox-1"
 probe=$(curl -fsS "${user[@]}" --data-binary 'round-trip' "$core/api/attachments?name=probe.txt" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
 pg() { "${compose[@]}" exec -T postgres psql -U unum -d unum -At -v ON_ERROR_STOP=1 -c "$1"; }
+pg "INSERT INTO model_catalog(key,window_size,output_limit,updated_at) VALUES ('test-output',200000,53123,1)"
+pg "INSERT INTO capsule_ids(id) VALUES ('counter'),('site')"
+pg "INSERT INTO capsule_projects(id,title,code,storage) VALUES ('counter','Counter','export default async (f,c)=>{if(f.add){await c.DB.prepare(''CREATE TABLE tally(n INTEGER)'').run();await c.DB.prepare(''INSERT INTO tally VALUES (?)'').bind(6).run()}return String((await c.storage.get(''n''))+(await c.DB.prepare(''SELECT n FROM tally'').first()).n)}','{\"n\":7}')"
+curl -fsS "${user[@]}" --json '{"revision":1,"generation":0,"fields":{"add":"yes"}}' "$core/api/capsules/counter/run" | python3 -c 'import json,sys;assert json.load(sys.stdin)["html"]=="13"'
+pg "INSERT INTO capsule_projects(id,title,code,files) VALUES ('site','Site','','{\"server.js\":\"export default {fetch(r,e){return e.ASSETS.fetch(r)}}\",\"public/index.html\":\"<p>Restored</p>\"}')"
+# Seed a prior source as an approved edit would, then exercise real owner API writes.
+pg "INSERT INTO capsule_history(id,revision,title,code,files) SELECT id,revision,title,code,files FROM capsule_projects WHERE id='counter';
+    UPDATE capsule_projects SET revision=2,code='export default async ()=>0' WHERE id='counter'"
+curl -fsS "${user[@]}" --json '{"op":"restore","revision":2,"generation":1,"source_revision":1}' "$core/api/capsules/counter/manage" | python3 -c 'import json,sys;p=json.load(sys.stdin);assert p["revision"]==3 and p["generation"]==1'
+copy=$(curl -fsS "${user[@]}" --json '{"op":"duplicate","revision":3,"generation":1}' "$core/api/capsules/counter/manage" | python3 -c 'import json,sys,uuid;p=json.load(sys.stdin);assert p["generation"]==0 and p["id"].isalnum();print(p["id"])')
+curl -fsS "${user[@]}" --json '{"op":"delete","revision":1,"generation":0}' "$core/api/capsules/$copy/manage"
 pg "INSERT INTO conversations(id,title,created_at,updated_at,history,items,running) VALUES ('00000000-0000-4000-8000-000000000000','test',1,1,'[]','[]',1)"
 # Restore the three databases into new databases; retain the external bucket and key.
 "${compose[@]}" stop -t 1 core
@@ -67,7 +78,20 @@ for db in unum hub vault; do
 done
 export DATABASE_URL=postgres://unum:unum@postgres/restored_unum HUB_DATABASE_URL=postgres://unum:unum@postgres/restored_hub VAULT_DATABASE_URL=postgres://unum:unum@postgres/restored_vault
 start
+"${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT output_limit FROM model_catalog WHERE key='test-output'" | grep -Fxq 53123
 curl -fsS "${user[@]}" "$core/api/envs" | python3 -c 'import json,sys; names={e["name"] for e in json.load(sys.stdin)}; assert "desktop" in names and "sandbox-1" not in names'
+curl -fsS "${user[@]}" --json '{"revision":3,"fields":{}}' "$core/api/capsules/counter/run" | python3 -c 'import json,sys;assert json.load(sys.stdin)["html"]=="13"'
+curl -fsS "${user[@]}" --json '{"revision":1,"fields":{}}' "$core/api/capsules/site/run" | python3 -c 'import json,sys;assert json.load(sys.stdin)["html"]=="<p>Restored</p>"'
+curl -fsS "${user[@]}" "$core/api/capsules/-/library" | python3 -c '
+import json,sys
+rows={row["id"]:row for row in json.load(sys.stdin)}
+for name in ("counter","site"):
+    row=rows[name]
+    assert row["has_view"] is True and row["tools"]==[] and "agent_tools" not in row
+'
+curl -fsS "${user[@]}" "$core/api/capsules/counter/history" | python3 -c 'import json,sys;assert [p["revision"] for p in json.load(sys.stdin)]==[3,2,1]'
+curl -fsS "${user[@]}" "$core/api/capsules/counter/source?revision=2" | python3 -c 'import json,sys;assert json.load(sys.stdin)==dict(id="counter",title="Counter",revision=2,code="export default async ()=>0")'
+"${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT id FROM capsule_ids WHERE id='$copy' EXCEPT SELECT id FROM capsule_projects EXCEPT SELECT id FROM capsule_history" | grep -Fxq "$copy"
 test -n "$("${compose[@]}" ps -q sandbox)"
 test "$(curl -fsS "${user[@]}" "$core/api/attachments/$probe")" = round-trip
 "${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT running,payload FROM conversations JOIN conversation_entries ON conversation_id=id WHERE stream='items'" | grep -q '^0|.*Server restarted'
