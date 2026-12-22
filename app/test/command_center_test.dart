@@ -30,6 +30,58 @@ void main() {
     await loader.load();
   });
 
+  testWidgets('desktop search holds its frame and blocks stale results', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1280, 800);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(scene('chat.activity'));
+    await frames(t);
+    final gate = (t.widget<UnumApp>(find.byType(UnumApp)).session as DemoSession).backend.gate;
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await frames(t);
+    final field = find.byKey(const ValueKey('unified-search'));
+    final query = find.descendant(of: field, matching: find.byType(EditableText));
+    final footer = find.textContaining('Enter Open', findRichText: true);
+    final body = find.descendant(of: find.byType(TRDialog), matching: find.byType(TRScrollArea)).last;
+    List<Rect> frame() => [field, find.byType(TRTabs), body, footer].map((f) => t.getRect(f)).toList();
+    final initial = frame();
+    await t.enterText(query, 'review');
+    await frames(t);
+    expect(frame(), initial);
+    final hit = find.textContaining('Review build.', findRichText: true);
+    expect(hit, findsWidgets);
+    gate.arm(NextResult.hold);
+    await t.enterText(query, 'zzzzzzz');
+    await t.pump();
+    expect(frame(), initial);
+    expect(hit, findsWidgets);
+    await t.pump(const Duration(milliseconds: 210));
+    await t.pump(const Duration(milliseconds: 160));
+    expect(find.descendant(of: field, matching: find.byType(TRSpinner)), findsOneWidget);
+    expect(frame(), initial);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pump();
+    expect(hit, findsWidgets);
+    gate.resume();
+    await frames(t);
+    expect(hit, findsNothing);
+    expect(frame(), initial);
+    expect(t.getCenter(find.text('No results', findRichText: true)).dy, closeTo(t.getCenter(body).dy, 1));
+    await t.tap(find.byKey(const ValueKey('tr-tabs-tab-note')));
+    await frames(t);
+    expect(frame(), initial);
+    gate.arm(NextResult.serverError);
+    await t.enterText(query, 'missing');
+    await frames(t);
+    expect(find.textContaining('Could not load results', findRichText: true), findsOneWidget);
+    expect(frame(), initial);
+    expect(t.widget<EditableText>(query).focusNode.hasFocus, isTrue);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('search states use the space between tabs and keyboard exactly once', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);

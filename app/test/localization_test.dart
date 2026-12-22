@@ -11,6 +11,16 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'auth_page_test.dart' show config, status;
 
 void main() {
+  test('Allow all has a consistent name in permission and reset copy', () {
+    for (final (tag, name) in [('en', 'Allow all'), ('ko', '모두 허용'), ('ja', 'すべて許可')]) {
+      final l = lookupAppLocalizations(Locale(tag));
+      expect(l.policyAllowAll, name);
+      expect(l.policyResetToAllowAll, contains(name));
+      expect(l.policyExceptionsDescription, contains(name));
+      expect(l.policyExceptionsDescription, contains(l.policyAskFirst));
+      expect(l.policyServiceRulesDescription, contains(name));
+    }
+  });
   test('localize built-in replies without rewriting custom text or identifiers', () {
     final ko = lookupAppLocalizations(const Locale('ko'));
     expect(ko.commandHelpMessage, isNot(contains('/context')));

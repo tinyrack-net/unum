@@ -279,6 +279,8 @@ class _SearchCommandsState extends State<_SearchCommands> {
   String _scope = 'all', _term = '';
   int _index = 0, _epoch = 0;
   Timer? _timer;
+  // During a desktop refresh, render the last completed query but never activate it.
+  ({String term, String scope})? _previous;
   bool _showProgress = false;
   bool _busy = false, _failed = false, _opening = false;
   SearchPage _page = const SearchPage(items: [], more: []);
@@ -304,16 +306,18 @@ class _SearchCommandsState extends State<_SearchCommands> {
   void _refresh({String? tab, bool immediate = false}) {
     _timer?.cancel();
     _epoch++;
+    final previous = _previous ?? (term: _term, scope: _scope);
     final text = _query.text.trim();
     final prefix = text.isEmpty ? null : _prefixes[text[0]];
     _scope = tab ?? prefix ?? (_prefixes.containsKey(_previousPrefix) ? 'all' : _scope);
     _previousPrefix = prefix == null ? '' : text[0];
     _term = prefix == null ? text : text.substring(1).trim();
     _index = 0;
-    _page = const SearchPage(items: [], more: []);
     _failed = false;
     _showProgress = false;
     _busy = !_home && (_scope == 'all' || _icons.containsKey(_scope));
+    _previous = !widget.mobile && _busy ? previous : null;
+    if (_previous == null) _page = const SearchPage(items: [], more: []);
     if (_scroll.hasClients) _scroll.jumpTo(0);
     if (!widget.mobile && mounted) {
       final row = _highlight.currentContext;
@@ -338,16 +342,25 @@ class _SearchCommandsState extends State<_SearchCommands> {
       _failed = false;
     });
     try {
-      final page = await session.api.search(_term, scope: _scope, offset: _page.items.length);
+      final page = await session.api.search(
+        _term,
+        scope: _scope,
+        offset: _previous == null ? _page.items.length : 0,
+      );
       if (!mounted || version != _epoch || session.config != config) return;
       setState(() {
         _busy = false;
-        _page = SearchPage(items: [..._page.items, ...page.items], more: page.more);
+        _page = _previous != null
+            ? page
+            : SearchPage(items: [..._page.items, ...page.items], more: page.more);
+        _previous = null;
       });
     } catch (_) {
       if (mounted && version == _epoch) {
         setState(() {
           _busy = false;
+          if (_previous != null) _page = const SearchPage(items: [], more: []);
+          _previous = null;
           _failed = true;
         });
       }
@@ -469,11 +482,11 @@ class _SearchCommandsState extends State<_SearchCommands> {
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
 
-  Widget _marked(String text, int lines) {
-    final match = _term.isEmpty || _term.runes.length > 256
+  Widget _marked(String text, int lines, String term) {
+    final match = term.isEmpty || term.runes.length > 256
         ? null
         : RegExp(
-            _term.split(RegExp(r'\s+')).map(RegExp.escape).join('|'),
+            term.split(RegExp(r'\s+')).map(RegExp.escape).join('|'),
             caseSensitive: false,
             unicode: true,
           ).firstMatch(text);
@@ -512,6 +525,8 @@ class _SearchCommandsState extends State<_SearchCommands> {
       'command': l.searchCommands,
       'help': l.commandShortcuts,
     };
+    final term = _previous?.term ?? _term;
+    final scope = _previous?.scope ?? _scope;
     final activate = <VoidCallback>[];
     final sections = <Widget>[];
     TRNavigationRow row(String title, IconData icon, VoidCallback open, {String? detail, Widget? trailing}) {
@@ -520,8 +535,8 @@ class _SearchCommandsState extends State<_SearchCommands> {
       return TRNavigationRow(
         key: index == _index ? _highlight : null,
         leading: Icon(icon),
-        label: _marked(title, 1),
-        description: detail == null || detail.isEmpty ? null : _marked(detail, 2),
+        label: _marked(title, 1, term),
+        description: detail == null || detail.isEmpty ? null : _marked(detail, 2, term),
         selected: index == _index && !widget.mobile,
         disclosure: false,
         trailing: trailing,
@@ -564,7 +579,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
       return row(h.title, _icons[h.kind]!, () => _open(h), detail: detail);
     }
 
-    if (_home) {
+    if (scope == 'all' && term.isEmpty) {
       final history = _store.recentSearches;
       section(
         l.searchRecent,
@@ -608,7 +623,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
       ]);
     } else {
       for (final kind in _icons.keys) {
-        final more = _scope == 'all' && _page.more.contains(kind);
+        final more = scope == 'all' && _page.more.contains(kind);
         section(
           names[kind]!,
           [for (final h in _page.items.where((h) => h.kind == kind)) hitRow(h)],
@@ -616,17 +631,17 @@ class _SearchCommandsState extends State<_SearchCommands> {
           onAction: () => _selectScope(kind),
         );
       }
-      final filter = SettingsCategoryList(session: session, query: _term);
+      final filter = SettingsCategoryList(session: session, query: term);
       for (final kind in ['command', 'settings', 'help']) {
-        if (kind != _scope && !(_scope == 'all' && kind != 'help')) continue;
+        if (kind != scope && !(scope == 'all' && kind != 'help')) continue;
         final actions = widget.args.actions.where((e) {
-          if (kind == 'help') return e.binding != null && e.title.toLowerCase().contains(_term.toLowerCase());
+          if (kind == 'help') return e.binding != null && e.title.toLowerCase().contains(term.toLowerCase());
           if (kind == 'settings') return e.category != null && filter.matches(e.category!, l);
           return e.group == _Group.command &&
               e.binding != _paletteKey &&
-              e.title.toLowerCase().contains(_term.toLowerCase());
+              e.title.toLowerCase().contains(term.toLowerCase());
         }).toList();
-        final more = _scope == 'all' && actions.length > 4;
+        final more = scope == 'all' && actions.length > 4;
         section(
           names[kind]!,
           [for (final e in actions.take(more ? 4 : actions.length)) command(e)],
@@ -637,7 +652,9 @@ class _SearchCommandsState extends State<_SearchCommands> {
     }
     final standalone = sections.isEmpty;
     if (_busy) {
-      sections.add(Center(child: _showProgress ? const TRSpinner() : const SizedBox.shrink()));
+      if (widget.mobile) {
+        sections.add(Center(child: _showProgress ? const TRSpinner() : const SizedBox.shrink()));
+      }
     } else if (_failed) {
       sections.add(
         TRButton(
@@ -670,7 +687,8 @@ class _SearchCommandsState extends State<_SearchCommands> {
           _close();
         } else if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
           submit();
-        } else if (activate.isNotEmpty &&
+        } else if (_previous == null &&
+            activate.isNotEmpty &&
             (key == LogicalKeyboardKey.arrowDown || key == LogicalKeyboardKey.arrowUp)) {
           _move((_index + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)) % activate.length);
         } else {
@@ -683,6 +701,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
         controller: _query,
         focusNode: _focus,
         showIcon: !widget.mobile,
+        loading: !widget.mobile && _showProgress && _busy,
         placeholder: l.commandHint,
         onChanged: (_) => setState(() => _refresh()),
         onSubmitted: (_) => submit(),
@@ -726,7 +745,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
       ],
     );
     final results = Column(
-      key: ValueKey((_term, _scope)),
+      key: ValueKey((term, scope)),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: sections,
     );
@@ -765,9 +784,25 @@ class _SearchCommandsState extends State<_SearchCommands> {
         ),
       );
     }
+    final viewport = MediaQuery.sizeOf(context);
+    final stale = _previous != null;
+    // Allow a standard dialog column plus a shortcut rail and its gap.
+    const preferred = Size(
+      TRMeasurements.overlayWidthMd + TRMeasurements.measureMd + TRSpacing.large,
+      TRMeasurements.readingWidth,
+    );
+    final bounds = const FractionalOffset(.9, .75).alongSize(viewport);
     return TRDialog(
+      fixedSize: BoxConstraints.loose(Size(bounds.dx, bounds.dy)).constrain(preferred),
+      alignment: const Alignment(0, -.2),
       title: Column(mainAxisSize: MainAxisSize.min, spacing: TRSpacing.medium, children: [search, tabs]),
-      content: results,
+      content: ExcludeFocus(
+        excluding: stale,
+        child: IgnorePointer(
+          ignoring: stale,
+          child: standalone ? Center(child: sections.firstOrNull) : results,
+        ),
+      ),
       actions: TRText(l.commandKeys, variant: TRTextVariant.label, color: TRTextColor.muted),
     );
   }

@@ -46,6 +46,18 @@ impl Drop for Conversation {
 }
 
 impl Conversation {
+    // Only chain successful edits in this turn. An intervening owner edit or policy change breaks the chain.
+    pub(crate) fn capsule_edit_allowed(&self, id: &str, policy: u64, revision: i64, epoch: &str) -> bool {
+        self.with(|st| {
+            st.capsule_edits.get(id).is_some_and(|(p, r, e)| *p == policy && *r == revision && e == epoch)
+        })
+    }
+    pub(crate) fn record_capsule_edit(&self, id: &str, policy: u64, revision: i64, epoch: String) {
+        self.with(|st| {
+            st.capsule_edits.insert(id.into(), (policy, revision, epoch));
+        });
+    }
+
     pub(crate) fn granted(&self, revision: u64, key: &str) -> bool {
         self.with(|st| {
             !st.deleted

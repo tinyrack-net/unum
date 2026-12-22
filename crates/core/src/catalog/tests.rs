@@ -110,6 +110,14 @@ fn pods_expose_only_source_management_and_isolated_previews() {
     let patch = json!({"capsule":"todo","revision":2,"edits":[{"path":"public/app.js","oldText":"foo","newText":"bar"}]});
     for tool in ["capsule_capture", "capsule_save"] {
         assert!(resolve(tool, &patch).is_ok());
+        let mut described = patch.clone();
+        described["summary"] = json!("장바구니 수정");
+        assert!(resolve(tool, &described).is_ok());
+        described["review"] = json!({"after":{}});
+        assert!(resolve(tool, &described).is_err());
+        described.as_object_mut().unwrap().remove("review");
+        described["summary"] = json!("x".repeat(161));
+        assert!(resolve(tool, &described).is_err());
         for (k, v) in [("revision", json!(0)), ("changes", json!({"file.js":"x"})), ("edits", json!([]))] {
             let mut bad = patch.clone();
             bad[k] = v;

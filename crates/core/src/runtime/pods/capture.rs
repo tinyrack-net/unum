@@ -97,21 +97,19 @@ fn offline_bundle(files: &Files, actions: Option<&Value>) -> Result<Value> {
     Ok(bundle)
 }
 
-pub(in crate::runtime) async fn run(
-    host: &mut CodeHost<'_>,
-    turn: &Turn<'_>,
-    args: &Value,
-    renderer: CaptureRenderer,
-) -> Result<Value> {
-    let _slot = SLOTS.try_acquire().context("Capsule capture busy")?;
-    check(turn, args).await?;
-    let mut files: Files = if let Some(id) = args["id"].as_str() {
+pub(in crate::runtime) async fn prepare(turn: &Turn<'_>, args: &Value) -> Result<(String, Files, Files)> {
+    let (title, mut files) = if let Some(id) = args["id"].as_str() {
         let source = turn.runtime.pod_source(id).await?;
         ensure!(Some(source.revision) == args["revision"].as_i64(), Changed);
         ensure!(!source.files.is_empty(), "capture requires a browser capsule");
-        source.files
+        (source.title, source.files)
     } else {
-        serde_json::from_value(args["files"].clone())?
+        ("Capsule".into(), serde_json::from_value(args["files"].clone())?)
+    };
+    let before = if args.get("changes").is_some() || args.get("edits").is_some() {
+        files.clone()
+    } else {
+        Files::new()
     };
     if let Some(delta) = args.get("changes") {
         apply_changes(&mut files, delta)?;
@@ -121,6 +119,18 @@ pub(in crate::runtime) async fn run(
         apply_edits(&mut files, edits)?;
     }
     validate_source("", &files)?;
+    Ok((title, before, files))
+}
+
+pub(in crate::runtime) async fn run(
+    host: &mut CodeHost<'_>,
+    turn: &Turn<'_>,
+    args: &Value,
+    renderer: CaptureRenderer,
+    files: Files,
+) -> Result<Value> {
+    let _slot = SLOTS.try_acquire().context("Capsule capture busy")?;
+    check(turn, args).await?;
     let bundle = offline_bundle(&files, args.get("actions"))?;
     let files = Arc::new(files);
     let mut seed = Sandbox::default();

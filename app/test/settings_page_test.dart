@@ -518,6 +518,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Run commands').hitTestable(), findsNothing);
+    expect(find.text('Allow all'), findsOneWidget);
+    expect(tester.widget<TRRadioGroup>(find.byType(TRRadioGroup)).value, 'auto');
+    expect(find.textContaining('each capsule'), findsOneWidget);
+    expect(find.textContaining('separate consent'), findsOneWidget);
+    expect(find.textContaining('Schedule changes'), findsOneWidget);
     final surface = tester.getRect(
       find.ancestor(of: find.byType(TRRadioGroup), matching: find.byType(TRSettingsForm)),
     );
@@ -534,6 +539,7 @@ void main() {
     final next = session.api.writes.single;
     expect(next.mode, 'smart');
     expect(next.rules['custom'], 'deny');
+    expect(next.rules['env_*'], 'ask');
     session.api.response.complete(next);
     await tester.pumpAndSettle();
     expect(tester.widget<TRRadioGroup>(find.byType(TRRadioGroup)).value, 'smart');
@@ -555,8 +561,12 @@ void main() {
       await tester.pumpAndSettle();
       TRSelect<String> control(int i) => tester.widget<TRSelect<String>>(find.byType(TRSelect<String>).at(i));
       expect(find.byType(TRRadioGroup), findsOneWidget);
+      await tester.ensureVisible(find.textContaining('Advanced permissions'));
+      await tester.pumpAndSettle();
       await tester.tap(find.textContaining('Advanced permissions'));
       await tester.pumpAndSettle();
+      expect(find.textContaining('Allow all ignores'), findsOneWidget);
+      expect(find.text('Save capsule'), findsOneWidget);
       final details = find.byType(TRDisclosureRow);
       expect(details, findsOneWidget);
       expect(find.descendant(of: details, matching: find.byType(TRSettingsForm)), findsNothing);

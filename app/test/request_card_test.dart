@@ -141,42 +141,116 @@ void main() {
     ),
   );
 
-  testWidgets('capsule save consents to execution of this version only', (t) async {
-    await t.pumpWidget(approval('capsule_save', {'capsule': 'demo', 'revision': 1}));
-    expect(find.textContaining('JavaScript'), findsOneWidget);
-    await t.tap(find.text('Allow'));
+  const change = <String, Object>{
+    'capsule': 'demo',
+    'revision': 1,
+    'summary': 'Add a chart.',
+    'follow_up_edits': true,
+    'review': {
+      'title': 'Budget',
+      'comparison': true,
+      'before': {'app.js': 'const oldValue = 1;', 'same.js': 'same'},
+      'after': {'app.js': 'const newValue = 2;', 'same.js': 'same'},
+    },
+  };
+  testWidgets('capsule save separates source inspection from approval and browser execution', (t) async {
+    await t.pumpWidget(approval('capsule_save', change));
+    expect(find.textContaining('Add a chart.'), findsOneWidget);
+    expect(find.textContaining('follow-up edits'), findsOneWidget);
+    expect(find.text('1 file changed'), findsOneWidget);
+    expect(find.textContaining('capsule_save'), findsNothing);
+    expect(find.textContaining('newValue'), findsNothing);
+    expect(find.byType(TRCodeBlock), findsNothing);
+    await t.tap(find.text('Review changes'));
     await t.pumpAndSettle();
-    expect(responses.replies, ['capsule:req']);
+    expect(find.text('const oldValue = 1;'), findsOneWidget);
+    expect(find.text('const newValue = 2;'), findsOneWidget);
+    expect(responses.replies, isEmpty);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await t.tap(find.text('Update'));
+    await t.pumpAndSettle();
+    expect(responses.replies, ['allow:req']);
   });
-  testWidgets('pod capture discloses execution, egress and image sharing before one-time approval', (
-    tester,
-  ) async {
+  testWidgets('resolved cards reopen their recorded sources without sending an answer', (t) async {
+    for (final state in [const RequestApproved(), const RequestDenied()]) {
+      await t.pumpWidget(approval('capsule_save', change, state: state));
+      expect(find.text('Update'), findsNothing);
+      await t.tap(find.text('Review changes'));
+      await t.pumpAndSettle();
+      expect(find.text('const newValue = 2;'), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+    }
+    expect(responses.replies, isEmpty);
+  });
+  testWidgets('deleted paths are visible even if the agent summary omits them', (t) async {
+    await t.pumpWidget(
+      approval('capsule_save', {
+        ...change,
+        'review': {
+          'comparison': true,
+          'before': {'gone.js': 'gone'},
+          'after': {'new.js': 'test'},
+        },
+      }),
+    );
+    expect(find.textContaining('gone.js'), findsOneWidget);
+    await t.tap(find.text('Cancel'));
+    expect(responses.replies, ['deny:req']);
+  });
+  testWidgets('capsule runtime shows actual access without a raw payload', (t) async {
+    await t.pumpWidget(
+      approval('runtime_run', {
+        'capsule': 'demo',
+        'script': {
+          'fetch': [
+            {
+              'url': 'https://example.test/path',
+              'methods': ['POST'],
+              'credential': 'credential-id',
+            },
+          ],
+          'write': ['report.txt'],
+          'calls': ['env_exec'],
+        },
+      }),
+    );
+    for (final part in [
+      'Send data externally',
+      'example.test',
+      'report.txt',
+      'Vault',
+      'Run a workspace command',
+    ]) {
+      expect(find.textContaining(part), findsWidgets);
+    }
+    expect(find.byType(TRCodeBlock), findsNothing);
+    expect(find.textContaining('credential-id'), findsNothing);
+    expect(find.text('Full source is unavailable.'), findsOneWidget);
+  });
+  testWidgets('capture discloses execution, egress and image sharing without showing source', (tester) async {
     for (final entry in {
-      'en': ['unsaved source', 'empty temporary storage', 'JavaScript', 'internet', 'chat', 'model'],
-      'ko': ['저장 전', '빈 임시 저장소', 'JavaScript', '외부로 전송', '대화', '모델'],
-      'ja': ['保存前', '空の一時ストレージ', 'JavaScript', '外部に送信', 'チャット', 'モデル'],
+      'en': ['temporary data', 'online', 'chat', 'model'],
+      'ko': ['임시 데이터', '외부로 전송', '대화', '모델'],
+      'ja': ['一時データ', '外部に送信', 'チャット', 'モデル'],
     }.entries) {
       final locale = Locale(entry.key);
       final l = lookupAppLocalizations(locale);
       await tester.pumpWidget(
         approval('capsule_capture', {
           'files': {'public/app.js': 'exampleSource()'},
+          'capture_device': 'Studio PC',
         }, locale: locale),
       );
       await tester.pumpAndSettle();
-      expect(find.text('${l.activityCaptureCapsule}?'), findsOneWidget);
-      expect(find.text(l.approvalCapsuleCapture), findsOneWidget);
+      expect(find.text(l.reviewCapture), findsOneWidget);
+      expect(find.textContaining('Studio PC'), findsOneWidget);
       for (final phrase in entry.value) {
-        expect(l.approvalCapsuleCapture, contains(phrase));
+        expect(find.textContaining(phrase), findsOneWidget);
       }
-      expect(find.textContaining('exampleSource'), findsWidgets);
-      expect(find.byType(TRMenu), findsNothing);
-      await tester.pumpWidget(approval('capsule_capture', {'capture_device': 'Studio PC'}, locale: locale));
-      await tester.pumpAndSettle();
-      expect(
-        find.text('${l.approvalCaptureDevice('Studio PC')} ${l.approvalCapsuleCapture}'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('exampleSource'), findsNothing);
+      expect(find.text(l.reviewShowCode), findsOneWidget);
       expect(find.byType(TRMenu), findsNothing);
     }
   });

@@ -9,6 +9,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../chat/capsule_source_review.dart';
 import '../core_client.dart';
 import '../files/actions.dart';
 import '../files/source.dart';

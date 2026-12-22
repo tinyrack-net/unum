@@ -2,6 +2,10 @@
 use super::{database::Snapshot, *};
 use uuid::Uuid;
 
+pub(super) fn initial_files() -> BTreeMap<String, String> {
+    BTreeMap::from([("capsule.json".into(), r#"{"tools":{}}"#.into())])
+}
+
 fn check_sources(files: &BTreeMap<String, String>) -> Result<()> {
     ensure!(
         files.values().all(|v| v.len() <= 128 * 1024 && !v.contains('\0'))
@@ -180,7 +184,7 @@ impl Resources {
         }
         self.write_automation(name, &s).await
     }
-    async fn write_automation(&self, name: &str, s: &Snapshot) -> Result<()> {
+    pub(super) async fn write_automation(&self, name: &str, s: &Snapshot) -> Result<()> {
         ensure!(!s.has_view, "use capsule_save for interactive capsules");
         let changed=sqlx::query("UPDATE capsule_projects SET files=$1,revision=revision+1 WHERE id=$2 AND has_view=0 AND (epoch || ':' || revision || ':' || generation)=$3")
         .bind(serde_json::to_string(&s.files)?).bind(name).bind(&s.generation).execute(&self.db.pool).await?;
@@ -264,15 +268,18 @@ impl Resources {
         }
         Ok(specs)
     }
+    pub(super) async fn create_automation(&self, name: &str, epoch: &str) -> Result<Value> {
+        ensure!(ident(name), "use 1–26 letters, numbers, hyphens or single internal underscores");
+        let created=sqlx::query("INSERT INTO capsule_projects(id,title,code,files,epoch,has_view) SELECT $1,$1,'',$2,$3,0 WHERE NOT EXISTS(SELECT 1 FROM capsule_ids WHERE id=$1)")
+                .bind(name).bind(serde_json::to_string(&initial_files())?).bind(epoch).execute(&self.db.pool).await?;
+        ensure!(created.rows_affected() == 1, "reserved capsule name");
+        self.db.changed("capsules");
+        Ok(json!({"revision":1}))
+    }
     pub(super) async fn manage(&self, op: &str, args: &Value) -> Result<Value> {
         let name = field(args, "capsule")?;
         if op == "capsule_create" {
-            ensure!(ident(name), "use 1–26 letters, numbers, hyphens or single internal underscores");
-            let created=sqlx::query("INSERT INTO capsule_projects(id,title,code,files,epoch,has_view) SELECT $1,$1,'',$2,$3,0 WHERE NOT EXISTS(SELECT 1 FROM capsule_ids WHERE id=$1)")
-                .bind(name).bind(json!({"capsule.json":"{\"tools\":{}}"}).to_string()).bind(Uuid::new_v4().to_string()).execute(&self.db.pool).await?;
-            ensure!(created.rows_affected() == 1, "reserved capsule name");
-            self.db.changed("capsules");
-            return Ok(json!({"revision":1}));
+            return self.create_automation(name, &Uuid::new_v4().to_string()).await;
         }
         if op == "capsule_info" {
             let mut info = self.capsule_info(name).await?;
@@ -286,6 +293,12 @@ impl Resources {
             }
             return s.validate().await;
         }
+        Self::apply_file(&mut s, op, args)?;
+        self.write_automation(name, &s).await?;
+        Ok(json!({"revision":s.revision+1}))
+    }
+
+    pub(super) fn apply_file(s: &mut Snapshot, op: &str, args: &Value) -> Result<()> {
         ensure!(!s.has_view, "use capsule_save for interactive capsules");
         let p = path(field(args, "path")?)?;
         let current = || s.files.get(p).context("file not found");
@@ -319,8 +332,7 @@ impl Resources {
         if let Some(src) = content {
             s.files.insert(p.to_owned(), src);
         }
-        self.write_automation(name, &s).await?;
-        Ok(json!({"revision":s.revision+1}))
+        Ok(())
     }
 }
 

@@ -166,6 +166,7 @@ async fn migration_preserves_both_sides_of_a_name_collision() -> Result<()> {
 type State = BTreeMap<String, Value>;
 pub(super) struct Snapshot {
     pub files: BTreeMap<String, String>,
+    pub epoch: String,
     pub storage: State,
     pub generation: String,
     pub revision: i64,
@@ -225,8 +226,9 @@ impl Resources {
     // A single statement gives both backends a consistent snapshot, without holding
     // a database connection while waiting for approval or executing JavaScript.
     pub(super) async fn snapshot(&self, name: &str) -> Result<Snapshot> {
-        let row=sqlx::query("SELECT revision,storage,files,db_image,has_view,epoch || ':' || revision || ':' || generation AS stamp FROM capsule_projects WHERE id=$1").bind(name).fetch_optional(&self.db.pool).await?.context("capsule not found")?;
+        let row=sqlx::query("SELECT revision,storage,files,db_image,has_view,epoch,epoch || ':' || revision || ':' || generation AS stamp FROM capsule_projects WHERE id=$1").bind(name).fetch_optional(&self.db.pool).await?.context("capsule not found")?;
         Ok(Snapshot {
+            epoch: row.try_get("epoch")?,
             generation: row.try_get("stamp")?,
             revision: row.try_get("revision")?,
             storage: serde_json::from_str(row.try_get("storage")?)?,

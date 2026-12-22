@@ -2,7 +2,7 @@ use crate::{
     agent::{CodeHost, Turn},
     chat::Answer,
     llm::{FunctionSpec, ToolSpec},
-    policy::Decision,
+    policy::{self, Decision, Mode},
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -174,7 +174,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["capsule"],
         ),
         (
-            "Save a capsule view with owner approval. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. With Internet: public HTTPS GET JSON via fetch; frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Optional owner-only personal data via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits reset grants. Use capsule_preview for offline tests. Read the capsule-development skill before writing code.",
+            "Save a capsule view under tool policy. Browser execution requires separate owner consent. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. With Internet: public HTTPS GET JSON via fetch; frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Optional owner-only personal data via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits reset grants. Use capsule_preview for offline tests. Read the capsule-development skill before writing code.",
             json!({
                 "capsule":pod_id,
                 "title":{"type":"string","minLength":1,"maxLength":100},
@@ -194,13 +194,16 @@ pub fn specs() -> Vec<ToolSpec> {
             vec![],
         ),
         (
-            "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) after one-time approval. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Optional synthetic requests seed temporary storage. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
+            "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) with revision-specific browser consent. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Optional synthetic requests seed temporary storage. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
             json!({"edits":edits,"actions":actions,"capsule":pod_id,"revision":{"type":"integer","minimum":1},"files":pod_files,"changes":{"type":"object","minProperties":1,"maxProperties":64,"additionalProperties":{"type":["string","null"]}},"requests":pod_requests,"viewports":{"type":"array","items":{"enum":["mobile","tablet","desktop"]},"minItems":1,"maxItems":3,"uniqueItems":true},"theme":{"enum":["light","dark"]}}),
             vec![],
         ),
     ];
     TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|{
         let mut parameters=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+        if matches!(name,"capsule_save"|"capsule_create"|"capsule_write"|"capsule_edit"|"capsule_delete_file"|"capsule_capture"|"runtime_run") {
+            parameters["properties"]["summary"]=json!({"type":"string","minLength":1,"maxLength":160,"pattern":"^[^\\x00-\\x1f\\x7f]+$","description":"Short purpose in the user's language for the approval card. No secrets. Does not grant permission."});
+        }
         if name=="capsule_preview" {
             parameters["oneOf"]=json!([{"required":["code"]},{"required":["files"]}]);
         }
@@ -246,6 +249,28 @@ async fn allowed(turn: &Turn<'_>, name: &str) -> Result<Decision> {
     ensure!(decision != Decision::Deny, "policy denies {name}");
     Ok(decision)
 }
+// Request cards are also stored in the chat transcript. Limit the serialized
+// addition (including JSON escapes), not the sum of source text lengths. Never
+// show a truncated tree as if files were removed. Fall back to the original call.
+fn attach_review(card: &mut Value, title: &str, before: &pods::Files, after: &pods::Files, comparison: bool) {
+    let review = json!({"title":title,"before":before,"after":after,"comparison":comparison});
+    if review.to_string().len() <= 576 * 1024 {
+        card["review"] = review;
+    }
+}
+
+#[test]
+fn review_limit_counts_escaped_bytes_and_never_truncates() {
+    let files = pods::Files::from([("a.js".into(), "\u{0001}".repeat(120 * 1024))]);
+    let mut card = json!({"path":"a.js"});
+    attach_review(&mut card, "demo", &files, &pods::Files::new(), true);
+    assert_eq!(card, json!({"path":"a.js"}));
+}
+
+fn can_review(policy: &policy::Policy) -> bool {
+    policy::decide(policy, "capsule_read", None, false, false, &Value::Null) != Decision::Deny
+}
+
 async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> {
     let mut arguments = arguments;
     if matches!(name, "capsule_save" | "capsule_capture" | "capsule_read")
@@ -264,7 +289,7 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> 
             )
         }
         "capsule_save" => format!(
-            "{} Capsule {} ({}). The view can read private Capsule storage and change it on POST. Declared tools become available under tool policy and can read, change and return stored data. Opening runs JavaScript that may transmit data. Other permissions reset.",
+            "{} Capsule {} ({}). The view can read private Capsule storage and change it on POST. Declared tools become available under tool policy and can read, change and return stored data. Browser execution requires separate consent. Permissions reset.",
             if arguments["revision"] == 0 { "Create" } else { "Update" },
             arguments.get("title").unwrap_or(&arguments["capsule"]),
             arguments["capsule"]
@@ -320,6 +345,26 @@ pub(crate) async fn call(
         return run(host, turn, "runtime_run", json!({"capsule":capsule,"tool":tool,"args":args}), ask, None)
             .await;
     }
+    // Even direct calls that bypass catalog schema validation cannot provide a review.
+    ensure!(
+        ["review", "follow_up_edits", "deleted_files"].iter().all(|key| args.get(key).is_none()),
+        "review is server-generated"
+    );
+    let mut clean;
+    let mut purpose = None;
+    let args = if let Some(value) = args.get("summary") {
+        let text = value.as_str().context("invalid summary")?;
+        ensure!(
+            !text.trim().is_empty() && text.chars().count() <= 160 && !text.chars().any(char::is_control),
+            "invalid summary"
+        );
+        purpose = Some(value.clone());
+        clean = args.clone();
+        clean.as_object_mut().unwrap().remove("summary");
+        &clean
+    } else {
+        args
+    };
     // Owner APIs identify projects by id; all agent tools use capsule.
     let mut normalized;
     let args = if matches!(name, "capsule_save" | "capsule_read" | "capsule_capture")
@@ -345,37 +390,152 @@ pub(crate) async fn call(
             allowed(turn, "capsule_read").await?;
         }
     }
+    let approval_card = |args: &Value| {
+        let mut card = args.clone();
+        if let Some(summary) = &purpose {
+            card["summary"] = summary.clone();
+        }
+        card
+    };
     if name == "capsule_capture" {
         ensure!(!turn.conv.unattended(), "interactive capture only");
         pods::capture::check(turn, args).await?;
         let renderer = turn.capture_renderer().context("no unambiguous capture renderer available")?;
-        let mut approval = args.clone();
+        let current = turn.store.policy().await?;
+        let mut approval = approval_card(args);
         let fields = approval.as_object_mut().context("expected capture arguments")?;
         fields.remove("capture_device");
         if let crate::agent::CaptureRenderer::Desktop(target) = &renderer {
             fields.insert("capture_device".into(), json!(target.name));
         }
-        approve(turn, name, approval).await?;
-        return Ok(pods::capture::run(host, turn, args, renderer).await?.to_string());
+        // A tool policy cannot confer browser consent. Never render an unreviewed
+        // draft in Allow all, or turn a request for a screenshot into a prompt.
+        if current.mode == Mode::Auto {
+            ensure!(
+                args.get("changes").is_none() && args.get("edits").is_none() && args.get("files").is_none(),
+                "Capture requires a saved revision with browser consent; use capsule_preview for drafts"
+            );
+            turn.runtime
+                .pod_browser(field(args, "id")?, args["revision"].as_i64().context("missing revision")?)
+                .await?;
+        }
+        let (title, before, files) = pods::capture::prepare(turn, args).await?;
+        if current.mode != Mode::Auto {
+            attach_review(&mut approval, &title, &before, &files, !before.is_empty());
+            approve(turn, name, approval).await?;
+            ensure!(
+                turn.store.policy().await?.revision == current.revision,
+                "Permissions changed; request the tool again"
+            );
+        }
+        return Ok(pods::capture::run(host, turn, args, renderer, files).await?.to_string());
     }
-    let mut ask = allowed(turn, name).await? == Decision::Ask;
+    let current = turn.store.policy().await?;
+    let decision = policy::decide(&current, name, None, false, false, args);
+    ensure!(decision != Decision::Deny, "policy denies {name}");
+    let mut ask = decision == Decision::Ask;
     let r = turn.runtime;
     if matches!(name, "runtime_run" | "dry_run") {
-        return run(host, turn, name, args.clone(), ask, None).await;
+        return run(host, turn, name, approval_card(args), ask, None).await;
+    }
+    let save = if name == "capsule_save" { Some(r.prepare_save(args).await?) } else { None };
+    let mut file_edit = if matches!(name, "capsule_write" | "capsule_edit" | "capsule_delete_file") {
+        Some(r.snapshot(field(args, "capsule")?).await?)
+    } else {
+        None
+    };
+    // Automation IDs can be reused. Bind Smart follow-up consent to the
+    // original project identity as well as its revision, even across conversion.
+    let create_epoch = uuid::Uuid::new_v4().to_string();
+    let mut edit_id = None;
+    if current.mode == Mode::Smart
+        && policy::rule(&current, name).is_none()
+        && matches!(name, "capsule_create" | "capsule_save" | "capsule_write" | "capsule_edit")
+    {
+        let id = field(args, if save.is_some() { "id" } else { "capsule" })?;
+        let (revision, epoch) = if let Some((source, _, epoch)) = &save {
+            (source.revision, epoch.clone().unwrap_or_default())
+        } else if let Some(snapshot) = &file_edit {
+            (snapshot.revision, snapshot.epoch.clone())
+        } else {
+            (0, create_epoch.clone())
+        };
+        if turn.conv.capsule_edit_allowed(id, current.revision, revision, &epoch) {
+            // A full replacement can implicitly remove files. Keep deletions separate.
+            ask = save.as_ref().is_some_and(|(source, before, _)| {
+                let after = pods::source_files(source);
+                before.keys().any(|path| !after.contains_key(path))
+            });
+        }
+        edit_id = Some((id, epoch));
     }
     // A download also needs permission to write its destination.
     if name == "fetch" && args.get("save_to").is_some() {
         ask |= allowed(turn, "file_send").await? == Decision::Ask;
     }
-    let execution_consent = ask && approve(turn, name, args.clone()).await?;
+    if name == "capsule_save" && (args.get("edits").is_some() || args.get("changes").is_some()) {
+        ask |= allowed(turn, "capsule_read").await? == Decision::Ask;
+    }
+    let mut card = ask.then(|| approval_card(args));
+    if let Some(card) = &mut card
+        && edit_id.is_some()
+    {
+        card["follow_up_edits"] = json!(true);
+    }
+    let readable = can_review(&current);
+    if let Some(snapshot) = &mut file_edit {
+        let before = snapshot.files.clone();
+        Resources::apply_file(snapshot, name, args)?;
+        if let Some(card) = &mut card {
+            card["revision"] = json!(snapshot.revision);
+            if readable {
+                attach_review(card, field(args, "capsule")?, &before, &snapshot.files, true);
+            }
+        }
+    } else if let Some(card) = &mut card {
+        if let Some((source, before, _)) = &save {
+            if source.revision == 0 || readable {
+                let after = pods::source_files(source);
+                attach_review(card, &source.title, before, &after, source.revision != 0);
+                if card.get("review").is_none() {
+                    card["deleted_files"] =
+                        json!(before.keys().filter(|path| !after.contains_key(*path)).collect::<Vec<_>>());
+                }
+            }
+        } else if name == "capsule_create" {
+            attach_review(
+                card,
+                field(args, "capsule")?,
+                &pods::Files::new(),
+                &project::initial_files(),
+                false,
+            );
+        }
+    }
+    let execution_consent = if let Some(card) = card { approve(turn, name, card).await? } else { false };
+    if edit_id.is_some() || name == "capsule_save" || file_edit.is_some() || name == "capsule_create" {
+        ensure!(
+            turn.store.policy().await?.revision == current.revision,
+            "Permissions changed; request the tool again"
+        );
+    }
     if name == "capsule_save" && (args.get("edits").is_some() || args.get("changes").is_some()) {
         allowed(turn, "capsule_read").await?;
         allowed(turn, "capsule_save").await?;
     }
     let out = match name {
+        "capsule_create" => r.create_automation(field(args, "capsule")?, &create_epoch).await?,
         "capsule_preview" => pods::preview(args).await?,
         "capsule_read" => r.read_pod_files(args).await?,
-        "capsule_save" => json!(r.save_pod_files(args, execution_consent).await?),
+        "capsule_save" => {
+            let (source, _, epoch) = save.context("missing draft")?;
+            json!(r.commit_save(source, execution_consent, epoch.as_deref()).await?)
+        }
+        "capsule_write" | "capsule_edit" | "capsule_delete_file" => {
+            let snapshot = file_edit.context("missing draft")?;
+            r.write_automation(field(args, "capsule")?, &snapshot).await?;
+            json!({"revision":snapshot.revision+1})
+        }
         "capsule_list" if args["library"] == true => json!(r.pods().await?),
         "capsule_list" => json!(r.capsule_names().await?),
         "fetch" => {
@@ -397,6 +557,11 @@ pub(crate) async fn call(
         n if n.starts_with("capsule_") => r.manage(n, args).await?,
         _ => bail!("unknown tool"),
     };
+    if let Some((id, epoch)) = edit_id
+        && let Some(rev) = out["revision"].as_i64()
+    {
+        turn.conv.record_capsule_edit(id, current.revision, rev, epoch);
+    }
     Ok(out.to_string())
 }
 fn in_scope(grant: &Grant, url: &reqwest::Url) -> bool {
@@ -522,6 +687,8 @@ async fn run(
     }
     let r = turn.runtime;
     let obj = data.as_object_mut().context("run request")?;
+    let purpose = obj.remove("summary");
+    let mut saved_files = None;
     // Extract fixtures before resolving saved code. Never copy live grants or state into a simulation.
     let mock = if dry {
         let mut fixtures = json!({"code":""});
@@ -540,7 +707,8 @@ async fn run(
     let mut modules = BTreeMap::new();
     let mut selected = None;
     let mut capsule = if let Some(name) = &capsule_name {
-        let snapshot = r.snapshot(name.as_str().context("capsule name")?).await?;
+        let capsule_id = name.as_str().context("capsule name")?;
+        let snapshot = r.snapshot(capsule_id).await?;
         selected =
             obj.remove("tool").filter(|v| !v.is_null()).map(serde_json::from_value::<String>).transpose()?;
         if let Some(tool) = &selected {
@@ -566,6 +734,29 @@ async fn run(
                 pins.get(&key) == Some(&snapshot.digest(selected.as_deref())?),
                 "Capsule changed. Review and save the task again."
             );
+        }
+        // A saved computation with neither private state nor external capabilities
+        // needs no blanket runtime approval. Inline code still follows runtime_run.
+        if !dry
+            && snapshot.storage.is_empty()
+            && snapshot.db_image.is_empty()
+            && script.read.is_empty()
+            && script.write.is_empty()
+            && script.fetch.is_empty()
+            && script.calls.is_empty()
+        {
+            let p = turn.store.policy().await?;
+            if p.mode == Mode::Smart
+                && policy::rule(&p, "runtime_run").is_none()
+                && selected
+                    .as_ref()
+                    .is_none_or(|tool| policy::rule(&p, &format!("capsule__{capsule_id}__{tool}")).is_none())
+            {
+                ask = false;
+            }
+        }
+        if !dry {
+            saved_files = Some((snapshot.revision, snapshot.files));
         }
         original = Some(snapshot.generation);
         if selected.is_some() {
@@ -630,12 +821,33 @@ async fn run(
     }
     let args = data.get("args").unwrap_or(&s.args);
     if ask {
-        approve(
-            turn,
-            "runtime_run",
-            json!({"capsule":capsule_name,"tool":selected,"script":s,"modules":modules,"args":args}),
-        )
-        .await?;
+        let policy = turn.store.policy().await?;
+        let mut card = json!({"capsule":capsule_name,"tool":selected,"args":args});
+        if let Some(summary) = purpose {
+            card["summary"] = summary;
+        }
+        if let Some((revision, files)) = saved_files {
+            // No execution snapshot, KV, SQL image or duplicate module tree in history.
+            card["script"] = json!({"read":s.read,"write":s.write,"fetch":s.fetch,"calls":s.calls});
+            card["revision"] = json!(revision);
+            if can_review(&policy) {
+                attach_review(
+                    &mut card,
+                    capsule_name.as_ref().and_then(Value::as_str).context("capsule name")?,
+                    &pods::Files::new(),
+                    &files,
+                    false,
+                );
+            }
+        } else {
+            card["script"] = json!(s);
+            card["modules"] = json!(modules);
+        }
+        approve(turn, "runtime_run", card).await?;
+        ensure!(
+            turn.store.policy().await?.revision == policy.revision,
+            "Permissions changed; request the tool again"
+        );
     }
     // Permission or source may have changed while the user was reviewing the call.
     if let (Some(name), Some(stamp)) = (capsule_name.as_ref().and_then(Value::as_str), original.as_deref()) {
