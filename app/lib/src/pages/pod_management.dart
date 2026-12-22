@@ -416,6 +416,7 @@ class _SourceHistoryState extends State<_SourceHistory> with SettingsAsyncAction
   List<PodVersion>? versions;
   late int revision = widget.item.revision;
   PodSource? source;
+  PodSource? baseline;
   bool stale = false;
   String? path;
 
@@ -448,6 +449,7 @@ class _SourceHistoryState extends State<_SourceHistory> with SettingsAsyncAction
       return;
     }
     source = data;
+    if (selection == item.revision) baseline = data;
     path = data.files.containsKey('server.js') ? 'server.js' : data.files.keys.firstOrNull;
   });
 
@@ -516,6 +518,24 @@ class _SourceHistoryState extends State<_SourceHistory> with SettingsAsyncAction
                   if (v != null) setState(() => path = v);
                 },
               ),
+            TRButton(
+              appearance: TRAppearance.outline,
+              onPressed: () {
+                Map<String, String> files(PodSource value) =>
+                    value.code == null ? value.files : {'view.js': value.code!};
+                final compare = revision != current && baseline != null;
+                showCapsuleSourceReview(
+                  context,
+                  title: '${widget.item.title} · ${compare ? '#$current → ' : ''}#$revision',
+                  before: compare ? files(baseline!) : const {},
+                  after: files(data),
+                  comparison: compare,
+                );
+              },
+              child: Text(
+                revision != current && baseline != null ? l.reviewSourceCompare : l.reviewSourceOpen,
+              ),
+            ),
             TRCodeBlock(code: data.files[path] ?? data.code ?? '', wrap: true),
           ],
         ],

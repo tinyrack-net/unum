@@ -1,4 +1,5 @@
 import '../core_client.dart';
+import 'ledger_request.dart';
 
 /// One pending request per scenario, so every card can be captured alone.
 const demoRequests = <String, AgentRequest>{
@@ -16,6 +17,7 @@ const demoRequests = <String, AgentRequest>{
     Question(question: 'How should the report reach you?', options: ['In this chat', 'By email']),
     Question(question: 'Anything to leave out?', other: true),
   ]),
+  'ledger': ledgerRequest,
   'command': ApprovalRequest(
     tool: 'env_exec',
     arguments: {'env': 'sandbox-1', 'cmd': 'flutter test --coverage\nscripts/check'},

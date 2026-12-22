@@ -576,6 +576,8 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     _, ev=await chat(token,script(capture,'@say images={{images}}'),on_request=lambda _: {'type':'approve'})
     shots=[e['file'] for e in ev if e['type']=='assistant_attachment']
     check([e['request']['tool'] for e in ev if e['type']=='request']==['capsule_capture'], 'Smart capture asks once for the draft')
+    review=requests(ev)[0]['arguments']['review']
+    check(review==dict(title='Permissions',before=files,after={**files,**changes},comparison=True), 'capture review shows the exact temporary source without storage')
     check([(x['width'],x['height']) for x in shots]==[(390,844),(768,1024),(1440,900)] and answer(ev)=='images=3',
           'viewport JPEGs reach both chat and mock multimodal model')
     if shots:
@@ -611,6 +613,17 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(json.loads(outputs(result))['revision']==2 and '추가' in (await c.get(base+'/source?revision=2',headers=h)).json()['files']['public/app.html'],'same edit saves once without resending the title')
     live=(await c.post(base+'/http',headers=h,json=dict(revision=2,request=dict(method='GET',path='/api/add')))).json()
     check(live['generation']==0 and json.loads(live['response']['body'])['item']=='empty','interaction writes stay in preview')
+    await save('ask', {})
+    run_saved=script(execute('runtime_run',dict(capsule='count',tool='current',summary='Check count')),'@say done')
+    _, ev=await chat(token,run_saved)
+    card=requests(ev)[0]['arguments']
+    check(card['summary']=='Check count' and not card['review']['comparison'] and 'capsule.json' in card['review']['after'] and
+          'storage' not in card and 'db_image' not in card and 'modules' not in card, 'runtime review contains source only, not private state')
+    await save('ask', {'capsule_read':'deny'})
+    _, ev=await chat(token,run_saved)
+    card=requests(ev)[0]['arguments']
+    check('review' not in card and 'modules' not in card and 'code' not in card['script'], 'runtime review respects source denial')
+    await save('auto', {})
     check((await c.post(capsule_url+"/reset",headers=h)).is_success and (await c.get(capsule_url,headers=h)).json()["stored_keys"]==0,"reset capsule data")
     check((await c.delete(capsule_url,headers=h)).is_success and "count" not in (await c.get(BASE+"/api/capsules",headers=h)).json(),"uninstall capsule")
     _, ev = await chat(token, write)
@@ -648,6 +661,20 @@ async def permission_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(not requests(ev) and '"revision":3' in outputs(ev), 'Smart creates and populates new capsule without questions')
     _, ev = await chat(token,script(write_js(3),write_js(4),execute('capsule_delete_file',dict(project,path='demo.js')),'@say done'),cid,on_request=lambda _: {'type':'approve'})
     check([r['tool'] for r in requests(ev)]==['capsule_write','capsule_delete_file'] and '"revision":6' in outputs(ev), 'Smart shares edit consent for one turn, never deletion')
+    first, removal = [req['arguments'] for req in requests(ev)]
+    check(first['follow_up_edits'] and 'follow_up_edits' not in removal and first['revision']==3 and first['review']['before']['demo.js'].endswith('=>2') and first['review']['after']['demo.js'].endswith('=>3') and
+          removal['revision']==5 and removal['review']['before']['demo.js'].endswith('=>4') and 'demo.js' not in removal['review']['after'], 'write and deletion pinned to actual revisions')
+    await save('ask', {})
+    _, ev=await chat(token,script(execute('capsule_create',dict(capsule='review-new',summary='새 자동화')),'@say done'))
+    card=requests(ev)[0]['arguments']
+    check(card['summary']=='새 자동화' and card['review']==dict(title='review-new',before={},after={'capsule.json':'{"tools":{}}'},comparison=False), 'approval purpose is display only, create includes initial manifest')
+    edit=dict(project,path='capsule.json',oldText='tools',newText='handlers')
+    _, ev=await chat(token,script(execute('capsule_edit',edit),'@say done'))
+    review=requests(ev)[0]['arguments']['review']
+    check(review['comparison'] and review['before']=={'capsule.json':'{"tools":{}}'} and review['after']=={'capsule.json':'{"handlers":{}}'}, 'exact edit draft before consent')
+    await save('ask', {'capsule_read':'deny'})
+    _, ev=await chat(token,script(execute('capsule_edit',edit),'@say done'))
+    check(requests(ev)[0]['arguments']==dict(edit,revision=6), 'blocked source not added to approval')
     await save('smart', {'env_list': 'ask'})
     listing = script(call('env_list'), '@say {{last}}')
     cid, ev = await chat(token, listing, on_request=lambda e: {'type':'approve_chat'})
@@ -877,13 +904,16 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     check(result['generation']==3 and json.loads(result['response']['body'])['total']==18200,
           'browser commits virtual POST')
     check((await browser_request(post,2,2)).status_code==409, 'stale browser write')
+    original_files=files.copy()
     files['server.js']=("export default {async fetch(r,env){if(r.method==='POST'){await env.storage.set('x',1);"
         "return new Response('failed',{status:400})}return Response.json({x:await env.storage.get('x')??0,"
         "q:new URL(r.url).searchParams.get('q'),auth:r.headers.get('authorization')},{headers:{'set-cookie':'ignored'}})}}")
     changes={'server.js':files['server.js'],'public/theme.css':None,'public/lib/new.js':'// new'}
     files.pop('public/theme.css')
     files['public/lib/new.js']='// new'
-    _, updated=await chat(token,script(execute('capsule_save',dict(capsule='book',revision=2,title='Book',changes=changes)),'@say done'),cid,on_request=lambda _: {'type':'approve_capsule'})
+    _, updated=await chat(token,script(execute('capsule_save',dict(capsule='book',revision=2,title='Book',changes=changes,summary='Update ledger')),'@say done'),cid,on_request=lambda _: {'type':'approve_capsule'})
+    card=next(e['request']['arguments'] for e in updated if e['type']=='request')
+    check(card['summary']=='Update ledger' and card['review']==dict(before=original_files,after=files,title='Book',comparison=True), 'approval matches entire applied source including removals')
     check('revision' in outputs(updated), 'atomic partial multi-file update with execution consent')
     check((await book_summary())['browser'] and (await bundle(2)).status_code==409 and
           (await bundle(3)).status_code==200, 'save includes execution consent but old bridge is stale')
