@@ -600,35 +600,27 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   Widget _references() {
     final l = context.l10n;
     final paths = _draft.docs.keys.where((p) => p.isNotEmpty).toList()..sort();
-    return TRNavigationGroup(
-      children: [
-        if (paths.isNotEmpty)
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Semantics(
-              expanded: _filesOpen,
-              child: TRButton(
-                appearance: TRAppearance.ghost,
-                leading: Icon(_filesOpen ? LucideIcons.chevronDown : LucideIcons.chevronRight),
-                onPressed: () => setState(() => _filesOpen = !_filesOpen),
-                child: Text('${l.skillsReferences} (${paths.length})'),
-              ),
-            ),
-          ),
-        if (_filesOpen)
+    final add = Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: TRButton(
+        appearance: TRAppearance.ghost,
+        leading: const Icon(LucideIcons.plus),
+        onPressed: () => _file(),
+        child: Text(l.skillsAddReference),
+      ),
+    );
+    if (paths.isEmpty) return add;
+    return TRDisclosureButton(
+      open: _filesOpen,
+      onOpenChange: (open) => setState(() => _filesOpen = open),
+      label: Text('${l.skillsReferences} (${paths.length})'),
+      content: TRNavigationGroup(
+        children: [
           for (final path in paths)
             TRNavigationRow(compact: true, label: Text(path), onPressed: () => _file(path)),
-        if (paths.isEmpty || _filesOpen)
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TRButton(
-              appearance: TRAppearance.ghost,
-              leading: const Icon(LucideIcons.plus),
-              onPressed: () => _file(),
-              child: Text(l.skillsAddReference),
-            ),
-          ),
-      ],
+          add,
+        ],
+      ),
     );
   }
 

@@ -282,7 +282,7 @@ void main() {
 
   testWidgets('capsule descriptions share the trigger and do not repeat the tool name', (t) async {
     await _mount(t, (s) => CapsulesSettings(session: s, name: s.api.title));
-    final rows = find.byType(TRCollapsible);
+    final rows = find.byType(TRDisclosureRow);
     expect(rows, findsNWidgets(2));
     expect(find.text('Read'), findsOneWidget);
     final first = t.getRect(rows.first);
@@ -291,11 +291,17 @@ void main() {
     final description = t.getRect(find.text('Save a copy'));
     expect(title.left, description.left);
     expect(title.left, t.getRect(find.text('Read')).left);
-    expect(first.height - second.height, closeTo(description.bottom - title.bottom, .01));
+    expect(first.height, greaterThan(second.height));
+    expect(title.top - first.top, closeTo(first.bottom - description.bottom, .01));
+    expect(t.getCenter(find.text('Read')).dy, closeTo(second.center.dy, .01));
     await t.tap(find.text('Save a copy'));
     await t.pumpAndSettle();
     expect(t.getRect(rows.first).height, greaterThan(first.height));
     expect(t.getRect(find.text('Archive')), title);
+    await t.tap(find.text('Archive'));
+    await t.pumpAndSettle();
+    expect(t.getRect(rows.first), first);
+    expect(t.getRect(rows.last), second);
     await t.pumpWidget(const SizedBox.shrink());
   });
 

@@ -132,3 +132,18 @@ Read `README.md` for the architecture. Keep these invariants:
   measured edges and gaps, not just tokens. Check custom builders manually;
   run `scripts/ui-check --strict` (cached tinyrack_ui_check).
   Fix violations upstream or migrate the composition; don't suppress them.
+
+* Put `TRDisclosureRow` directly in a settings, card, divided or navigation
+  list; use `.placeholder` with the same slots while loading. Use
+  `TRCollapsible` for standalone bordered panels, `TRDisclosureButton` for
+  short text toggles and `TRAccordion` for a coordinated standalone list.
+  Keep headers noninteractive and use `TRDividedRows` rather than cards in
+  revealed content. Keep content mounted through collapse. Use
+  `TRChatToolDisclosure` for tool activity. Custom dock or folder triggers
+  must expose expanded semantics and use `TRDisclosureRegion`; use
+  `TRDisclosureIndicator` rather than switching chevrons by hand. Never
+  mark an ordinary command such as load more with a disclosure chevron.
+* `TRDisclosureButton` is an inline text action, not a ghost command. Use
+  `TRTextField.help` for contextual help, not a detached sibling. Keep the
+  explanation in the revealed content, not a repeated helper line. Never
+  offset individual labels or make a command's padding asymmetric.

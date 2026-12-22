@@ -120,6 +120,22 @@ void main() {
     final fields = tester.widgetList<EditableText>(find.byType(EditableText)).map((e) => e.controller.text);
     expect(fields, containsAll(['filesystem', 'npx']));
     expect(find.text(l.mcpStepSignIn), findsNothing);
+    final advanced = find.byType(TRDisclosureRow);
+    await tester.ensureVisible(advanced);
+    await tester.pumpAndSettle();
+    await tester.tap(advanced);
+    await tester.pumpAndSettle();
+    final folder = find.descendant(of: advanced, matching: find.byType(EditableText));
+    expect(folder, findsOneWidget);
+    await tester.enterText(folder, '/work');
+    await tester.ensureVisible(find.text(l.mcpAdvanced));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.mcpAdvanced));
+    await tester.pumpAndSettle();
+    expect(folder, findsNothing);
+    await tester.tap(advanced);
+    await tester.pumpAndSettle();
+    expect(tester.widget<EditableText>(folder).controller.text, '/work');
   });
 
   testWidgets('typing an address keeps the place and follows the suggested name', (tester) async {

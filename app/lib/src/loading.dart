@@ -143,6 +143,7 @@ class LoadingIdentities extends StatelessWidget {
 class LoadingRows extends StatelessWidget {
   const LoadingRows({
     this.alignToControl = false,
+    this.disclosure = true,
     this.leading,
     this.trailing,
     this.description = false,
@@ -151,7 +152,7 @@ class LoadingRows extends StatelessWidget {
     this.widths = const [.58, .38, .69],
     super.key,
   });
-  final bool alignToControl;
+  final bool alignToControl, disclosure;
   final Widget? leading, trailing;
   final bool description;
   final List<double> widths;
@@ -163,6 +164,7 @@ class LoadingRows extends StatelessWidget {
       for (final width in widths)
         TRNavigationRow(
           alignToControl: alignToControl,
+          disclosure: disclosure,
           leading: leading,
           label: LoadingLine(width),
           description: description ? LoadingLine(1 - width / 2) : null,

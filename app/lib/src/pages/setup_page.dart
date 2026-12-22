@@ -204,7 +204,6 @@ class _SetupPageState extends State<SetupPage> {
       TRTextField(
         key: const ValueKey('setup-code'),
         label: context.l10n.setupCode,
-        helperText: context.l10n.setupLogs,
         errorText: _error,
         onEditingComplete: _code.clearComposing,
         onChanged: _clearError,
@@ -212,16 +211,16 @@ class _SetupPageState extends State<SetupPage> {
         controller: _code,
         autofocus: true,
         onSubmitted: (_) => _next(),
-      ),
-      TRCollapsible(
-        trigger: Text(context.l10n.setupFindCode),
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.small,
-          children: [
-            TRText(context.l10n.setupFindHint, variant: TRTextVariant.bodySm),
-            CodeBlock(text: 'docker compose logs core', language: 'bash'),
-          ],
+        help: TRDisclosureButton(
+          label: Text(context.l10n.setupFindCode),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: TRSpacing.small,
+            children: [
+              TRText(context.l10n.setupFindHint, variant: TRTextVariant.bodySm),
+              CodeBlock(text: 'docker compose logs core', language: 'bash'),
+            ],
+          ),
         ),
       ),
     ],

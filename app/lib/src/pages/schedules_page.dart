@@ -40,16 +40,6 @@ Map<String, String> get _frequencies => {
   'monthly': currentMessages.frequencyMonthly,
 };
 
-Widget _loadingRun(double width) => LoadingRegion(
-  child: TRCollapsible(
-    embedded: true,
-    disabled: true,
-    trigger: LoadingLine(width),
-    description: const LoadingLine(.32),
-    content: const SizedBox.shrink(),
-  ),
-);
-
 String _local(int t) =>
     DateFormat.yMd(currentMessages.localeName).add_jm().format(DateTime.fromMillisecondsSinceEpoch(t * 1000));
 String _state(String s) => currentMessages.statusLabel(s);
@@ -478,13 +468,17 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
                     child: Text(context.l10n.schedulesMarkRead((t.unread).toString())),
                   ),
                 if (!historyReady && error == null)
-                  for (final width in [.58, .38, .69]) _loadingRun(width)
+                  for (final width in [.58, .38, .69])
+                    TRDisclosureRow.placeholder(
+                      label: LoadingRegion(child: LoadingLine(width)),
+                      description: const LoadingLine(.32),
+                    )
                 else if (historyReady && runs.isEmpty)
                   Text(context.l10n.capsulesNoRuns),
                 for (final r in runs)
-                  TRCollapsible(
-                    embedded: true,
-                    trigger: Text(_local(r.at)),
+                  TRDisclosureRow(
+                    key: ObjectKey(r),
+                    label: Text(_local(r.at)),
                     description: Text('${_state(r.state)}${r.manual ? context.l10n.schedulesManual : ''}'),
                     content: _stack([
                       if (r.started != null && r.finished != null)
@@ -498,7 +492,11 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
                     ]),
                   ),
                 if (appending)
-                  for (final width in [.66, .56]) _loadingRun(width)
+                  for (final width in [.66, .56])
+                    TRDisclosureRow.placeholder(
+                      label: LoadingRegion(child: LoadingLine(width)),
+                      description: const LoadingLine(.32),
+                    )
                 else if (more)
                   TRButton(
                     onPressed: busy

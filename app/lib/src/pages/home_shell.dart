@@ -951,71 +951,78 @@ class _ProjectGroupState extends State<_ProjectGroup> {
             ),
             ...actions,
           ],
-          child: TRNavigationRow(
-            compact: true,
-            revealActions: !mobile,
-            uiSize: mobile ? TRUiSize.xl : TRUiSize.lg,
-            leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
-            keepActionsVisible: _menuOpen,
-            // The folder has two actions. Use only the end (menu) slot for activity.
-            actionPlaceholder: mobile
-                ? null
-                : signal == null
-                ? const SizedBox.shrink()
-                : Align(
-                    alignment: AlignmentDirectional.centerEnd,
-                    child: SizedBox.square(
-                      dimension: TRControlMetrics.heightOf(TRUiSize.sm),
-                      child: Center(child: _ActivityMarker(signal)),
+          child: Semantics(
+            container: true,
+            expanded: _expanded,
+            child: TRNavigationRow(
+              compact: true,
+              revealActions: !mobile,
+              uiSize: mobile ? TRUiSize.xl : TRUiSize.lg,
+              leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
+              keepActionsVisible: _menuOpen,
+              // The folder has two actions. Use only the end (menu) slot for activity.
+              actionPlaceholder: mobile
+                  ? null
+                  : signal == null
+                  ? const SizedBox.shrink()
+                  : Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: SizedBox.square(
+                        dimension: TRControlMetrics.heightOf(TRUiSize.sm),
+                        child: Center(child: _ActivityMarker(signal)),
+                      ),
                     ),
-                  ),
-            label: _ActivityTitle(p.name, mobile ? signal : null),
-            description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
-            disclosure: false,
-            onPressed: _toggle,
-            selected: widget.newChatOpen,
-            trailing: mobile
-                ? null
-                : Row(
-                    spacing: TRSpacing.extraSmall,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TRIconButton(
-                        label: l.projectNewChat(p.name),
-                        appearance: TRAppearance.ghost,
-                        uiSize: TRUiSize.sm,
-                        icon: const Icon(LucideIcons.plus),
-                        onPressed: newChat,
-                      ),
-                      TRMenu.icon(
-                        icon: const Icon(LucideIcons.ellipsis),
-                        label: l.projectOptions(p.name),
-                        uiSize: TRUiSize.sm,
-                        menuChildren: actions,
-                        onOpen: () => _setMenuOpen(true),
-                        onClose: () => _setMenuOpen(false),
-                      ),
-                    ],
-                  ),
+              label: _ActivityTitle(p.name, mobile ? signal : null),
+              description: Text(widget.environment, maxLines: 1, overflow: TextOverflow.ellipsis),
+              disclosure: false,
+              onPressed: _toggle,
+              selected: widget.newChatOpen,
+              trailing: mobile
+                  ? null
+                  : Row(
+                      spacing: TRSpacing.extraSmall,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TRIconButton(
+                          label: l.projectNewChat(p.name),
+                          appearance: TRAppearance.ghost,
+                          uiSize: TRUiSize.sm,
+                          icon: const Icon(LucideIcons.plus),
+                          onPressed: newChat,
+                        ),
+                        TRMenu.icon(
+                          icon: const Icon(LucideIcons.ellipsis),
+                          label: l.projectOptions(p.name),
+                          uiSize: TRUiSize.sm,
+                          menuChildren: actions,
+                          onOpen: () => _setMenuOpen(true),
+                          onClose: () => _setMenuOpen(false),
+                        ),
+                      ],
+                    ),
+            ),
           ),
         ),
-        if (_expanded && (widget.conversations.isNotEmpty || widget.session.hasMoreConversations(p.id)))
-          Padding(
-            padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
-            child: TRNavigationGroup(
-              children: [
-                for (final c in widget.conversations)
-                  _ConversationRow(
-                    key: ValueKey(c.id),
-                    conversation: c,
-                    activity: widget.session.activity[c.id],
-                    selected: c.id == widget.openConversation,
-                    onOpen: () => widget.onGo(Routes.conversation(c.id)),
-                    onArchive: widget.archiveBusy(c.id) ? null : () => widget.onArchive(c),
-                    onDelete: () => widget.onDelete(c),
-                  ),
-                if (widget.session.hasMoreConversations(p.id)) _loadMore(context, widget.session, p.id),
-              ],
+        if (widget.conversations.isNotEmpty || widget.session.hasMoreConversations(p.id))
+          TRDisclosureRegion(
+            open: _expanded,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
+              child: TRNavigationGroup(
+                children: [
+                  for (final c in widget.conversations)
+                    _ConversationRow(
+                      key: ValueKey(c.id),
+                      conversation: c,
+                      activity: widget.session.activity[c.id],
+                      selected: c.id == widget.openConversation,
+                      onOpen: () => widget.onGo(Routes.conversation(c.id)),
+                      onArchive: widget.archiveBusy(c.id) ? null : () => widget.onArchive(c),
+                      onDelete: () => widget.onDelete(c),
+                    ),
+                  if (widget.session.hasMoreConversations(p.id)) _loadMore(context, widget.session, p.id),
+                ],
+              ),
             ),
           ),
       ],
@@ -1026,7 +1033,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
 Widget _loadMore(BuildContext context, AppSession session, String? project) => TRNavigationRow(
   compact: true,
   uiSize: TRUiSize.md,
-  leading: const Icon(LucideIcons.chevronDown),
+  leading: const Icon(LucideIcons.listPlus),
   label: Text(context.l10n.commonLoadMore),
   disclosure: false,
   enabled: !session.loadingMoreConversations(project),
