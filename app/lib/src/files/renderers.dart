@@ -13,6 +13,7 @@ import 'picture_gestures.dart';
 import 'players.dart';
 import 'preview.dart';
 import 'source.dart';
+import 'text_blocks.dart';
 import 'viewer_controls.dart';
 import 'viewer_find.dart';
 
@@ -267,7 +268,19 @@ class _DocumentState extends State<_Document> {
   String get source => p.text!;
   late final rows = tableRows(source, p.file.extension);
   late final blocks = htmlBlocks(source);
-  late final formatted = prettyJson(source, p.file.extension == 'jsonl');
+  late final String? formatted = formatJson();
+  String? formatJson() {
+    if (p.kind != FileKind.json) return null;
+    try {
+      return prettyJson(source, p.file.extension == 'jsonl');
+    } on FormatException {
+      return null;
+    }
+  }
+
+  late final rawBlocks = TextBlocks(source);
+  late final formattedBlocks = TextBlocks(formatted!);
+  bool get rawSimple => (p.kind != FileKind.json || formatted != null) && rawBlocks.simple;
   late final safe = passiveSvg(source);
   int page = 0;
   Widget table(BuildContext context) {
@@ -322,11 +335,12 @@ class _DocumentState extends State<_Document> {
   }
 
   Widget code(String text) {
-    if (text.length > 65536) {
-      final lines = text.split('\n');
+    final original = identical(text, source);
+    if (!(original ? rawSimple : formattedBlocks.simple)) {
+      final lines = original ? rawBlocks : formattedBlocks;
       return ListView.builder(
-        itemCount: lines.length,
-        itemBuilder: (context, i) => TRText.selectable(lines[i], variant: TRTextVariant.code),
+        itemCount: lines.starts.length,
+        itemBuilder: (context, i) => TRText.selectable(lines.text(i), variant: TRTextVariant.code),
       );
     }
     return SingleChildScrollView(
@@ -341,7 +355,7 @@ class _DocumentState extends State<_Document> {
 
   Widget document(BuildContext context) {
     final l = context.l10n;
-    if (raw || source.length > 512 * 1024) return code(source);
+    if (raw) return code(source);
     switch (p.kind) {
       case FileKind.markdown:
         return SingleChildScrollView(
@@ -354,7 +368,7 @@ class _DocumentState extends State<_Document> {
       case FileKind.table:
         return table(context);
       case FileKind.json:
-        return code(formatted);
+        return code(formatted ?? source);
       case FileKind.svg:
         if (!safe) throw const FormatException();
         return _Picture(SvgPicture.string(source, errorBuilder: (_, _, _) => Text(l.viewerBad)));
@@ -395,12 +409,9 @@ class _DocumentState extends State<_Document> {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final alternate = p.kind != FileKind.code && p.kind != FileKind.text;
+    final hasPreview = alternate && (p.kind != FileKind.json || formatted != null);
     if (search) {
-      return DocumentFind(
-        source: source,
-        truncated: p.truncated || alternate && source.length > 512 * 1024,
-        close: () => setState(() => search = false),
-      );
+      return DocumentFind(blocks: rawBlocks, close: () => setState(() => search = false));
     }
     Widget body;
     try {
@@ -413,7 +424,6 @@ class _DocumentState extends State<_Document> {
         ],
       );
     }
-    final hasPreview = alternate && source.length <= 512 * 1024;
     final prose = !raw && (p.kind == FileKind.html || p.kind == FileKind.markdown);
     return Align(
       alignment: Alignment.topCenter,
@@ -441,13 +451,15 @@ class _DocumentState extends State<_Document> {
                               child: Text(raw ? l.viewerPreview : l.viewerSource),
                             )
                           : TRText(
-                              languages[p.file.extension]?.toUpperCase() ?? 'UTF-8',
+                              p.kind == FileKind.text && p.data.length > maxRichBytes || alternate
+                                  ? l.viewerPlain
+                                  : languages[p.file.extension]?.toUpperCase() ?? 'UTF-8',
                               color: TRTextColor.muted,
                               variant: TRTextVariant.label,
                             ),
                     ),
                   ),
-                  if ((raw || !alternate || p.kind == FileKind.json) && source.length <= 65536)
+                  if (raw || !hasPreview ? rawSimple : p.kind == FileKind.json && formattedBlocks.simple)
                     TRIconButton(
                       appearance: wrap ? TRAppearance.solid : TRAppearance.ghost,
                       label: l.viewerWrap,
@@ -468,8 +480,6 @@ class _DocumentState extends State<_Document> {
                   ),
                 ],
               ),
-              if (p.truncated || alternate && !hasPreview)
-                TRText(l.viewerLarge, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
               Expanded(child: body),
             ],
           ),

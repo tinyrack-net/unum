@@ -528,6 +528,7 @@
   "viewerShare": "共有",
   "viewerUnsupported": "このファイルはプレビューできません。",
   "viewerBad": "表示できませんでした。",
+  "viewerPlain": "プレーンテキスト",
   "viewerLarge": "プレビューのサイズ上限を超えました。",
   "viewerSource": "ソース",
   "viewerPreview": "プレビュー",

@@ -6,6 +6,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
 import '../widgets.dart' show pageMaxWidth;
+import 'text_blocks.dart';
 
 class ViewerFindBar extends StatelessWidget {
   const ViewerFindBar({
@@ -78,10 +79,9 @@ class ViewerFindBar extends StatelessWidget {
 }
 
 class DocumentFind extends StatefulWidget {
-  const DocumentFind({required this.source, required this.close, required this.truncated, super.key});
-  final String source;
+  const DocumentFind({required this.close, required this.blocks, super.key});
   final VoidCallback close;
-  final bool truncated;
+  final TextBlocks blocks;
   @override
   State<DocumentFind> createState() => _DocumentFindState();
 }
@@ -89,8 +89,9 @@ class DocumentFind extends StatefulWidget {
 class _DocumentFindState extends State<DocumentFind> {
   final scroll = ScrollController(keepScrollOffset: false);
   final active = GlobalKey();
-  String get source => widget.source;
-  late final starts = [0, for (final newline in '\n'.allMatches(source)) newline.end];
+  String get source => widget.blocks.source;
+  List<int> get starts => widget.blocks.starts;
+  static const maxMatches = 10000;
   List<int> matches = const [];
   int index = 0, line = 0, length = 0;
 
@@ -123,7 +124,7 @@ class _DocumentFindState extends State<DocumentFind> {
               RegExp.escape(query),
               caseSensitive: false,
               unicode: true,
-            ).allMatches(source))
+            ).allMatches(source).take(maxMatches))
               m.start,
           ];
     select(0);
@@ -153,13 +154,13 @@ class _DocumentFindState extends State<DocumentFind> {
   Widget row(BuildContext context, int i) {
     final colors = context.tinyrackTheme;
     final start = starts[i];
-    final end = i + 1 == starts.length ? source.length : starts[i + 1] - 1;
+    final end = widget.blocks.end(i);
     var pos = start;
     final spans = <TextSpan>[];
-    for (var j = lowerBound(matches, start); j < matches.length && matches[j] < end; j++) {
-      final hit = matches[j];
+    for (var j = lowerBound(matches, start - length + 1); j < matches.length && matches[j] < end; j++) {
+      final hit = matches[j].clamp(start, end);
       if (hit > pos) spans.add(TextSpan(text: source.substring(pos, hit)));
-      pos = hit + length;
+      pos = (matches[j] + length).clamp(hit, end);
       spans.add(
         TextSpan(
           text: source.substring(hit, pos),
@@ -174,7 +175,7 @@ class _DocumentFindState extends State<DocumentFind> {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: TRSpacing.medium,
       children: [
-        TRText('${i + 1}', color: TRTextColor.muted, variant: TRTextVariant.code),
+        TRText('${widget.blocks.lines[i]}', color: TRTextColor.muted, variant: TRTextVariant.code),
         Expanded(
           child: RichText(
             key: i == line ? active : null,
@@ -210,9 +211,8 @@ class _DocumentFindState extends State<DocumentFind> {
                 select: select,
                 index: index,
                 count: matches.length,
+                partial: matches.length == maxMatches,
               ),
-              if (widget.truncated)
-                TRText(l.viewerLarge, color: TRTextColor.muted, variant: TRTextVariant.bodySm),
               Expanded(
                 child: length != 0 && matches.isEmpty
                     ? Center(child: TRText(l.viewerNoMatch, color: TRTextColor.muted))

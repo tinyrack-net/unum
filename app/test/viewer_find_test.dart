@@ -103,6 +103,19 @@ void main() {
     expect(find.byType(TRCodeBlock), findsOneWidget);
   });
 
+  testWidgets('plain JSON search spans chunk boundaries and caps frequent hits', (t) async {
+    await open(t, 'large.json', '"${'a' * 4093}needle${'b' * 600000}"');
+    await t.pumpAndSettle();
+    expect(find.byType(TRCodeBlock), findsNothing);
+    await t.tap(find.byIcon(LucideIcons.search));
+    await t.pumpAndSettle();
+    await t.enterText(input, 'needle');
+    await t.pumpAndSettle();
+    expect(find.text('1 / 1'), findsOneWidget);
+    await t.enterText(input, 'b');
+    await t.pumpAndSettle();
+    expect(find.text('1 / 10000+'), findsOneWidget);
+  });
   testWidgets('jump reveals the hit within a long wrapped line', (t) async {
     final line = '${'word ' * 800}끝';
     await open(t, 'note.txt', '$line\n${'more\n' * 50}');

@@ -87,19 +87,41 @@ FileKind identify(Uint8List bytes, String ext) {
     return ext == 'm4a' ? FileKind.audio : FileKind.video;
   }
   if (head.contains('\x00')) return FileKind.unknown;
-  return switch (ext) {
-    'md' || 'markdown' => FileKind.markdown,
-    'json' || 'jsonl' => FileKind.json,
-    'csv' || 'tsv' => FileKind.table,
-    'html' || 'htm' => FileKind.html,
-    'svg' => FileKind.svg,
-    _ => languages.containsKey(ext) ? FileKind.code : FileKind.text,
-  };
+  return textKind(ext);
 }
+
+FileKind textKind(String ext) => switch (ext) {
+  'md' || 'markdown' => FileKind.markdown,
+  'json' || 'jsonl' => FileKind.json,
+  'csv' || 'tsv' => FileKind.table,
+  'html' || 'htm' => FileKind.html,
+  'svg' => FileKind.svg,
+  _ => languages.containsKey(ext) ? FileKind.code : FileKind.text,
+};
+
+const maxTextBytes = 5 * 1024 * 1024;
+const maxRichBytes = 512 * 1024;
+
+// Unknown extensions still need a signature probe: they may be binary.
+bool oversizedText(FileSource file) =>
+    (file.size ?? 0) > maxTextBytes &&
+    (textKind(file.extension) != FileKind.text ||
+        const {'txt', 'log', 'text'}.contains(file.extension) ||
+        file.mime?.startsWith('text/') == true ||
+        file.mime == 'application/json');
 
 Future<Preview> loadPreview(FileSource file) async {
   const mib = 1024 * 1024;
-  final sample = await file.sample(2 * mib);
+  Preview tooLarge() => Preview(
+    file,
+    FileKind.unknown,
+    Uint8List(0),
+    truncated: true,
+    unavailable: PreviewUnavailable.tooLarge,
+  );
+  if (oversizedText(file)) return tooLarge();
+  // Probe only the signature of a large file with an ambiguous extension.
+  final sample = await file.sample((file.size ?? 0) > maxTextBytes ? 512 : maxTextBytes);
   var data = sample.data;
   final kind = identify(data, file.extension);
   Preview unsupported() => Preview(
@@ -113,8 +135,6 @@ Future<Preview> loadPreview(FileSource file) async {
   if (const {FileKind.image, FileKind.pdf, FileKind.video, FileKind.audio, FileKind.archive}.contains(kind)) {
     if (sample.truncated) {
       final limit = (kind == FileKind.archive ? 8 : 32) * mib;
-      Preview tooLarge() =>
-          Preview(file, FileKind.unknown, data, truncated: true, unavailable: PreviewUnavailable.tooLarge);
       if ((file.size ?? 0) > limit) return tooLarge();
       final full = await file.sample(limit);
       data = full.data;
@@ -123,23 +143,10 @@ Future<Preview> loadPreview(FileSource file) async {
     }
     return Preview(file, kind, data);
   }
+  if (sample.truncated) return tooLarge();
   try {
-    // Do not parse partial JSON, SVG, markup or tables as complete documents.
-    if (sample.truncated) {
-      var end = data.length;
-      while (end > 0 && (data[end - 1] & 0xc0) == 0x80) {
-        end--;
-      }
-      if (end > 0 && data[end - 1] >= 0xc0) data = Uint8List.sublistView(data, 0, end - 1);
-    }
     final text = utf8.decode(data);
-    return Preview(
-      file,
-      sample.truncated ? FileKind.text : kind,
-      data,
-      text: text,
-      truncated: sample.truncated,
-    );
+    return Preview(file, data.length > maxRichBytes ? FileKind.text : kind, data, text: text);
   } on FormatException {
     return unsupported();
   }

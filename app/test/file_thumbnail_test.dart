@@ -74,8 +74,8 @@ void main() {
 
   testWidgets('single range probe for long text and oversized binary; no unbounded reads', (tester) async {
     var reads = 0, probes = 0;
-    FileSource source(String start, {bool ranges = true}) => FileSource(
-      'file.txt',
+    FileSource source(String start, {bool ranges = true, String name = 'file'}) => FileSource(
+      name,
       () async {
         reads++;
         return [];
@@ -89,6 +89,9 @@ void main() {
             }
           : null,
     );
+    await _show(tester, source('hello', name: 'large.json'));
+    expect(find.text('fallback'), findsOneWidget);
+    expect(probes, 0);
     await _show(tester, source('hello'));
     expect(find.textContaining('hello', findRichText: true), findsOneWidget);
     await _show(tester, source('%PDF-1.5'));
