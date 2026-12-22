@@ -17,6 +17,9 @@ use uuid::Uuid;
 
 use crate::db::Db;
 
+mod agents;
+pub(crate) use agents::AgentRevisionConflict;
+
 const ADMIN_PASSWORD: &str = "admin_password_hash";
 const LLM: &str = "llm";
 const POLICY: &str = "policy";
@@ -76,7 +79,6 @@ pub struct Store {
     pub llm_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub(crate) subagents: std::sync::Arc<crate::subagents::Coordinator>,
     pub(crate) features_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
-    instructions_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     policy_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -86,7 +88,6 @@ impl Store {
             db,
             subagents: Default::default(),
             features_lock: Default::default(),
-            instructions_lock: Default::default(),
             llm_lock: Default::default(),
             policy_lock: Default::default(),
         }
@@ -115,7 +116,6 @@ impl Store {
                 POLICY => "policy",
                 SKILL_ACCESS => "skills",
                 MCP_ACCESS => "mcp",
-                "instructions" => "instructions",
                 _ => "settings",
             });
         }
@@ -162,38 +162,6 @@ impl Store {
 
     pub async fn policy(&self) -> Result<crate::policy::Policy> {
         Ok(self.get(POLICY).await?.unwrap_or_default())
-    }
-
-    pub async fn instructions(&self) -> Result<unum_proto::instructions::Instructions> {
-        Ok(self.get("instructions").await?.unwrap_or_default())
-    }
-    pub async fn set_instructions(&self, value: &unum_proto::instructions::Instructions) -> Result<()> {
-        let _guard = self.instructions_lock.lock().await;
-        self.put_instructions(value).await
-    }
-    async fn put_instructions(&self, value: &unum_proto::instructions::Instructions) -> Result<()> {
-        anyhow::ensure!(
-            value.content.chars().count() <= unum_proto::instructions::MAX_CHARS,
-            "Instructions exceed 16000 characters"
-        );
-        self.put("instructions", value).await
-    }
-    /// Compare-and-set for agent edits: `edit` sees the current value only
-    /// while it still matches `revision`, so a concurrent edit is never lost.
-    pub async fn edit_instructions(
-        &self,
-        revision: &str,
-        edit: impl FnOnce(&mut unum_proto::instructions::Instructions) -> Result<()>,
-    ) -> Result<unum_proto::instructions::Instructions> {
-        let _guard = self.instructions_lock.lock().await;
-        let mut value = self.instructions().await?;
-        anyhow::ensure!(
-            instructions_revision(&value.content) == revision,
-            "Instructions changed since they were read; call instructions_read again"
-        );
-        edit(&mut value)?;
-        self.put_instructions(&value).await?;
-        Ok(value)
     }
 
     pub async fn features(&self) -> Result<unum_proto::features::FeatureSettings> {

@@ -109,6 +109,7 @@ void main() {
       covered,
       unorderedEquals([
         'environments_page.dart',
+        'instructions_page.dart',
         'mcp_page.dart',
         'pods_page.dart',
         'schedules_page.dart',

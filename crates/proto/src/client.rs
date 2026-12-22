@@ -542,7 +542,12 @@ pub enum CoreToClient {
 pub enum ModelSelection {
     /// Sent by older clients. Same as omitting the selection.
     Default,
+    Agent {
+        agent_id: Uuid,
+    },
     Pinned {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<Uuid>,
         provider: Uuid,
         model: String,
         #[serde(default)]
@@ -553,6 +558,8 @@ pub enum ModelSelection {
 /// The model a turn used. The conversation keeps it for later turns.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<Uuid>,
     pub provider: Uuid,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

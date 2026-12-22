@@ -56,12 +56,12 @@ impl Sandbox {
     }
 }
 
-pub(in crate::runtime) async fn check(turn: &Turn<'_>, args: &Value) -> Result<()> {
+pub(in crate::runtime) async fn check(turn: &Turn<'_>, args: &Value) -> Result<bool> {
+    let mut ask = false;
     for name in ["capsule_capture", "browser_screenshot", "capsule_preview"] {
-        super::super::allowed(turn, name).await?;
+        ask |= super::super::allowed(turn, name).await? == crate::policy::Decision::Ask;
     }
     if let Some(actions) = args["actions"].as_array() {
-        let policy = turn.store.policy().await?;
         for action in actions {
             let name = if action.get("fill").is_some() {
                 "browser_type"
@@ -70,22 +70,18 @@ pub(in crate::runtime) async fn check(turn: &Turn<'_>, args: &Value) -> Result<(
             } else {
                 "browser_click"
             };
-            ensure!(
-                crate::policy::decide(&policy, name, None, false, false, &Value::Null)
-                    != crate::policy::Decision::Deny,
-                "policy denies {name}"
-            );
+            ask |= super::super::allowed(turn, name).await? == crate::policy::Decision::Ask;
         }
     }
     if let Some(id) = args["id"].as_str() {
-        super::super::allowed(turn, "capsule_read").await?;
+        ask |= super::super::allowed(turn, "capsule_read").await? == crate::policy::Decision::Ask;
         let rev: i64 = sqlx::query_scalar("SELECT revision FROM capsule_projects WHERE id=$1")
             .bind(id)
             .fetch_one(&turn.store.db.pool)
             .await?;
         ensure!(Some(rev) == args["revision"].as_i64(), Changed);
     }
-    Ok(())
+    Ok(ask)
 }
 
 fn offline_bundle(files: &Files, actions: Option<&Value>) -> Result<Value> {

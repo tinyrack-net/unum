@@ -59,6 +59,10 @@ class _Socket extends ChatConnection {
   late int opened;
   ModelSelection? selection;
   final previews = <int>[];
+  final sends = <ModelSelection?>[];
+  @override
+  void send(String text, {ModelSelection? selection, List<ChatAttachment> attachments = const []}) =>
+      sends.add(selection);
   @override
   void open(String? id, {String? project, required int requestId, ModelSelection? selection}) {
     opened = requestId;
@@ -73,10 +77,88 @@ class _Socket extends ChatConnection {
 }
 
 void main() {
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('header chooses agent and model for the next message at $width', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final backend = _Backend();
+      backend.resources['/api/agents'] = const AgentProfiles(
+        revision: 1,
+        defaultId: 'writer',
+        agents: [
+          AgentProfile(id: 'writer', name: 'Writer', model: ModelSelection('demo', 'demo-fast')),
+          AgentProfile(id: 'review', name: 'Reviewer', description: 'Inspect changes', enabled: false),
+        ],
+      ).toJson();
+      final session = DemoSession('chat.new', Routes.chat, AppStage.ready)
+        ..config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend);
+      final router = buildRouter(session);
+      addTearDown(session.dispose);
+      addTearDown(router.dispose);
+      addTearDown(backend.client.close);
+      addTearDown(backend.gate.dispose);
+      await tester.pumpWidget(
+        MaterialApp.router(
+          routerConfig: router,
+          theme: TinyrackTheme.light(),
+          localizationsDelegates: appDelegates,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final socket = backend.socket;
+      socket.frames.add(_snapshot(null, socket.opened, 12));
+      await tester.pumpAndSettle();
+      ModelSelect picker() => tester.widget<ModelSelect>(find.byType(ModelSelect));
+      TRSelect<Object> select() => tester.widget<TRSelect<Object>>(
+        find.descendant(of: find.byType(ModelSelect), matching: find.byType(TRSelect<Object>)),
+      );
+      expect(
+        select().presentation,
+        width < 600 ? isA<TRSelectSheetPresentation>() : isA<TRSelectLayerPresentation>(),
+      );
+      expect(picker().agent?.name, 'Writer');
+      expect(picker().value?.model, 'demo-fast');
+      Future<void> pick(String name, {String? search}) async {
+        await tester.tap(find.byType(ModelSelect));
+        await tester.pumpAndSettle();
+        if (search != null) {
+          await tester.enterText(find.byType(EditableText).last, search);
+          await tester.pumpAndSettle();
+          expect(find.text('Writer'), findsNothing);
+        }
+        await tester.tap(find.text(name).last);
+        await tester.pumpAndSettle();
+      }
+
+      await pick('Reviewer', search: 'inspect');
+      expect(socket.selection?.toJson(), {'mode': 'agent', 'agent_id': 'review'});
+      expect(select().value, (provider: 'demo', model: 'demo'));
+      await pick('demo-fast');
+      expect(picker().agent?.id, 'review');
+      expect(socket.selection?.toJson(), {
+        'mode': 'pinned',
+        'agent_id': 'review',
+        'provider': 'demo',
+        'model': 'demo-fast',
+      });
+      await pick('Reviewer');
+      expect(select().value, (provider: 'demo', model: 'demo'));
+      expect(socket.sends, isEmpty);
+      final composer = tester.widget<TRChatComposer>(find.byType(TRChatComposer));
+      composer.controller!.text = 'go';
+      await tester.pumpAndSettle();
+      composer.onSend('go');
+      expect(socket.sends.single?.toJson(), {'mode': 'agent', 'agent_id': 'review'});
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
   testWidgets('chat requests only explicit changes, restores pending model and supports old servers', (
     tester,
   ) async {
     final backend = _Backend();
+    backend.resources.remove('/api/agents');
     final session = DemoSession('chat.new', Routes.chat, AppStage.ready)
       ..config = CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend);
     final router = buildRouter(session);

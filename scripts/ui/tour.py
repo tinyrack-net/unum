@@ -228,7 +228,7 @@ async def shot(page: Page, name: str):
 async def settings_extra(page: Page):
     """Additional settings routes, including the gated developer page."""
     await click(page, "Settings")
-    for label, slug in [("Custom instructions", "instructions"), ("Skills", "skills"),
+    for label, slug in [("Agents", "agents"), ("Skills", "skills"),
                         ("MCP services", "mcp"), ("Subagents", "subagents"),
                         ("Files", "files"), ("This device", "this-device"), ("About", "about")]:
         await click(page, label, exact=True)
@@ -462,6 +462,9 @@ async def main():
             responses = {'/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
                          llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
                          '/api/schedules/unread': 0, '/api/settings/features': {}, '/api/capsules':['math'],
+                         '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
+                             id='unum', name='Unum', description='', instructions='', model=None,
+                             allow_subagent=False, permissions={}, agent_edit=False, enabled=True)]),
                          '/api/settings/providers': {'providers': [], 'presets': []}}
             async def fixture(route):
                 path=urlsplit(route.request.url).path
@@ -544,7 +547,8 @@ async def main():
         await shot(page, "05-chat-empty")
         for size, (w, h) in SIZES.items():
             await page.set_viewport_size({"width": w, "height": h})
-            await click(page, "mock-other" if PART == "setup" and CHAT else "mock-model", exact=True)
+            model = "mock-other" if PART == "setup" and CHAT else "mock-model"
+            await click(page, f"Agent and model · Unum: {model}", exact=True)
             for scheme in ("dark", "light"):
                 await page.emulate_media(color_scheme=scheme)
                 await page.wait_for_timeout(450)

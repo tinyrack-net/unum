@@ -13,7 +13,7 @@ import 'capture_scene.dart';
 // the app actually renders the intended page (redirects, feature gates).
 const patterns = <SettingsCategory, Type>{
   SettingsCategory.model: Collection,
-  SettingsCategory.instructions: Editing,
+  SettingsCategory.agents: Collection,
   SettingsCategory.skills: Collection,
   SettingsCategory.subagents: Preferences,
   SettingsCategory.notes: Preferences,
@@ -57,6 +57,16 @@ void main() {
       await tester.pump(const Duration(seconds: 16));
     });
   }
+  testWidgets('agents list separates loading, failure and ready', (tester) async {
+    for (final suffix in ['.loading', '.error', '']) {
+      await mount(tester, 'settings.agents$suffix');
+      expect(find.byType(LoadingRegion), suffix == '.loading' ? findsWidgets : findsNothing);
+      expect(find.byType(SettingsErrorState), suffix == '.error' ? findsOneWidget : findsNothing);
+      expect(find.text('Default'), suffix.isEmpty ? findsOneWidget : findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 16));
+  });
   for (final base in [
     'settings.mcp',
     'settings.skills',

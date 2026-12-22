@@ -54,8 +54,10 @@ impl<'a> CodeHost<'a> {
         self.bytes -= output.len();
         Ok(serde_json::from_str(&output).unwrap_or(Value::String(output)))
     }
-    pub(crate) fn search(&mut self, query: &Value) -> Result<Value> {
+    pub(crate) async fn search(&mut self, query: &Value) -> Result<Value> {
         self.charge()?;
+        let r = self.runner;
+        authorize(r.turn, r.mcp, "tool_search", query, r.worker).await?;
         self.result(self.runner.catalog.search(query)?)
     }
     pub(crate) fn validate(&self, calls: &[String]) -> Result<()> {

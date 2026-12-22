@@ -120,6 +120,22 @@ void main() {
       'context_window': 4096,
     });
   });
+  test('agent-only selections reset the model; transcript routes retain agent and pin', () {
+    const id = '60c08998-b3ba-4511-8f47-cfe157eea30e';
+    expect(const ModelSelection.agent(id).toJson(), {'mode': 'agent', 'agent_id': id});
+    final item = TranscriptItem.fromJson({
+      'type': 'user',
+      'text': 'hello',
+      'route': {'provider': 'p', 'model': 'm', 'agent_id': id, 'context_window': 4096},
+    });
+    expect(ModelSelection.restore([item, const AssistantItem('ok')])?.toJson(), {
+      'mode': 'pinned',
+      'provider': 'p',
+      'model': 'm',
+      'agent_id': id,
+      'context_window': 4096,
+    });
+  });
   test('parses core events', () {
     expect(
       CoreEvent.fromJson({'type': 'assistant_delta', 'text': 'hi'}),

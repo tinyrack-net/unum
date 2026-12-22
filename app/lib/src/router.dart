@@ -20,6 +20,7 @@ import 'pages/mcp_editor.dart';
 import 'pages/mcp_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/setup_page.dart';
+import 'pages/instructions_page.dart';
 import 'session.dart';
 import 'settings_framework.dart';
 import 'widgets.dart';
@@ -371,6 +372,18 @@ List<GoRoute> _legacyCapsules(String prefix) => [
   GoRoute(path: '${prefix}capsules/:id', redirect: (_, s) => Routes.capsuleManage(s.pathParameters['id']!)),
 ];
 
+GoRoute _agentEditor(AppSession session, String prefix) => _detail(
+  session,
+  '$prefix:id',
+  (s) => InstructionsPage(
+    session: session,
+    id: s.pathParameters['id'],
+    copyId: s.uri.queryParameters['copy'],
+    leading: const SettingsUp(),
+  ),
+  draft: SettingsDraft.instructions,
+);
+
 GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
   // Preserve project scope and escaped IDs on pre-library bookmarks.
   GoRoute legacy(String path) => GoRoute(
@@ -383,7 +396,6 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
   return GoRoute(
     path: category.slug,
     onExit: switch (category) {
-      SettingsCategory.instructions => (_, _) => session.settingsExits.check(SettingsDraft.instructions),
       SettingsCategory.thisDevice => (_, _) => session.settingsExits.check(SettingsDraft.server),
       _ => null,
     },
@@ -393,6 +405,7 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
       child: SettingsCategoryPage(session: session, category: category),
     ),
     routes: switch (category) {
+      SettingsCategory.agents => [_agentEditor(session, '')],
       SettingsCategory.skills => [
         _detail(
           session,
@@ -611,6 +624,7 @@ GoRouter buildRouter(AppSession session) {
           ),
           _capsuleDetail(session, 'capsules/:id'),
           ..._legacyCapsules('settings/'),
+          _agentEditor(session, 'settings/agents/'),
           _detail(
             session,
             'settings/mcp/:id',
@@ -637,7 +651,6 @@ GoRouter buildRouter(AppSession session) {
               'settings/${c.slug}',
               (s) => SettingsCategoryPage(session: session, category: c),
               draft: switch (c) {
-                SettingsCategory.instructions => SettingsDraft.instructions,
                 SettingsCategory.thisDevice => SettingsDraft.server,
                 _ => null,
               },
@@ -722,6 +735,10 @@ GoRouter buildRouter(AppSession session) {
                     ),
                   ),
                   ..._legacyCapsules(''),
+                  GoRoute(
+                    path: 'instructions',
+                    redirect: (_, _) => Routes.settingsCategory(SettingsCategory.agents),
+                  ),
                   for (final c in SettingsCategory.destinations) _categoryRoute(session, c),
                   GoRoute(
                     path: 'devices',

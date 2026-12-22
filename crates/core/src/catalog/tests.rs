@@ -155,3 +155,11 @@ fn pods_expose_only_source_management_and_isolated_previews() {
         assert!(resolve("capsule_save", &invalid).is_err());
     }
 }
+
+#[test]
+fn hidden_execute_wrapper_cannot_be_called_by_guessing_its_name() {
+    let (catalog, mut exposed) = catalog(crate::runtime::specs());
+    exposed.retain(|s| s.function.name != "tool_execute");
+    let args = json!({"name":"capsule_list","arguments":{}});
+    assert!(catalog.resolve(&exposed, "tool_execute", &args.to_string()).is_err());
+}

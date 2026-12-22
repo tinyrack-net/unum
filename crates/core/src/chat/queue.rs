@@ -364,7 +364,7 @@ impl Conversation {
 mod tests {
     use super::*;
     fn route() -> TurnModel {
-        TurnModel { provider: Uuid::nil(), model: "mock".into(), context_window: None }
+        TurnModel { agent_id: None, provider: Uuid::nil(), model: "mock".into(), context_window: None }
     }
     async fn start(c: &Conversation) -> Result<()> {
         prepare_turn(c, "first".into(), None, route(), false, vec![]).await

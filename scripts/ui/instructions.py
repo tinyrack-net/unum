@@ -8,6 +8,7 @@ import json
 import pathlib
 import re
 import sys
+import uuid
 
 import httpx
 from playwright.async_api import async_playwright
@@ -27,16 +28,34 @@ async def main():
                  "use_server_key": True, "provider": {"name":"Server", "preset":"bifrost", 'base_url': url, 'model': 'mock-model'}})).raise_for_status().json()['token']
         other = (await c.post('auth/login', json=auth)).raise_for_status().json()['token']
         second = {'authorization': 'Bearer ' + other}
-        key = 'settings/instructions'
+        key = 'agents'
         assert (await c.get(key)).status_code == 401
         c.headers['authorization'] = 'Bearer ' + token
-        default = {'enabled': True, 'content': '', 'agent_edit': False}
-        assert (await c.get(key)).json() == default
-        # Older clients omit agent_edit; that turns agent editing off.
-        assert (await c.put(key, json={'enabled': True, 'content': ''})).json() == default
-        for size, status in [(16000, 200), (16001, 400)]:
-            assert (await c.put(key, json={**default, 'content': '🍎' * size})).status_code == status
-        await c.put(key, json=default)
+
+        async def profiles(headers=None):
+            response = (await c.get(key, headers=headers)).raise_for_status()
+            assert response.headers['cache-control'] == 'no-store'
+            return response.json()
+
+        initial = await profiles()
+        [default] = initial['agents']
+        assert default['id'] == initial['default_id'] and default['name'] == 'Unum'
+        assert default['enabled'] and not default['instructions'] and not default['agent_edit']
+
+        async def save(agent):
+            current = await profiles()
+            agents = [agent if a['id'] == agent['id'] else a for a in current['agents']]
+            body = {**current, 'agents': agents}
+            result = (await c.put(key, json=body)).raise_for_status().json()
+            assert result == {**body, 'revision': current['revision'] + 1}
+            return result
+
+        limit = await save({**default, 'instructions': '🍎' * 16000})
+        assert (await c.put(key, headers=second, json=initial)).status_code == 409
+        for invalid in ([], [default, default], [{**default, 'instructions': '🍎' * 16001}]):
+            assert (await c.put(key, json={**limit, 'agents': invalid})).status_code == 400
+        assert await profiles() == limit
+        await save(default)
         path = 'diagnostics/prompt'
         assert (await c.get(path)).status_code == 403
         assert (await c.put('diagnostics', headers={'authorization': ''}, json={'enabled': True})).status_code == 401
@@ -48,22 +67,22 @@ async def main():
         assert result.headers['cache-control'] == 'no-store'
         baseline = result.json()['text']
         assert baseline
-        value = {'enabled': True, 'content': 'Answer concisely.\n한글 日本語', 'agent_edit': False}
-        await c.put(key, json=value)
-        assert (await c.get(key, headers=second)).json() == value
+        value = {**default, 'instructions': 'Answer concisely.\n한글 日本語'}
+        saved = await save(value)
+        assert await profiles(second) == saved
         assert (await c.get(path)).json()['text'] == baseline
-        assert value['content'] not in baseline
+        assert value['instructions'] not in baseline
         assert before == (await c.get('conversations')).json()
         cid, reply = await e2e.chat(token, '@say {{system}}')
-        assert value['content'] in e2e.answer(reply)
-        await c.put(key, json={**value, 'enabled': False})
-        assert (await c.get(key)).json()['content'] == value['content']
+        assert value['instructions'] in e2e.answer(reply)
+        await save({**value, 'enabled': False})
+        assert (await profiles())['agents'][0]['instructions'] == value['instructions']
         _, reply = await e2e.chat(token, '@say {{system}}', cid)
         assert e2e.answer(reply) == baseline
         await c.post('auth/logout', headers=second)
         assert (await c.get(path, headers=second)).status_code == 401
         # A turn keeps the instructions it started with; a change applies from the next turn.
-        await c.put(key, json={'enabled': True, 'content': 'TEST-INSTRUCTION-842', 'agent_edit': False})
+        await save({**default, 'instructions': 'TEST-INSTRUCTION-842'})
         async with e2e.Chat(token) as chat:
             await chat.open(cid)
             script = e2e.script(e2e.call('ask_user', {'question': 'Continue?', 'options': ['Yes', 'No']}),
@@ -74,7 +93,7 @@ async def main():
                 event = await chat.recv(5)
                 events.append(event)
                 if event['type'] == 'request':
-                    await c.put(key, json=value)
+                    await save(value)
                     await chat.ws.send(json.dumps({'type': 'respond', 'request': event['id'],
                                                   'response': {'type': 'choose', 'option': 0}}))
                 if event['type'] == 'turn_done':
@@ -86,7 +105,7 @@ async def main():
             # and apply from the next turn without changing the running one.
             assert 'instructions_' not in e2e.answer(await chat.turn('@say {{tools}} {{system}}'))
             await c.put('settings/policy', json={**(await c.get('settings/policy')).json(), 'mode': 'smart'})
-            await c.put(key, json={'enabled': True, 'content': 'Be brief.', 'agent_edit': True})
+            await save({**default, 'instructions': 'Be brief.', 'agent_edit': True})
             read = e2e.execute('instructions_read')
             replaced = {'name': 'instructions_write', 'arguments': {
                 'revision': '', 'old': 'Be brief.', 'new': 'TEST-INSTRUCTION-842'}}
@@ -102,13 +121,13 @@ async def main():
             assert [r['tool'] for r in approvals] == ['instructions_write'], approvals
             assert 'next user message' in e2e.outputs(events)
             assert e2e.answer(events) == 'absent'
-            assert (await c.get(key)).json() == {'enabled': True, 'content': 'TEST-INSTRUCTION-842', 'agent_edit': True}
+            assert (await profiles())['agents'] == [{**default, 'instructions': 'TEST-INSTRUCTION-842', 'agent_edit': True}]
             assert e2e.answer(await chat.turn('@say CHECK_INSTRUCTIONS')) == 'present'
             # A stale revision never overwrites a concurrent edit.
             events = await chat.turn(e2e.script(e2e.call('tool_execute', replaced), '@say {{last}}'), approve)
             assert 'changed since' in e2e.answer(events), e2e.answer(events)
             await c.put('settings/policy', json={**(await c.get('settings/policy')).json(), 'mode': 'auto'})
-            await c.put(key, json=value)
+            await save(value)
         await c.put('diagnostics', json={'enabled': False})
         print('API, isolation, limits and byte parity OK', flush=True)
         async with async_playwright() as pw:
@@ -136,7 +155,10 @@ async def main():
                 await page.set_viewport_size({'width': 1280, 'height': 800})
 
             try:
-                await visit('/settings/instructions')
+                await visit('/settings/agents')
+                await host.get_by_role('button', name='New agent').first.wait_for()
+                await host.get_by_role('button', name=re.compile(r'^Unum\b')).last.click()
+                await page.wait_for_url('**/settings/agents/' + default['id'])
                 await host.get_by_role('switch', name='Use custom instructions').wait_for()
                 await capture('instructions')
                 assert await host.get_by_role('button', name='Unum version').count() == 0
@@ -157,7 +179,7 @@ async def main():
                 (await c.put('diagnostics', json={'enabled': False})).raise_for_status()
                 assert (await c.get(path)).status_code == 403
                 async with page.expect_response(lambda r: r.url.endswith('/api/' + path) and r.ok) as response:
-                    (await c.put(key, json=default)).raise_for_status()
+                    await save(default)
                 assert (await response.value).ok
                 await capture('preview')
                 await host.get_by_role('switch', name='Developer options').click()
@@ -174,6 +196,38 @@ async def main():
                 await host.get_by_role('button', name=re.compile('Recovered note')).first.wait_for(timeout=10000)
                 await capture('synced-notes')
                 print('ok   remote notes and offline rename without manual refresh', flush=True)
+                # A profile chooses its own model. Overriding only the model must
+                # keep the profile's instructions and persist both on the turn.
+                provider = (await c.get('settings/providers')).raise_for_status().json()['default_id']
+                reviewer = {**default, 'id': str(uuid.uuid4()), 'name': 'Reviewer',
+                            'instructions': 'TEST-INSTRUCTION-842',
+                            'model': {'provider': provider, 'model': 'mock-other'}}
+                current = await profiles()
+                (await c.put(key, json={**current, 'agents': [*current['agents'], reviewer]})).raise_for_status()
+
+                def picker(agent, model):
+                    return host.get_by_role('button', name=f'Agent and model · {agent}: {model}', exact=True).last
+
+                async def choose(label):
+                    option = re.compile('^' + re.escape(label) + r'\b')
+                    await host.get_by_text(option).or_(host.get_by_label(option)).last.click()
+
+                await visit('/')
+                await picker('Unum', 'mock-model').click()
+                await capture('agent-picker')
+                await choose('Reviewer')
+                await picker('Reviewer', 'mock-other').click()
+                await choose('mock-model')
+                await picker('Reviewer', 'mock-model').wait_for()
+                await host.get_by_role('textbox').last.click()
+                await page.wait_for_timeout(200)  # Flutter attaches its text input after focus.
+                await page.keyboard.type('@say CHECK_INSTRUCTIONS')
+                await page.keyboard.press('Enter')
+                await page.wait_for_url('**/c/*')
+                await host.get_by_text('present', exact=True).or_(host.get_by_label('present', exact=True)).first.wait_for()
+                await visit('/c/' + page.url.rsplit('/', 1)[-1])
+                await picker('Reviewer', 'mock-model').wait_for()
+                print('ok   agent picker, manual model override and reload', flush=True)
                 assert not errors, errors
             finally:
                 await browser.close()

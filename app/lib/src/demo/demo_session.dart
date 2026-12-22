@@ -464,7 +464,11 @@ class DemoBackend implements LocalBackend {
     },
     '/api/diagnostics/prompt': {'text': '# Unum Demo'},
     '/api/schedules/unread': 0,
-    '/api/settings/instructions': const CustomInstructions().toJson(),
+    '/api/agents': const AgentProfiles(
+      revision: 1,
+      defaultId: 'c06840cd-3515-4100-947d-633b039c7ba0',
+      agents: [AgentProfile(id: 'c06840cd-3515-4100-947d-633b039c7ba0', name: 'Unum')],
+    ).toJson(),
     '/api/settings/policy': ToolPolicy(rules: {}, mode: 'auto').toJson(),
     '/api/settings/skills': {'access': 'read_write'},
     '/api/settings/mcp': {'access': 'manage'},
@@ -764,13 +768,15 @@ class DemoBackend implements LocalBackend {
           return reply({'env': env, 'pairing_token': 'DEMO'});
       }
     }
+    if (method == 'PUT' && path == '/api/agents') {
+      final input = body();
+      final revision = (resources[path] as _Json)['revision'] as int;
+      if (input['revision'] != revision) return reply({'error': 'Demo · HTTP 409'}, 409);
+      resources[path] = {...input, 'revision': revision + 1};
+      return http.Response('', 204, request: request);
+    }
     if (method == 'PUT' &&
-        const {
-          '/api/settings/instructions',
-          '/api/settings/skills',
-          '/api/settings/mcp',
-          '/api/settings/policy',
-        }.contains(path)) {
+        const {'/api/settings/skills', '/api/settings/mcp', '/api/settings/policy'}.contains(path)) {
       return reply(resources[path] = body());
     }
     if (method == 'PATCH' && path == '/api/settings/features') {
