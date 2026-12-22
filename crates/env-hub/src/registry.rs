@@ -18,6 +18,9 @@ pub struct EnvRecord {
     pub provider: ProviderKind,
     /// Token envd presents when it dials home.
     pub token: String,
+    /// Local MCP servers last reported, shown while the environment is offline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<unum_proto::envd::LocalServer>,
 }
 
 pub struct Registry {
@@ -100,6 +103,7 @@ impl Registry {
                 name: "sandbox-1".into(),
                 provider: ProviderKind::Sandbox,
                 token: token.into(),
+                mcp_servers: vec![],
             };
             let added =
                 sqlx::query("INSERT INTO environments (name,record) VALUES ($1,$2) ON CONFLICT DO NOTHING")
@@ -165,6 +169,7 @@ mod tests {
             name: "desktop".into(),
             provider: ProviderKind::Node,
             token: new_token(),
+            mcp_servers: vec![],
         };
         let db = Registry::load(dir, None).await?;
         db.insert(rec.clone()).await?;

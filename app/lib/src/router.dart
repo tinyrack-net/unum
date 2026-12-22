@@ -16,6 +16,8 @@ import 'pages/archive_page.dart';
 import 'pages/schedules_page.dart';
 import 'pages/home_shell.dart';
 import 'pages/login_page.dart';
+import 'pages/mcp_editor.dart';
+import 'pages/mcp_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/setup_page.dart';
 import 'session.dart';
@@ -399,6 +401,22 @@ GoRoute _categoryRoute(AppSession session, SettingsCategory category) {
           draft: SettingsDraft.skill,
         ),
       ],
+      SettingsCategory.mcp => [
+        _detail(
+          session,
+          ':id',
+          (s) => McpPage(session: session, id: s.pathParameters['id']!),
+          draft: SettingsDraft.mcp,
+          routes: [
+            _detail(
+              session,
+              'edit',
+              (s) => McpEditor(session: session, id: s.pathParameters['id']!, leading: const SettingsUp()),
+              draft: SettingsDraft.mcp,
+            ),
+          ],
+        ),
+      ],
       SettingsCategory.files => [legacy('browse')],
       SettingsCategory.notes => [legacy('browse'), legacy('browse/:id'), legacy(':id')],
       SettingsCategory.scheduledTasks => [
@@ -593,6 +611,20 @@ GoRouter buildRouter(AppSession session) {
           ),
           _capsuleDetail(session, 'capsules/:id'),
           ..._legacyCapsules('settings/'),
+          _detail(
+            session,
+            'settings/mcp/:id',
+            (s) => McpPage(session: session, id: s.pathParameters['id']!),
+            draft: SettingsDraft.mcp,
+            routes: [
+              _detail(
+                session,
+                'edit',
+                (s) => McpEditor(session: session, id: s.pathParameters['id']!, leading: const SettingsUp()),
+                draft: SettingsDraft.mcp,
+              ),
+            ],
+          ),
           _detail(
             session,
             'settings/skills/:id',

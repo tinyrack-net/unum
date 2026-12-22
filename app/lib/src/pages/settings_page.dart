@@ -249,6 +249,7 @@ class SettingsCategoryList extends StatelessWidget {
       ],
       SettingsCategory.thisDevice => [
         l.settingsLanguage,
+        l.chatPageTurns,
         l.chatGroupTools,
         if (session.activity.alerts.supported) ...[l.alertSettings, l.alertEnabled, l.alertShowTitle],
       ],

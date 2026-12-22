@@ -2,6 +2,7 @@
 //!
 //! Running envd grants the paired server shell and file access as this OS user.
 
+mod config;
 mod mcp;
 mod ops;
 mod search;
@@ -35,7 +36,9 @@ struct Args {
         hide_env_values = true
     )]
     token: String,
-    /// Local JSON file, or - to receive one JSON line on stdin.
+    /// Local MCP settings file (created on first change), or - to receive one
+    /// read-only JSON line on stdin. Defaults to unum/envd/mcp.json in the
+    /// user's configuration folder.
     #[arg(long, env = "ENVD_MCP_CONFIG")]
     mcp_config: Option<String>,
     /// Discover tools locally and exit without pairing.
@@ -74,12 +77,20 @@ async fn main() -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt};
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
     let mut input = String::new();
-    match args.mcp_config.as_deref().filter(|p| !p.is_empty()) {
+    let path = match args.mcp_config.as_deref().filter(|p| !p.is_empty()) {
         Some("-") => {
             stdin.read_line(&mut input).await?;
+            None
         }
-        Some(path) => input = tokio::fs::read_to_string(path).await?,
-        None => {}
+        Some(path) => Some(std::path::PathBuf::from(path)),
+        None => config::default_path(args.wsl),
+    };
+    if let Some(path) = &path {
+        match tokio::fs::read_to_string(path).await {
+            Ok(text) => input = text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !args.mcp_probe => {}
+            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+        }
     }
     let mut closed = std::pin::pin!(async {
         if !args.exit_with_stdin {
@@ -88,23 +99,10 @@ async fn main() -> Result<()> {
         let mut buf = [0u8; 64];
         while matches!(stdin.read(&mut buf).await, Ok(n) if n > 0) {}
     });
-    let mcp = if input.is_empty() {
-        mcp::Manager::default()
-    } else {
-        let cache = if args.mcp_probe {
-            None
-        } else {
-            serde_json::from_str::<serde_json::Value>(&input)
-                .map_err(|_| anyhow::anyhow!("Invalid local MCP JSON"))?
-                .get("cachedTools")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|_| anyhow::anyhow!("Invalid local MCP catalog"))?
-        };
-        tokio::select! { _ = &mut closed => return Ok(()), result = mcp::Manager::load(&input, args.wsl, cache) => result? }
-    };
+    let local = config::Local::open(&input, path, args.wsl, !args.mcp_probe);
+    let local = tokio::select! { _ = &mut closed => return Ok(()), result = local => result? };
     if args.mcp_probe {
+        let mcp = local.manager();
         mcp.disconnect().await;
         anyhow::ensure!(mcp.failed == 0, "One or more MCP servers failed discovery");
         println!("{}", serde_json::to_string(&mcp.tools)?);
@@ -114,12 +112,12 @@ async fn main() -> Result<()> {
         !args.token.is_empty() && !args.name.is_empty() && !args.hub_url.is_empty(),
         "Pairing parameters required"
     );
-    let mcp = Arc::new(mcp);
+    let mcp = Arc::new(local);
     let state = Arc::new(ops::State::new(args.wsl));
     let mut backoff = Duration::from_millis(500);
     loop {
-        let result = tokio::select! { _ = &mut closed => {mcp.disconnect().await;return Ok(())}, r = run_session(&args,&state,&mcp) => r };
-        mcp.disconnect().await;
+        let result = tokio::select! { _ = &mut closed => {mcp.manager().disconnect().await;return Ok(())}, r = run_session(&args,&state,&mcp) => r };
+        mcp.manager().disconnect().await;
         match result {
             Ok(()) => {
                 info!("hub closed the connection");
@@ -132,7 +130,7 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn run_session(args: &Args, state: &Arc<ops::State>, mcp: &Arc<mcp::Manager>) -> Result<()> {
+async fn run_session(args: &Args, state: &Arc<ops::State>, mcp: &Arc<config::Local>) -> Result<()> {
     let url = format!("{}{}?name={}", args.hub_url.trim_end_matches('/'), ENVD_PATH, args.name);
     let mut request = url.into_client_request()?;
     request.headers_mut().insert("authorization", HeaderValue::from_str(&format!("Bearer {}", args.token))?);
@@ -151,9 +149,13 @@ async fn run_session(args: &Args, state: &Arc<ops::State>, mcp: &Arc<mcp::Manage
 
     let folders = response.headers().contains_key(unum_proto::envd::FOLDER_CAPABILITY);
     let negotiated = response.headers().get(unum_proto::envd::MCP_CAPABILITY).is_some_and(|v| v == "1");
+    let managed = negotiated
+        && response.headers().get(unum_proto::envd::MCP_CONFIG_CAPABILITY).is_some_and(|v| v == "1");
     let hello = EnvdToHub::Hello(Hello {
         env_name: args.name.clone(),
-        mcp: if negotiated { mcp.tools.clone() } else { vec![] },
+        mcp: if negotiated { mcp.tools() } else { vec![] },
+        mcp_servers: if managed { mcp.status() } else { vec![] },
+        mcp_config: managed,
         write_bytes: true,
         read_bytes: response.headers().contains_key(unum_proto::envd::READ_BYTES_CAPABILITY),
         create_dir: folders,
@@ -198,7 +200,29 @@ async fn run_session(args: &Args, state: &Arc<ops::State>, mcp: &Arc<mcp::Manage
                 continue;
             }
         };
-        if negotiated && let unum_proto::envd::Op::McpCall { server, tool, arguments } = op {
+        use unum_proto::envd::{Op, OpResult, OpValue};
+        if managed && matches!(op, Op::McpGet | Op::McpUpdate(_)) {
+            let mcp = mcp.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let result = match op {
+                    Op::McpUpdate(change) => match mcp.update(change).await {
+                        Ok(config) => {
+                            // Publish the catalog first so the hub never routes to removed tools.
+                            let catalog =
+                                EnvdToHub::Catalog { mcp: mcp.tools(), mcp_servers: config.status.clone() };
+                            let _ = tx.send(catalog).await;
+                            OpResult::Ok { value: OpValue::McpConfig(config) }
+                        }
+                        Err(e) => OpResult::Err { message: format!("{e:#}") },
+                    },
+                    _ => OpResult::Ok { value: OpValue::McpConfig(mcp.config()) },
+                };
+                let _ = tx.send(EnvdToHub::Response { id, result }).await;
+            });
+            continue;
+        }
+        if negotiated && let Op::McpCall { server, tool, arguments } = op {
             while calls.try_join_next().is_some() {}
             active.retain(|_, handle| !handle.is_finished());
             if active.len() >= 32 || active.contains_key(&id) {
@@ -211,7 +235,7 @@ async fn run_session(args: &Args, state: &Arc<ops::State>, mcp: &Arc<mcp::Manage
                 .await?;
                 continue;
             }
-            let mcp = mcp.clone();
+            let mcp = mcp.manager();
             let tx = tx.clone();
             let handle = calls.spawn(async move {
                 let result = mcp.call(&server, &tool, arguments).await;

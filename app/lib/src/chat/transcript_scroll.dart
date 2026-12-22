@@ -2,6 +2,10 @@ import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import 'transcript_extent.dart';
+
+enum TranscriptScrollMode { anchored, following, detached }
+
 /// Restored transcripts open at the end. Only live, incremental growth is
 /// tracked over time. Flutter owns drag, wheel and ballistic activities.
 class TranscriptController extends ScrollController {
@@ -11,6 +15,20 @@ class TranscriptController extends ScrollController {
   final bool Function() live;
   bool get atTail => !hasClients || !position.hasContentDimensions || position.extentAfter <= 1;
   bool reduceMotion = false;
+
+  // The final row is at least one usable viewport tall. While it fits,
+  // maxScrollExtent is exactly the prompt's top offset, not the reply end.
+  // Read the measured extent during layout, including token-only updates
+  // that do not rebuild the transcript. Never store a second follow flag.
+  ({TranscriptExtent row, double available})? page;
+  TranscriptScrollMode get mode {
+    if (!follow()) return TranscriptScrollMode.detached;
+    final current = page;
+    return current != null && current.row.height <= current.available + 0.5
+        ? TranscriptScrollMode.anchored
+        : TranscriptScrollMode.following;
+  }
+
   // Consumed once by the new conversation's keyed viewport, before paint.
   double? restoreOffset;
 
@@ -48,12 +66,15 @@ class _TranscriptPosition extends ScrollPositionWithSingleContext {
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
     final resized = _viewport != viewportDimension;
     _viewport = viewportDimension;
-    if (owner.follow() &&
-        activity is IdleScrollActivity &&
+    final mode = owner.mode;
+    if (mode != TranscriptScrollMode.detached &&
+        (activity is IdleScrollActivity ||
+            (mode == TranscriptScrollMode.anchored && activity is _FollowActivity)) &&
         maxScrollExtent.isFinite &&
         pixels != maxScrollExtent) {
       final gap = maxScrollExtent - pixels;
-      if (!haveDimensions ||
+      if (mode == TranscriptScrollMode.anchored ||
+          !haveDimensions ||
           resized ||
           owner.reduceMotion ||
           !owner.live() ||
@@ -68,7 +89,7 @@ class _TranscriptPosition extends ScrollPositionWithSingleContext {
         SchedulerBinding.instance.addPostFrameCallback((time) {
           _scheduled = false;
           if (!owner.positions.contains(this) ||
-              !owner.follow() ||
+              owner.mode != TranscriptScrollMode.following ||
               activity is! IdleScrollActivity ||
               extentAfter <= 0) {
             return;
@@ -101,7 +122,7 @@ class _FollowActivity extends ScrollActivity {
 
   void _tick(Duration _) {
     final pos = delegate as _TranscriptPosition;
-    if (!pos.owner.follow()) {
+    if (pos.owner.mode != TranscriptScrollMode.following) {
       pos.goIdle();
       return;
     }
