@@ -117,7 +117,7 @@ void main() {
       expect(await next(), enabled ? offered : off);
     }
 
-    final child = _Host(server.port);
+    final child = _Host(server.port)..browser = 'http://127.0.0.1:9222';
     final local = CoreConfig(baseUrl: config.baseUrl, token: config.token, local: true);
     link.connectTo(local, host: child);
     await connected(true);
@@ -130,7 +130,9 @@ void main() {
     expect(link.settingsFeatures, contains(feature));
     link.connectTo(local, host: _Host(server.port + 1));
     await connected(false);
-    child.browser = 'http://127.0.0.1:9222';
+    link.connectTo(local, host: _Host(server.port)..backend = BrowserBackend.embedded);
+    await connected(false);
+    child.backend = BrowserBackend.cdp;
     link.connectTo(local, host: child);
     await connected(false);
     expect(link.settingsFeatures, isEmpty);

@@ -1,4 +1,4 @@
-//! A minimal Chrome DevTools Protocol client: JSON-RPC over one WebSocket.
+//! A minimal Chrome DevTools Protocol client: JSON-RPC over WebSocket or private page IPC.
 //!
 //! Commands get an id and wait for the matching reply. Events are kept in a
 //! broadcast channel for callers that wait on them (e.g. page loads). Used by
@@ -8,7 +8,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -17,14 +17,55 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
+mod page_pipe;
+
+struct Request {
+    session: Option<String>,
+    reply: oneshot::Sender<Result<Value>>,
+}
+type Pending = Arc<Mutex<HashMap<u64, Request>>>;
+
+// Cancelled calls must release their slots even if the peer never replies.
+struct Waiting<'a>(&'a Pending, u64);
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
+}
+
+#[derive(Clone)]
+enum Outbound {
+    Socket(mpsc::UnboundedSender<String>),
+    Page(mpsc::Sender<String>, tokio::task::AbortHandle),
+}
+
+fn dispatch(pending: &Pending, events: &broadcast::Sender<Value>, mut v: Value) {
+    if let Some(id) = v.get("id").and_then(Value::as_u64) {
+        let mut pending = pending.lock().unwrap();
+        if let Some(request) = pending.get(&id)
+            && request.session.as_deref() == v.get("sessionId").and_then(Value::as_str)
+        {
+            let tx = pending.remove(&id).unwrap().reply;
+            drop(pending);
+            let result = match v.get("error") {
+                Some(e) => {
+                    Err(anyhow!("{}", e.get("message").and_then(Value::as_str).unwrap_or("browser error")))
+                }
+                None => Ok(v["result"].take()),
+            };
+            let _ = tx.send(result);
+        }
+    } else {
+        let _ = events.send(v);
+    }
+}
 
 #[derive(Clone)]
 pub struct Cdp {
-    tx: mpsc::UnboundedSender<String>,
+    tx: Outbound,
     pending: Pending,
     next: Arc<AtomicU64>,
     events: broadcast::WeakSender<Value>,
@@ -59,28 +100,15 @@ impl Cdp {
             while let Some(Ok(msg)) = stream.next().await {
                 let Message::Text(text) = msg else { continue };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-                if let Some(id) = v.get("id").and_then(Value::as_u64) {
-                    if let Some(tx) = p.lock().await.remove(&id) {
-                        let r = match v.get("error") {
-                            Some(e) => Err(anyhow!(
-                                "{}",
-                                e.get("message").and_then(Value::as_str).unwrap_or("browser error")
-                            )),
-                            None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
-                        };
-                        let _ = tx.send(r);
-                    }
-                } else {
-                    let _ = ev.send(v);
-                }
+                dispatch(&p, &ev, v);
             }
             writer.abort();
             // The socket closed: fail everything still waiting.
-            for (_, tx) in p.lock().await.drain() {
-                let _ = tx.send(Err(anyhow!("the browser connection closed")));
+            for (_, tx) in p.lock().unwrap().drain() {
+                let _ = tx.reply.send(Err(anyhow!("the browser connection closed")));
             }
         });
-        Ok(Self { tx, pending, next: Arc::new(AtomicU64::new(1)), events })
+        Ok(Self { tx: Outbound::Socket(tx), pending, next: Arc::new(AtomicU64::new(1)), events })
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -103,22 +131,36 @@ impl Cdp {
     ) -> Result<Value> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
+        self.pending.lock().unwrap().insert(id, Request { session: session.map(str::to_owned), reply: tx });
+        let _waiting = Waiting(&self.pending, id);
         let mut msg = json!({"id": id, "method": method, "params": params});
         if let Some(session) = session {
             msg["sessionId"] = json!(session);
         }
-        if self.tx.send(msg.to_string()).is_err() {
-            self.pending.lock().await.remove(&id);
-            bail!("the browser connection closed");
+        let text = msg.to_string();
+        match &self.tx {
+            Outbound::Socket(tx) => tx.send(text).map_err(|_| anyhow!("the browser connection closed"))?,
+            Outbound::Page(tx, _) => {
+                anyhow::ensure!(text.len() < page_pipe::LIMIT, "oversized page command");
+                tx.try_send(text).map_err(|e| anyhow!("cannot send page command: {e}"))?;
+            }
         }
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(r)) => r.with_context(|| method.to_string()),
-            Ok(Err(_)) => bail!("the browser connection closed"),
-            Err(_) => {
-                self.pending.lock().await.remove(&id);
+        tokio::select! {
+            biased;
+            r = rx => r.context("the browser connection closed")?.with_context(|| method.to_string()),
+            _ = self.closed() => bail!("the browser connection closed"),
+            _ = tokio::time::sleep(timeout) => {
+                // A hung native host must not keep processing queued commands.
+                if let Outbound::Page(_, task) = &self.tx { task.abort(); }
                 bail!("{method} timed out")
             }
+        }
+    }
+
+    pub async fn closed(&self) {
+        match &self.tx {
+            Outbound::Socket(tx) => tx.closed().await,
+            Outbound::Page(tx, _) => tx.closed().await,
         }
     }
 
@@ -146,23 +188,30 @@ impl Cdp {
     }
 }
 
-/// One browser websocket owns exactly one incognito context. Chromium disposes it
-/// on disconnect, including hub crashes and cancelled or failed session setup.
+enum ContextKind {
+    Chrome(String),
+    Page(page_pipe::Pipe),
+}
+
+/// One disposable context. Disconnect also disposes cancelled or failed setup.
 pub struct BrowserContext {
     browser: Cdp,
-    id: String,
+    kind: ContextKind,
 }
 
 impl BrowserContext {
     pub async fn open(http: &str) -> Result<(Self, Cdp)> {
-        Self::create(http, json!({"disposeOnDetach":true})).await
+        Self::create(http, "about:blank", json!({"disposeOnDetach":true})).await
     }
 
     /// Additional context-wide defense for offline targets, including loopback
     /// and requests outside the page's Network domain. No DIRECT fallback.
     pub async fn open_offline(http: &str) -> Result<(Self, Cdp)> {
+        // Give sandboxed srcdoc a committed parent site, not Chrome's initial
+        // site-less blank target. No network or shared origin is required.
         Self::create(
             http,
+            "data:text/html,%3Cbody%3E",
             json!({
                 "disposeOnDetach": true,
                 "proxyServer": "http://127.0.0.1:0",
@@ -172,10 +221,11 @@ impl BrowserContext {
         .await
     }
 
-    async fn create(http: &str, options: Value) -> Result<(Self, Cdp)> {
+    async fn create(http: &str, url: &str, options: Value) -> Result<(Self, Cdp)> {
         let http = resolve(http).await?;
         let version: Value = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .build()?
             .get(format!("{http}/json/version"))
@@ -185,60 +235,106 @@ impl BrowserContext {
             .json()
             .await?;
         let ws = version["webSocketDebuggerUrl"].as_str().context("no browser websocket")?;
-        let browser = Cdp::connect(&fix_host(ws, &http)).await?;
+        let browser = Cdp::connect(&fix_host(ws, &http)?).await?;
         let result = browser.call("Target.createBrowserContext", options).await?;
         let id = result["browserContextId"].as_str().context("missing browser context")?.to_owned();
         browser.call("Browser.setDownloadBehavior", json!({"behavior":"deny","browserContextId":id})).await?;
-        let target =
-            browser.call("Target.createTarget", json!({"url":"about:blank","browserContextId":id})).await?;
+        let target = browser.call("Target.createTarget", json!({"url":url,"browserContextId":id})).await?;
         let page = target["targetId"].as_str().context("missing page target")?;
         let addr = http.trim_start_matches("http://");
         let cdp = Cdp::connect(&format!("ws://{addr}/devtools/page/{page}")).await?;
-        Ok((Self { browser, id }, cdp))
+        Ok((Self { browser, kind: ContextKind::Chrome(id) }, cdp))
     }
 
     pub async fn cookies(&self) -> Result<Value> {
-        self.browser.call("Storage.getCookies", json!({"browserContextId":self.id})).await
+        let params = match &self.kind {
+            ContextKind::Chrome(id) => json!({"browserContextId":id}),
+            ContextKind::Page(_) => json!({}),
+        };
+        let cookies = self.browser.call("Storage.getCookies", params).await?;
+        // Some CEF versions return the empty default jar for a page target,
+        // even after Network.setCookies populated its off-the-record context.
+        // Only this dedicated one-page host can use the page partition fallback.
+        if matches!(self.kind, ContextKind::Page(_))
+            && cookies["cookies"].as_array().is_some_and(Vec::is_empty)
+        {
+            return self.browser.call("Network.getAllCookies", json!({})).await;
+        }
+        Ok(cookies)
     }
 
     pub async fn dispose(&self) -> Result<()> {
-        self.browser.call("Target.disposeBrowserContext", json!({"browserContextId":self.id})).await?;
+        match &self.kind {
+            ContextKind::Chrome(id) => {
+                self.browser.call("Target.disposeBrowserContext", json!({"browserContextId":id})).await?;
+            }
+            ContextKind::Page(pipe) => {
+                pipe.0.abort();
+                self.browser.closed().await;
+            }
+        }
         Ok(())
     }
 }
 
-/// `http://name:port` -> `http://ip:port`.
+/// Only dedicated HTTP origins. Never accept credentials in the address.
+pub fn valid_endpoint(raw: &str) -> bool {
+    let Some(authority) = raw.strip_prefix("http://") else { return false };
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if authority.contains(['/', '@', '?', '#', '\\'])
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    reqwest::Url::parse(raw).is_ok_and(|u| u.host().is_some())
+        && authority.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok_and(|n| n > 0))
+}
+
 async fn resolve(http: &str) -> Result<String> {
-    let host = http.trim_start_matches("http://");
-    let host = host.split('/').next().unwrap_or(host);
-    let addr = tokio::net::lookup_host(host)
-        .await
-        .with_context(|| format!("resolve {host}"))?
-        .next()
-        .with_context(|| format!("resolve {host}"))?;
+    anyhow::ensure!(valid_endpoint(http), "invalid CDP HTTP origin");
+    let url = reqwest::Url::parse(http)?;
+    let host = url.host_str().context("missing CDP host")?.trim_matches(['[', ']']);
+    let port = url.port_or_known_default().context("missing port")?;
+    let addr = tokio::net::lookup_host((host, port)).await?.next().context("resolve CDP host")?;
     Ok(format!("http://{addr}"))
 }
 
-/// Chromium reports `ws://localhost:9222/...`; reach it through the host the
-/// HTTP endpoint was reached on.
-fn fix_host(ws: &str, http: &str) -> String {
-    let host = http.trim_start_matches("http://").trim_start_matches("https://");
-    let host = host.split('/').next().unwrap_or(host);
-    match ws.split_once("/devtools/") {
-        Some((_, path)) => format!("ws://{host}/devtools/{path}"),
-        None => ws.to_string(),
-    }
+// Chrome may advertise localhost; never follow a different discovery authority.
+fn fix_host(ws: &str, http: &str) -> Result<String> {
+    let url = reqwest::Url::parse(ws)?;
+    anyhow::ensure!(
+        url.scheme() == "ws"
+            && url.path().starts_with("/devtools/browser/")
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "unexpected browser websocket path"
+    );
+    Ok(format!("ws://{}{}", http.strip_prefix("http://").context("missing HTTP scheme")?, url.path()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn rewrites_the_websocket_host() {
+    fn discovery_stays_on_configured_endpoint() {
+        let origin = "http://browser:9222";
         assert_eq!(
-            fix_host("ws://localhost:9222/devtools/page/AB", "http://unum-browser-1:9222"),
-            "ws://unum-browser-1:9222/devtools/page/AB"
+            fix_host("ws://localhost:9222/devtools/browser/AB", origin).unwrap(),
+            "ws://browser:9222/devtools/browser/AB"
         );
+        assert!(fix_host("ws://other:9222/unknown", origin).is_err());
+        for valid in [origin, "http://127.0.0.1:80/", "http://[::1]:9222"] {
+            assert!(valid_endpoint(valid));
+        }
+        for invalid in [
+            "http://host:0",
+            "http://user@host:9222",
+            "http://host",
+            "https://host:9222",
+            "http://host:9222/a",
+            "http://host:9222?key=a",
+        ] {
+            assert!(!valid_endpoint(invalid));
+        }
     }
 }

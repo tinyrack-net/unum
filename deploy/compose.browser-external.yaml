@@ -1,0 +1,7 @@
+# Use a dedicated, operator-managed Chromium reachable only by the server.
+services:
+  browser: !reset null
+  core:
+    environment:
+      BROWSER_BACKEND: cdp
+      BROWSER_CDP_URL: ${BROWSER_CDP_URL:?set a private CDP URL (http://host:port)}

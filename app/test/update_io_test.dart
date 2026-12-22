@@ -51,12 +51,25 @@ void main() {
       'web/main.dart.js',
       'web/flutter_bootstrap.js',
       'flutter_windows.dll',
+      'browser/bootstrap.exe',
+      'browser/unum_browser.dll',
+      'browser/libcef.dll',
+      'browser/chrome_elf.dll',
+      'browser/icudtl.dat',
+      'browser/resources.pak',
+      'browser/v8_context_snapshot.bin',
     ]) {
       final file = await File(p.join(temp.path, name)).create(recursive: true);
       await file.writeAsString('MZ fixture');
     }
     await checkBundle(temp.path, mac: false);
-    for (final entry in {'envd.exe': 'text', 'data/app.so': '', 'web/main.dart.js': null}.entries) {
+    for (final entry in {
+      'envd.exe': 'text',
+      'data/app.so': '',
+      'web/main.dart.js': null,
+      'browser/libcef.dll': null,
+      'browser/bootstrap.exe': 'text',
+    }.entries) {
       final file = File(p.join(temp.path, entry.key));
       if (entry.value == null) {
         await file.delete();
