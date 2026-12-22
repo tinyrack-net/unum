@@ -160,6 +160,25 @@ class PutLlmProvider {
   };
 }
 
+/// Dedicated capsule captures on /devices/ws, not agent-facing device tools.
+abstract final class DeviceCaptureWire {
+  static const start = 'capture_start';
+  static const reply = 'capture_reply';
+  static Map<String, Object> available(bool enabled) => {'type': 'capture_available', 'enabled': enabled};
+  static Map<String, String> request(String id, String packet) => {
+    'type': 'capture_request',
+    'id': id,
+    'packet': packet,
+  };
+  static Map<String, Object> result(String id, {String jpeg = '', Map<String, dynamic> info = const {}}) => {
+    'type': 'capture_result',
+    'id': id,
+    'ok': jpeg.isNotEmpty,
+    'jpeg': jpeg,
+    'info': jpeg.isEmpty ? const <String, dynamic>{} : info,
+  };
+}
+
 /// Update messages on /devices/ws (proto::device).
 abstract final class DeviceUpdateWire {
   static Map<String, String?> updateHost(String? name) => {'type': 'update_host', 'environment': name};
@@ -408,7 +427,17 @@ class PodVersion {
 }
 
 class PodSource extends PodVersion {
-  const PodSource(this.id, super.revision, super.title, this.code, this.files);
+  const PodSource(
+    this.id,
+    super.revision,
+    super.title,
+    this.code,
+    this.files, {
+    this.description = '',
+    this.icon = '',
+    this.color = '',
+  });
+  final String description, icon, color;
   final String id;
   final String? code;
   final Map<String, String> files;
@@ -416,18 +445,21 @@ class PodSource extends PodVersion {
     if (value case {'id': String id, 'revision': int revision, 'title': String title}) {
       final code = value['code'];
       final files = value['files'];
-      if (code is String && files == null) return PodSource(id, revision, title, code, const {});
-      if (files is Map &&
-          code == null &&
-          (files['server.js'] is String ||
-              files['capsule.json'] is String ||
-              files['script.json'] is String)) {
+      if ((code is String && files == null) ||
+          (files is Map &&
+              code == null &&
+              (files['server.js'] is String ||
+                  files['capsule.json'] is String ||
+                  files['script.json'] is String))) {
         return PodSource(
           id,
           revision,
           title,
-          null,
-          Map<String, String>.unmodifiable(files.cast<String, String>()),
+          code as String?,
+          files is Map ? Map<String, String>.unmodifiable(files.cast<String, String>()) : const {},
+          description: value['description'] as String? ?? '',
+          icon: value['icon'] as String? ?? '',
+          color: value['color'] as String? ?? '',
         );
       }
     }
@@ -437,6 +469,9 @@ class PodSource extends PodVersion {
   String exportJson() => jsonEncode({
     'format': 'unum-capsule-v1',
     'title': title,
+    if (description.isNotEmpty) 'description': description,
+    if (icon.isNotEmpty) 'icon': icon,
+    if (color.isNotEmpty) 'color': color,
     if (code != null) 'code': code else 'files': files,
   });
 }
@@ -446,6 +481,9 @@ class PodSummary {
     this.id,
     this.title,
     this.revision, {
+    this.description = '',
+    this.icon = '',
+    this.color = '',
     this.browser = false,
     this.hasBrowser = false,
     this.hasView = false,
@@ -455,6 +493,7 @@ class PodSummary {
     this.personalData = false,
     this.generation = 0,
   });
+  final String description, icon, color;
   final int generation;
   final List<String> tools;
   final bool personalData, internet, browser, hasBrowser, hasView, hasHistory;
@@ -466,6 +505,9 @@ class PodSummary {
       id,
       title,
       revision,
+      description: json['description'] as String? ?? '',
+      icon: json['icon'] as String? ?? '',
+      color: json['color'] as String? ?? '',
       browser: json['browser'] == true,
       hasView: json['has_view'] == true,
       hasHistory: json['has_history'] == true,
@@ -1118,6 +1160,30 @@ class CoreApi {
       ),
     ),
   );
+  Future<PodSummary> updatePodMetadata(
+    PodSummary pod, {
+    required String title,
+    required String description,
+    required String icon,
+    required String color,
+  }) async => PodSummary.fromJson(
+    await _json(
+      _http.post(
+        _podPath(pod.id, 'manage'),
+        headers: _headers,
+        body: jsonEncode({
+          'op': 'metadata',
+          'revision': pod.revision,
+          'generation': pod.generation,
+          'title': title,
+          'description': description,
+          'icon': icon,
+          'color': color,
+        }),
+      ),
+    ),
+  );
+
   Future<PodSummary?> managePod(PodSummary pod, String op, {String? title, int? sourceRevision}) async {
     final result = await _json(
       _http.post(

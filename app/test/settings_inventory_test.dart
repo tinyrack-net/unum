@@ -20,7 +20,6 @@ const _destinations = {
   SettingsCategory.subagents: 'subagents',
   SettingsCategory.notes: 'notes',
   SettingsCategory.scheduledTasks: 'scheduled-tasks',
-  SettingsCategory.capsules: 'capsules',
   SettingsCategory.environments: 'environments',
   SettingsCategory.mcp: 'mcp',
   SettingsCategory.files: 'files',
@@ -116,12 +115,14 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
-  test('capsule import, export and history are discoverable in settings search', () {
+  test('capsules are absent from settings and settings search', () {
     final session = _Session();
     addTearDown(session.dispose);
     for (final locale in AppLocalizations.supportedLocales) {
       final l = lookupAppLocalizations(locale);
       for (final query in [
+        '',
+        l.settingsCapsules,
         l.capsuleImport,
         l.capsuleExport,
         l.capsuleHistory,
@@ -132,7 +133,7 @@ void main() {
       ]) {
         expect(
           SettingsCategoryList(session: session, query: query).matches(SettingsCategory.capsules, l),
-          isTrue,
+          isFalse,
         );
       }
     }
@@ -437,7 +438,7 @@ void main() {
   });
 
   test('every settings destination has a unique, stable deep link', () {
-    expect(_destinations.keys, unorderedEquals(SettingsCategory.values));
+    expect(_destinations.keys, unorderedEquals(SettingsCategory.destinations));
     expect(_destinations.values.toSet(), hasLength(_destinations.length));
     for (final entry in _destinations.entries) {
       expect(Routes.settingsCategory(entry.key), '/settings/${entry.value}');

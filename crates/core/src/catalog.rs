@@ -10,9 +10,11 @@ mod search;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone)]
 pub struct Catalog {
     entries: BTreeMap<String, Entry>,
 }
+#[derive(Clone)]
 struct Entry {
     spec: ToolSpec,
     namespace: String,
@@ -100,6 +102,10 @@ impl Catalog {
             groups.entry(e.namespace.as_str()).or_insert((e.summary.as_str(), 0)).1 += 1;
         }
         groups
+    }
+
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.entries.retain(|name, _| keep(name));
     }
 
     pub fn contains(&self, name: &str) -> bool {

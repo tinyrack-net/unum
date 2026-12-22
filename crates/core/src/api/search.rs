@@ -93,7 +93,7 @@ async fn metadata(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
             "SELECT id,name AS title,env || ': ' || path AS detail FROM projects ORDER BY updated_at DESC,id"
         }
         Capsule => {
-            "SELECT id,title,CASE WHEN title=id THEN '' ELSE id END AS detail FROM capsule_projects ORDER BY title,id"
+            "SELECT id,title,CASE WHEN title=id THEN description WHEN description='' THEN id ELSE id || ' · ' || description END AS detail FROM capsule_projects ORDER BY title,id"
         }
         Schedule => "SELECT id,definition FROM scheduled_tasks ORDER BY updated_at DESC,id",
         Mcp => "SELECT id,title,name AS detail FROM mcp_servers ORDER BY updated_at DESC,id",
@@ -481,10 +481,11 @@ mod tests {
         sqlx::query(r#"INSERT INTO scheduled_tasks(id,definition,state,revision,next_at,created_at,updated_at) VALUES ('t','{"name":"red blue","action":"hidden"}','active',1,1,1,1)"#).execute(&db.pool).await?;
         sqlx::query("INSERT INTO mcp_servers(id,title,name,url,auth,enabled,source,created_at,updated_at) VALUES ('m','red','blue','https://hidden','none',1,'user',1,1)").execute(&db.pool).await?;
         sqlx::query("INSERT INTO projects(id,name,env,path,created_at,updated_at) VALUES ('p','red','env','/blue',1,1)").execute(&db.pool).await?;
-        sqlx::query("INSERT INTO capsule_projects(id,title,code,storage) VALUES ('ledger','red blue','hidden','hidden')")
+        sqlx::query("INSERT INTO capsule_projects(id,title,code,storage,description) VALUES ('ledger','red blue','hidden','hidden','expenses')")
             .execute(&db.pool)
             .await?;
         assert_eq!(find(&db, Capsule, "ledger").await?[0].title, "red blue");
+        assert_eq!(find(&db, Capsule, "expenses").await?[0].title, "red blue");
         for kind in [Schedule, Mcp, Project, Capsule] {
             assert!(find(&db, kind, "hidden").await?.is_empty());
             assert_eq!(find(&db, kind, "blue red").await?.len(), 1);

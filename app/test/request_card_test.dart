@@ -171,6 +171,13 @@ void main() {
       }
       expect(find.textContaining('exampleSource'), findsWidgets);
       expect(find.byType(TRMenu), findsNothing);
+      await tester.pumpWidget(approval('capsule_capture', {'capture_device': 'Studio PC'}, locale: locale));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('${l.approvalCaptureDevice('Studio PC')} ${l.approvalCapsuleCapture}'),
+        findsOneWidget,
+      );
+      expect(find.byType(TRMenu), findsNothing);
     }
   });
 

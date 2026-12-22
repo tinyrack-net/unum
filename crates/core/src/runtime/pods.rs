@@ -371,6 +371,50 @@ pub(super) async fn preview(args: &Value) -> Result<Value> {
     }
     Ok(serde_json::json!({(if http {"responses"}else{"views"}):views}))
 }
+pub(super) const ICONS: &[&str] = &[
+    "",
+    "blocks",
+    "wallet",
+    "book",
+    "dumbbell",
+    "timer",
+    "sprout",
+    "chart",
+    "calendar",
+    "check",
+    "heart",
+    "music",
+    "coffee",
+    "briefcase",
+    "plane",
+    "code",
+    "star",
+];
+pub(super) const COLORS: &[&str] =
+    &["", "blue", "indigo", "violet", "pink", "red", "orange", "emerald", "teal"];
+
+fn check_card(description: Option<&str>, icon: Option<&str>, color: Option<&str>) -> Result<()> {
+    let text = description.unwrap_or_default();
+    ensure!(
+        text.chars().count() <= 120 && !text.chars().any(char::is_control),
+        "invalid capsule description"
+    );
+    ensure!(ICONS.contains(&icon.unwrap_or_default()), "invalid capsule icon");
+    ensure!(COLORS.contains(&color.unwrap_or_default()), "invalid capsule color");
+    Ok(())
+}
+
+// Existing automations may use legacy object names, not valid new view IDs.
+fn check_existing_id(id: &str) -> Result<()> {
+    super::key("capsules", id)?;
+    Ok(())
+}
+
+fn card_field(row: &sqlx::any::AnyRow, key: &str) -> Result<Option<String>> {
+    let value: String = row.try_get(key)?;
+    Ok((!value.is_empty()).then_some(value))
+}
+
 fn check_title(title: &str) -> Result<()> {
     ensure!(
         !title.trim().is_empty() && title.chars().count() <= 100 && !title.chars().any(char::is_control),
@@ -397,6 +441,9 @@ fn summary(row: sqlx::any::AnyRow) -> Result<PodSummary> {
         personal_data: row.try_get::<i64, _>("personal_data")? == 1,
         id: row.try_get("id")?,
         title: row.try_get("title")?,
+        description: card_field(&row, "description")?,
+        icon: card_field(&row, "icon")?,
+        color: card_field(&row, "color")?,
         revision: row.try_get("revision")?,
         generation: row.try_get("generation")?,
     })
@@ -406,6 +453,9 @@ fn source_row(row: sqlx::any::AnyRow) -> Result<PodSource> {
     Ok(PodSource {
         id: row.try_get("id")?,
         title: row.try_get("title")?,
+        description: card_field(&row, "description")?,
+        icon: card_field(&row, "icon")?,
+        color: card_field(&row, "color")?,
         revision: row.try_get("revision")?,
         code: row.try_get("code")?,
         files: serde_json::from_str(row.try_get("files")?)?,
@@ -414,6 +464,7 @@ fn source_row(row: sqlx::any::AnyRow) -> Result<PodSource> {
 
 async fn create(conn: &mut sqlx::AnyConnection, source: PodSource, consent: bool) -> Result<PodSummary> {
     check_title(&source.title)?;
+    check_card(source.description.as_deref(), source.icon.as_deref(), source.color.as_deref())?;
     validate_source(&source.code, &source.files)?;
     if !super::project::view_tools(&source.files)?.is_empty() {
         ensure!(super::project::ident(&source.id), "use a short capsule name for tools");
@@ -425,14 +476,17 @@ async fn create(conn: &mut sqlx::AnyConnection, source: PodSource, consent: bool
     ensure!(reserved.rows_affected() == 1, Changed);
     summary(
         sqlx::query(
-            "INSERT INTO capsule_projects(id,title,code,files,browser) VALUES($1,$2,$3,$4,$5)
-        RETURNING id,title,revision,generation,internet,browser,files,personal_data,has_view",
+            "INSERT INTO capsule_projects(id,title,code,files,browser,description,icon,color) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+        RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view",
         )
         .bind(source.id)
         .bind(source.title)
         .bind(source.code)
         .bind(serde_json::to_string(&source.files)?)
         .bind(i64::from(consent && browser_files(&source.files).is_some()))
+        .bind(source.description.unwrap_or_default())
+        .bind(source.icon.unwrap_or_default())
+        .bind(source.color.unwrap_or_default())
         .fetch_one(conn)
         .await?,
     )
@@ -463,8 +517,33 @@ async fn lock_pod(
     Ok(())
 }
 
+// Card changes invalidate stale edits without rewriting source or resetting grants.
+async fn update_card(
+    conn: &mut sqlx::AnyConnection,
+    id: &str,
+    title: String,
+    description: Option<String>,
+    icon: Option<String>,
+    color: Option<String>,
+) -> Result<PodSummary> {
+    check_title(&title)?;
+    check_card(description.as_deref(), icon.as_deref(), color.as_deref())?;
+    summary(sqlx::query(
+        "UPDATE capsule_projects SET title=$1,description=COALESCE($3,description),
+        icon=COALESCE($4,icon),color=COALESCE($5,color),revision=revision+1 WHERE id=$2
+        RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,
+        CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history WHERE id=$2) THEN 1 ELSE 0 END AS has_history",
+    )
+    .bind(title)
+    .bind(id)
+    .bind(description)
+    .bind(icon)
+    .bind(color)
+    .fetch_one(conn).await?)
+}
+
 // Caller holds the current row lock. Only code edits and restores enter history;
-// permission changes and renames do not consume any of the ten slots.
+// permission and card changes do not consume any of the ten slots.
 async fn replace(
     conn: &mut sqlx::AnyConnection,
     source: PodSource,
@@ -472,6 +551,7 @@ async fn replace(
     consent: bool,
 ) -> Result<PodSummary> {
     check_title(&source.title)?;
+    check_card(source.description.as_deref(), source.icon.as_deref(), source.color.as_deref())?;
     if has_view {
         validate_source(&source.code, &source.files)?;
         // An existing tool-only capsule may have a larger legacy KV store.
@@ -492,8 +572,8 @@ async fn replace(
         .execute(&mut *conn)
         .await?;
     sqlx::query(
-        "INSERT INTO capsule_history(id,revision,title,code,files,has_view)
-        SELECT id,revision,title,code,files,has_view FROM capsule_projects WHERE id=$1",
+        "INSERT INTO capsule_history(id,revision,title,description,icon,color,code,files,has_view)
+        SELECT id,revision,title,description,icon,color,code,files,has_view FROM capsule_projects WHERE id=$1",
     )
     .bind(&source.id)
     .execute(&mut *conn)
@@ -507,8 +587,8 @@ async fn replace(
     .await?;
     summary(
         sqlx::query(
-            "UPDATE capsule_projects SET title=$1,code=$2,files=$3,has_view=$5,internet=0,browser=$6,personal_data=0,revision=revision+1
-        WHERE id=$4 RETURNING id,title,revision,generation,internet,browser,files,personal_data,has_view",
+            "UPDATE capsule_projects SET title=$1,code=$2,files=$3,has_view=$5,description=COALESCE($7,description),icon=COALESCE($8,icon),color=COALESCE($9,color),internet=0,browser=$6,personal_data=0,revision=revision+1
+        WHERE id=$4 RETURNING id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view",
         )
         .bind(source.title)
         .bind(source.code)
@@ -516,6 +596,7 @@ async fn replace(
         .bind(source.id)
         .bind(i64::from(has_view))
         .bind(i64::from(consent && has_view && browser_files(&source.files).is_some()))
+        .bind(source.description).bind(source.icon).bind(source.color)
         .fetch_one(conn)
         .await?,
     )
@@ -523,20 +604,19 @@ async fn replace(
 
 impl Resources {
     pub(crate) async fn pods(&self) -> Result<Vec<PodSummary>> {
-        sqlx::query(
-            "SELECT id,title,revision,generation,internet,browser,files,personal_data,has_view,CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history h WHERE h.id=capsule_projects.id) THEN 1 ELSE 0 END AS has_history FROM capsule_projects ORDER BY title,id",
-        )
-        .fetch_all(&self.db.pool)
-        .await?
-        .into_iter()
-        .map(summary)
-        .collect()
+        sqlx::query("SELECT id,title,description,icon,color,revision,generation,internet,browser,files,personal_data,has_view,
+    CASE WHEN has_view=0 AND EXISTS(SELECT 1 FROM capsule_history h WHERE h.id=capsule_projects.id) THEN 1 ELSE 0 END AS has_history FROM capsule_projects ORDER BY title,id")
+            .fetch_all(&self.db.pool)
+            .await?
+            .into_iter()
+            .map(summary)
+            .collect()
     }
 
     pub(crate) async fn pod_source(&self, id: &str) -> Result<PodSource> {
-        check_id(id)?;
+        check_existing_id(id)?;
         source_row(
-            sqlx::query("SELECT id,title,revision,code,files FROM capsule_projects WHERE id=$1")
+            sqlx::query("SELECT id,title,description,icon,color,revision,code,files FROM capsule_projects WHERE id=$1")
                 .bind(id)
                 .fetch_optional(&self.db.pool)
                 .await?
@@ -551,6 +631,13 @@ impl Resources {
             ensure!(rev.as_i64() == Some(source.revision), Changed);
         }
         let mut result = json!({"capsule":source.id,"title":source.title,"revision":source.revision});
+        for (key, value) in
+            [("description", &source.description), ("icon", &source.icon), ("color", &source.color)]
+        {
+            if let Some(value) = value {
+                result[key] = json!(value);
+            }
+        }
         if args["list"] == true {
             ensure!(args.get("path").is_none(), "choose list or path");
             let mut sizes: BTreeMap<_, _> = source.files.iter().map(|(p, t)| (p.as_str(), t.len())).collect();
@@ -595,6 +682,15 @@ impl Resources {
         if let Some(title) = args.get("title") {
             source.title = title.as_str().context("expected title")?.to_owned();
         }
+        for (key, target) in [
+            ("description", &mut source.description),
+            ("icon", &mut source.icon),
+            ("color", &mut source.color),
+        ] {
+            if let Some(value) = args.get(key) {
+                *target = Some(value.as_str().context("expected card string")?.to_owned());
+            }
+        }
         if let Some(edits) = args.get("edits") {
             ensure!(args.get("changes").is_none(), "choose changes or edits");
             if source.files.is_empty() {
@@ -631,9 +727,10 @@ impl Resources {
         change: PodManage,
         consent: bool,
     ) -> Result<Option<PodSummary>> {
-        check_id(id)?;
+        check_existing_id(id)?;
         let (revision, generation) = match &change {
-            PodManage::Rename { revision, generation, .. }
+            PodManage::Metadata { revision, generation, .. }
+            | PodManage::Rename { revision, generation, .. }
             | PodManage::Duplicate { revision, generation, .. }
             | PodManage::Delete { revision, generation }
             | PodManage::Restore { revision, generation, .. } => (*revision, *generation),
@@ -641,7 +738,7 @@ impl Resources {
         let mut tx = self.db.pool.begin().await?;
         lock_pod(&mut tx, id, revision, Some(generation)).await?;
         ensure!(
-            matches!(&change, PodManage::Restore { .. })
+            matches!(&change, PodManage::Restore { .. } | PodManage::Metadata { .. })
                 || sqlx::query_scalar::<_, i64>("SELECT has_view FROM capsule_projects WHERE id=$1")
                     .bind(id)
                     .fetch_one(&mut *tx)
@@ -650,22 +747,13 @@ impl Resources {
             "use automation settings"
         );
         let result = match change {
-            PodManage::Rename { title, .. } => {
-                check_title(&title)?;
-                Some(summary(
-                    sqlx::query(
-                        "UPDATE capsule_projects SET title=$1,revision=revision+1 WHERE id=$2
-                    RETURNING id,title,revision,generation,internet,browser,files,personal_data,has_view",
-                    )
-                    .bind(title)
-                    .bind(id)
-                    .fetch_one(&mut *tx)
-                    .await?,
-                )?)
+            PodManage::Rename { title, .. } => Some(update_card(&mut tx, id, title, None, None, None).await?),
+            PodManage::Metadata { title, description, icon, color, .. } => {
+                Some(update_card(&mut tx, id, title, description, icon, color).await?)
             }
             PodManage::Duplicate { title, .. } => {
                 let mut source = source_row(
-                    sqlx::query("SELECT id,title,revision,code,files FROM capsule_projects WHERE id=$1")
+                    sqlx::query("SELECT id,title,description,icon,color,revision,code,files FROM capsule_projects WHERE id=$1")
                         .bind(id)
                         .fetch_one(&mut *tx)
                         .await?,
@@ -687,10 +775,15 @@ impl Resources {
                 None
             }
             PodManage::Restore { source_revision, .. } => {
-                let row=sqlx::query("SELECT id,title,revision,code,files,has_view FROM capsule_history WHERE id=$1 AND revision=$2")
+                let row=sqlx::query("SELECT id,title,description,icon,color,revision,code,files,has_view FROM capsule_history WHERE id=$1 AND revision=$2")
                     .bind(id).bind(source_revision).fetch_optional(&mut *tx).await?.context(Changed)?;
                 let has_view = row.try_get::<i64, _>("has_view")? == 1;
-                Some(replace(&mut tx, source_row(row)?, has_view, consent).await?)
+                // Unlike a save patch, a historical snapshot replaces even empty fields.
+                let mut source = source_row(row)?;
+                source.description.get_or_insert_default();
+                source.icon.get_or_insert_default();
+                source.color.get_or_insert_default();
+                Some(replace(&mut tx, source, has_view, consent).await?)
             }
         };
         tx.commit().await?;
@@ -699,26 +792,34 @@ impl Resources {
     }
 
     pub(crate) async fn pod_history(&self, id: &str) -> Result<Vec<PodRevision>> {
-        check_id(id)?;
+        check_existing_id(id)?;
         let rows = sqlx::query(
-            "SELECT revision,title FROM capsule_projects WHERE id=$1 UNION ALL
-            SELECT revision,title FROM capsule_history WHERE id=$1 ORDER BY revision DESC",
+            "SELECT revision,title,description,icon,color FROM capsule_projects WHERE id=$1 UNION ALL
+            SELECT revision,title,description,icon,color FROM capsule_history WHERE id=$1 ORDER BY revision DESC",
         )
         .bind(id)
         .fetch_all(&self.db.pool)
         .await?;
         ensure!(!rows.is_empty(), "capsule not found");
         rows.into_iter()
-            .map(|row| Ok(PodRevision { revision: row.try_get("revision")?, title: row.try_get("title")? }))
+            .map(|row| {
+                Ok(PodRevision {
+                    revision: row.try_get("revision")?,
+                    title: row.try_get("title")?,
+                    description: card_field(&row, "description")?,
+                    icon: card_field(&row, "icon")?,
+                    color: card_field(&row, "color")?,
+                })
+            })
             .collect()
     }
 
     pub(crate) async fn pod_revision(&self, id: &str, revision: i64) -> Result<PodSource> {
-        check_id(id)?;
+        check_existing_id(id)?;
         source_row(
             sqlx::query(
-                "SELECT id,title,revision,code,files FROM capsule_projects WHERE id=$1 AND revision=$2 UNION ALL
-            SELECT id,title,revision,code,files FROM capsule_history WHERE id=$1 AND revision=$2",
+                "SELECT id,title,description,icon,color,revision,code,files FROM capsule_projects WHERE id=$1 AND revision=$2 UNION ALL
+            SELECT id,title,description,icon,color,revision,code,files FROM capsule_history WHERE id=$1 AND revision=$2",
             )
             .bind(id)
             .bind(revision)
@@ -729,12 +830,20 @@ impl Resources {
     }
 
     pub(crate) async fn import_pod(&self, export: PodExport, consent: bool) -> Result<PodSummary> {
-        let (format, title, code, files) = match export {
-            PodExport::Single { title, code, format } => (format, title, code, Files::new()),
-            PodExport::Project { title, files, format } => (format, title, String::new(), files),
+        let (format, title, description, icon, color, code, files) = match export {
+            PodExport::Single { title, description, icon, color, code, format } => {
+                (format, title, description, icon, color, code, Files::new())
+            }
+            PodExport::Project { title, description, icon, color, files, format } => {
+                (format, title, description, icon, color, String::new(), files)
+            }
         };
         ensure!(matches!(format.as_str(), "unum-capsule-v1" | "unum-pod-v1"), "invalid capsule format");
-        self.put_pod(PodSource { id: new_id(), revision: 0, title, code, files }, consent).await
+        self.put_pod(
+            PodSource { id: new_id(), revision: 0, title, description, icon, color, code, files },
+            consent,
+        )
+        .await
     }
 
     // A permission change invalidates outstanding views, approvals and source edits.
@@ -1019,6 +1128,9 @@ mod tests {
             id: id.into(),
             files: Default::default(),
             title: "Counter".into(),
+            description: None,
+            icon: None,
+            color: None,
             revision: 0,
             code: "export default async () => '<p>0</p>'".into(),
         }
@@ -1088,6 +1200,13 @@ mod tests {
         let restored = r.manage_pod("math", revert, false).await?.unwrap();
         assert!(!restored.has_view);
         assert!(r.pods().await?[0].has_history);
+        let change = serde_json::from_value(
+            json!({"op":"metadata","title":"Math tools","description":"계산","icon":"code","color":"teal","revision":restored.revision,"generation":restored.generation}),
+        )?;
+        let card = r.manage_pod("math", change, false).await?.unwrap();
+        assert!(card.has_history && !card.has_view);
+        assert_eq!(card.id, "math");
+        assert_eq!(card.icon.as_deref(), Some("code"));
         let now = r.snapshot("math").await?;
         assert_eq!(now.storage, state);
         assert_eq!(now.files, original.files);
@@ -1095,6 +1214,81 @@ mod tests {
         r.put_pod(source("view"), false).await?;
         assert_eq!(r.schedulable_capsules().await?, ["math"]);
         assert!(r.schedule_digest("view", None, &json!({})).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cards_round_trip_and_restore_exact_snapshots() -> Result<()> {
+        let r = resources().await?;
+        let mut args = json!(source("card"));
+        args["description"] = json!("한".repeat(120));
+        args["icon"] = json!("wallet");
+        args["color"] = json!("blue");
+        let card = r.save_pod_files(&args, false).await?;
+        assert_eq!(card.description.unwrap().chars().count(), 120);
+        for read in
+            [json!({"id":"card"}), json!({"id":"card","list":true}), json!({"id":"card","path":"view.js"})]
+        {
+            assert_eq!(r.read_pod_files(&read).await?["icon"], "wallet");
+        }
+        let renamed = r
+            .manage_pod("card", PodManage::Rename { revision: 1, generation: 0, title: "New".into() }, false)
+            .await?
+            .unwrap();
+        assert_eq!(renamed.color.as_deref(), Some("blue"));
+        let edit = json!({"id":"card","revision":2,"icon":"","color":"orange","edits":[{"path":"view.js","oldText":"0","newText":"1"}]});
+        let updated = r.save_pod_files(&edit, false).await?;
+        assert!(updated.icon.is_none());
+        assert_eq!(updated.color.as_deref(), Some("orange"));
+        assert_eq!(r.pod_history("card").await?[1].icon.as_deref(), Some("wallet"));
+        assert_eq!(r.pod_revision("card", 2).await?.color.as_deref(), Some("blue"));
+        let full = r.put_pod(PodSource { revision: 3, ..source("card") }, false).await?;
+        assert_eq!(full.color.as_deref(), Some("orange"));
+        for (revision, source_revision, icon) in [(4, 2, Some("wallet")), (5, 3, None)] {
+            let restored = r
+                .manage_pod("card", PodManage::Restore { revision, generation: 0, source_revision }, false)
+                .await?
+                .unwrap();
+            assert_eq!(restored.icon.as_deref(), icon);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn metadata_guards_and_grants() -> Result<()> {
+        let r = resources().await?;
+        let portable = json!({"format":"unum-capsule-v1","title":"Example","description":"Demo","color":"violet","icon":"coffee","files":{"server.js":"export default {}","public/app.html":"<p>hi</p>","public/app.js":"// a","public/app.css":""}});
+        let export: PodExport = serde_json::from_value(portable.clone())?;
+        assert_eq!(json!(export), portable);
+        let id = r.import_pod(export, true).await?.id;
+        let copy = r
+            .manage_pod(&id, PodManage::Duplicate { revision: 1, generation: 0, title: None }, false)
+            .await?
+            .unwrap();
+        assert_eq!(copy.icon.as_deref(), Some("coffee"));
+        sqlx::query("UPDATE capsule_projects SET internet=1,personal_data=1 WHERE id=$1")
+            .bind(&id)
+            .execute(&r.db.pool)
+            .await?;
+        let change = json!({"op":"metadata","revision":1,"generation":0,"title":"Changed","description":"","icon":"star"});
+        for (key, value) in [
+            ("revision", json!(2)),
+            ("generation", json!(1)),
+            ("icon", json!("bad")),
+            ("color", json!("black")),
+            ("description", json!("한".repeat(121))),
+            ("description", json!("a\nb")),
+        ] {
+            let mut bad = change.clone();
+            bad[key] = value;
+            assert!(r.manage_pod(&id, serde_json::from_value(bad)?, false).await.is_err());
+        }
+        let card = r.manage_pod(&id, serde_json::from_value(change)?, false).await?.unwrap();
+        assert!(card.browser && card.internet && card.personal_data);
+        assert_eq!(card.color.as_deref(), Some("violet"));
+        assert!(json!(card).get("description").is_none());
+        assert_eq!(r.pod_browser(&id, 2).await?.js, "// a");
+        assert_eq!(r.pod_history(&id).await?.len(), 1);
         Ok(())
     }
 

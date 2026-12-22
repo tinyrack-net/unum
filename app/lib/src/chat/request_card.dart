@@ -322,7 +322,11 @@ class _ApprovalCard extends StatelessWidget {
         'browser_click' ||
         'browser_press' ||
         'browser_type' => context.l10n.requestThisMaySubmitInformationOrChangeSomething,
-        'capsule_capture' => context.l10n.approvalCapsuleCapture,
+        'capsule_capture' => [
+          if (args case {'capture_device': final String name} when name.isNotEmpty)
+            context.l10n.approvalCaptureDevice(name),
+          context.l10n.approvalCapsuleCapture,
+        ].join(' '),
         'capsule_save' => context.l10n.approvalCapsuleSave,
         'capsule_create' ||
         'capsule_write' ||

@@ -4,6 +4,25 @@ use uuid::Uuid;
 
 #[cfg(test)]
 #[tokio::test]
+async fn metadata_preserves_legacy_automation_identity() -> Result<()> {
+    let db = crate::db::Db::connect("sqlite::memory:").await?;
+    let r = Resources { db, store: Arc::new(object_store::memory::InMemory::new()) };
+    let id = "기존 자동화.v1";
+    r.install_legacy(id, &serde_json::from_value(json!({"code":"return 42"}))?, &Default::default()).await?;
+    let digest = r.capsule_info(id).await?["source_id"].clone();
+    let change = serde_json::from_value(
+        json!({"op":"metadata","title":"Demo","description":"test","icon":"book","color":"blue","revision":1,"generation":0}),
+    )?;
+    let card = r.manage_pod(id, change, false).await?.unwrap();
+    assert_eq!(card.id, id);
+    assert_eq!(r.capsule_info(id).await?["source_id"], digest);
+    assert_eq!(r.pod_revision(id, 2).await?.icon.as_deref(), Some("book"));
+    assert_eq!(r.capsule_names().await?, [id]);
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
 async fn migrates_once_and_rejects_stale_writes() -> Result<()> {
     let db = crate::db::Db::connect("sqlite::memory:").await?;
     let r = Resources { db, store: Arc::new(object_store::memory::InMemory::new()) };
@@ -129,13 +148,17 @@ async fn migration_preserves_both_sides_of_a_name_collision() -> Result<()> {
     sqlx::raw_sql(include_str!("../../migrations/sqlite/0031_capsule_tool_policy.sql"))
         .execute(&mut conn)
         .await?;
+    sqlx::raw_sql(include_str!("../../migrations/sqlite/0032_capsule_metadata.sql"))
+        .execute(&mut conn)
+        .await?;
     let row = sqlx::query("SELECT * FROM capsule_projects WHERE id='x' AND has_view=0")
         .fetch_one(&mut conn)
         .await?;
     assert_eq!(row.get::<String, _>("storage"), r#"{"old":1}"#);
     assert!(row.try_get::<i64, _>("agent_tools").is_err());
+    assert_eq!(row.get::<String, _>("description"), "");
     assert_eq!(serde_json::from_str::<Value>(&row.get::<String, _>("files"))?["lib.js"], "한글");
-    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM capsule_projects p JOIN capsule_history h ON p.id=h.id WHERE p.has_view=1 AND p.id<>'x' AND p.browser=0 AND p.db_image='base64' AND h.code='first'").fetch_one(&mut conn).await?;
+    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM capsule_projects p JOIN capsule_history h ON p.id=h.id WHERE p.has_view=1 AND p.id<>'x' AND p.browser=0 AND p.db_image='base64' AND h.code='first' AND h.icon='' AND p.color=''").fetch_one(&mut conn).await?;
     assert_eq!(count, 1);
     Ok(())
 }

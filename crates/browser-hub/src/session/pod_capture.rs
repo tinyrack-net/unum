@@ -8,8 +8,8 @@ use tokio::time::{sleep, timeout};
 
 const HOST: &str = include_str!("../../../../app/web/pod_host.js");
 const MOUNT: &str = include_str!("pod_capture.js");
-const ACTION: &str = include_str!("pod_action.js");
-const LAYOUT: &str = include_str!("pod_layout.js");
+const ACTION: &str = include_str!("../../../../app/web/pod_action.js");
+const LAYOUT: &str = include_str!("../../../../app/web/pod_layout.js");
 
 impl Services {
     /// Caller owns per-view consent and scopes the disposable backend callback.

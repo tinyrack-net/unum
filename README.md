@@ -385,13 +385,16 @@ and [Codex authentication](https://developers.openai.com/codex/auth/).
 
 ## Capsules: views and tools
 
-Open **Settings → Capsules** in a signed-in client. A capsule can provide a view, agent tools, or both. Each project shares its own SQL and KV across entry points. The agent can list Capsules, read source,
+Open **Capsules** in the sidebar (Ctrl/Cmd+4). Search the grid by name or
+description. Select a card to open a view, or inspect a tool-only automation.
+The + button starts a new conversation for building a capsule; importing a file
+does not run it. Old settings links redirect to the grid or inert management page. A capsule can provide a view, agent tools, or both. Each project shares its own SQL and KV across entry points. The agent can list Capsules, read source,
 preview new code on synthetic data and request one-time approval to save an exact
 revision. It cannot read live Capsule storage through these tools. Code updates retain
 private storage and reset all permissions. Revoking a grant does
 not erase previously saved copies. The approved code can see existing Capsule data.
 
-Use the row menu in **Settings → Capsules** to rename, duplicate, inspect source,
+Use the card menu in **Capsules** to edit presentation, duplicate, inspect source,
 restore or delete a Capsule. The history keeps up to ten source versions including
 the current one. Restore creates a new revision with the old title and code,
 retains the current SQL and KV data and clears permissions. It is not a database
@@ -491,7 +494,24 @@ for small datasets, not a general SQL server or OS-level sandbox.
 
 ### Debugging Capsule layouts
 
-With Chromium configured, `capsule_capture` accepts unsaved `files`, or `capsule` and
+`capsule_capture` prefers the configured private Chromium service. When the
+desktop app hosts its own server without CDP, the built-in WebView is available
+without a settings switch. Each batch still requires owner approval. Manually
+connecting to a loopback URL does not count as hosting.
+
+On a **remote** connection, opt in via **Settings → This device → Capsule
+screenshots** on a supported desktop (WebView2, WKWebView or WebKitGTK).
+This option defaults to off and resets on restart, sign-out or server change.
+Only a temporary offscreen capsule view is captured, never the desktop.
+
+The server prefers the initiating desktop, otherwise a single eligible online
+desktop. Ambiguous choices are not offered. Approval names the selected device;
+a disconnect, cancellation or opt-out stops the capture, never reroutes it.
+Only public frontend files, test actions and sandbox API replies go to the
+desktop, not the backend source or installed data. The feature is not a generic
+`device_*` tool. Without a renderer, use `capsule_preview` for backend checks.
+
+`capsule_capture` accepts unsaved `files`, or `capsule` and
 exact `revision` with optional `changes` or `edits`. Optional `actions` run
 in order in each disposable view. For example, to test a ledger submission:
 
@@ -509,11 +529,11 @@ Inspect `actionsOk`, `actions` and API status; a click alone does not prove succ
 
 A batch requires one explicit approval even in Auto, never runs in scheduled,
 delegated or nested code and never saves source. Each viewport renders in a
-new browser-hub context (390×844, 768×1024 or 1440×900 CSS pixels; light mobile
+new browser-hub context or disposable desktop WebView (390×844, 768×1024 or 1440×900 CSS pixels; light mobile
 by default), not a physical device. Up to six synthetic `requests` seed an
 empty temporary DB/KV copied per view. Only local `/api/` GET/POST reaches the
 disposable backend, up to eight calls per view. No live grants, browser state,
-CDN dependencies or Vault. Offline CDP and network filtering are defense in
+CDN dependencies or Vault. Offline browser controls and network filtering are defense in
 depth, not a guarantee of zero egress; use synthetic inputs and trusted code.
 
 The model receives untrusted diagnostics and, when supported, the same ordered
@@ -527,8 +547,7 @@ test. When Chromium is unavailable, use `capsule_preview` for backend checks.
 Use the [ledger](examples/pods/ledger) as a working example. Add all three files:
 `public/app.html` (body fragment), `public/app.css` and `public/app.js` (classic
 script). Save, import, duplicate and restore confirmations cover JavaScript
-execution for that exact source. They never open the capsule. Select **Open
-capsule** in Settings → Capsules or use the matching chat shortcut. Older
+execution for that exact source. They never open the capsule. Select the card in **Capsules** or use the matching chat shortcut. Older
 unapproved sources prompt once on first open. Old clients that approved only
 saving cannot implicitly grant execution. Changes to other permissions do not
 alter execution consent. The same sources run in an Android WebView (AndroidX WebKit
@@ -569,7 +588,7 @@ in source, user input or stored data. The fallback form renderer never executes 
 
 ### Capsule permissions
 
-Settings → Capsules shows only applicable permissions. No manifest is needed for a view alone:
+Capsules → ⋯ → Permissions shows only applicable permissions. No manifest is needed for a view alone:
 
 * **Internet** lets `server.js` use `await (await fetch(url)).json()` for public
   HTTPS GETs under Auto policy. Only JSON responses up to 32 KiB on port 443;

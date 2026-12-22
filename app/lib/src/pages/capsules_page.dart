@@ -15,6 +15,7 @@ import '../files/source.dart';
 import '../l10n/localization.dart';
 import '../loading.dart';
 import '../live_resources.dart';
+import '../overlay_history_stub.dart' if (dart.library.js_interop) '../overlay_history_web.dart';
 import '../queries.dart';
 import '../router.dart';
 import '../session.dart';
@@ -22,8 +23,9 @@ import '../settings_framework.dart';
 import '../widgets.dart';
 import 'asset_documents.dart';
 import 'pod_browser.dart';
-import 'settings_page.dart';
 
+part 'capsule_grid.dart';
+part 'capsule_create.dart';
 part 'pods_page.dart';
 part 'pod_management.dart';
 
@@ -36,9 +38,15 @@ Widget? _toolDescription(Object? tool, Object? name) {
 }
 
 class _ToolCapsuleDetails extends StatefulWidget {
-  const _ToolCapsuleDetails({required this.session, this.leading, required this.name, this.historyAction});
+  const _ToolCapsuleDetails({
+    required this.session,
+    this.leading,
+    required this.name,
+    required this.title,
+    this.historyAction,
+  });
   final VoidCallback? historyAction;
-  final String name;
+  final String name, title;
   final AppSession session;
   final Widget? leading;
   @override
@@ -181,7 +189,7 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
     return SettingsPage(
       pattern: const Detail(),
       leading: widget.leading,
-      heading: SettingsHeading.secondary(widget.name),
+      heading: SettingsHeading.secondary(widget.title),
       error: error,
       retry: reload,
       children: [

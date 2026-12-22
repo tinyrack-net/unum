@@ -1,7 +1,7 @@
 // Trusted host. Never interpolate a Capsule file into this page or the bootstrap document.
 (() => {
   'use strict';
-  function boot() {
+  function boot(inspect) {
     addEventListener('message', async function start(event) {
       if (event.source !== parent || event.ports.length !== 1) return;
       removeEventListener('message', start);
@@ -38,6 +38,15 @@
           pending.set(seq, resolve);
           port.postMessage(packet);
         });
+      };
+      // Only the native capture shell installs an in-frame observer. Its
+      // report is untrusted data; it never receives a native binding.
+      const report = inspect?.(event.data.actions, () => pending.size);
+      const ready = async () => {
+        if (event.data.capture !== true) return;
+        if (!report) return port.postMessage(null);
+        try { port.postMessage({diagnostics:JSON.stringify(await report())}); }
+        catch { port.postMessage(null); }
       };
       const nonce = document.head.querySelector('script').nonce;
       const run = (source, target) => {
@@ -91,7 +100,7 @@
           }
         } catch (error) {
           console.error(error);
-          if (event.data.capture === true) port.postMessage(null);
+          ready();
           document.body.textContent = 'Could not load Capsule dependencies.';
           return;
         }
@@ -100,14 +109,15 @@
       style.textContent = event.data.css;
       document.head.append(style);
       run(event.data.js);
-      if (event.data.capture === true) port.postMessage(null);
+      ready();
     });
   }
 
-  window.unumMountPod = (frame, bundle, invoke, stopped, captureReady) => {
+  window.unumMountPod = (frame, bundle, invoke, stopped, captureReady, inspect) => {
     const payload = JSON.parse(bundle);
     const capture = typeof captureReady === 'function';
     payload.capture = capture;
+    if (capture) payload.internet = false;
     const online = !capture && payload.internet === true;
     const {port1, port2} = new MessageChannel();
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(24)), x=>x.toString(16).padStart(2,'0')).join('');
@@ -136,6 +146,10 @@
     };
     port1.onmessageerror = stop;
     port1.onmessage = ({data}) => {
+      if (inspect && active && typeof data?.diagnostics === 'string') {
+        if (queued || data.diagnostics.length > 65536) return stop();
+        return captureReady(data.diagnostics);
+      }
       if (capture && active && data === null) return captureReady();
       if (performance.now() - start > 10000) { calls = 0; start = performance.now(); }
       if (!active || typeof data !== 'string' || data.length > 70000 || ++queued > 8 || ++calls > 60) return stop();
@@ -154,7 +168,7 @@
       }).catch(stop);
     };
     const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; frame-src 'none'`;
-    frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${csp}"><script nonce="${nonce}">(${boot.toString()})();</script></head><body></body></html>`;
+    frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${csp}"><script nonce="${nonce}">(${boot.toString()})(${inspect ? inspect.toString() : ''});</script></head><body></body></html>`;
     return dispose;
   };
 })();

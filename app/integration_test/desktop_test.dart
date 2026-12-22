@@ -12,6 +12,8 @@ import 'dart:io';
 import 'package:tinyrack_ui/tinyrack_ui.dart' show TRNavigationPane, TRSwitch;
 
 import 'package:unum_app/main.dart';
+import 'package:unum_app/src/core_client.dart' show PutLlmProvider;
+import 'package:unum_app/src/settings.dart' show defaultDeviceName;
 import 'package:unum_app/src/device/this_computer.dart';
 import 'package:unum_app/src/device/local_server.dart';
 import 'package:flutter/widgets.dart' show EditableText, Scrollable;
@@ -23,6 +25,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'resource_sync.dart';
 import 'pod_native.dart';
+import 'desktop_capture.dart';
 
 // From --dart-define (flutter test) or the environment (the prebuilt bundle
 // run by scripts/test.sh, so stacks share one build).
@@ -132,6 +135,7 @@ void main() {
     for (final label in ['Keep running in the tray', 'Start when I sign in', 'Use this computer']) {
       expect(find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == label), findsOneWidget);
     }
+    await checkDesktopCapture(t, base, token);
     expect(find.text('Add folder'), findsNothing);
     final toggle = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == 'Use this computer');
     await t.ensureVisible(toggle);
@@ -325,7 +329,41 @@ for line in sys.stdin:
     await _until(t, () => session.stage == AppStage.ready);
     expect(session.stage, AppStage.ready);
     expect(session.device.computer!.state, EnvdState.off);
+    await _until(t, () => session.device.link.online);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Settings'));
+    await t.pumpAndSettle();
+    await t.scrollUntilVisible(
+      find.text('This device'),
+      240,
+      scrollable: find.descendant(of: find.byType(TRNavigationPane), matching: find.byType(Scrollable)).first,
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('This device').first);
+    await t.pumpAndSettle();
+    expect(find.text('Use this computer'), findsWidgets);
+    expect(find.text('Capsule screenshots'), findsNothing);
+    final mockPort = int.tryParse(Platform.environment['MOCK_LLM_PORT'] ?? '');
+    if (mockPort != null) {
+      final providers = await session.api.saveProvider(
+        PutLlmProvider(
+          name: 'Local mock',
+          preset: 'bifrost',
+          model: 'mock-model',
+          baseUrl: 'http://127.0.0.1:$mockPort/v1',
+          apiKey: 'mock',
+        ),
+      );
+      await session.api.setDefaultModel(
+        providers.providers.singleWhere((p) => p.name == 'Local mock').id,
+        'mock-model',
+      );
+      await checkDesktopCapture(t, server.url, session.config!.token!, hostName: defaultDeviceName());
+      expect(session.device.computer!.enabled, isFalse);
+      expect(server.shared, isFalse);
+    }
     await session.configureServer(false, 'http://127.0.0.1:9222');
+    await t.pumpAndSettle();
     expect(session.stage, AppStage.ready);
     expect(server.browser, 'http://127.0.0.1:9222');
     await session.changeServer();

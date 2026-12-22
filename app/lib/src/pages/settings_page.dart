@@ -70,6 +70,9 @@ enum SettingsCategory {
   about(_SettingsGroup.app, LucideIcons.info),
   developer(_SettingsGroup.app, LucideIcons.code);
 
+  // Capsules retain their heading metadata, but live in the main library.
+  static final destinations = values.where((c) => c != capsules);
+
   const SettingsCategory(this._group, this.icon);
   final _SettingsGroup _group;
   final IconData icon;
@@ -144,7 +147,7 @@ class SettingsShell extends StatelessWidget {
       navigationPaneWidth: TRMeasurements.measureLg,
       navigationPane: _SettingsIndex(
         session: session,
-        selected: location == Routes.settings ? SettingsCategory.values.first : selected,
+        selected: location == Routes.settings ? SettingsCategory.destinations.first : selected,
       ),
       contentPane: TRUiDensityScope.of(context) == TRUiDensity.comfortable
           ? child
@@ -230,6 +233,7 @@ class SettingsCategoryList extends StatelessWidget {
   });
   final String? query;
   bool matches(SettingsCategory c, AppLocalizations l) {
+    if (c == SettingsCategory.capsules) return false;
     if (c == SettingsCategory.developer && !session.developer) return false;
     final term = query?.trim().toLowerCase() ?? '';
     if (term.isEmpty) return true;
@@ -256,17 +260,7 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.environments => [l.environmentsAddEnvironment, l.environmentDisconnect],
       SettingsCategory.skills => [l.skillsNewSkill, l.skillsImport],
       SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
-      SettingsCategory.capsules => [
-        l.capsuleTools,
-        l.sourceFiles,
-        l.capsuleImport,
-        l.capsuleExport,
-        l.capsuleHistory,
-        l.capsuleRestore,
-        l.capsuleOpen,
-        l.capsuleInternet,
-        l.capsulePersonalData,
-      ],
+      SettingsCategory.capsules => <String>[],
       SettingsCategory.developer => [l.promptInspector, l.demoTitle],
       SettingsCategory.instructions => [l.instructionsEnable],
     };
@@ -286,14 +280,14 @@ class SettingsCategoryList extends StatelessWidget {
     listenable: session,
     builder: (context, _) {
       final groups = <Widget>[
-        if (!SettingsCategory.values.any((c) => matches(c, context.l10n)))
+        if (!SettingsCategory.destinations.any((c) => matches(c, context.l10n)))
           TRText(context.l10n.settingsNoMatch, color: TRTextColor.muted),
         for (final group in _SettingsGroup.values)
-          if (SettingsCategory.values.any((c) => c._group == group && matches(c, context.l10n)))
+          if (SettingsCategory.destinations.any((c) => c._group == group && matches(c, context.l10n)))
             TRNavigationSection(
               label: Semantics(header: true, child: Text(group.label(context.l10n))),
               child: _categoryGroup([
-                for (final c in SettingsCategory.values.where(
+                for (final c in SettingsCategory.destinations.where(
                   (c) => c._group == group && matches(c, context.l10n),
                 ))
                   TRNavigationRow(
@@ -343,7 +337,9 @@ class SettingsIndexPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final compact = TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact;
-    if (!compact) return SettingsCategoryPage(session: session, category: SettingsCategory.values.first);
+    if (!compact) {
+      return SettingsCategoryPage(session: session, category: SettingsCategory.destinations.first);
+    }
     return _SettingsIndex(session: session);
   }
 }

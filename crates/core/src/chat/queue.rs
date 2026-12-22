@@ -8,6 +8,8 @@ use unum_proto::client::{PendingMessage, QueueAction};
 
 #[derive(Clone, Default)]
 pub(super) struct Queue {
+    // Ephemeral routing hint only; never persist or expose session ids.
+    sessions: HashMap<Uuid, Uuid>,
     revision: u64,
     paused: bool,
     pub(super) pending: Vec<PendingMessage>,
@@ -24,6 +26,7 @@ impl Queue {
             return Ok(Self::default());
         };
         Ok(Self {
+            sessions: HashMap::new(),
             revision: row.try_get::<i64, _>("revision")?.try_into()?,
             paused: row.try_get::<i64, _>("paused")? != 0,
             pending: serde_json::from_str(&row.try_get::<String, _>("pending")?)?,
@@ -55,6 +58,7 @@ pub(super) struct Promotion {
 impl Promotion {
     fn new(mut queue: Queue, index: usize, route: Option<TurnModel>, steer: bool) -> Result<Self> {
         let PendingMessage { id, text, attachments, .. } = queue.pending.remove(index);
+        queue.sessions.remove(&id);
         let message = user_message(&text, &attachments)?;
         Ok(Self { queue, item: TranscriptItem::User { text, attachments, route }, message, id, steer })
     }
@@ -98,7 +102,14 @@ impl Conversation {
         self.with(|st| self.publish_queue(st, queue));
         Ok(())
     }
-    pub(crate) async fn queue_add(&self, id: Uuid, text: String, ids: Vec<Uuid>, steer: bool) -> Result<()> {
+    pub(crate) async fn queue_add(
+        &self,
+        id: Uuid,
+        text: String,
+        ids: Vec<Uuid>,
+        steer: bool,
+        session: Uuid,
+    ) -> Result<()> {
         let _guard = self.save.lock().await;
         let mut queue = self.editable_queue()?;
         ensure!(!text.trim().is_empty() || !ids.is_empty(), "Message is empty");
@@ -127,6 +138,7 @@ impl Conversation {
             .bind(digest)
             .execute(&mut *tx)
             .await?;
+        queue.sessions.insert(id, session);
         queue.pending.push(PendingMessage { id, text, attachments, steer });
         self.commit_queue(tx, queue).await
     }
@@ -170,6 +182,7 @@ impl Conversation {
             }
             QueueAction::Remove => {
                 let item = queue.pending.remove(pos()?);
+                queue.sessions.remove(&item.id);
                 for file in item.attachments {
                     sqlx::query("UPDATE attachments SET queued_for=NULL WHERE id=$1 AND queued_for=$2")
                         .bind(file.id.to_string())
@@ -227,8 +240,10 @@ impl Conversation {
             return Ok(None);
         }
         let attempt = async {
-            let (deps, route) = crate::api::queue_deps(app, self).await?;
-            let head = Promotion::new(self.editable_queue()?, 0, Some(route), false)?;
+            let (mut deps, route) = crate::api::queue_deps(app, self).await?;
+            let queue = self.editable_queue()?;
+            deps.session = queue.sessions.get(&queue.pending[0].id).copied();
+            let head = Promotion::new(queue, 0, Some(route), false)?;
             prepare_locked(self, &guard, None, false, None, Some(head)).await?;
             Ok::<_, anyhow::Error>(deps)
         }
@@ -279,11 +294,13 @@ mod tests {
         start(&c).await?;
         let file = files.upload("test.txt", b"test".to_vec()).await?;
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        c.queue_add(a, "later".into(), vec![], false).await?;
-        assert!(c.queue_add(b, "now".into(), vec![file.id, Uuid::new_v4()], true).await.is_err());
-        c.queue_add(b, "now".into(), vec![file.id], true).await?;
-        c.queue_add(b, "now".into(), vec![file.id], true).await?;
-        assert!(c.queue_add(b, "changed".into(), vec![file.id], true).await.is_err());
+        c.queue_add(a, "later".into(), vec![], false, Uuid::nil()).await?;
+        assert!(
+            c.queue_add(b, "now".into(), vec![file.id, Uuid::new_v4()], true, Uuid::nil()).await.is_err()
+        );
+        c.queue_add(b, "now".into(), vec![file.id], true, Uuid::nil()).await?;
+        c.queue_add(b, "now".into(), vec![file.id], true, Uuid::nil()).await?;
+        assert!(c.queue_add(b, "changed".into(), vec![file.id], true, Uuid::nil()).await.is_err());
         sqlx::query("UPDATE attachments SET created_at=0").execute(&db.pool).await?;
         assert_eq!(files.expire().await?, 0);
         assert!(!files.discard(file.id).await?);
@@ -310,7 +327,7 @@ mod tests {
         assert!(matches!(events.try_recv()?,CoreToClient::QueueApplied{id,steer:true,..} if id==b));
         assert_eq!(files.list(c.id).await?.len(), 1);
         let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
-        restored.queue_add(b, "now".into(), vec![file.id], true).await?;
+        restored.queue_add(b, "now".into(), vec![file.id], true, Uuid::nil()).await?;
         assert!(
             matches!(restored.open().queue,CoreToClient::QueueChanged{revision:4,paused:true,pending} if pending.len()==1 && pending[0].id==a)
         );
@@ -327,8 +344,8 @@ mod tests {
         let c = chats.create("test", None).await?;
         start(&c).await?;
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        c.queue_add(a, "later".into(), vec![], false).await?;
-        c.queue_add(b, "second".into(), vec![], false).await?;
+        c.queue_add(a, "later".into(), vec![], false, Uuid::nil()).await?;
+        c.queue_add(b, "second".into(), vec![], false, Uuid::nil()).await?;
         let (edit, stale) = tokio::join!(biased; c.queue_change(2,Edit,Some(b),Some("edited".into()),None),c.queue_change(2,Remove,Some(a),None,None));
         edit?;
         assert!(stale.is_err());
@@ -356,7 +373,7 @@ mod tests {
         let q = Queue::load(&db, c.id).await?;
         assert!(q.paused && q.pending.len() == 1 && q.pending[0].id == a);
         c.queue_change(q.revision, Remove, Some(a), None, None).await?;
-        c.queue_add(a, "later".into(), vec![], false).await?;
+        c.queue_add(a, "later".into(), vec![], false, Uuid::nil()).await?;
         assert!(c.editable_queue()?.pending.is_empty());
         Ok(())
     }

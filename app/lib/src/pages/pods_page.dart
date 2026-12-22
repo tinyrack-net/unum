@@ -28,6 +28,35 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
   bool browserAvailable = false;
   PodSummary? pod;
   PodView? view;
+  final search = TextEditingController();
+  bool searching = false, viewing = false, failed = false, paused = false;
+  int instance = 0;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The shell retains the library navigator while other surfaces cover it.
+    // Dispose its embedded view, including native overlays, without auto-resuming.
+    if (!TickerMode.valuesOf(context).enabled && viewing && pod?.hasBrowser == true) paused = true;
+  }
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  @override
+  void settled() {
+    if (widget.name != null && viewing && pods != null) {
+      final updated = pods!.where((v) => v.id == widget.name).firstOrNull;
+      if (updated?.revision != pod?.revision) {
+        viewing = false;
+        view = null;
+        pod = updated;
+        if (updated == null) error = context.l10n.capsuleUnavailable;
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -45,7 +74,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
           if (!mounted ||
               error != null ||
               pod?.hasView != true ||
-              pod?.revision != launch.revision ||
+              (launch.revision != null && pod?.revision != launch.revision) ||
               ModalRoute.of(context)?.isCurrent != true) {
             return;
           }
@@ -73,6 +102,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
   // A retry always resolves the current revision and starts a new read.
   Future<void> reload() => run(() async {
     view = null;
+    viewing = false;
     final list = widget.name == null
         ? await widget.session.queries.fetch(Queries.capsuleLibrary)
         : await widget.session.queries.fresh(Queries.capsuleLibrary);
@@ -125,8 +155,9 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
   }
 
   Future<void> openCapsule(PodSummary current) async {
-    if (busy || current != pod) return;
+    if (busy || current != pod || !TickerMode.valuesOf(context).enabled) return;
     if (!usesViewer(current)) {
+      viewing = widget.launch != null;
       await run(() => loadView());
       return;
     }
@@ -155,6 +186,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
           return;
         }
         pod = updated;
+        pods = list;
       });
       if (!mounted ||
           error != null ||
@@ -165,16 +197,87 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       }
       current = pod!;
     }
-    final api = widget.session.api;
-    final route = PageRouteBuilder<void>(
-      transitionDuration: Duration.zero,
-      reverseTransitionDuration: Duration.zero,
-      fullscreenDialog: true,
-      pageBuilder: (_, animation, secondary) => _PodViewer(api: api, pod: current),
+    setState(() {
+      viewing = true;
+      failed = false;
+      paused = false;
+      instance++;
+    });
+  }
+
+  Widget running(PodSummary item) {
+    final l = context.l10n;
+    final browser = usesViewer(item);
+    void close() {
+      if (widget.launch == null) {
+        reload();
+      } else {
+        Navigator.of(context).maybePop();
+      }
+    }
+
+    return TRSurface.page(
+      child: SafeArea(
+        child: Column(
+          children: [
+            TRPaneHeader.standard(
+              leading: TRPaneLeading.icon(icon: LucideIcons.arrowLeft, label: l.commonBack, onPressed: close),
+              title: TRPaneTitle.text(item.title),
+              trailing: TRPaneTrailing.icons(
+                TRIconButton(
+                  appearance: TRAppearance.ghost,
+                  icon: const Icon(LucideIcons.refreshCw),
+                  label: l.capsuleRefresh,
+                  onPressed: busy ? null : () => openCapsule(item),
+                ),
+                options(
+                  item,
+                  onOpen: () {
+                    if (browser) {
+                      setState(() {
+                        paused = true;
+                      });
+                    }
+                  },
+                ),
+              ),
+            ),
+            Expanded(
+              child: browser
+                  ? failed || paused
+                        ? Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              spacing: TRSpacing.medium,
+                              children: [
+                                if (failed) TRText(l.capsuleBrowserStopped),
+                                TRButton(onPressed: () => openCapsule(item), child: Text(l.capsuleOpen)),
+                              ],
+                            ),
+                          )
+                        : PodBrowser(
+                            key: ValueKey(instance),
+                            api: widget.session.api,
+                            pod: item,
+                            onFailure: () {
+                              if (mounted) setState(() => failed = true);
+                            },
+                          )
+                  : SingleChildScrollView(
+                      padding: const EdgeInsets.all(TRSpacing.large),
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: TRMeasurements.readingWidth),
+                          child: view == null ? const LoadingRows() : document(view!),
+                        ),
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
     );
-    await Navigator.of(context, rootNavigator: true).push(route);
-    await route.completed;
-    if (mounted) reload();
   }
 
   Future<void> loadView([Map<String, String> fields = const {}]) async {
@@ -193,14 +296,24 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     }
   }
 
+  Widget document(PodView current) => _PodDocument(
+    key: ObjectKey(current),
+    html: current.html,
+    submit: (fields) {
+      if (view == current) run(() => loadView(fields));
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
     final list = widget.name == null;
+    if (pod case final item? when viewing && item.hasView && error == null) return running(item);
     if (pod case final item? when !list && !item.hasView && error == null) {
       return _ToolCapsuleDetails(
         session: widget.session,
         name: item.id,
+        title: item.title,
         leading: widget.leading,
         historyAction: item.hasHistory
             ? () async {
@@ -210,23 +323,53 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
             : null,
       );
     }
+    final term = search.text.trim().toLowerCase();
+    final matches = term.isEmpty
+        ? pods
+        : pods
+              ?.where((item) => [item.title, item.description].any((s) => s.toLowerCase().contains(term)))
+              .toList();
+    final upload = TRPaneAction(
+      label: l.capsuleImport,
+      icon: LucideIcons.upload,
+      iconOnly: true,
+      onPressed: busy || widget.session.isDemo ? null : importSource,
+    );
+    void launch(PodSummary item) {
+      context.go(Routes.capsule(item.id), extra: CapsuleLaunch(item.id, item.revision));
+    }
+
+    Widget grid([List<PodSummary>? items]) =>
+        _CapsuleGrid(items: items, options: options, open: busy ? null : launch);
     return SettingsPage(
+      tools: list
+          ? BrowseTools(
+              controller: search,
+              placeholder: l.capsuleSearch,
+              changed: (_) => setState(() {}),
+              searching: searching,
+              toggle: () => setState(() => searching = !searching),
+              view: searching
+                  ? null
+                  : TRIconButton(
+                      appearance: TRAppearance.ghost,
+                      icon: Icon(upload.icon),
+                      label: upload.label,
+                      onPressed: upload.onPressed,
+                    ),
+            )
+          : null,
       pattern: list
           ? Collection(
-              secondary: [
-                TRPaneAction(
-                  label: l.capsuleImport,
-                  icon: LucideIcons.upload,
-                  iconOnly: true,
-                  onPressed: busy || widget.session.isDemo ? null : importSource,
-                ),
-              ],
+              create: (
+                label: l.capsuleCreate,
+                invoke: busy ? null : () => createCapsule(context, widget.session),
+              ),
+              secondary: [upload],
             )
           : const Detail(),
       leading: widget.leading,
-      heading: list
-          ? const SettingsHeading.category(SettingsCategory.capsules)
-          : SettingsHeading.secondary(pod?.title ?? l.settingsCapsules),
+      heading: SettingsHeading.secondary(list ? l.settingsCapsules : pod?.title ?? l.settingsCapsules),
       error: error,
       retry: list ? reload : null,
       children: [
@@ -261,84 +404,31 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
           ),
         if (list)
           ...settingsCollection(
-            items: pods,
+            items: matches,
             error: error,
-            skeleton: const LoadingRows(leading: Icon(LucideIcons.box), trailing: loadingMenu),
-            empty: SettingsEmptyState(l.capsulesEmpty, description: l.capsulesCreateHint),
-            content: (items) => [
-              TRNavigationGroup(
-                children: [
-                  for (final item in items)
-                    TRNavigationRow(
-                      leading: Icon(item.hasView ? LucideIcons.box : LucideIcons.blocks),
-                      disclosure: !item.hasView,
-                      label: Text(item.title),
-                      trailing: item.hasView ? options(item) : null,
-                      onPressed: busy
-                          ? null
-                          : () => context.go(Routes.detail(SettingsCategory.capsules, item.id)),
-                    ),
-                ],
-              ),
-            ],
+            skeleton: grid(),
+            empty: term.isEmpty
+                ? SettingsEmptyState.action(
+                    l.capsulesEmpty,
+                    description: l.capsulesCreateHint,
+                    onPressed: () => createCapsule(context, widget.session),
+                  )
+                : SettingsEmptyState.action(
+                    l.capsuleNoResults,
+                    description: l.filesClear,
+                    onPressed: () => setState(search.clear),
+                  ),
+            content: (items) => [grid(items)],
           )
         else if (error != null)
           TRButton(onPressed: reload, child: Text(l.capsuleReload))
         else if (view case final current?)
-          _PodDocument(
-            key: ObjectKey(current),
-            html: current.html,
-            submit: (fields) {
-              if (view == current) run(() => loadView(fields));
-            },
-          )
+          document(current)
         else if (pod == null || busy)
           const LoadingRows(),
       ],
     );
   }
-}
-
-class _PodViewer extends StatefulWidget {
-  const _PodViewer({required this.api, required this.pod});
-  final CoreApi api;
-  final PodSummary pod;
-
-  @override
-  State<_PodViewer> createState() => _PodViewerState();
-}
-
-class _PodViewerState extends State<_PodViewer> {
-  bool failed = false;
-
-  @override
-  Widget build(BuildContext context) => TRSurface.page(
-    child: SafeArea(
-      child: Column(
-        children: [
-          TRPaneHeader.standard(
-            leading: TRPaneLeading.icon(
-              icon: LucideIcons.arrowLeft,
-              label: context.l10n.commonBack,
-              onPressed: () => Navigator.maybePop(context),
-            ),
-            title: TRPaneTitle.text(widget.pod.title),
-          ),
-          Expanded(
-            child: failed
-                ? Center(child: TRText(context.l10n.capsuleBrowserStopped))
-                : PodBrowser(
-                    api: widget.api,
-                    pod: widget.pod,
-                    onFailure: () {
-                      if (mounted) setState(() => failed = true);
-                    },
-                  ),
-          ),
-        ],
-      ),
-    ),
-  );
 }
 
 // An inert fragment, not a browser. Only explicitly supported elements are

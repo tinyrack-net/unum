@@ -277,6 +277,41 @@ class DemoBackend implements LocalBackend {
       },
   ];
   final _counters = <String, ({int count, int generation})>{};
+  static const _dashboards = [
+    (
+      icon: 'wallet',
+      color: 'emerald',
+      description: 'Summarize monthly spending by category.',
+      tool: 'spending',
+    ),
+    (
+      icon: 'calendar',
+      color: 'orange',
+      description: 'Find open time on the team calendar.',
+      tool: 'availability',
+    ),
+    (icon: 'heart', color: 'pink', description: 'Review exercise and sleep trends.', tool: 'weeklyStats'),
+    (
+      icon: 'chart',
+      color: 'indigo',
+      description: 'Compare release metrics across platforms.',
+      tool: 'metrics',
+    ),
+  ];
+  _Json _dashboard(int index, String name) {
+    final card = _dashboards[index % _dashboards.length];
+    return {
+      'id': name,
+      'title': name,
+      'revision': 1,
+      'has_view': false,
+      'icon': card.icon,
+      'color': card.color,
+      'description': card.description,
+      'tools': [card.tool],
+    };
+  }
+
   late final _pods = [
     for (var i = 0; i < size(1); i++)
       {
@@ -284,6 +319,9 @@ class DemoBackend implements LocalBackend {
         'tools': scenario == 'settings.capsules' ? ['getCount', 'add'] : <String>[],
         'id': 'counter-$i',
         'title': fixtures.name('Counter', i),
+        'icon': 'timer',
+        'color': 'violet',
+        'description': 'Count up or down in custom steps.',
         'revision': 1,
         'browser': false,
         'internet': false,
@@ -334,7 +372,7 @@ class DemoBackend implements LocalBackend {
     '/api/capsules/-/library': [
       ..._pods,
       if (!flags.contains(DemoFlag.single))
-        for (final name in fixtures.capsules) {'id': name, 'title': name, 'revision': 1, 'has_view': false},
+        for (final (i, name) in fixtures.capsules.indexed) _dashboard(i, name),
     ],
     '/api/capsules': fixtures.capsules,
     '/api/settings/providers/demo/models': ['demo', 'demo-fast'],
@@ -468,6 +506,7 @@ class DemoBackend implements LocalBackend {
         when fixtures.capsules.contains(name) && method == 'GET') {
       return reply({
         'name': name,
+        ..._dashboard(fixtures.capsules.indexOf(name), name),
         'stored_keys': 0,
         'source_id': name,
         'revision': 1,

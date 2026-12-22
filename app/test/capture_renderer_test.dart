@@ -1,0 +1,145 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:unum_app/src/pages/capture_renderer.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  const channel = MethodChannel('net.tinyrack.unum/capsule-capture');
+  const attack = '</script><script>parent.evil=true</script>한글';
+  const bundle = {'html': attack, 'js': '', 'css': '', 'internet': false};
+  const packet = '[1,"GET","/api/test",null,null]';
+  const response = '[200,"text/plain","한글"]';
+  late CaptureRenderer renderer;
+  late Completer<Map> started;
+  late List<MethodCall> calls;
+  Future<void> message(String data, {String id = 'test'}) async {
+    final bytes = channel.codec.encodeMethodCall(MethodCall('message', {'id': id, 'data': data}));
+    await messenger.handlePlatformMessage(channel.name, bytes, null);
+  }
+
+  Future<({String jpeg, Map<String, dynamic> info})> render({
+    CaptureRenderer? owner,
+    Map<String, dynamic> source = bundle,
+    Future<String> Function(String)? request,
+  }) => (owner ?? renderer).render(
+    id: 'test',
+    bundle: source,
+    width: 390,
+    height: 844,
+    dark: true,
+    request: request ?? (_) async => response,
+  );
+  setUp(() {
+    started = Completer();
+    renderer = CaptureRenderer();
+    calls = [];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      switch (call.method) {
+        case 'supported':
+          return true;
+        case 'start':
+          started.complete(call.arguments as Map);
+          return null;
+        case 'snapshot':
+          return Uint8List.fromList([255, 216, 255, 217]);
+        default:
+          return null;
+      }
+    });
+  });
+  tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  test('offline shell carries only encoded data and scopes messages to one view', () async {
+    expect(await captureSupported(), isTrue);
+    final shot = render();
+    final args = await started.future;
+    expect(args['width'], 390);
+    expect(args['height'], 844);
+    expect(args['dark'], true);
+    final html = args['html'] as String;
+    expect(html, isNot(contains('parent.evil')));
+    expect(html, isNot(contains('allow-same-origin')));
+    expect(html, contains('document.querySelectorAll(selector)'));
+    expect(html, contains('overflowX:scrollWidth'));
+    final encoded = RegExp('data-bundle="([^"]+)"').firstMatch(html)![1]!;
+    expect(jsonDecode(utf8.decode(base64Decode(encoded)))['html'], attack);
+    await message('stopped', id: 'other');
+    await message(packet);
+    expect(calls.last.arguments, {'id': 'test', 'data': base64Encode(utf8.encode(response))});
+    await message('done:{"text":"ok","requests":42,"dark":false}');
+    final result = await shot;
+    expect(result.info, {'text': 'ok', 'requests': 1, 'dark': true});
+    expect(base64Decode(result.jpeg), [255, 216, 255, 217]);
+    expect(calls.map((c) => c.method), ['supported', 'start', 'reply', 'snapshot', 'stop']);
+  });
+  test('cancel during request suppresses late replies and releases exclusive channel', () async {
+    final pending = Completer<String>();
+    final entered = Completer<void>();
+    final shot = render(
+      request: (_) {
+        entered.complete();
+        return pending.future;
+      },
+    );
+    await started.future;
+    final other = CaptureRenderer();
+    await expectLater(render(owner: other), throwsStateError);
+    other.cancel();
+    final inbound = message(packet);
+    await entered.future;
+    final check = expectLater(shot, throwsStateError);
+    renderer.cancel();
+    await check;
+    pending.complete(response);
+    await inbound;
+    expect(calls.map((c) => c.method), ['start', 'stop']);
+  });
+  test('reject online, excessive actions and nonlocal requests', () async {
+    await expectLater(render(source: {...bundle, 'internet': true}), throwsFormatException);
+    await expectLater(render(source: {...bundle, 'actions': List.filled(13, {})}), throwsFormatException);
+    final check = expectLater(render(), throwsFormatException);
+    await started.future;
+    await message(packet.replaceFirst('/api/', 'https://'));
+    await check;
+    expect(calls.map((c) => c.method), ['start', 'stop']);
+  });
+  test('stopped aborts and disposes without snapshot', () async {
+    final check = expectLater(render(), throwsStateError);
+    await started.future;
+    await message('stopped');
+    await check;
+    expect(calls.map((c) => c.method), ['start', 'stop']);
+  });
+
+  test('ninth request fails before invoking the backend', () async {
+    var requests = 0;
+    final check = expectLater(
+      render(
+        request: (_) async {
+          requests++;
+          return response;
+        },
+      ),
+      throwsFormatException,
+    );
+    await started.future;
+    for (var seq = 1; seq <= 9; seq++) {
+      await message(packet.replaceFirst('[1,', '[$seq,'));
+    }
+    await check;
+    expect(requests, 8);
+    expect(calls.last.method, 'stop');
+  });
+
+  test('cancel before bootstrap never creates a native surface', () async {
+    final check = expectLater(render(), throwsStateError);
+    renderer.cancel();
+    await check;
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, isEmpty);
+  });
+}

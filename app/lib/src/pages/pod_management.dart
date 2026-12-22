@@ -1,42 +1,68 @@
 part of 'capsules_page.dart';
 
-// Management belongs to the collection: reading source and refreshing after a
-// write must never take the detail route, which can run the native handler.
+// Reading source and refreshing management data never launch a capsule.
 mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSettings> {
   List<PodSummary>? pods;
 
-  Widget options(PodSummary item) {
+  Widget options(PodSummary item, {VoidCallback? onOpen}) {
     final l = context.l10n;
+    // On compact web, the menu sheet must consume its synthetic history
+    // entry before GoRouter writes the destination URL.
+    void navigate(String path, {CapsuleLaunch? launch}) {
+      afterOverlayPop(Navigator.of(context, rootNavigator: true), () {
+        if (mounted) context.go(path, extra: launch);
+      });
+    }
+
     return TRMenu.icon(
       label: l.commonOptions(item.title),
       icon: const Icon(LucideIcons.ellipsis),
       enabled: !busy,
+      onOpen: onOpen,
       menuChildren: [
         TRMenuItem(
           leadingIcon: const Icon(LucideIcons.pencil),
-          onPressed: () => namePod(item),
-          child: Text(l.homeRename),
+          onPressed: () => editInfo(item),
+          child: Text(l.capsuleEditInfo),
         ),
-        TRMenuItem(
-          leadingIcon: const Icon(LucideIcons.copyPlus),
-          onPressed: () => namePod(item, duplicate: true),
-          child: Text(l.capsuleDuplicate),
-        ),
-        TRMenuItem(
-          leadingIcon: const Icon(LucideIcons.history),
-          onPressed: () => history(item),
-          child: Text(l.capsuleHistory),
-        ),
-        TRMenuItem(
-          leadingIcon: const Icon(LucideIcons.download),
-          onPressed: widget.session.isDemo ? null : () => exportSource(item),
-          child: Text(l.capsuleExport),
-        ),
-        TRMenuItem(
-          leadingIcon: const Icon(LucideIcons.trash2),
-          onPressed: () => deletePod(item),
-          child: Text(l.commonDelete),
-        ),
+        if (!item.hasView)
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.blocks),
+            onPressed: () => navigate(Routes.capsule(item.id), launch: CapsuleLaunch(item.id, item.revision)),
+            child: Text(l.capsuleOpen),
+          )
+        else ...[
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.shieldCheck),
+            onPressed: () => navigate(Routes.capsuleManage(item.id)),
+            child: Text(l.capsulePermissions),
+          ),
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.code),
+            onPressed: () => history(item, currentOnly: true),
+            child: Text(l.capsuleSourceCode),
+          ),
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.history),
+            onPressed: () => history(item),
+            child: Text(l.capsuleHistory),
+          ),
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.copyPlus),
+            onPressed: () => duplicatePod(item),
+            child: Text(l.capsuleDuplicate),
+          ),
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.download),
+            onPressed: widget.session.isDemo ? null : () => exportSource(item),
+            child: Text(l.capsuleExport),
+          ),
+          TRMenuItem(
+            leadingIcon: const Icon(LucideIcons.trash2),
+            onPressed: () => deletePod(item),
+            child: Text(l.commonDelete),
+          ),
+        ],
       ],
     );
   }
@@ -67,26 +93,120 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     if (mounted) pods = await widget.session.queries.fresh(Queries.capsuleLibrary);
   }
 
-  Future<void> namePod(PodSummary selected, {bool duplicate = false}) => review(selected, (item) async {
+  Future<void> editInfo(PodSummary selected) => review(selected, (item) async {
+    final l = context.l10n;
+    var name = item.title, description = item.description, icon = item.icon, color = item.color;
+    final save = await showTRDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, update) {
+          final title = name.trim();
+          final text = description.trim();
+          final valid =
+              _validTitle(title) &&
+              _validDescription(text) &&
+              (title != item.title || text != item.description || icon != item.icon || color != item.color);
+          return TRDialog(
+            title: Text(l.capsuleEditInfo),
+            content: TRSettingsForm(
+              children: [
+                TRNavigationRow.staticContent(
+                  leading: capsuleMark(c, icon, color, item.id),
+                  label: Text(
+                    title.isEmpty ? l.commonPreview : title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  description: text.isEmpty ? null : Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
+                ),
+                TRTextField(
+                  label: l.commonName,
+                  initialValue: item.title,
+                  invalid: !_validTitle(title),
+                  onChanged: (v) => update(() => name = v),
+                ),
+                TRTextField(
+                  label: l.capsuleDescription,
+                  initialValue: item.description,
+                  helperText: '${text.runes.length}/120',
+                  invalid: !_validDescription(text),
+                  onChanged: (v) => update(() => description = v),
+                ),
+                TRSelect<String>.controlled(
+                  presentation: TRSelectPresentation.adaptive(c),
+                  label: l.capsuleIcon,
+                  value: icon,
+                  items: [
+                    TRSelectItem(value: '', label: l.capsuleAutomatic),
+                    for (final key in capsuleIcons.where((key) => key.isNotEmpty))
+                      TRSelectItem(
+                        value: key,
+                        label: l.capsuleIconLabel(key),
+                        leading: Icon(capsuleIcon(key)),
+                      ),
+                  ],
+                  onValueChange: (v) => update(() => icon = v ?? ''),
+                ),
+                TRSelect<String>.controlled(
+                  presentation: TRSelectPresentation.adaptive(c),
+                  label: l.capsuleColor,
+                  value: color,
+                  items: [
+                    TRSelectItem(value: '', label: l.capsuleAutomatic),
+                    for (final key in capsuleColors.where((key) => key.isNotEmpty))
+                      TRSelectItem(
+                        value: key,
+                        label: l.capsuleColorLabel(key),
+                        leading: Icon(LucideIcons.circle, color: capsuleColor(c, key, item.id)),
+                      ),
+                  ],
+                  onValueChange: (v) => update(() => color = v ?? ''),
+                ),
+              ],
+            ),
+            actions: _actions(
+              c,
+              l.commonCancel,
+              TRButton(
+                intent: TRIntent.primary,
+                onPressed: valid ? () => Navigator.pop(c, true) : null,
+                child: Text(l.commonSave),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (save == true && mounted) {
+      await mutate((api) async {
+        await api.updatePodMetadata(
+          item,
+          title: name.trim(),
+          description: description.trim(),
+          icon: icon,
+          color: color,
+        );
+      });
+    }
+  });
+
+  Future<void> duplicatePod(PodSummary selected) => review(selected, (item) async {
     final l = context.l10n;
     var name = item.title;
     final title = await showTRDialog<String>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, update) {
-          final valid =
-              name.trim().isNotEmpty &&
-              name.trim().runes.length <= 100 &&
-              (duplicate || name.trim() != item.title);
+          final valid = _validTitle(name.trim());
           void submit() {
             if (valid) Navigator.pop(c, name.trim());
           }
 
           return TRDialog(
-            title: Text(duplicate ? l.capsuleDuplicate : l.capsuleRename),
+            title: Text(l.capsuleDuplicate),
             content: TRSettingsForm(
               children: [
-                if (duplicate && item.hasBrowser) TRText(l.capsuleBrowserWarning),
+                if (item.hasBrowser) TRText(l.capsuleBrowserWarning),
                 TRTextField(
                   label: l.commonName,
                   autofocus: true,
@@ -102,7 +222,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
               TRButton(
                 intent: TRIntent.primary,
                 onPressed: valid ? submit : null,
-                child: Text(duplicate ? l.commonDuplicate : l.homeRename),
+                child: Text(l.commonDuplicate),
               ),
             ),
           );
@@ -111,7 +231,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     );
     if (title != null && mounted) {
       await mutate((api) async {
-        await api.managePod(item, duplicate ? 'duplicate' : 'rename', title: title);
+        await api.managePod(item, 'duplicate', title: title);
       });
     }
   });
@@ -131,13 +251,13 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     }
   });
 
-  Future<void> history(PodSummary selected) => review(selected, (item) async {
+  Future<void> history(PodSummary selected, {bool currentOnly = false}) => review(selected, (item) async {
     final session = widget.session;
     final restore = await showTRDialog<_Restore>(
       context: context,
-      builder: (_) => _SourceHistory(session: session, item: item),
+      builder: (_) => _SourceHistory(session: session, item: item, currentOnly: currentOnly),
     );
-    if (!mounted) return;
+    if (!mounted || currentOnly) return;
     if (restore == null) {
       pods = await session.queries.fresh(Queries.capsuleLibrary);
     } else {
@@ -214,20 +334,33 @@ PodSummary? _matchingRevision(List<PodSummary> library, PodSummary selected) => 
     .where((p) => p.id == selected.id && p.revision == selected.revision && p.hasView == selected.hasView)
     .firstOrNull;
 
+final _control = RegExp(r'[\x00-\x1f\x7f-\x9f]');
+bool _validTitle(String title) =>
+    title.trim().isNotEmpty && title.runes.length <= 100 && !_control.hasMatch(title);
+bool _validDescription(String text) => text.runes.length <= 120 && !_control.hasMatch(text);
+
 // Only inspect the envelope and declared tools. The server validates the project.
 ({String title, int tools}) _previewImport(String source) {
   final data = jsonDecode(source);
   if (data is! Map ||
-      data.length != 3 ||
+      data.keys.any(
+        (key) => !const {'format', 'title', 'description', 'icon', 'color', 'code', 'files'}.contains(key),
+      ) ||
+      data.containsKey('code') == data.containsKey('files') ||
       !const {'unum-capsule-v1', 'unum-pod-v1'}.contains(data['format'])) {
     throw const FormatException();
   }
   final title = data['title'];
-  if (title is! String ||
-      title.trim().isEmpty ||
-      title.runes.length > 100 ||
-      RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(title)) {
-    throw const FormatException();
+  if (title is! String || !_validTitle(title)) throw const FormatException();
+  for (final key in ['description', 'icon', 'color']) {
+    if (!data.containsKey(key)) continue;
+    final value = data[key];
+    if (value is! String ||
+        (key == 'description' && !_validDescription(value)) ||
+        (key == 'icon' && value.isNotEmpty && !capsuleIcons.contains(value)) ||
+        (key == 'color' && value.isNotEmpty && !capsuleColors.contains(value))) {
+      throw const FormatException();
+    }
   }
   if (data['code'] case String code) {
     if (code.trim().isEmpty) throw const FormatException();
@@ -269,7 +402,8 @@ Widget _actions(BuildContext context, String dismiss, Widget? primary) => Wrap(
 );
 
 class _SourceHistory extends StatefulWidget {
-  const _SourceHistory({required this.session, required this.item});
+  const _SourceHistory({required this.session, required this.item, required this.currentOnly});
+  final bool currentOnly;
   final AppSession session;
   final PodSummary item;
   @override
@@ -296,14 +430,16 @@ class _SourceHistoryState extends State<_SourceHistory> with SettingsAsyncAction
     source = null;
     final api = widget.session.api;
     final item = widget.item;
-    final history = versions ?? await api.podHistory(item.id);
-    if (!mounted) return;
-    if (history.firstOrNull?.revision != item.revision) {
-      stale = true;
-      error = context.l10n.capsuleChanged;
-      return;
+    if (!widget.currentOnly) {
+      final history = versions ?? await api.podHistory(item.id);
+      if (!mounted) return;
+      if (history.firstOrNull?.revision != item.revision) {
+        stale = true;
+        error = context.l10n.capsuleChanged;
+        return;
+      }
+      versions = history;
     }
-    versions = history;
     final data = await api.podSource(item.id, selection);
     if (!mounted) return;
     if (data.id != item.id || data.revision != selection) {
@@ -340,7 +476,7 @@ class _SourceHistoryState extends State<_SourceHistory> with SettingsAsyncAction
     final current = widget.item.revision;
     final data = source;
     return TRDialog(
-      title: Text(l.capsuleHistory),
+      title: Text(widget.currentOnly ? l.capsuleSourceCode : l.capsuleHistory),
       content: TRSettingsForm(
         children: [
           if (versions case final history?)
@@ -387,7 +523,7 @@ class _SourceHistoryState extends State<_SourceHistory> with SettingsAsyncAction
       actions: _actions(
         context,
         l.windowClose,
-        !stale && data != null && revision != current
+        !widget.currentOnly && !stale && data != null && revision != current
             ? TRButton(onPressed: busy ? null : restore, child: Text(l.capsuleRestore))
             : null,
       ),

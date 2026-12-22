@@ -394,10 +394,14 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
                   leading: const Icon(LucideIcons.box),
                   label: Text(pod.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                   description: Text(context.l10n.capsuleChatLink(pod.id)),
-                  onPressed: () => context.push(
-                    Routes.detail(SettingsCategory.capsules, pod.id),
-                    extra: CapsuleLaunch(pod.id, pod.revision),
-                  ),
+                  onPressed: () {
+                    final route = Routes.capsule(pod.id);
+                    final inSearch = GoRouterState.of(context).uri.path.startsWith('${Routes.search}/');
+                    context.push(
+                      inSearch ? '${Routes.search}$route' : route,
+                      extra: CapsuleLaunch(pod.id, pod.revision),
+                    );
+                  },
                 ),
             ],
           ),

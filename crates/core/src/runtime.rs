@@ -137,7 +137,11 @@ pub fn specs() -> Vec<ToolSpec> {
             run,
             vec![],
         ),
-        ("List capsules", json!({}), vec![]),
+        (
+            "List capsule names, or library:true for card metadata",
+            json!({"library":{"type":"boolean"}}),
+            vec![],
+        ),
         (
             "Create an empty capsule. Read capsule-development first.",
             json!({"capsule":string}),
@@ -166,7 +170,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         (
             "Read capsule source only. Prefer list:true for paths and byte sizes, then path for a file (Unicode character offset, limit defaults to 8000, follow next_offset). Optional revision rejects stale reads. Without list or path returns all source.",
-            json!({"capsule":pod_id,"list":{"type":"boolean"},"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":16000},"revision":{"type":"integer","minimum":1}}),
+            json!({"capsule":string,"list":{"type":"boolean"},"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":16000},"revision":{"type":"integer","minimum":1}}),
             vec!["capsule"],
         ),
         (
@@ -174,6 +178,9 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({
                 "capsule":pod_id,
                 "title":{"type":"string","minLength":1,"maxLength":100},
+                "description":{"type":"string","maxLength":120,"description":"Card text. Omit card fields to retain them; empty string clears."},
+                "icon":{"type":"string","enum":pods::ICONS},
+                "color":{"type":"string","enum":pods::COLORS},
                 "revision":{"type":"integer","minimum":0,"description":"0 for new; exact current revision for edits"},
                 "edits":edits,
                 "changes":{"type":"object","minProperties":1,"maxProperties":64,"additionalProperties":{"type":["string","null"]}},
@@ -187,7 +194,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec![],
         ),
         (
-            "Capture a Capsule frontend in disposable offline Chromium after one-time approval. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Optional synthetic requests seed temporary storage. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
+            "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) after one-time approval. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Optional synthetic requests seed temporary storage. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
             json!({"edits":edits,"actions":actions,"capsule":pod_id,"revision":{"type":"integer","minimum":1},"files":pod_files,"changes":{"type":"object","minProperties":1,"maxProperties":64,"additionalProperties":{"type":["string","null"]}},"requests":pod_requests,"viewports":{"type":"array","items":{"enum":["mobile","tablet","desktop"]},"minItems":1,"maxItems":3,"uniqueItems":true},"theme":{"enum":["light","dark"]}}),
             vec![],
         ),
@@ -247,7 +254,15 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> 
         arguments["capsule"] = id;
     }
     let summary = match name {
-        "capsule_capture" => "Run this Capsule revision and any listed test actions in a temporary browser with blank storage and no grants. Browser scripts may transmit data. Screenshots and diagnostics are shared with this chat and model.".into(),
+        "capsule_capture" => {
+            let location = arguments["capture_device"]
+                .as_str()
+                .map(|name| format!(" on desktop {:?} (receives the public frontend and test actions)", name))
+                .unwrap_or_default();
+            format!(
+                "Run this Capsule revision and any listed test actions in a temporary offline browser{location} with blank storage and no grants. Browser scripts may transmit data. Screenshots and diagnostics are shared with this chat and model."
+            )
+        }
         "capsule_save" => format!(
             "{} Capsule {} ({}). The view can read private Capsule storage and change it on POST. Declared tools become available under tool policy and can read, change and return stored data. Opening runs JavaScript that may transmit data. Other permissions reset.",
             if arguments["revision"] == 0 { "Create" } else { "Update" },
@@ -333,8 +348,15 @@ pub(crate) async fn call(
     if name == "capsule_capture" {
         ensure!(!turn.conv.unattended(), "interactive capture only");
         pods::capture::check(turn, args).await?;
-        approve(turn, name, args.clone()).await?;
-        return Ok(pods::capture::run(host, turn, args).await?.to_string());
+        let renderer = turn.capture_renderer().context("no unambiguous capture renderer available")?;
+        let mut approval = args.clone();
+        let fields = approval.as_object_mut().context("expected capture arguments")?;
+        fields.remove("capture_device");
+        if let crate::agent::CaptureRenderer::Desktop(target) = &renderer {
+            fields.insert("capture_device".into(), json!(target.name));
+        }
+        approve(turn, name, approval).await?;
+        return Ok(pods::capture::run(host, turn, args, renderer).await?.to_string());
     }
     let mut ask = allowed(turn, name).await? == Decision::Ask;
     let r = turn.runtime;
@@ -354,6 +376,7 @@ pub(crate) async fn call(
         "capsule_preview" => pods::preview(args).await?,
         "capsule_read" => r.read_pod_files(args).await?,
         "capsule_save" => json!(r.save_pod_files(args, execution_consent).await?),
+        "capsule_list" if args["library"] == true => json!(r.pods().await?),
         "capsule_list" => json!(r.capsule_names().await?),
         "fetch" => {
             let mut data = args.clone();

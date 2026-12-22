@@ -100,10 +100,10 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: TRSpacing.medium,
                 children: [
-                  if (link.features.isNotEmpty)
+                  if (link.settingsFeatures.isNotEmpty)
                     TRSettingsGroup(
                       children: [
-                        for (final f in link.features)
+                        for (final f in link.settingsFeatures)
                           TRNavigationRow.staticContent(
                             leading: Icon(f.icon),
                             label: Text(f.title),

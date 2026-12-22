@@ -15,7 +15,9 @@ class PodDesktop {
  private:
   struct Session;
   flutter::MethodChannel<flutter::EncodableValue> channel_;
+  flutter::MethodChannel<flutter::EncodableValue> capture_channel_;
   std::shared_ptr<Session> current_;
+  std::shared_ptr<Session> capture_;
 };
 
 #endif  // RUNNER_POD_DESKTOP_H_

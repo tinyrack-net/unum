@@ -6,7 +6,12 @@ ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 [[ $2 =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || exit 2
 case $1 in
   android-test) exec 7>"/tmp/unum-$UID-android.lock"; flock -w 600 7; args=(-Port "${2##*:}");;
-  desktop-windows) args=(-Base "$2");;
+  desktop-windows)
+    args=(-Base "$2")
+    # The bundled host uses the same isolated mock as the remote test stack.
+    if [[ ${MOCK_LLM_PORT:-} =~ ^[0-9]+$ ]]; then
+      export WSLENV="${WSLENV:+$WSLENV:}MOCK_LLM_PORT/w"
+    fi;;
   *) exit 2;;
 esac
 tmp=$(cd /mnt/c && "$ps" -NoProfile -NonInteractive -Command '[IO.Path]::GetTempPath()' | tr -d '\r')

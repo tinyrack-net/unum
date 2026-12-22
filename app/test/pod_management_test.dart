@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
@@ -43,6 +45,20 @@ class _Api implements CoreApi {
     'generation': 7,
   });
   final writes = <(String, String?, int?)>[];
+  final metadata = <(String, String, String, String, String)>[];
+  @override
+  Future<PodSummary> updatePodMetadata(
+    PodSummary pod, {
+    required String title,
+    required String description,
+    required String icon,
+    required String color,
+  }) async {
+    if (pod.hasView) expect(pod, same(item));
+    metadata.add((pod.id, title, description, icon, color));
+    return pod;
+  }
+
   final imports = <String>[];
   int reads = 0;
   bool conflict = false;
@@ -51,7 +67,7 @@ class _Api implements CoreApi {
     reads++;
     return [
       item,
-      const PodSummary('automation', 'Automation', 1, tools: ['run']),
+      const PodSummary('automation', 'Daily report', 1, tools: ['run']),
     ];
   }
 
@@ -131,28 +147,105 @@ Future<void> _tap(WidgetTester t, String text) async {
   await t.pumpAndSettle();
 }
 
-Future<void> _menu(WidgetTester t, String text) async {
-  await t.tap(find.byType(TRMenu).first);
+final _l = lookupAppLocalizations(const Locale('en'));
+
+Finder _options(String title) =>
+    find.byWidgetPredicate((w) => w is TRMenu && w.label == _l.commonOptions(title));
+
+Future<void> _menu(WidgetTester t, String text, {String title = 'Counter'}) async {
+  await t.tap(_options(title));
   await t.pumpAndSettle();
   await _tap(t, text);
 }
 
 Future<void> _pick(WidgetTester t) async {
-  t.widget<SettingsPage>(find.byType(SettingsPage)).pattern.actions.single.onPressed!();
+  t
+      .widget<SettingsPage>(find.byType(SettingsPage))
+      .pattern
+      .actions
+      .singleWhere((action) => action.label == _l.capsuleImport)
+      .onPressed!();
   await t.pumpAndSettle();
 }
 
 void main() {
-  testWidgets('each capsule has one row and only views offer the management menu', (t) async {
+  testWidgets('each capsule card has a separate options trigger', (t) async {
     final api = await _show(t);
     expect(api.reads, 1);
     expect(find.text('Counter'), findsOneWidget);
-    expect(find.text('Automation'), findsOneWidget);
-    expect(find.byType(TRMenu), findsOneWidget);
+    expect(find.text('Daily report'), findsOneWidget);
+    expect(_options('Counter'), findsOneWidget);
+    expect(_options('Daily report'), findsOneWidget);
+    await t.tap(_options('Counter'));
+    await t.pumpAndSettle();
+    expect(find.text(_l.capsulePermissions), findsOneWidget);
+    expect(find.text(_l.capsuleSourceCode), findsOneWidget);
+    expect(api.reads, 1);
+  });
+  testWidgets('automation allows editing but keeps view-only commands out of its menu', (t) async {
+    final api = await _show(t);
+    await t.tap(_options('Daily report'));
+    await t.pumpAndSettle();
+    expect(find.text(_l.capsulePermissions), findsNothing);
+    expect(find.text(_l.capsuleSourceCode), findsNothing);
+    expect(find.text(_l.capsuleOpen), findsOneWidget);
+    await _tap(t, _l.capsuleEditInfo);
+    await t.enterText(find.byType(EditableText).last, 'Daily');
+    await t.pumpAndSettle();
+    await _tap(t, _l.commonSave);
+    expect(api.metadata, [('automation', 'Daily report', 'Daily', '', '')]);
+  });
+  testWidgets('source code only shows the current revision without running it', (t) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsuleSourceCode);
+    expect(t.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code, 'server source');
+    expect(find.byType(TRSelect<int>), findsNothing);
+    expect(find.text(_l.capsuleRestore), findsNothing);
+    await _tap(t, _l.windowClose);
+    expect(api.writes, isEmpty);
+  });
+  test('metadata uses optimistic concurrency and sends explicit clears without execution', () async {
+    final api = CoreApi(
+      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+      client: MockClient((request) async {
+        expect(request.method, 'POST');
+        expect(request.url.path, '/api/capsules/counter/manage');
+        expect(request.headers.containsKey('x-unum-capsule-execution'), isFalse);
+        expect(jsonDecode(request.body), {
+          'op': 'metadata',
+          'revision': 2,
+          'generation': 7,
+          'title': 'Counter',
+          'description': '',
+          'icon': '',
+          'color': '',
+        });
+        return http.Response('{"id":"counter","revision":3,"title":"Counter"}', 200);
+      }),
+    );
+    final item = PodSummary.fromJson({
+      'id': 'counter',
+      'revision': 2,
+      'title': 'Counter',
+      'generation': 7,
+      'description': 'Count',
+      'icon': 'timer',
+      'color': 'pink',
+    });
+    expect((item.description, item.icon, item.color), ('Count', 'timer', 'pink'));
+    final cleared = await api.updatePodMetadata(
+      item,
+      title: item.title,
+      description: '',
+      icon: '',
+      color: '',
+    );
+    expect((cleared.description, cleared.icon, cleared.color), ('', '', ''));
   });
   test('export never transfers user state, identity, approval or revision', () {
     for (final body in [
       {'code': 'example'},
+      {'code': 'example', 'description': 'Example note', 'icon': 'book', 'color': 'pink'},
       {
         'files': {'server.js': 'example'},
       },
@@ -176,6 +269,27 @@ void main() {
     await _pick(t);
     expect(find.byType(TRAlertDialog), findsNothing);
     expect(find.textContaining('valid UTF-8'), findsOneWidget);
+    expect(api.imports, isEmpty);
+  });
+  testWidgets('import rejects invalid card metadata and ambiguous sources before consent', (t) async {
+    final file = _FixtureFile('');
+    final api = await _show(t, picked: file);
+    for (final extra in [
+      {'icon': 'unlisted'},
+      {'color': 'unlisted'},
+      {'description': 'a' * 121},
+      {'description': 0},
+      {
+        'files': {'server.js': 'example'},
+      },
+    ]) {
+      file.bytes = utf8.encode(
+        jsonEncode({'format': 'unum-capsule-v1', 'title': 'Test', 'code': 'example', ...extra}),
+      );
+      await _pick(t);
+      expect(find.byType(TRAlertDialog), findsNothing);
+      expect(find.textContaining('valid UTF-8'), findsOneWidget);
+    }
     expect(api.imports, isEmpty);
   });
   testWidgets('rejects oversized files before reading and changed lengths before consent', (t) async {
@@ -209,6 +323,9 @@ void main() {
     final source = jsonEncode({
       'format': 'unum-capsule-v1',
       'title': 'Ledger',
+      'icon': 'wallet',
+      'color': 'blue',
+      'description': 'Track expenses',
       'files': {
         'server.js': 'export default {}',
         'capsule.json': jsonEncode({
@@ -248,25 +365,34 @@ void main() {
     expect(find.text('Updated'), findsOneWidget);
     expect(find.textContaining('This capsule changed'), findsOneWidget);
     expect(api.writes, isEmpty);
-    await _menu(t, 'Delete');
+    await _menu(t, 'Delete', title: 'Updated');
     await _tap(t, 'Delete');
     expect(api.writes, [('delete', null, null)]);
   });
-  testWidgets('rename and source-only duplicate use the selected summary; deletion requires confirmation', (
+  testWidgets('metadata and source-only duplicate use the selected summary; deletion requires confirmation', (
     t,
   ) async {
     final api = await _show(t);
-    await _menu(t, 'Rename');
-    await t.enterText(find.byType(EditableText), '  Renamed  ');
+    await _menu(t, _l.capsuleEditInfo);
+    await t.enterText(find.byType(EditableText).first, '  Renamed  ');
+    await t.enterText(find.byType(EditableText).last, 'a' * 121);
     await t.pumpAndSettle();
-    await _tap(t, 'Rename');
+    expect(t.widget<TRButton>(find.widgetWithText(TRButton, _l.commonSave)).onPressed, isNull);
+    await t.enterText(find.byType(EditableText).last, '  Daily count  ');
+    final choices = find.byType(TRSelect<String>);
+    t.widget<TRSelect<String>>(choices.first).onValueChange!('timer');
+    t.widget<TRSelect<String>>(choices.last).onValueChange!('teal');
+    await t.pumpAndSettle();
+    expect(find.text('Daily count'), findsOneWidget);
+    await _tap(t, _l.commonSave);
+    expect(api.metadata, [('counter', 'Renamed', 'Daily count', 'timer', 'teal')]);
     await _menu(t, 'Duplicate source only');
     await t.enterText(find.byType(EditableText), 'Copy');
     await t.pumpAndSettle();
     await _tap(t, 'Duplicate');
     await _menu(t, 'Delete');
     await _tap(t, 'Cancel');
-    expect(api.writes, [('rename', 'Renamed', null), ('duplicate', 'Copy', null)]);
+    expect(api.writes, [('duplicate', 'Copy', null)]);
     await _menu(t, 'Delete');
     await _tap(t, 'Delete');
     expect(api.writes.last, ('delete', null, null));
@@ -274,7 +400,7 @@ void main() {
   });
   testWidgets('restore stops if the current revision changed during history review', (t) async {
     final api = await _show(t);
-    await _menu(t, 'Source and history');
+    await _menu(t, _l.capsuleHistory);
     t.widget<TRSelect<int>>(find.byType(TRSelect<int>)).onValueChange!(1);
     await t.pumpAndSettle();
     api.item = const PodSummary('counter', 'Updated', 3, hasView: true, generation: 9);
@@ -290,7 +416,7 @@ void main() {
     t,
   ) async {
     final api = await _show(t);
-    await _menu(t, 'Source and history');
+    await _menu(t, _l.capsuleHistory);
     String code() => t.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code;
     expect(code(), 'server source');
     expect(find.text('Restore version'), findsNothing);
@@ -322,7 +448,11 @@ void main() {
       expect(find.textContaining('source itself may contain private information'), findsOneWidget);
       await _tap(t, 'Cancel');
       for (final action in ['Cancel', 'Import capsule (.json)']) {
-        final importAction = t.widget<SettingsPage>(find.byType(SettingsPage)).pattern.actions.single;
+        final importAction = t
+            .widget<SettingsPage>(find.byType(SettingsPage))
+            .pattern
+            .actions
+            .singleWhere((action) => action.label == _l.capsuleImport);
         expect(importAction.label, 'Import capsule (.json)');
         importAction.onPressed!();
         await t.pumpAndSettle();

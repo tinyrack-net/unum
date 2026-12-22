@@ -144,6 +144,7 @@ extension _CommandCenter on _HomeShellState {
       ),
       for (final (route, icon, title) in [
         (Routes.notes, LucideIcons.notebook, l.notesTitle),
+        (Routes.capsules, LucideIcons.blocks, l.settingsCapsules),
         (Routes.files, LucideIcons.folder, l.settingsFiles),
         (Routes.schedules, LucideIcons.calendarClock, l.schedulesTitle),
       ])
@@ -156,10 +157,11 @@ extension _CommandCenter on _HomeShellState {
               : _Binding(switch (route) {
                   Routes.notes => LogicalKeyboardKey.digit1,
                   Routes.files => LogicalKeyboardKey.digit2,
+                  Routes.capsules => LogicalKeyboardKey.digit4,
                   _ => LogicalKeyboardKey.digit3,
                 }),
         ),
-      for (final category in SettingsCategory.values)
+      for (final category in SettingsCategory.destinations)
         if (category != SettingsCategory.developer || session.developer)
           _Command(
             category.label(l),
@@ -404,22 +406,33 @@ class _SearchCommandsState extends State<_SearchCommands> {
       'note' => Routes.note(hit.id, hit.project),
       'skill' => Routes.skill(hit.id),
       'schedule' => Routes.schedule(hit.id),
-      'capsule' => Routes.detail(SettingsCategory.capsules, hit.id),
+      'capsule' => Routes.capsule(hit.id),
       'env' => Routes.settingsCategory(SettingsCategory.environments),
       'mcp' => Routes.settingsCategory(SettingsCategory.mcp),
       _ => null,
     };
     if (route == null) return;
     final router = GoRouter.of(context);
+    final launch = hit.kind == 'capsule' ? CapsuleLaunch(hit.id, null) : null;
     if (widget.mobile) {
       _opening = true;
       try {
-        await router.push<void>('${Routes.search}$route');
+        // Stay on the search navigator: pushing the main shell here would
+        // mount its global navigation keys twice and lose the search state.
+        await context.push<void>('${Routes.search}$route', extra: launch);
       } finally {
         _opening = false;
       }
     } else {
-      _close(_Command(hit.title, _icons[hit.kind]!, () => router.go(route)));
+      _close(
+        _Command(hit.title, _icons[hit.kind]!, () {
+          if (launch != null) {
+            router.push<void>(route, extra: launch);
+          } else {
+            router.go(route);
+          }
+        }),
+      );
     }
   }
 

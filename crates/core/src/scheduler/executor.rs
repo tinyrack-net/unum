@@ -34,6 +34,7 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
     );
     let route = TurnModel { provider: provider.id, model: llm.model.clone(), context_window: None };
     let deps = chat::TurnDeps {
+        session: None,
         instructions: app.store.instructions().await?,
         server: app.clone(),
         hub: app.hub.clone(),

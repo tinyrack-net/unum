@@ -628,6 +628,7 @@ async fn turn_deps_with_instructions(
     instructions: unum_proto::instructions::Instructions,
 ) -> anyhow::Result<chat::TurnDeps> {
     Ok(chat::TurnDeps {
+        session: None,
         instructions,
         server: app.clone(),
         hub: app.hub.clone(),
@@ -855,7 +856,7 @@ async fn activity_events(
 
 async fn ws_handler(
     State(app): State<AppState>,
-    _: Authed,
+    Authed(session): Authed,
     Extension(context_updates): Extension<tokio::sync::watch::Sender<()>>,
     Extension(changes): Extension<ConversationChanges>,
     axum::extract::Query(options): axum::extract::Query<ChatOptions>,
@@ -865,6 +866,7 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| {
         chat_session(
             app,
+            session.id,
             socket,
             changes,
             context_updates.subscribe(),
@@ -927,6 +929,7 @@ impl CompactChat {
 /// task (see [`chat`]), so closing the socket does not cancel a reply.
 async fn chat_session(
     app: AppState,
+    session: Uuid,
     socket: WebSocket,
     mut archive_changes: broadcast::Receiver<()>,
     mut changes: tokio::sync::watch::Receiver<()>,
@@ -1119,7 +1122,9 @@ async fn chat_session(
             }
             Ok(ClientToCore::QueueAdd { id, text, attachments, steer }) => {
                 let message = match &current {
-                    Some(c) => c.queue_add(id, text, attachments, steer).await.err().map(|e| e.to_string()),
+                    Some(c) => {
+                        c.queue_add(id, text, attachments, steer, session).await.err().map(|e| e.to_string())
+                    }
                     None => Some("No conversation is open.".into()),
                 };
                 if message.is_none()
@@ -1206,13 +1211,14 @@ async fn chat_session(
                     },
                 };
                 let llm = llm_for(conv.id);
-                let deps = match turn_deps(&app, &conv, llm).await {
+                let mut deps = match turn_deps(&app, &conv, llm).await {
                     Ok(d) => d,
                     Err(e) => {
                         send_error(e.to_string()).await;
                         continue;
                     }
                 };
+                deps.session = Some(session);
                 if let Err(e) = chat::start_turn(conv, deps, text, command, route, attachments).await {
                     send_error(format!("{e:#}")).await;
                 }
@@ -1388,10 +1394,25 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
     info!(device = %session.name, %platform, "device online");
     let id = app.devices.connect((session.id, &session.name), platform, app_version, update_state, tools, tx);
     app.store.db.changed("sessions");
+    // A sign-out can race the initial hello after the HTTP upgrade.
+    if !matches!(
+        sqlx::query("SELECT 1 FROM sessions WHERE id=$1")
+            .bind(session.id.to_string())
+            .fetch_optional(&app.store.db.pool)
+            .await,
+        Ok(Some(_))
+    ) {
+        app.devices.disconnect(id);
+        return;
+    }
+    let devices = app.devices.clone();
     // The writer ends when the registry drops this connection (session
     // revoked, signed out); that ends the socket too.
     let mut writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
+            if !devices.may_send_capture(id, &msg) {
+                continue;
+            }
             let Ok(text) = serde_json::to_string(&msg) else { continue };
             if sink.send(Message::Text(text.into())).await.is_err() {
                 break;
@@ -1419,10 +1440,17 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
                 app.devices.set_update_state(id, update_state);
                 app.store.db.changed("sessions");
             }
+            Ok(DeviceToCore::CaptureAvailable { enabled }) => app.devices.capture_available(id, enabled),
+            Ok(DeviceToCore::CaptureRequest { id: call, packet }) => {
+                app.devices.capture_request(id, call, packet)
+            }
+            Ok(DeviceToCore::CaptureResult { id: call, ok, jpeg, info }) => {
+                app.devices.capture_result(id, call, ok, jpeg, info)
+            }
             Ok(DeviceToCore::Tools { tools }) => app.devices.set_tools(id, tools),
             Ok(DeviceToCore::Result { id: call, ok, output }) => app.devices.result(id, call, ok, output),
             Ok(DeviceToCore::Hello { .. }) => {}
-            Err(e) => warn!("bad device message: {e}"),
+            Err(_) => warn!("bad device message"),
         }
     }
     app.devices.disconnect(id);
@@ -2163,7 +2191,7 @@ fn branch_error(err: anyhow::Error) -> ApiError {
 
 async fn regenerate_conversation(
     State(app): State<AppState>,
-    _: Authed,
+    Authed(session): Authed,
     Path(id): Path<Uuid>,
     Json(req): Json<unum_proto::client::BranchRequest>,
 ) -> ApiResult<ConversationSummary> {
@@ -2174,11 +2202,14 @@ async fn regenerate_conversation(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown conversation"))?;
     // A disconnected HTTP client must not cancel a rewrite between swapping
     // the live state, committing it, and starting the turn.
-    tokio::spawn(async move { regenerate(app, source, req).await }).await.map_err(anyhow::Error::from)?
+    tokio::spawn(async move { regenerate(app, session.id, source, req).await })
+        .await
+        .map_err(anyhow::Error::from)?
 }
 
 async fn regenerate(
     app: AppState,
+    session: Uuid,
     source: Arc<Conversation>,
     req: unum_proto::client::BranchRequest,
 ) -> ApiResult<ConversationSummary> {
@@ -2190,7 +2221,8 @@ async fn regenerate(
         context_window: m.context_window,
     });
     let (llm, model) = resolve_model(&app, Some(&source), selection).await.map_err(anyhow::Error::msg)?;
-    let deps = turn_deps(&app, &source, llm(id)).await?;
+    let mut deps = turn_deps(&app, &source, llm(id)).await?;
+    deps.session = Some(session);
     plan.start(model).await?;
     let summary = source.summary();
     tokio::spawn(async move {

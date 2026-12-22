@@ -176,6 +176,45 @@
   "settingsDeveloperDescription": "Inspect how Unum works. Preview the system instructions for a new chat.",
   "vaultBrowserDelete": "Deleting this saved sign-in signs you out of the site.",
   "capsulesPermissionsHint": "Your Unum permissions also apply when a capsule runs.",
+  "capsuleEditInfo": "Edit info",
+  "capsuleDescription": "Description",
+  "capsuleIcon": "Icon",
+  "capsuleColor": "Color",
+  "capsulePermissions": "Permissions",
+  "capsuleSourceCode": "Source code",
+  "capsuleAutomatic": "Automatic",
+  "capsuleCreate": "New capsule",
+  "capsuleCreatePrompt": "What would you like to build?",
+  "capsuleCreateHint": "For example, track my water intake and show weekly trends.",
+  "capsuleStartChat": "Start chat",
+  "capsuleCreationMessage": "Create a capsule for the following request:\n\n{request}",
+  "capsuleSearch": "Search capsules",
+  "capsuleNoResults": "No capsules found.",
+  "capsuleAutomation": "Automation",
+  "capsuleRefresh": "Refresh",
+  "capsuleIconLabel": "{key, select, blocks{Blocks} wallet{Wallet} book{Book} dumbbell{Exercise} timer{Timer} sprout{Sprout} chart{Chart} calendar{Calendar} check{Check} heart{Heart} music{Music} coffee{Coffee} briefcase{Briefcase} plane{Plane} code{Code} star{Star} other{Automatic}}",
+  "capsuleColorLabel": "{key, select, blue{Blue} indigo{Indigo} violet{Violet} pink{Pink} red{Red} orange{Orange} emerald{Emerald} teal{Teal} other{Automatic}}",
+  "@capsuleIconLabel": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "@capsuleColorLabel": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "@capsuleCreationMessage": {
+    "placeholders": {
+      "request": {
+        "type": "String"
+      }
+    }
+  },
   "capsulesCreateHint": "Ask Unum to create and test a capsule.",
   "settingsModel": "Language model",
   "capsuleUnavailable": "This capsule is no longer available.",
@@ -192,6 +231,10 @@
   "activityCaptureCapsule": "Capture capsule screenshot",
   "activitySaveCapsule": "Save capsule",
   "activityPreviewCapsule": "Test capsule",
+  "deviceCapsuleCapture": "Capsule screenshots",
+  "deviceCapsuleCaptureHint": "Let this server use this computer for approved capsule screenshots until you sign out or switch servers. JavaScript may send data over the network. Screenshots go to the chat and may be shared with the model.",
+  "approvalCaptureDevice": "The capsule will run on “{device}”. Any network traffic will come from that computer.",
+  "@approvalCaptureDevice": {"placeholders": {"device": {"type": "String"}}},
   "approvalCapsuleCapture": "Unum will run the selected or unsaved source and any test actions with empty temporary storage. JavaScript in the browser may send data over the internet. Unum will add the screenshot to this chat and send it to the model if it supports images.",
   "approvalCapsuleSave": "Saving allows JavaScript to run when you open this version. It can read or change saved data and may transmit it even with Internet off. Other permissions reset.",
   "capsuleChatLink": "Open capsule · {id}",
@@ -200,7 +243,7 @@
   "capsuleRename": "Rename capsule",
   "capsuleDuplicate": "Duplicate source only",
   "capsuleDeleteWarning": "This permanently deletes the source, version history, database and key-value data.",
-  "capsuleHistory": "Source and history",
+  "capsuleHistory": "Version history",
   "capsuleVersion": "Version",
   "capsuleCurrent": "Current",
   "capsuleRestore": "Restore version",

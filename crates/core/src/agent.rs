@@ -47,6 +47,7 @@ const CANCELLED: &str = "Cancelled by the user.";
 
 /// What a turn can use.
 pub struct Turn<'a> {
+    pub session: Option<Uuid>,
     pub instructions: &'a unum_proto::instructions::Instructions,
     pub server: &'a crate::App,
     pub conv: &'a Conversation,
@@ -131,16 +132,30 @@ fn inactive_instructions_are_byte_neutral() {
     assert!(system.text.ends_with("한글\n日本語\n"));
 }
 
-fn pod_available(name: &str, unattended: bool, delegated: bool, browser: bool) -> bool {
+pub(crate) enum CaptureRenderer {
+    Cdp,
+    Desktop(crate::devices::CaptureTarget),
+}
+impl Turn<'_> {
+    pub(crate) fn capture_renderer(&self) -> Option<CaptureRenderer> {
+        if self.browsers.configured() {
+            Some(CaptureRenderer::Cdp)
+        } else {
+            self.devices.capture_target(self.session).map(CaptureRenderer::Desktop)
+        }
+    }
+}
+
+fn pod_available(name: &str, unattended: bool, delegated: bool, capture: bool) -> bool {
     match name {
         "capsule_save" => !unattended && !delegated,
-        "capsule_capture" => !unattended && !delegated && browser,
+        "capsule_capture" => !unattended && !delegated && capture,
         _ => true,
     }
 }
 
 #[test]
-fn capture_requires_an_interactive_owner_and_browser() {
+fn capture_requires_an_interactive_owner_and_renderer() {
     assert!(pod_available("capsule_capture", false, false, true));
     assert!(!pod_available("capsule_capture", false, false, false));
     assert!(pod_available("capsule_save", false, false, false));
@@ -170,8 +185,8 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     specs.extend(crate::runtime::specs());
     specs.extend(turn.runtime.capsule_specs().await?);
     specs.extend(skill_tools::specs(turn.skill_access));
-    let browser = turn.browsers.configured();
-    if browser {
+    let capture = turn.capture_renderer().is_some();
+    if turn.browsers.configured() {
         specs.extend(crate::browser::specs());
     }
     specs.extend(turn.devices.prepare(&turn.policy));
@@ -217,7 +232,7 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     let schedule_hint = crate::scheduler::tools::prepare(turn, &mut specs).await?;
     specs.retain(|s| {
         let name = s.function.name.as_str();
-        if !pod_available(name, turn.conv.unattended(), false, browser) {
+        if !pod_available(name, turn.conv.unattended(), false, capture) {
             return false;
         }
         if name.starts_with("capsule__")
@@ -322,6 +337,8 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
     let features = parent.features;
     let mcp = parent.mcp;
     let system = format!("{}{DELEGATED}", parent.system);
+    let mut catalog = parent.catalog.clone();
+    catalog.retain(|name| pod_available(name, false, true, false));
     let specs: Vec<_> = parent
         .specs
         .iter()
@@ -332,7 +349,7 @@ pub(crate) async fn run_child(parent: &Runner<'_>, worker: &crate::subagents::Wo
         turn: &turn,
         features,
         mcp,
-        catalog: parent.catalog,
+        catalog: &catalog,
         specs: &specs,
         system: &system,
         worker: Some(worker),
@@ -382,6 +399,7 @@ impl Runner<'_> {
                 };
                 prepared = tokio::select! { _=stopped(&mut stop)=>return Ok(Outcome::Cancelled), result=async {live.mcp.rediscover(false).await; prepare(&live).await}=>result? };
                 if worker.is_some() {
+                    prepared.catalog.retain(|name| pod_available(name, false, true, false));
                     prepared
                         .specs
                         .retain(|s| !matches!(s.function.name.as_str(), "subagent_run" | "file_send"));
@@ -673,7 +691,12 @@ async fn authorize(
     args: &Value,
     worker: Option<&crate::subagents::Worker<'_>>,
 ) -> Result<()> {
-    if !pod_available(name, turn.conv.unattended(), worker.is_some(), turn.browsers.configured()) {
+    if !pod_available(
+        name,
+        turn.conv.unattended(),
+        worker.is_some(),
+        name != "capsule_capture" || turn.capture_renderer().is_some(),
+    ) {
         bail!("{name} is unavailable in this execution context");
     }
     if name.starts_with("schedule_") || crate::runtime::is_tool(name) {

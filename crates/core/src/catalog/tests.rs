@@ -96,6 +96,7 @@ fn pods_expose_only_source_management_and_isolated_previews() {
         .is_ok()
     );
     for invalid in [
+        json!({"capsule":"todo","revision":2,"capture_device":"spoof"}),
         json!({"capsule":"todo"}),
         json!({"files":files,"changes":{"a.js":""}}),
         json!({"files":files,"viewports":["mobile","mobile"]}),

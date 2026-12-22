@@ -48,6 +48,12 @@ pub struct PodSummary {
     pub personal_data: bool,
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub revision: i64,
 }
 
@@ -56,6 +62,12 @@ pub struct PodSummary {
 pub struct PodSource {
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub revision: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub code: String,
@@ -118,23 +130,75 @@ pub struct PodHttpOutput {
 pub struct PodRevision {
     pub revision: i64,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PodManage {
-    Rename { revision: i64, generation: i64, title: String },
-    Duplicate { revision: i64, generation: i64, title: Option<String> },
-    Delete { revision: i64, generation: i64 },
-    Restore { revision: i64, generation: i64, source_revision: i64 },
+    Metadata {
+        revision: i64,
+        generation: i64,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    Rename {
+        revision: i64,
+        generation: i64,
+        title: String,
+    },
+    Duplicate {
+        revision: i64,
+        generation: i64,
+        title: Option<String>,
+    },
+    Delete {
+        revision: i64,
+        generation: i64,
+    },
+    Restore {
+        revision: i64,
+        generation: i64,
+        source_revision: i64,
+    },
 }
 
 /// Portable source only. Neither identity nor runtime state is transferable.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum PodExport {
-    Single { format: String, title: String, code: String },
-    Project { format: String, title: String, files: BTreeMap<String, String> },
+    Single {
+        format: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        code: String,
+    },
+    Project {
+        format: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        files: BTreeMap<String, String>,
+    },
 }
 
 pub type PodBrowserQuery = PodRevisionQuery;

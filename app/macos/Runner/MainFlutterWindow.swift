@@ -4,6 +4,7 @@ import UserNotifications
 import ServiceManagement
 
 class MainFlutterWindow: NSWindow {
+  private var capture: CapsuleCapture?
   private var alerts: SystemAlerts?
   private var menuBar: MenuBar?
   fileprivate var loginLaunch = false
@@ -50,6 +51,7 @@ class MainFlutterWindow: NSWindow {
     menuBar = MenuBar(window: self, messenger: flutterViewController.engine.binaryMessenger)
     let registrar = flutterViewController.registrar(forPlugin: "UnumCapsule")
     registrar.register(PodViewFactory(messenger: registrar.messenger), withId: PodViewFactory.type)
+    capture = CapsuleCapture(messenger: registrar.messenger)
     alerts = SystemAlerts(messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()

@@ -1,6 +1,6 @@
 //! Approved development renders never call the installed Pod's execution path.
 use super::*;
-use crate::agent::{CodeHost, Turn};
+use crate::agent::{CaptureRenderer, CodeHost, Turn};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 use std::sync::Arc;
@@ -38,8 +38,9 @@ impl Sandbox {
         Ok(response)
     }
     async fn respond(&mut self, files: &Files, packet: String) -> Result<String> {
-        let (_, method, path, body, content_type): (u64, String, String, Option<String>, Option<String>) =
-            serde_json::from_str(&packet)?;
+        let (seq, method, path, body, content_type): (u64, String, String, Option<String>, Option<String>) =
+            serde_json::from_str(&packet).context("invalid capture request")?;
+        ensure!(self.calls.len() < 8 && seq == self.calls.len() as u64 + 1, "invalid capture sequence");
         ensure!(path.starts_with("/api/"), "local API only");
         let mut trace = json!({"method":method,"path":path.split('?').next().unwrap_or("").chars().take(160).collect::<String>()});
         let response = match self.request(files, PodRequest { method, path, body, content_type }).await {
@@ -87,9 +88,22 @@ pub(in crate::runtime) async fn check(turn: &Turn<'_>, args: &Value) -> Result<(
     Ok(())
 }
 
-pub(in crate::runtime) async fn run(host: &mut CodeHost<'_>, turn: &Turn<'_>, args: &Value) -> Result<Value> {
+fn offline_bundle(files: &Files, actions: Option<&Value>) -> Result<Value> {
+    let mut bundle = json!(browser_bundle(files.clone(), 0, 0)?);
+    bundle["internet"] = json!(false);
+    if let Some(actions) = actions {
+        bundle["actions"] = actions.clone();
+    }
+    Ok(bundle)
+}
+
+pub(in crate::runtime) async fn run(
+    host: &mut CodeHost<'_>,
+    turn: &Turn<'_>,
+    args: &Value,
+    renderer: CaptureRenderer,
+) -> Result<Value> {
     let _slot = SLOTS.try_acquire().context("Capsule capture busy")?;
-    let service = turn.browsers.capture_service()?;
     check(turn, args).await?;
     let mut files: Files = if let Some(id) = args["id"].as_str() {
         let source = turn.runtime.pod_source(id).await?;
@@ -107,11 +121,7 @@ pub(in crate::runtime) async fn run(host: &mut CodeHost<'_>, turn: &Turn<'_>, ar
         apply_edits(&mut files, edits)?;
     }
     validate_source("", &files)?;
-    let mut bundle = json!(browser_bundle(files.clone(), 0, 0)?);
-    bundle["internet"] = json!(false);
-    if let Some(actions) = args.get("actions") {
-        bundle["actions"] = actions.clone();
-    }
+    let bundle = offline_bundle(&files, args.get("actions"))?;
     let files = Arc::new(files);
     let mut seed = Sandbox::default();
     if let Some(requests) = args.get("requests") {
@@ -138,17 +148,27 @@ pub(in crate::runtime) async fn run(host: &mut CodeHost<'_>, turn: &Turn<'_>, ar
         let state = Arc::new(Mutex::new(seed.clone()));
         let backend = state.clone();
         let sources = files.clone();
-        let (jpeg, mut info) = service
-            .pod_capture(bundle.clone(), w, h, dark, move |packet| {
-                let backend = backend.clone();
-                let sources = sources.clone();
-                async move { backend.lock().await.respond(&sources, packet).await }
-            })
-            .await?;
+        let callback = move |packet| {
+            let backend = backend.clone();
+            let sources = sources.clone();
+            async move { backend.lock().await.respond(&sources, packet).await }
+        };
+        let (jpeg, mut info) = match &renderer {
+            CaptureRenderer::Cdp => {
+                turn.browsers.capture_service()?.pod_capture(bundle.clone(), w, h, dark, callback).await?
+            }
+            CaptureRenderer::Desktop(target) => {
+                turn.devices.capture(target, bundle.clone(), (w, h), dark, callback).await?
+            }
+        };
+        ensure!(info.is_object(), "invalid capture diagnostics");
         info["viewport"] = view.clone();
         info["api"] = json!(state.lock().await.calls);
         diagnostics.push(info);
-        shots.push((format!("capsule-{name}.jpg"), STANDARD.decode(jpeg)?));
+        let bytes = tokio::task::spawn_blocking(move || validated_jpeg(&jpeg, w, h))
+            .await?
+            .map_err(|_| anyhow::anyhow!("invalid capture JPEG or viewport size"))?;
+        shots.push((format!("capsule-{name}.jpg"), bytes));
     }
     check(turn, args).await?;
     let mut attachments = vec![];
@@ -166,4 +186,60 @@ pub(in crate::runtime) async fn run(host: &mut CodeHost<'_>, turn: &Turn<'_>, ar
         });
     }
     Ok(json!({"offline":true,"untrusted_diagnostics":diagnostics}))
+}
+
+fn validated_jpeg(jpeg: &str, w: u32, h: u32) -> Result<Vec<u8>> {
+    use crate::devices::MAX_CAPTURE_BYTES;
+    use image::{ImageDecoder, codecs::jpeg::JpegDecoder};
+    ensure!(jpeg.len() <= MAX_CAPTURE_BYTES.div_ceil(3) * 4, "capture too large");
+    let bytes = STANDARD.decode(jpeg)?;
+    ensure!(bytes.len() <= MAX_CAPTURE_BYTES, "capture too large");
+    let decoder = JpegDecoder::new(std::io::Cursor::new(&bytes)).context("invalid capture JPEG")?;
+    ensure!(decoder.dimensions() == (w, h), "unexpected capture size");
+    image::DynamicImage::from_decoder(decoder).context("invalid capture JPEG")?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn offline_bundle_contains_only_public_assets_and_actions() -> Result<()> {
+        let files = serde_json::from_value(json!({
+            "server.js":"private", "lib/backend.js":"private", "capsule.json":"private",
+            "public/app.html":"view", "public/app.css":"style", "public/app.js":"script",
+            "public/lib/a.js":"library"
+        }))?;
+        let actions = json!([{"click":"button"}]);
+        assert_eq!(
+            offline_bundle(&files, Some(&actions))?,
+            json!({
+                "html":"view", "css":"style", "js":"script", "assets":{"lib/a.js":"library"},
+                "actions":actions,"internet":false,"revision":0,"generation":0
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validates_jpeg_and_exact_viewport_before_staging() -> Result<()> {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes).encode_image(&image::RgbImage::new(3, 5))?;
+        let encoded = STANDARD.encode(&bytes);
+        assert_eq!(validated_jpeg(&encoded, 3, 5)?, bytes);
+        assert!(validated_jpeg(&encoded, 5, 3).is_err());
+        assert!(validated_jpeg("not base64", 3, 5).is_err());
+        assert!(validated_jpeg(&STANDARD.encode(b"not jpeg"), 3, 5).is_err());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn sandbox_rejects_external_and_out_of_order_requests() {
+        let mut state = Sandbox::default();
+        for packet in
+            [json!([1, "GET", "https://example.com", null, null]), json!([2, "GET", "/api/a", null, null])]
+        {
+            assert!(state.respond(&Files::new(), packet.to_string()).await.is_err());
+        }
+        assert!(state.calls.is_empty());
+    }
 }

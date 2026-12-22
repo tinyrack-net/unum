@@ -1820,6 +1820,7 @@ impl Conversation {
 /// Starts a turn in the background. Fails when one is already running.
 /// Everything a turn uses besides its conversation and message.
 pub struct TurnDeps {
+    pub session: Option<Uuid>,
     pub instructions: unum_proto::instructions::Instructions,
     pub server: Arc<crate::App>,
     pub hub: Environments,
@@ -1840,6 +1841,7 @@ pub struct TurnDeps {
 impl TurnDeps {
     pub fn turn<'a>(&'a self, conv: &'a Conversation) -> crate::agent::Turn<'a> {
         crate::agent::Turn {
+            session: self.session,
             instructions: &self.instructions,
             server: &self.server,
             conv,
