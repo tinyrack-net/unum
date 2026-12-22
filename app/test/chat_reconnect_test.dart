@@ -53,7 +53,13 @@ class _Socket extends ChatConnection {
     opens.add(requestId);
   }
 
-  void snapshot(List<TranscriptItem> items, {bool running = false, int? request, int turnStart = 0}) {
+  void snapshot(
+    List<TranscriptItem> items, {
+    bool running = false,
+    int? request,
+    int turnStart = 0,
+    TurnActivity? activity,
+  }) {
     onReceive?.call();
     frames.add(
       Opened(
@@ -64,6 +70,7 @@ class _Socket extends ChatConnection {
         itemStart: turnStart * 2,
         requestId: request ?? opens.single,
         revision: 0,
+        activity: activity,
       ),
     );
   }
@@ -707,6 +714,36 @@ void main() {
     socket.frames.add(const TurnDone());
     await tester.pumpAndSettle();
     expect(progress, findsNothing);
+  });
+
+  testWidgets('a running tool shows its own elapsed time, not the turn age', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    final now = DateTime.now();
+    // The turn started hours ago and waited for the user before this call.
+    final turnStart = now.subtract(const Duration(hours: 9, minutes: 31));
+    socket.snapshot(
+      [
+        const UserItem('inspect'),
+        ToolItem('a', 'env_exec', const {}, startedAt: now.subtract(const Duration(minutes: 11, seconds: 5))),
+      ],
+      running: true,
+      activity: TurnActivity(TurnPhase.executing, 'env_exec', turnStart, now),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.byType(TRChatToolDisclosure).first);
+    await tester.pump();
+    expect(find.textContaining('571m'), findsNothing);
+    expect(find.text('11m 5s'), findsOneWidget);
+
+    // A live call is timed from its event even when an older server omits the start.
+    socket.frames.add(const ToolResultEvent('a', true, 'ok'));
+    socket.frames.add(const ToolCallEvent('b', 'env_exec', {}));
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('571m'), findsNothing);
+    expect(find.textContaining('11m'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('restored prompt has progress before text, during streaming and until stop', (tester) async {

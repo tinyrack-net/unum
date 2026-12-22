@@ -13,9 +13,31 @@ void main() {
     final activity = opened.activity!;
     final now = activity.updatedAt;
     expect(progressLabel(activity, now), 'Preparing the capsule…');
-    expect(elapsed(activity, now), '1m 1s');
+    expect(elapsed(activity.startedAt, now), '1m 1s');
     expect(progressLabel(activity, now.add(const Duration(seconds: 20))), 'Waiting for a response…');
-    expect(elapsed(activity, activity.startedAt.subtract(const Duration(seconds: 1))), isEmpty);
+    expect(elapsed(activity.startedAt, activity.startedAt.subtract(const Duration(seconds: 1))), isEmpty);
+    expect(elapsed(null, now), isEmpty);
+  });
+
+  test('tool calls carry their own start time', () {
+    final call = CoreEvent.fromJson({
+      'type': 'tool_call',
+      'id': 'a',
+      'name': 'env_exec',
+      'arguments': {},
+      'started_at': 200,
+    }) as ToolCallEvent;
+    expect(call.startedAt, DateTime.fromMillisecondsSinceEpoch(200000));
+    final legacy = CoreEvent.fromJson({'type': 'tool_call', 'id': 'a', 'name': 'env_exec', 'arguments': {}});
+    expect((legacy as ToolCallEvent).startedAt, isNull);
+    final item = TranscriptItem.fromJson({
+      'type': 'tool',
+      'id': 'a',
+      'name': 'env_exec',
+      'arguments': {},
+      'started_at': 200,
+    }) as ToolItem;
+    expect(item.startedAt, DateTime.fromMillisecondsSinceEpoch(200000));
   });
 
   test('labels explain capsule actions without leaking tool arguments', () {

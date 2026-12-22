@@ -889,7 +889,7 @@ impl CompactChat {
         for item in items {
             match item {
                 TranscriptItem::Subagent { run } => *run = run.compact(),
-                TranscriptItem::Tool { id, name, arguments, ok, output } if name == "subagent_run" => {
+                TranscriptItem::Tool { id, name, arguments, ok, output, .. } if name == "subagent_run" => {
                     *arguments = serde_json::json!({});
                     match ok {
                         None => {
@@ -910,7 +910,7 @@ impl CompactChat {
                 self.pending.clear();
                 self.compact_items(items);
             }
-            CoreToClient::ToolCall { id, name, arguments } if name == "subagent_run" => {
+            CoreToClient::ToolCall { id, name, arguments, .. } if name == "subagent_run" => {
                 self.pending.insert(*id);
                 *arguments = serde_json::json!({});
             }
@@ -2296,6 +2296,7 @@ mod session_tests {
                 arguments: serde_json::json!(["task"]),
                 ok: None,
                 output: None,
+                started_at: None,
             }],
         };
         projection.project(&mut opened);
@@ -2309,6 +2310,7 @@ mod session_tests {
             id,
             name: "subagent_run".into(),
             arguments: serde_json::json!(["task"]),
+            started_at: None,
         };
         projection.project(&mut call);
         let mut error = CoreToClient::ToolResult { id, ok: false, output: "denied".into() };
