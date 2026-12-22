@@ -124,6 +124,45 @@ class _Session extends AppSession {
 }
 
 void main() {
+  testWidgets('sidebar knows its full range before scrolling past a tall project group', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1280, 480);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final session = _Session()
+      ..stage = AppStage.ready
+      ..config = const CoreConfig(baseUrl: 'http://127.0.0.1:0', token: 'test')
+      ..projects = [
+        for (var i = 0; i < 18; i++)
+          Project.fromJson({'id': 'p$i', 'name': 'Project $i', 'env': 'box', 'path': '/project$i'}),
+      ]
+      ..conversations = [
+        for (var i = 0; i < 24; i++)
+          ConversationSummary.fromJson({'id': '$i', 'title': 'Chat $i', 'created_at': 1, 'updated_at': 1}),
+      ];
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: HomeShell(session: session, location: Routes.chat, child: HomeShell.menuButton),
+      ),
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    final list = find.byKey(const PageStorageKey('sidebar'));
+    final position = t
+        .state<ScrollableState>(find.descendant(of: list, matching: find.byType(Scrollable)).first)
+        .position;
+    final initial = position.maxScrollExtent;
+    expect(initial, greaterThan(0));
+    position.jumpTo(initial);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(position.maxScrollExtent, closeTo(initial, 0.01));
+    expect(position.extentAfter, 0);
+    expect(find.text('Chat 23').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('scrolled phone sidebar hides the brand from the first swipe frame', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);

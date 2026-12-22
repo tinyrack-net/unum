@@ -549,92 +549,98 @@ class _Sidebar extends StatelessWidget {
               ],
             ),
             body: Builder(
-              builder: (context) => ListView(
+              // Each navigation group already lays out all its rows. Measure the
+              // few sections together instead of extrapolating the conversation
+              // group's height from the visible projects and section labels.
+              builder: (context) => SingleChildScrollView(
                 key: const PageStorageKey('sidebar'),
                 controller: scrollController,
                 padding: EdgeInsets.fromLTRB(inset, TRFloatingPane.topInsetOf(context), inset, inset),
-                children: [
-                  _LibraryNavigation(location: location, unread: unread, onGo: onGo, onSearch: onSearch),
-                  if (conversations == null) ...[
-                    if (session.conversationError == null)
-                      const _LoadingConversations()
-                    else ...[
-                      ErrorAlert(session.conversationError!),
-                      TRButton(
-                        onPressed: session.refreshConversations,
-                        child: Text(context.l10n.routerRetry),
-                      ),
-                    ],
-                  ] else ...[
-                    _SectionLabel(
-                      context.l10n.homeProjects,
-                      action: !mobile && projects.isEmpty
-                          ? null
-                          : TRIconButton(
-                              icon: const Icon(LucideIcons.folderPlus),
-                              label: context.l10n.homeNewProject,
-                              appearance: TRAppearance.ghost,
-                              uiSize: mobile ? TRUiSize.xl : TRUiSize.sm,
-                              onPressed: () => _newProject(context),
-                            ),
-                    ),
-                    TRNavigationGroup(
-                      children: [
-                        if (!mobile && projects.isEmpty)
-                          TRNavigationRow(
-                            compact: true,
-                            uiSize: TRUiSize.md,
-                            leading: const Icon(LucideIcons.folderPlus),
-                            label: Text(context.l10n.homeNewProject),
-                            disclosure: false,
-                            onPressed: () => _newProject(context),
-                          ),
-                        for (final p in projects)
-                          _ProjectGroup(
-                            key: PageStorageKey(p.id),
-                            project: p,
-                            session: session,
-                            environment: session.environmentName(p.env),
-                            conversations: byProject[p.id] ?? const [],
-                            openConversation: open,
-                            newChatOpen: _openProject == p.id,
-                            onGo: onGo,
-                            archiveBusy: session.archiveBusy,
-                            onArchive: onArchive,
-                            onDelete: (c) => _delete(context, c),
-                            onRename: () => _renameProject(context, p),
-                            onDeleteProject: () => _deleteProject(context, p),
-                          ),
-                      ],
-                    ),
-                    _SectionLabel(context.l10n.homeConversations),
-                    if (!conversations.any((c) => c.project == null) && !session.hasMoreConversations(null))
-                      Padding(
-                        padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
-                        child: TRText(
-                          context.l10n.homeNoConversationsYet,
-                          variant: TRTextVariant.bodySm,
-                          color: TRTextColor.muted,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _LibraryNavigation(location: location, unread: unread, onGo: onGo, onSearch: onSearch),
+                    if (conversations == null) ...[
+                      if (session.conversationError == null)
+                        const _LoadingConversations()
+                      else ...[
+                        ErrorAlert(session.conversationError!),
+                        TRButton(
+                          onPressed: session.refreshConversations,
+                          child: Text(context.l10n.routerRetry),
                         ),
-                      )
-                    else
+                      ],
+                    ] else ...[
+                      _SectionLabel(
+                        context.l10n.homeProjects,
+                        action: !mobile && projects.isEmpty
+                            ? null
+                            : TRIconButton(
+                                icon: const Icon(LucideIcons.folderPlus),
+                                label: context.l10n.homeNewProject,
+                                appearance: TRAppearance.ghost,
+                                uiSize: mobile ? TRUiSize.xl : TRUiSize.sm,
+                                onPressed: () => _newProject(context),
+                              ),
+                      ),
                       TRNavigationGroup(
                         children: [
-                          for (final c in conversations.where((c) => c.project == null))
-                            _ConversationRow(
-                              key: ValueKey(c.id),
-                              conversation: c,
-                              activity: session.activity[c.id],
-                              selected: c.id == open,
-                              onOpen: () => onGo(Routes.conversation(c.id)),
-                              onArchive: session.archiveBusy(c.id) ? null : () => onArchive(c),
-                              onDelete: () => _delete(context, c),
+                          if (!mobile && projects.isEmpty)
+                            TRNavigationRow(
+                              compact: true,
+                              uiSize: TRUiSize.md,
+                              leading: const Icon(LucideIcons.folderPlus),
+                              label: Text(context.l10n.homeNewProject),
+                              disclosure: false,
+                              onPressed: () => _newProject(context),
                             ),
-                          if (session.hasMoreConversations(null)) _loadMore(context, session, null),
+                          for (final p in projects)
+                            _ProjectGroup(
+                              key: PageStorageKey(p.id),
+                              project: p,
+                              session: session,
+                              environment: session.environmentName(p.env),
+                              conversations: byProject[p.id] ?? const [],
+                              openConversation: open,
+                              newChatOpen: _openProject == p.id,
+                              onGo: onGo,
+                              archiveBusy: session.archiveBusy,
+                              onArchive: onArchive,
+                              onDelete: (c) => _delete(context, c),
+                              onRename: () => _renameProject(context, p),
+                              onDeleteProject: () => _deleteProject(context, p),
+                            ),
                         ],
                       ),
+                      _SectionLabel(context.l10n.homeConversations),
+                      if (!conversations.any((c) => c.project == null) && !session.hasMoreConversations(null))
+                        Padding(
+                          padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
+                          child: TRText(
+                            context.l10n.homeNoConversationsYet,
+                            variant: TRTextVariant.bodySm,
+                            color: TRTextColor.muted,
+                          ),
+                        )
+                      else
+                        TRNavigationGroup(
+                          children: [
+                            for (final c in conversations.where((c) => c.project == null))
+                              _ConversationRow(
+                                key: ValueKey(c.id),
+                                conversation: c,
+                                activity: session.activity[c.id],
+                                selected: c.id == open,
+                                onOpen: () => onGo(Routes.conversation(c.id)),
+                                onArchive: session.archiveBusy(c.id) ? null : () => onArchive(c),
+                                onDelete: () => _delete(context, c),
+                              ),
+                            if (session.hasMoreConversations(null)) _loadMore(context, session, null),
+                          ],
+                        ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
