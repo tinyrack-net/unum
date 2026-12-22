@@ -88,8 +88,9 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
       final envs = await widget.session.fetchEnvironments();
       if (stale()) return false;
       setState(() => _envs = envs);
-      await _loadHosts();
+      final devices = await widget.session.queries.fetch(Queries.devices);
       if (!mounted || stale()) return false;
+      setState(() => _online = devices);
       widget.session.onScenario(context, 'env.create', _create);
       if (envs.isNotEmpty) {
         widget.session.onScenario(context, 'env.edit', () => _edit(envs.first));
@@ -111,15 +112,6 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
     _generation++;
     _error = null;
   });
-
-  Future<void> _loadHosts() async {
-    try {
-      final devices = await widget.session.queries.fetch(Queries.devices);
-      if (mounted) setState(() => _online = devices);
-    } on ApiException {
-      if (mounted) setState(() => _online = []);
-    }
-  }
 
   Future<void> _run(String env, Future<String> Function() action) async {
     if (!_idle) return;
@@ -224,6 +216,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
             settings: true,
             widths: [.42, .56],
             description: true,
+            wrapMetadata: true,
             leading: Icon(LucideIcons.laptop),
             trailing: Row(
               spacing: TRSpacing.small,

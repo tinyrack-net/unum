@@ -204,6 +204,28 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('empty notes hide the create action immediately while search debounces', (t) async {
+    final session = await _mount(t, (s) {
+      s.api.pending = Completer<(List<Note>, bool)>()..complete((<Note>[], false));
+      return NotesPage(session: s, viewer: true, autofocus: true);
+    });
+    final l = t.element(find.byType(NotesPage)).l10n;
+    expect(find.text(l.notesNone), findsOneWidget);
+    expect(find.text(l.notesNew), findsOneWidget);
+    session.api.pending = Completer<(List<Note>, bool)>()..complete((<Note>[], false));
+    await t.enterText(find.byType(EditableText), 'draft');
+    await t.pump();
+    expect(find.text(l.notesNone), findsNothing);
+    expect(find.text(l.notesNew), findsNothing);
+    expect(find.text(l.notesEmpty), findsNothing);
+    expect(session.api.terms, ['']);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pumpAndSettle();
+    expect(session.api.terms, ['', 'draft']);
+    expect(find.text(l.notesEmpty), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('viewer waits 300ms from IME commit even when the text is unchanged', (t) async {
     final session = await _mount(t, (s) => NotesPage(session: s, viewer: true, autofocus: true));
     final input = find.byType(EditableText);

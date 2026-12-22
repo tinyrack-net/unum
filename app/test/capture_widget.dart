@@ -3,24 +3,15 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'capture_fonts.dart';
 import 'capture_scene.dart' show scene;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUpAll(() async {
-    final manifest = jsonDecode(await rootBundle.loadString('FontManifest.json')) as List;
-    for (final family in manifest) {
-      final loader = FontLoader(family['family']);
-      for (final font in family['fonts']) {
-        loader.addFont(rootBundle.load(font['asset']));
-      }
-      await loader.load();
-    }
-  });
+  setUpAll(loadCaptureFonts);
   for (final spec in jsonDecode(Platform.environment['CAPTURE_SPECS']!) as List) {
     testWidgets(spec['file'], (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -42,6 +33,8 @@ void main() {
         await File(spec['file']).writeAsBytes(data!.buffer.asUint8List());
       });
       await tester.pumpWidget(const SizedBox.shrink());
+      // Pending demo reads still have a transport deadline after disposal.
+      await tester.pump(const Duration(seconds: 16));
     });
   }
 }

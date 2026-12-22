@@ -7,6 +7,11 @@ class Plan(unittest.TestCase):
     def test_docs(self):
         self.assertEqual(select(["README.md", "AGENTS.md"]), [])
 
+    def test_settings_architecture(self):
+        for path in ("app/lib/src/pages/mcp_page.dart", "app/lib/src/settings_framework.dart"):
+            tasks = select([path])
+            self.assertIn("flutter:settings_architecture", tasks)
+
     def test_ui(self):
         tasks = select(["app/lib/src/chat/streaming_reply.dart"])
         self.assertIn("capture:chat.streaming", tasks)

@@ -1,0 +1,144 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/loading.dart';
+import 'package:unum_app/src/pages/settings_page.dart' show SettingsCategory;
+import 'package:unum_app/src/settings_framework.dart';
+
+import 'capture_fonts.dart';
+import 'capture_scene.dart';
+
+// Review new destinations explicitly. A matching route alone does not prove
+// the app actually renders the intended page (redirects, feature gates).
+const patterns = <SettingsCategory, Type>{
+  SettingsCategory.model: Collection,
+  SettingsCategory.instructions: Editing,
+  SettingsCategory.skills: Collection,
+  SettingsCategory.subagents: Preferences,
+  SettingsCategory.notes: Preferences,
+  SettingsCategory.scheduledTasks: Preferences,
+  SettingsCategory.environments: Collection,
+  SettingsCategory.mcp: Collection,
+  SettingsCategory.files: Preferences,
+  SettingsCategory.archive: Workspace,
+  SettingsCategory.policy: Preferences,
+  SettingsCategory.vault: Collection,
+  SettingsCategory.browser: Preferences,
+  SettingsCategory.account: Detail,
+  SettingsCategory.thisDevice: Preferences,
+  SettingsCategory.about: Information,
+  SettingsCategory.developer: Preferences,
+};
+
+Future<void> mount(WidgetTester tester, String id) async {
+  await tester.pumpWidget(KeyedSubtree(key: ValueKey(id), child: scene(id)));
+  for (var i = 0; i < 6; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  expect(tester.takeException(), isNull, reason: id);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(loadCaptureFonts);
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+  test('settings inventory covers exactly the registered destinations', () {
+    expect(patterns.keys, unorderedEquals(SettingsCategory.destinations));
+    expect(captureScenario('settings.policy.loading'), isNull);
+    expect(captureScenario('settings.mcp.empty.error'), isNull);
+  });
+  for (final entry in patterns.entries) {
+    final id = entry.key == SettingsCategory.environments ? 'env.default' : 'settings.${entry.key.slug}';
+    testWidgets('$id renders its registered pattern', (tester) async {
+      await mount(tester, id);
+      expect(tester.widget<SettingsPage>(find.byType(SettingsPage)).pattern.runtimeType, entry.value);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 16));
+    });
+  }
+  for (final base in [
+    'settings.mcp',
+    'settings.skills',
+    'settings.vault',
+    'env.default',
+    'settings.scheduled-tasks.browse',
+  ]) {
+    testWidgets('$base separates loading, failure, empty and ready', (tester) async {
+      final prefix = base == 'env.default' ? 'env' : base;
+      for (final state in ['loading', 'error', 'empty', 'ready']) {
+        final id = state == 'ready'
+            ? base
+            : state == 'empty'
+            ? '${prefix.replaceFirst('.browse', '')}.empty'
+            : '$prefix.$state';
+        await mount(tester, id);
+        expect(tester.widget<SettingsPage>(find.byType(SettingsPage)).pattern, isA<Collection>(), reason: id);
+        expect(find.byType(LoadingRegion), state == 'loading' ? findsWidgets : findsNothing, reason: id);
+        expect(find.byType(SettingsErrorState), state == 'error' ? findsOneWidget : findsNothing, reason: id);
+        expect(find.byType(SettingsEmptyState), state == 'empty' ? findsOneWidget : findsNothing, reason: id);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 16));
+    });
+  }
+  testWidgets('host failure keeps environments visible beside retry', (tester) async {
+    await mount(tester, 'env.hosts-error');
+    expect(find.byType(SettingsErrorState), findsOneWidget);
+    expect(find.text('Studio 1'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  for (final id in ['settings.scheduled-tasks.empty', 'settings.capsules.empty']) {
+    testWidgets('$id uses the same create action in the header and empty state', (tester) async {
+      await mount(tester, id);
+      final page = tester.widget<SettingsPage>(find.byType(SettingsPage));
+      final create = (page.pattern as Collection).create!.invoke;
+      expect(create, isNotNull);
+      expect(tester.widget<SettingsEmptyState>(find.byType(SettingsEmptyState)).onPressed, same(create));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  for (final (base, pending, index) in [
+    ('settings.scheduled-tasks.browse', 'settings.scheduled-tasks.browse.loading', 0),
+    ('settings.mcp', 'settings.mcp.loading', 0),
+    ('settings.skills', 'settings.skills.loading', 1),
+    ('settings.vault', 'settings.vault.loading', 0),
+    ('env.default', 'env.loading', 0),
+    ('settings.account', 'settings.account.loading', 0),
+  ]) {
+    for (final width in [390.0, 1280.0]) {
+      testWidgets('$base first list row keeps its bounds at $width', (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 844);
+        addTearDown(tester.view.reset);
+        Future<(Rect, double, double?)> firstRow(String id) async {
+          await mount(tester, id);
+          final page = find.byType(SettingsPage);
+          final scope = base == 'settings.account'
+              ? find.descendant(of: page, matching: find.byType(TRNavigationSection)).last
+              : page;
+          final row = find.descendant(of: scope, matching: find.byType(TRNavigationRow)).at(index);
+          final config = tester.widget<TRNavigationRow>(row);
+          double left(Widget child) =>
+              tester.getTopLeft(find.descendant(of: row, matching: find.byWidget(child))).dx;
+          return (
+            tester.getRect(row),
+            left(config.label),
+            // Read-only skills use a lock rather than a toggle; compare the
+            // shared outer edge, not the width of two different controls.
+            config.trailing == null
+                ? null
+                : tester.getTopRight(find.descendant(of: row, matching: find.byWidget(config.trailing!))).dx,
+          );
+        }
+
+        final loading = await firstRow(pending);
+        final ready = await firstRow(base);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 16));
+        expect(loading, ready);
+      });
+    }
+  }
+}

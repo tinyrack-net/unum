@@ -113,6 +113,8 @@ def select(files):
             if f.startswith("app/test/") and f.endswith("_test.dart") and p.exists():
                 tasks.add("flutter:" + p.stem.removesuffix("_test"))
                 continue
+            if f.startswith("app/lib/src/pages/") or f == "app/lib/src/settings_framework.dart":
+                tasks.add("flutter:settings_architecture")
             if "/l10n/" in f:
                 tasks.update(["l10n", "flutter:localization"])
                 continue

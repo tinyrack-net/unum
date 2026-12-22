@@ -33,6 +33,18 @@ class _Session extends ChangeNotifier implements AppSession {
   final _Api api = _Api();
   @override
   List<Project> get projects => [];
+  final creations = <Completer<Project>>[];
+  @override
+  Future<Project> createProject({
+    required String name,
+    required String env,
+    required String path,
+    bool createFolder = false,
+  }) {
+    creations.add(Completer<Project>());
+    return creations.last.future;
+  }
+
   @override
   late final queries = SessionQueries(api);
   @override
@@ -374,6 +386,65 @@ void main() {
       expect(tester.getTopLeft(find.text('Add project')), top);
     });
   }
+
+  testWidgets('project picker confirms dirty Escape and back, and blocks both during a single save', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final session = _Session();
+    await tester.pumpWidget(_app(const Text('Launch')));
+    final result = showTREditor<Project>(
+      context: tester.element(find.text('Launch')),
+      builder: (_) => NewProjectDialog(session: session),
+    );
+    await tester.pump();
+    session.api.environments.single.complete([
+      EnvInfo.fromJson({'name': 'example', 'provider': 'node', 'state': 'connected', 'create_dir': true}),
+    ]);
+    session.api.folders.complete([]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('New folder').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText).last, 'draft');
+    await tester.pumpAndSettle();
+
+    Future<void> escape() async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    }
+
+    Future<void> back() async {
+      await tester.binding.handlePopRoute();
+    }
+
+    for (final dismiss in [escape, back]) {
+      await dismiss();
+      await tester.pumpAndSettle();
+      expect(find.text('Discard changes?'), findsOneWidget);
+      await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Cancel')));
+      await tester.pumpAndSettle();
+      expect(find.text('draft'), findsOneWidget);
+    }
+
+    // Invoke the same callback twice before the disabled button rebuilds.
+    await tester.tap(find.byType(EditableText).last);
+    await tester.pump();
+    final submit = tester.widget<TRButton>(find.widgetWithText(TRButton, 'Create and open')).onPressed!;
+    submit();
+    submit();
+    expect(session.creations, hasLength(1));
+    await tester.pump();
+    await escape();
+    await tester.pump();
+    await back();
+    await tester.pump();
+    expect(find.text('Discard changes?'), findsNothing);
+    expect(find.text('draft'), findsOneWidget);
+    final project = Project.fromJson({'id': '1', 'name': 'draft', 'env': 'example', 'path': '/draft'});
+    session.creations.single.complete(project);
+    await tester.pumpAndSettle();
+    expect(await result, same(project));
+    expect(find.byType(NewProjectDialog), findsNothing);
+  });
 
   testWidgets('transcript and navigation are static and non-interactive with reduced motion', (tester) async {
     await tester.pumpWidget(

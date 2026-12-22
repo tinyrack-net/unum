@@ -254,6 +254,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
     }
     final policy = !widget.viewer && selected == null && !editing;
     final term = search.text.trim().toLowerCase();
+    final VoidCallback? create = data == null || busy ? null : () => edit();
     final visible = widget.viewer
         ? data?.tasks
                   .where((x) => (filter == 'all' || x.state == filter) && x.name.toLowerCase().contains(term))
@@ -284,7 +285,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
       pattern: policy
           ? const Preferences()
           : selected == null
-          ? Collection(create: (label: context.l10n.scheduleNew, invoke: data == null ? null : () => edit()))
+          ? Collection(create: (label: context.l10n.scheduleNew, invoke: create))
           : const Detail(),
       leading: widget.leading,
       heading: policy
@@ -334,38 +335,32 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
           ),
         ] else if (widget.viewer && selected == null && (data != null || busy)) ...[
           if (filter != 'all') TRText(_state(filter)),
-          if (data == null)
-            const LoadingRegion(
-              child: TRSettingsGroup(
-                children: [
-                  TRNavigationRow.staticContent(
-                    leading: Icon(LucideIcons.calendarClock),
-                    label: LoadingLine(.5),
-                    description: LoadingLine(.7),
-                  ),
-                ],
-              ),
-            )
-          else ...[
-            if (!data.enabled) TRText(context.l10n.schedulesDisabled),
-            if (visible.isEmpty)
-              SettingsEmptyState.action(
-                context.l10n.schedulesEmpty,
-                description: term.isNotEmpty
-                    ? context.l10n.filesClear
-                    : filter == "all"
-                    ? context.l10n.scheduleNew
-                    : _state("all"),
-                onPressed: busy
-                    ? null
-                    : term.isNotEmpty
-                    ? () => setState(search.clear)
-                    : () => filter == "all" ? edit() : setState(() => filter = "all"),
-              )
-            else
+          if (data != null && !data.enabled) TRText(context.l10n.schedulesDisabled),
+          ...settingsCollection<ScheduledTask>(
+            items: data == null ? null : visible,
+            error: error,
+            skeleton: const LoadingRows(
+              settings: true,
+              leading: Icon(LucideIcons.calendarClock),
+              descriptionLines: 2,
+            ),
+            empty: SettingsEmptyState.action(
+              context.l10n.schedulesEmpty,
+              description: term.isNotEmpty
+                  ? context.l10n.filesClear
+                  : filter == "all"
+                  ? context.l10n.scheduleNew
+                  : _state("all"),
+              onPressed: term.isNotEmpty
+                  ? () => setState(search.clear)
+                  : filter == 'all'
+                  ? create
+                  : () => setState(() => filter = 'all'),
+            ),
+            content: (rows) => [
               TRSettingsGroup(
                 children: [
-                  for (final row in visible)
+                  for (final row in rows)
                     TRNavigationRow(
                       leading: Icon(row.unread > 0 ? LucideIcons.bell : LucideIcons.calendarClock),
                       label: Text(
@@ -378,7 +373,8 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
                     ),
                 ],
               ),
-          ],
+            ],
+          ),
         ] else if (t != null) ...[
           Section(
             title: t.name,

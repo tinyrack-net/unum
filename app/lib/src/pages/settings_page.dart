@@ -433,6 +433,7 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
   AppSession get actionSession => widget.session;
   late final CoreApi _api = widget.session.api;
   LlmProviders? _connections;
+  bool _lastActionWasRead = false;
 
   @override
   void initState() {
@@ -447,6 +448,7 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
   }
 
   Future<void> _load() => run(() async {
+    _lastActionWasRead = true;
     final connections = await widget.session.queries.fetch(Queries.providers);
     if (!mounted) return;
     _connections = connections;
@@ -456,6 +458,7 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
     }
   });
   Future<void> _change(Future<LlmProviders> Function() update) => run(() async {
+    _lastActionWasRead = false;
     _connections = await update();
   });
 
@@ -531,7 +534,7 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.model),
       error: error,
-      retry: connections == null ? _load : null,
+      retry: _lastActionWasRead ? _load : null,
       children: [
         if (connections != null && connections.providers.isEmpty)
           SettingsEmptyState.action(
@@ -576,7 +579,9 @@ class AccountSettings extends StatefulWidget {
 class _AccountSettingsState extends State<AccountSettings> with LiveResources {
   late final CoreApi _api = widget.session.api;
   List<SessionInfo>? _sessions;
-  String? _error;
+  String? _sessionError;
+  String? _onlineError;
+  String? _actionError;
 
   @override
   void initState() {
@@ -586,7 +591,7 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
     watchResources(widget.session, {'sessions'}, () async {
       if (_revoking.isNotEmpty || _loading) throw const RetryResource();
       await _load();
-      if (_error != null) throw const RetryResource();
+      if (_sessionError != null || _onlineError != null) throw const RetryResource();
     });
     _load();
   }
@@ -607,25 +612,33 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
     if (_loading) return;
     setState(() {
       _loading = true;
-      _error = null;
+      _sessionError = null;
+      _onlineError = null;
+      _actionError = null;
     });
-    void failed(String e) {
-      if (mounted) setState(() => _error = e);
-    }
 
     try {
       // Session management must still work if the online list is unavailable.
       await Future.wait([
-        _guard(widget.session, failed, () async {
-          final previous = _sessions;
-          final sessions = await widget.session.queries.fetch(Queries.sessions);
-          if (mounted && previous == _sessions) setState(() => _sessions = sessions);
-        }),
         _guard(
           widget.session,
           (e) {
-            _online = {};
-            failed(e);
+            if (mounted) setState(() => _sessionError = e);
+          },
+          () async {
+            final previous = _sessions;
+            final sessions = await widget.session.queries.fetch(Queries.sessions);
+            if (mounted && previous == _sessions) setState(() => _sessions = sessions);
+          },
+        ),
+        _guard(
+          widget.session,
+          (e) {
+            if (!mounted) return;
+            setState(() {
+              _online = {};
+              _onlineError = e;
+            });
           },
           () async {
             final devices = await widget.session.queries.fetch(Queries.devices);
@@ -652,7 +665,7 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
       await _guard(
         widget.session,
         (e) {
-          if (mounted) setState(() => _error = e);
+          if (mounted) setState(() => _actionError = e);
         },
         () async {
           await _api.requestDeviceUpdate(device.id);
@@ -682,7 +695,7 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
       await _guard(
         widget.session,
         (e) {
-          if (mounted) setState(() => _error = e);
+          if (mounted) setState(() => _actionError = e);
         },
         () async {
           await _api.revokeSession(s.id);
@@ -715,7 +728,7 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
       pattern: const Detail(),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.account),
-      error: _error,
+      error: _actionError ?? _sessionError ?? _onlineError,
       retry: _load,
       children: [
         TRSettingsGroup(
@@ -735,19 +748,16 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
           ],
         ),
 
-        if (sessions != null || _error == null)
+        if (sessions != null || _sessionError == null)
           TRNavigationSection(
             label: Semantics(header: true, child: Text(l.settingsDevices)),
             child: sessions == null
                 ? const LoadingRegion(
-                    child: TRSettingsGroup(
-                      children: [
-                        TRNavigationRow.staticContent(
-                          leading: Icon(LucideIcons.monitor),
-                          label: LoadingLine(.5),
-                          description: LoadingLine(.75),
-                        ),
-                      ],
+                    child: LoadingRows(
+                      settings: true,
+                      leading: Icon(LucideIcons.monitor),
+                      descriptionLines: 2,
+                      trailing: loadingMenu,
                     ),
                   )
                 : TRSettingsGroup(
