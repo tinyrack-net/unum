@@ -304,7 +304,14 @@ TRNavigationRow _environmentRow(
           ),
         ),
         if (busy)
-          const TRSpinner()
+          TRIconButton(
+            appearance: TRAppearance.ghost,
+            icon: const Icon(LucideIcons.ellipsis),
+            label: context.l10n.environmentActions(env.displayName),
+            loading: true,
+            loadingLabel: context.l10n.homeLoadingPage,
+            onPressed: null,
+          )
         else
           TRMenu.icon(
             icon: const Icon(LucideIcons.ellipsis),

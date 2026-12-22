@@ -205,7 +205,7 @@ mod tests {
             assert!(permitted(&p, true, name, &Value::Null));
             for d in [Decision::Ask, Decision::Deny] {
                 p.rules.insert(name.into(), d);
-                assert!(!permitted(&p, true, name, &Value::Null));
+                assert_eq!(permitted(&p, true, name, &Value::Null), d == Decision::Ask);
             }
         }
         assert!(!enabled("notes_delete", Access::Read, Access::ReadWrite));

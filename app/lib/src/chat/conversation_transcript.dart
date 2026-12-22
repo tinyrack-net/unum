@@ -116,12 +116,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   );
 
   bool _checkPending = false;
-  double _extraAbove = 0;
-  double _tailHeight = 0;
-  double _olderHeight = 0;
 
-  // A centered viewport clamps the end to zero even when the latest page
-  // occupies only a few lines. Give the unused space to the preceding sliver.
   void _checkHistory() {
     if (_checkPending) return;
     _checkPending = true;
@@ -131,11 +126,6 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       final pos = widget.scroll.position;
       if (!pos.hasContentDimensions || pos.viewportDimension <= 0) return;
       final height = pos.viewportDimension;
-      final extra = (height - _tailHeight).clamp(0.0, _olderHeight);
-      if (widget.following.value && (_extraAbove - extra).abs() > 0.5) {
-        setState(() => _extraAbove = extra);
-        return;
-      }
       if (widget.itemStart == 0 || !widget.online || widget.loadingOlder || widget.olderFailed) return;
       final buffer = height * 0.5;
       if (widget.seeking ||
@@ -472,6 +462,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         ];
         widget.scroll.page = start == null ? null : (row: extents[start], available: available);
         if (widget.itemStart == 0 && widget.snapshotStart == null) {
+          widget.scroll.centeredEnd = null;
           return ListView.custom(
             controller: widget.scroll,
             padding: padding,
@@ -489,11 +480,10 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         return CustomScrollView(
           controller: widget.scroll,
           center: center,
-          anchor: ((inset.top + _extraAbove) / constraints.maxHeight).clamp(0.0, 1.0),
+          anchor: (inset.top / constraints.maxHeight).clamp(0.0, 1.0),
           slivers: [
             SliverLayoutBuilder(
               builder: (context, metrics) {
-                _olderHeight = metrics.precedingScrollExtent;
                 _checkHistory();
                 return SliverToBoxAdapter(
                   child: SizedBox(
@@ -532,7 +522,12 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             ),
             SliverLayoutBuilder(
               builder: (context, metrics) {
-                _tailHeight = metrics.precedingScrollExtent + inset.bottom + inset.top;
+                widget.scroll.centeredEnd = widget.match == null
+                    ? metrics.precedingScrollExtent +
+                          inset.bottom +
+                          inset.top -
+                          metrics.viewportMainAxisExtent
+                    : null;
                 _checkHistory();
                 return SliverToBoxAdapter(child: SizedBox(height: inset.bottom));
               },

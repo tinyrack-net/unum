@@ -404,8 +404,13 @@ Open **Capsules** in the sidebar (Ctrl/Cmd+4). Search the grid by name or
 description. Select a card to open a view, or inspect a tool-only automation.
 The + button starts a new conversation for building a capsule; importing a file
 does not run it. Old settings links redirect to the grid or inert management page. A capsule can provide a view, agent tools, or both. Each project shares its own SQL and KV across entry points. The agent can list Capsules, read source,
-preview new code on synthetic data and request one-time approval to save an exact
-revision. It cannot read live Capsule storage through these tools. Code updates retain
+preview new code on synthetic data and save an exact revision under tool policy.
+**Allow all** (`auto`) skips Ask rules without removing them. Denials, disabled
+features, scheduling confirmations and browser consent still apply. **Smart**
+automatically allows inspection, validation and creation. After creation or
+approval, edits to the same capsule continue for the rest of the turn while its
+revision and policy still match. Deletions are separate. Saved tools with no
+private state or declared access can run without asking under Smart defaults. It cannot read live Capsule storage through these tools. Code updates retain
 private storage and reset all permissions. Revoking a grant does
 not erase previously saved copies. The approved code can see existing Capsule data.
 
@@ -457,7 +462,7 @@ sizes, then `path`, optional `revision`, `offset` and `limit` for a file slice
 (Unicode characters; follow `next_offset`). Use `capsule_save` with `capsule`, `title`,
 `revision` and `changes` instead of `files` to replace or add only the named
 files. A null entry deletes that file. Unmentioned files are preserved; the
-validated result is saved atomically with one approval and one history entry.
+validated result is saved atomically with one history entry.
 
 For smaller changes, pass `capsule`, `revision` and `edits` instead (title optional):
 `[{"path":"public/app.css","oldText":"gap: 12px;","newText":"gap: 16px;"}]`.
@@ -511,7 +516,7 @@ for small datasets, not a general SQL server or OS-level sandbox.
 
 `capsule_capture` prefers the configured private Chromium service. When the
 desktop app hosts its own server without CDP, the built-in WebView is available
-without a settings switch. Each batch still requires owner approval. Manually
+without a settings switch. Browser execution requires owner consent. Manually
 connecting to a loopback URL does not count as hosting.
 
 On a **remote** connection, opt in via **Settings → This device → Capsule
@@ -542,7 +547,9 @@ DOM events, not physical pointer gestures. A missing, ambiguous or unsupported
 target stops the sequence and reports the failing step alongside the screenshot.
 Inspect `actionsOk`, `actions` and API status; a click alone does not prove success.
 
-A batch requires one explicit approval even in Auto, never runs in scheduled,
+Allow all captures only an unchanged saved revision already authorized for browser
+execution. Drafts fail without prompting; use `capsule_preview` instead. Other
+modes request explicit consent for the batch. Capture never runs in scheduled,
 delegated or nested code and never saves source. Each viewport renders in a
 new browser-hub context or disposable desktop WebView (390×844, 768×1024 or 1440×900 CSS pixels; light mobile
 by default), not a physical device. Up to six synthetic `requests` seed an
@@ -800,6 +807,7 @@ scripts/test flutter:chat            # named group or flutter:<test basename wit
 scripts/test rust:unum-core          # one package
 scripts/capture chat.new settings.mcp # mock-only; see scripts/ui/README.md
 scripts/test ui-mcp 'ui-requests*2'  # suites without unrelated checks
+scripts/test-migrations              # legacy conversation upgrade on disposable Postgres (Docker)
 scripts/test external                # disposable Postgres restore and Moto S3
 scripts/test --full                  # legacy scripts/test.sh, including native suites
 scripts/stats [--all]                # timings, failure counts, capture cache (all worktrees)

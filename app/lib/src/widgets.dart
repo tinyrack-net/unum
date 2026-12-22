@@ -245,12 +245,14 @@ class SearchInput extends StatelessWidget {
     this.onSubmitted,
     this.onClear,
     this.showIcon = false,
+    this.loading = false,
     super.key,
   });
   final TextEditingController controller;
   final String placeholder;
   final ValueChanged<String> onChanged;
   final bool showIcon;
+  final bool loading;
   final FocusNode? focusNode;
   final ValueChanged<String>? onSubmitted;
   final VoidCallback? onClear;
@@ -265,7 +267,8 @@ class SearchInput extends StatelessWidget {
       onSubmitted: onSubmitted,
       leadingIcon: showIcon ? LucideIcons.search : null,
       onChanged: onChanged,
-      trailingAction: value.text.isEmpty
+      suffix: loading ? const TRSpinner(uiSize: TRUiSize.sm) : null,
+      trailingAction: loading || value.text.isEmpty
           ? null
           : TRFieldAction(
               icon: LucideIcons.x,

@@ -365,10 +365,7 @@ class _ApprovalCard extends StatelessWidget {
       actions: [
         TRButton(
           intent: destructive ? TRIntent.danger : TRIntent.primary,
-          onPressed: () => responder.approve(
-            id,
-            scope: request.tool == 'capsule_save' ? ApprovalScope.capsule : ApprovalScope.once,
-          ),
+          onPressed: () => responder.approve(id),
           child: Text(
             request.tool == 'schedule_create'
                 ? context.l10n.scheduleTitle

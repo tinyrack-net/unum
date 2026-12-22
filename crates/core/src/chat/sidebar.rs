@@ -130,6 +130,7 @@ impl Sidebar {
 
 impl State {
     pub(super) fn begin(&mut self) {
+        self.capsule_edits.clear();
         self.status.turn_id = Some(Uuid::new_v4());
         self.status.started_at_ms =
             Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64);

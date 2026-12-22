@@ -194,6 +194,17 @@ void main() {
       ];
       first.snapshot(history);
       await t.pumpAndSettle();
+      final dock = t.getRect(find.byType(TRChatComposer));
+      final viewport = t.getRect(
+        find.byWidgetPredicate((w) => w is Scrollable && w.controller is TranscriptController),
+      );
+      final column = viewport.width.clamp(0.0, TRChatTypography.columnWidth);
+      expect(dock.center.dx, closeTo(viewport.center.dx, 1));
+      expect(dock.width, lessThan(column - 2 * TRSpacing.extraLarge));
+      expect(
+        viewport.bottom - dock.bottom,
+        TRAppShellBreakpoint.sm.isMobile(width) ? TRSpacing.large : (column - dock.width) / 2,
+      );
       _composer(t).onSend('current question');
       first.frames
         ..add(const AssistantStart())
@@ -419,6 +430,31 @@ void main() {
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
+  });
+
+  testWidgets('a running reply keeps short drafts inline until wrap', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    socket.snapshot(const [UserItem('initial')], running: true);
+    Future<void> settleInput() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    await settleInput();
+    final composer = find.byType(TRChatComposer);
+    final empty = tester.getRect(composer);
+    final input = _composer(tester).controller!;
+    input.text = '가';
+    await settleInput();
+    expect(tester.getRect(composer), empty);
+    input.text = '가' * 100;
+    await settleInput();
+    expect(tester.getSize(composer).height, greaterThan(empty.height));
+    input.text = '다시';
+    await settleInput();
+    expect(tester.getRect(composer), empty);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('transcript extends behind the composer but keeps the last actions clear', (tester) async {

@@ -72,6 +72,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Verify legacy conversation upgrade on PostgreSQL
+        run: scripts/test-migrations
 
   flutter:
     if: github.event_name != 'release'

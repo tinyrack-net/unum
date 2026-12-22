@@ -504,8 +504,26 @@ mod tests {
 
     #[tokio::test]
     async fn migration_moves_json_arrays_into_indexed_entries() -> Result<()> {
-        let db = Db::connect_until("sqlite::memory:", 32).await?;
-        let mut items = vec![];
+        check_entries_upgrade("sqlite::memory:").await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an empty disposable PostgreSQL database (run scripts/test-migrations)"]
+    async fn postgres_entries_upgrade() -> Result<()> {
+        check_entries_upgrade(&std::env::var("UNUM_TEST_POSTGRES_URL")?).await
+    }
+
+    async fn check_entries_upgrade(url: &str) -> Result<()> {
+        let db = Db::connect_until(url, 32).await?;
+        let special = "한글 日本語 🦀\n\t\0 vs \\u0000";
+        let mut items = vec![TranscriptItem::Tool {
+            id: Uuid::new_v4(),
+            name: "read".into(),
+            arguments: serde_json::json!({"nested": [special]}),
+            ok: Some(true),
+            output: Some(special.into()),
+            started_at: None,
+        }];
         for i in 0..201 {
             items.push(TranscriptItem::User { text: format!("q{i}"), attachments: vec![], route: None });
             items.push(TranscriptItem::Thought { seconds: i });
@@ -515,7 +533,7 @@ mod tests {
             }
         }
         let history =
-            vec![Message::user("old"), Message::assistant("a"), Message::user("b"), Message::user("c")];
+            vec![Message::user(special), Message::assistant("a"), Message::user("b"), Message::user("c")];
         let (legacy, empty, current) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         for (id, history, items) in [
             (legacy, serde_json::to_string(&history)?, serde_json::to_string(&items)?),
@@ -530,6 +548,9 @@ mod tests {
         sqlx::query(r#"INSERT INTO conversation_entries(conversation_id,stream,position,payload,turn_number) VALUES ($1,'items',0,'{"type":"user","text":"kept"}',0)"#)
             .bind(current.to_string()).execute(&db.pool).await?;
         db.migrate().await?;
+        let migrated = rows(&db, legacy).await?;
+        db.migrate().await?;
+        assert_eq!(rows(&db, legacy).await?, migrated);
 
         // The same items written by the current save path produce identical rows.
         let chats = Conversations::load(db.clone()).await?;

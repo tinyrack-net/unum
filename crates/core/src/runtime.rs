@@ -2,7 +2,7 @@ use crate::{
     agent::{CodeHost, Turn},
     chat::Answer,
     llm::{FunctionSpec, ToolSpec},
-    policy::Decision,
+    policy::{self, Decision, Mode},
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -174,7 +174,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["capsule"],
         ),
         (
-            "Save a capsule view with owner approval. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. With Internet: public HTTPS GET JSON via fetch; frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Optional owner-only personal data via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits reset grants. Use capsule_preview for offline tests. Read the capsule-development skill before writing code.",
+            "Save a capsule view under tool policy. Browser execution requires separate owner consent. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. With Internet: public HTTPS GET JSON via fetch; frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Optional owner-only personal data via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits reset grants. Use capsule_preview for offline tests. Read the capsule-development skill before writing code.",
             json!({
                 "capsule":pod_id,
                 "title":{"type":"string","minLength":1,"maxLength":100},
@@ -194,7 +194,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec![],
         ),
         (
-            "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) after one-time approval. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Optional synthetic requests seed temporary storage. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
+            "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) with revision-specific browser consent. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Optional synthetic requests seed temporary storage. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
             json!({"edits":edits,"actions":actions,"capsule":pod_id,"revision":{"type":"integer","minimum":1},"files":pod_files,"changes":{"type":"object","minProperties":1,"maxProperties":64,"additionalProperties":{"type":["string","null"]}},"requests":pod_requests,"viewports":{"type":"array","items":{"enum":["mobile","tablet","desktop"]},"minItems":1,"maxItems":3,"uniqueItems":true},"theme":{"enum":["light","dark"]}}),
             vec![],
         ),
@@ -264,7 +264,7 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> 
             )
         }
         "capsule_save" => format!(
-            "{} Capsule {} ({}). The view can read private Capsule storage and change it on POST. Declared tools become available under tool policy and can read, change and return stored data. Opening runs JavaScript that may transmit data. Other permissions reset.",
+            "{} Capsule {} ({}). The view can read private Capsule storage and change it on POST. Declared tools become available under tool policy and can read, change and return stored data. Browser execution requires separate consent. Permissions reset.",
             if arguments["revision"] == 0 { "Create" } else { "Update" },
             arguments.get("title").unwrap_or(&arguments["capsule"]),
             arguments["capsule"]
@@ -355,11 +355,61 @@ pub(crate) async fn call(
         if let crate::agent::CaptureRenderer::Desktop(target) = &renderer {
             fields.insert("capture_device".into(), json!(target.name));
         }
-        approve(turn, name, approval).await?;
+        // A tool policy cannot confer browser consent. Never render an unreviewed
+        // draft in Allow all, or turn a request for a screenshot into a prompt.
+        if turn.store.policy().await?.mode == Mode::Auto {
+            ensure!(
+                args.get("changes").is_none() && args.get("edits").is_none() && args.get("files").is_none(),
+                "Capture requires a saved revision with browser consent; use capsule_preview for drafts"
+            );
+            turn.runtime
+                .pod_browser(field(args, "id")?, args["revision"].as_i64().context("missing revision")?)
+                .await?;
+        } else {
+            approve(turn, name, approval).await?;
+        }
         return Ok(pods::capture::run(host, turn, args, renderer).await?.to_string());
     }
-    let mut ask = allowed(turn, name).await? == Decision::Ask;
+    let current = turn.store.policy().await?;
+    let decision = policy::decide(&current, name, None, false, false, args);
+    ensure!(decision != Decision::Deny, "policy denies {name}");
+    let mut ask = decision == Decision::Ask;
     let r = turn.runtime;
+    let mut pinned;
+    let mut args = args;
+    let mut edit_id = None;
+    if current.mode == Mode::Smart
+        && policy::rule(&current, name).is_none()
+        && matches!(name, "capsule_create" | "capsule_save" | "capsule_write" | "capsule_edit")
+    {
+        let id = field(args, if name == "capsule_save" { "id" } else { "capsule" })?.to_owned();
+        let revision = match name {
+            "capsule_create" => 0,
+            "capsule_save" => args["revision"].as_i64().context("missing revision")?,
+            _ => {
+                let revision = r.snapshot(&id).await?.revision;
+                pinned = args.clone();
+                if pinned.get("revision").is_none() {
+                    pinned["revision"] = json!(revision);
+                }
+                args = &pinned;
+                revision
+            }
+        };
+        // A full replacement can implicitly remove files. Keep it and explicit deletions separate.
+        if turn.conv.capsule_edit_allowed(&id, current.revision, revision) {
+            ask = if name != "capsule_save" {
+                false
+            } else if args.get("files").is_some() || args.get("code").is_some() {
+                let old = r.pod_source(&id).await?;
+                old.files.keys().any(|path| args["files"].get(path).is_none())
+                    || (!old.code.is_empty() && args.get("code").is_none())
+            } else {
+                args["changes"].as_object().is_some_and(|m| m.values().any(Value::is_null))
+            };
+        }
+        edit_id = Some(id);
+    }
     if matches!(name, "runtime_run" | "dry_run") {
         return run(host, turn, name, args.clone(), ask, None).await;
     }
@@ -367,7 +417,16 @@ pub(crate) async fn call(
     if name == "fetch" && args.get("save_to").is_some() {
         ask |= allowed(turn, "file_send").await? == Decision::Ask;
     }
+    if name == "capsule_save" && (args.get("edits").is_some() || args.get("changes").is_some()) {
+        ask |= allowed(turn, "capsule_read").await? == Decision::Ask;
+    }
     let execution_consent = ask && approve(turn, name, args.clone()).await?;
+    if edit_id.is_some() || name == "capsule_save" {
+        ensure!(
+            turn.store.policy().await?.revision == current.revision,
+            "Permissions changed; request the tool again"
+        );
+    }
     if name == "capsule_save" && (args.get("edits").is_some() || args.get("changes").is_some()) {
         allowed(turn, "capsule_read").await?;
         allowed(turn, "capsule_save").await?;
@@ -397,6 +456,11 @@ pub(crate) async fn call(
         n if n.starts_with("capsule_") => r.manage(n, args).await?,
         _ => bail!("unknown tool"),
     };
+    if let Some(id) = edit_id
+        && let Some(rev) = out["revision"].as_i64()
+    {
+        turn.conv.record_capsule_edit(&id, current.revision, rev);
+    }
     Ok(out.to_string())
 }
 fn in_scope(grant: &Grant, url: &reqwest::Url) -> bool {
@@ -540,7 +604,8 @@ async fn run(
     let mut modules = BTreeMap::new();
     let mut selected = None;
     let mut capsule = if let Some(name) = &capsule_name {
-        let snapshot = r.snapshot(name.as_str().context("capsule name")?).await?;
+        let capsule_id = name.as_str().context("capsule name")?;
+        let snapshot = r.snapshot(capsule_id).await?;
         selected =
             obj.remove("tool").filter(|v| !v.is_null()).map(serde_json::from_value::<String>).transpose()?;
         if let Some(tool) = &selected {
@@ -566,6 +631,26 @@ async fn run(
                 pins.get(&key) == Some(&snapshot.digest(selected.as_deref())?),
                 "Capsule changed. Review and save the task again."
             );
+        }
+        // A saved computation with neither private state nor external capabilities
+        // needs no blanket runtime approval. Inline code still follows runtime_run.
+        if !dry
+            && snapshot.storage.is_empty()
+            && snapshot.db_image.is_empty()
+            && script.read.is_empty()
+            && script.write.is_empty()
+            && script.fetch.is_empty()
+            && script.calls.is_empty()
+        {
+            let p = turn.store.policy().await?;
+            if p.mode == Mode::Smart
+                && policy::rule(&p, "runtime_run").is_none()
+                && selected
+                    .as_ref()
+                    .is_none_or(|tool| policy::rule(&p, &format!("capsule__{capsule_id}__{tool}")).is_none())
+            {
+                ask = false;
+            }
         }
         original = Some(snapshot.generation);
         if selected.is_some() {

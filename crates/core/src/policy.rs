@@ -56,16 +56,15 @@ pub fn decide(
     {
         return Decision::Auto;
     }
-    // Saving or capturing executable UI always requires fresh consent, even under an Auto rule.
-    if matches!(name, "capsule_save" | "capsule_capture") && service.is_none() {
-        return if rule(p, name) == Some(Deny) { Deny } else { Ask };
+    // Allow all suppresses questions, not explicit blocks. Retain Ask rules for mode switches.
+    if p.mode == Mode::Auto {
+        return if override_for(p, name, service) == Some(Deny) { Deny } else { Auto };
     }
     if let Some(d) = override_for(p, name, service) {
         return d;
     }
     let mode = p.mode;
-    if mode == Mode::Auto
-        || read_only
+    if read_only
         || matches!(
             name,
             "ask_user"
@@ -104,6 +103,8 @@ pub fn decide(
         return Ask;
     }
     match name {
+        "capsule_list" | "capsule_info" | "capsule_read" | "capsule_validate" | "capsule_create" => Auto,
+        "capsule_save" if args["revision"].as_i64() == Some(0) => Auto,
         "browser_click" | "browser_type" | "browser_press" => Auto,
         "env_exec" if sandbox && inspection(args) => Auto,
         "file_copy" | "env_write_file" if sandbox => Auto,
@@ -144,30 +145,47 @@ mod tests {
         p.rules.insert("device_*".into(), Decision::Deny);
         assert_eq!(decision(&p), Decision::Deny);
         p.rules.insert("device_list".into(), Decision::Ask);
-        assert_eq!(decision(&p), Decision::Ask);
+        assert_eq!(decision(&p), Decision::Auto);
     }
 
     #[test]
-    fn pod_source_access_respects_denials_and_never_auto_saves_or_captures() {
-        let decision = |p: &Policy, name| decide(p, name, None, false, false, &Value::Null);
-        for mode in [Mode::Auto, Mode::Smart, Mode::Ask] {
-            let mut p = Policy { mode, ..Default::default() };
-            let expected = if mode == Mode::Auto { Decision::Auto } else { Decision::Ask };
-            assert_eq!(decision(&p, "capsule_list"), expected);
-            assert_eq!(decision(&p, "capsule_read"), expected);
-            for name in ["capsule_save", "capsule_capture"] {
-                assert_eq!(decision(&p, name), Decision::Ask);
-                p.rules.insert(name.into(), Decision::Auto);
-                assert_eq!(decision(&p, name), Decision::Ask);
-                p.rules.insert(name.into(), Decision::Deny);
-                assert_eq!(decision(&p, name), Decision::Deny);
-            }
-            p.rules.clear();
-            p.rules.insert("capsule_*".into(), Decision::Deny);
-            for name in ["capsule_list", "capsule_read", "capsule_save", "capsule_capture"] {
-                assert_eq!(decision(&p, name), Decision::Deny);
+    fn allow_all_suppresses_ask_but_not_blocks() {
+        let mut p = Policy::default();
+        for (name, service) in [
+            ("capsule_save", None),
+            ("capsule_capture", None),
+            ("runtime_run", None),
+            ("env_exec", None),
+            ("mcp__shop__buy", Some("service:123:buy")),
+        ] {
+            let key = service.unwrap_or(name);
+            for (rule, expected) in [(Decision::Ask, Decision::Auto), (Decision::Deny, Decision::Deny)] {
+                p.rules.insert(key.into(), rule);
+                assert_eq!(decide(&p, name, service, false, false, &Value::Null), expected);
             }
         }
+    }
+
+    #[test]
+    fn smart_capsules_distinguish_creation_from_changes() {
+        let mut p = Policy { mode: Mode::Smart, ..Default::default() };
+        for name in [
+            "capsule_list",
+            "capsule_info",
+            "capsule_read",
+            "capsule_validate",
+            "capsule_create",
+            "capsule_save",
+        ] {
+            assert_eq!(decide(&p, name, None, false, false, &json!({"revision":0})), Decision::Auto);
+        }
+        for name in
+            ["capsule_save", "capsule_edit", "capsule_delete_file", "capsule_write", "capsule_capture"]
+        {
+            assert_eq!(decide(&p, name, None, false, false, &json!({"revision":1})), Decision::Ask);
+        }
+        p.rules.insert("capsule_*".into(), Decision::Deny);
+        assert_eq!(decide(&p, "capsule_save", None, false, false, &json!({"revision":0})), Decision::Deny);
     }
     #[test]
     fn smart_checks_target_and_effect() {

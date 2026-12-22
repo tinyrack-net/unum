@@ -245,6 +245,7 @@ struct SavedProjection {
 struct State {
     background: HashMap<Uuid, watch::Sender<bool>>,
     hold_reports: bool,
+    capsule_edits: HashMap<String, (u64, i64)>,
     queue: queue::Queue,
     // Ephemeral (message, socket) reservation, never a persisted pause.
     queue_edit: Option<(Uuid, Uuid)>,
@@ -894,6 +895,7 @@ impl Conversation {
             state: Mutex::new(State {
                 background: Default::default(),
                 hold_reports: true,
+                capsule_edits: Default::default(),
                 queue: Default::default(),
                 queue_edit: None,
                 fixed_cost: None,
