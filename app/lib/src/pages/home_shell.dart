@@ -534,9 +534,9 @@ class _Sidebar extends StatelessWidget {
                 ),
               ),
               trailing: mobile
-                  ? TRPaneTrailing.custom([
+                  ? TRPaneTrailing.icons(
                       TRAppShellClose(icon: Icon(LucideIcons.x), label: context.l10n.homeCloseNavigation),
-                    ])
+                    )
                   : null,
               paneActions: [
                 if (!mobile)
@@ -571,8 +571,8 @@ class _Sidebar extends StatelessWidget {
                         ),
                       ],
                     ] else ...[
-                      _SectionLabel(
-                        context.l10n.homeProjects,
+                      TRNavigationSection.heading(
+                        label: Text(context.l10n.homeProjects),
                         action: !mobile && projects.isEmpty
                             ? null
                             : TRIconButton(
@@ -612,7 +612,7 @@ class _Sidebar extends StatelessWidget {
                             ),
                         ],
                       ),
-                      _SectionLabel(context.l10n.homeConversations),
+                      TRNavigationSection.heading(label: Text(context.l10n.homeConversations)),
                       if (!conversations.any((c) => c.project == null) && !session.hasMoreConversations(null))
                         Padding(
                           padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
@@ -754,27 +754,26 @@ class _LoadingConversations extends StatelessWidget {
   Widget build(BuildContext context) {
     final mobile = _mobile(context);
     final size = mobile ? TRUiSize.xl : TRUiSize.md;
+    Widget slot() => TRIconButton(
+      appearance: TRAppearance.ghost,
+      icon: const Icon(LucideIcons.ellipsis),
+      label: context.l10n.commonOptions(context.l10n.homeConversations),
+      uiSize: TRUiSize.sm,
+      onPressed: null,
+    );
     Widget row(double width) => TRNavigationRow(
       compact: true,
       uiSize: size,
       disclosure: false,
       label: LoadingLine(width),
-      trailing: mobile
-          ? null
-          : LoadingSlot(
-              TRIconButton(
-                icon: const Icon(LucideIcons.ellipsis),
-                label: context.l10n.commonOptions(context.l10n.homeConversations),
-                uiSize: TRUiSize.sm,
-                onPressed: null,
-              ),
-            ),
+      revealActions: !mobile,
+      trailing: mobile ? null : slot(),
     );
     return LoadingRegion(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _SectionLabel(context.l10n.homeProjects),
+          TRNavigationSection.heading(label: Text(context.l10n.homeProjects)),
           TRNavigationGroup(
             children: [
               TRNavigationRow(
@@ -783,6 +782,14 @@ class _LoadingConversations extends StatelessWidget {
                 leading: const Icon(LucideIcons.folder),
                 label: const LoadingLine(.58),
                 description: const LoadingLine(.32),
+                revealActions: !mobile,
+                trailing: mobile
+                    ? null
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: TRSpacing.extraSmall,
+                        children: [slot(), slot()],
+                      ),
               ),
               Padding(
                 padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
@@ -790,7 +797,7 @@ class _LoadingConversations extends StatelessWidget {
               ),
             ],
           ),
-          _SectionLabel(context.l10n.homeConversations),
+          TRNavigationSection.heading(label: Text(context.l10n.homeConversations)),
           TRNavigationGroup(
             children: [
               for (final w in const [.78, .63, .84, .53, .72]) row(w),
@@ -800,36 +807,6 @@ class _LoadingConversations extends StatelessWidget {
       ),
     );
   }
-}
-
-/// A sidebar section title, aligned with the row labels.
-class _SectionLabel extends StatelessWidget {
-  const _SectionLabel(this.text, {this.action});
-
-  final String text;
-  final Widget? action;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: EdgeInsetsDirectional.only(
-      start: TRSpacing.medium,
-      top: _mobile(context) ? TRSpacing.small : TRSpacing.large,
-      bottom: TRSpacing.small,
-    ),
-    child: ConstrainedBox(
-      constraints: BoxConstraints(
-        minHeight: TRControlMetrics.heightOf(_mobile(context) ? TRUiSize.xl : TRUiSize.sm),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: TRText(text, variant: TRTextVariant.label, color: TRTextColor.muted),
-          ),
-          ?action,
-        ],
-      ),
-    ),
-  );
 }
 
 /// Tap to fold saved chats; the contextual shortcut preselects this project.
@@ -875,12 +852,16 @@ class _ProjectGroupState extends State<_ProjectGroup> {
     if (mounted && _menuOpen != open) setState(() => _menuOpen = open);
   }
 
+  // Descendant menus use the implicit PageStorage key for scroll offsets.
+  (Type, String) get _expansionKey => (_ProjectGroup, widget.project.id);
+
   bool get _active => widget.newChatOpen || widget.conversations.any((c) => c.id == widget.openConversation);
 
   @override
   void initState() {
     super.initState();
-    final saved = PageStorage.maybeOf(context)?.readState(context) as (bool, String?)?;
+    final saved =
+        PageStorage.maybeOf(context)?.readState(context, identifier: _expansionKey) as (bool, String?)?;
     _expanded = saved?.$1 == true || (_active && (saved == null || saved.$2 != widget.openConversation));
     if (_expanded) _load();
   }
@@ -914,7 +895,8 @@ class _ProjectGroupState extends State<_ProjectGroup> {
     } else {
       widget.session.collapseProject(widget.project.id);
     }
-    PageStorage.maybeOf(context)?.writeState(context, (_expanded, widget.openConversation));
+    PageStorage.maybeOf(context)
+        ?.writeState(context, (_expanded, widget.openConversation), identifier: _expansionKey);
   }
 
   @override

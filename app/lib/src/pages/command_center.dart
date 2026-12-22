@@ -532,8 +532,8 @@ class _SearchCommandsState extends State<_SearchCommands> {
     void section(String title, List<TRNavigationRow> rows, {String? action, VoidCallback? onAction}) {
       if (rows.isEmpty) return;
       sections.add(
-        _SectionLabel(
-          title,
+        TRNavigationSection.heading(
+          label: Text(title),
           action: action == null
               ? null
               : TRButton(
