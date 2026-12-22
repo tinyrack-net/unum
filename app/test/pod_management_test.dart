@@ -204,6 +204,25 @@ void main() {
     await _tap(t, _l.windowClose);
     expect(api.writes, isEmpty);
   });
+  testWidgets('source and history open a read-only review of the selected revision', (t) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsuleSourceCode);
+    await _tap(t, _l.reviewSourceOpen);
+    expect(find.byType(TRSplitView), findsOneWidget);
+    expect(find.text(_l.reviewSourceDiff), findsNothing);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await _tap(t, _l.windowClose);
+    await _menu(t, _l.capsuleHistory);
+    t.widget<TRSelect<int>>(find.byType(TRSelect<int>)).onValueChange!(1);
+    await t.pumpAndSettle();
+    await _tap(t, _l.reviewSourceCompare);
+    expect(find.text('Counter · #2 → #1'), findsOneWidget);
+    expect(find.text(_l.reviewSourceDiff), findsOneWidget);
+    await _tap(t, 'view.js');
+    expect(t.widget<TRCopyButton>(find.byType(TRCopyButton)).value, 'old source');
+    expect(api.writes, isEmpty);
+  });
   test('metadata uses optimistic concurrency and sends explicit clears without execution', () async {
     final api = CoreApi(
       const CoreConfig(baseUrl: 'https://example.test', token: 'test'),

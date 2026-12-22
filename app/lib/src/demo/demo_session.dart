@@ -147,7 +147,11 @@ class DemoBackend implements LocalBackend {
       {'id': 'workspace', 'name': 'Workspace', 'env': 'sandbox-1', 'path': '/workspace'},
   ];
   late final summaries = [
-    summary('demo', scenario == 'chat.capsule' ? 'Counter' : 'Release review'),
+    summary('demo', switch (scenario) {
+      'chat.capsule' => 'Counter',
+      'chat.request.ledger' => '가계부 · 월별 지출 분석',
+      _ => 'Release review',
+    }),
     if (scenario == 'chat.activity') ...[
       summary('build', 'Build artifacts')..['project'] = 'workspace',
       summary('review', 'Review changes')..['project'] = 'workspace',
@@ -201,7 +205,9 @@ class DemoBackend implements LocalBackend {
                 AssistantItem('**#$i** · ${'Report ' * 30}'),
               ],
             UserItem(
-              'Review the release checklist.',
+              scenario == 'chat.request.ledger'
+                  ? '가계부에 월별 지출을 비교하는 차트를 추가해 줘. 카테고리별로 골라서 볼 수 있으면 좋겠어.'
+                  : 'Review the release checklist.',
               attachments: scenario == 'chat.attachments' || flags.contains(DemoFlag.files)
                   ? attachments
                   : const [],

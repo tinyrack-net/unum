@@ -10,13 +10,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
-import 'activity.dart' show describeAction;
+import 'activity.dart' show describeAction, detailArguments;
 import '../mcp_connect.dart';
 
 import 'package:url_launcher/url_launcher.dart';
 
 import 'browser_viewer.dart';
 import 'chat_markdown.dart';
+import 'capsule_source_review.dart';
+
+part 'capsule_approval.dart';
 
 /// Answers to a request, sent on the chat socket.
 abstract interface class RequestResponder {
@@ -207,6 +210,11 @@ class _ApprovalCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final args = request.arguments;
     final pending = state is RequestPending;
+    if (args is Map &&
+        (_capsuleActions.contains(request.tool) ||
+            ((request.tool == 'runtime_run' || request.tool == 'dry_run') && args['capsule'] is String))) {
+      return _capsuleCard(context, args);
+    }
     final env = args is Map && args['env'] is String ? args['env'] as String : null;
     final schedule = request.tool.startsWith('schedule_');
     final title =
@@ -238,17 +246,6 @@ class _ApprovalCard extends StatelessWidget {
           'env_list_dir' => context.l10n.requestListFiles,
           'env_list' => context.l10n.requestListWorkspaces,
           'env_status' => context.l10n.requestCheckWorkspaceStatus,
-          'capsule_preview' ||
-          'capsule_capture' ||
-          'capsule_save' ||
-          'capsule_list' ||
-          'capsule_create' ||
-          'capsule_read' ||
-          'capsule_info' ||
-          'capsule_validate' ||
-          'capsule_write' ||
-          'capsule_edit' ||
-          'capsule_delete_file' ||
           'dry_run' ||
           'runtime_run' ||
           'file_list' ||
@@ -312,16 +309,6 @@ class _ApprovalCard extends StatelessWidget {
         'browser_click' ||
         'browser_press' ||
         'browser_type' => context.l10n.requestThisMaySubmitInformationOrChangeSomething,
-        'capsule_capture' => [
-          if (args case {'capture_device': final String name} when name.isNotEmpty)
-            context.l10n.approvalCaptureDevice(name),
-          context.l10n.approvalCapsuleCapture,
-        ].join(' '),
-        'capsule_save' => context.l10n.approvalCapsuleSave,
-        'capsule_create' ||
-        'capsule_write' ||
-        'capsule_edit' ||
-        'capsule_delete_file' => context.l10n.approvalCapsuleEdit,
         'runtime_run' when args is Map && args['script'] is Map => [
           context.l10n.approvalRuntime(
             jsonEncode(args['script']['read']),

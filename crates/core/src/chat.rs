@@ -245,7 +245,7 @@ struct SavedProjection {
 struct State {
     background: HashMap<Uuid, watch::Sender<bool>>,
     hold_reports: bool,
-    capsule_edits: HashMap<String, (u64, i64)>,
+    capsule_edits: HashMap<String, (u64, i64, String)>,
     queue: queue::Queue,
     // Ephemeral (message, socket) reservation, never a persisted pause.
     queue_edit: Option<(Uuid, Uuid)>,

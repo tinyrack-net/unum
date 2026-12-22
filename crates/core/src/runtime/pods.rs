@@ -100,7 +100,7 @@ fn checked_html(out: &Output) -> Result<&str> {
     );
     Ok(html)
 }
-type Files = BTreeMap<String, String>;
+pub(super) type Files = BTreeMap<String, String>;
 
 fn validate_source(code: &str, files: &Files) -> Result<()> {
     ensure!(code.is_empty() != files.is_empty(), "expected code or files");
@@ -449,6 +449,14 @@ fn summary(row: sqlx::any::AnyRow) -> Result<PodSummary> {
     })
 }
 
+pub(super) fn source_files(source: &PodSource) -> Files {
+    if source.files.is_empty() && !source.code.is_empty() {
+        Files::from([("view.js".into(), source.code.clone())])
+    } else {
+        source.files.clone()
+    }
+}
+
 fn source_row(row: sqlx::any::AnyRow) -> Result<PodSource> {
     Ok(PodSource {
         id: row.try_get("id")?,
@@ -671,49 +679,89 @@ impl Resources {
         Ok(result)
     }
 
-    // Apply the approved file delta only to the named base revision. put_pod
-    // locks that same revision again before it snapshots history and commits.
-    pub(super) async fn save_pod_files(&self, args: &Value, consent: bool) -> Result<PodSummary> {
-        if args.get("changes").is_none() && args.get("edits").is_none() {
-            return self.put_pod(serde_json::from_value(args.clone())?, consent).await;
-        }
-        let mut source = self.pod_source(super::field(args, "id")?).await?;
-        ensure!(args["revision"].as_i64() == Some(source.revision), Changed);
-        if let Some(title) = args.get("title") {
-            source.title = title.as_str().context("expected title")?.to_owned();
-        }
-        for (key, target) in [
-            ("description", &mut source.description),
-            ("icon", &mut source.icon),
-            ("color", &mut source.color),
-        ] {
-            if let Some(value) = args.get(key) {
-                *target = Some(value.as_str().context("expected card string")?.to_owned());
-            }
-        }
-        if let Some(edits) = args.get("edits") {
-            ensure!(args.get("changes").is_none(), "choose changes or edits");
-            if source.files.is_empty() {
-                let mut legacy = Files::from([("view.js".into(), source.code)]);
-                apply_edits(&mut legacy, edits)?;
-                source.code = legacy.remove("view.js").context("missing view.js")?;
-            } else {
-                apply_edits(&mut source.files, edits)?;
-            }
+    // Resolve the complete draft once. Never replay an approved patch on a fresh read.
+    pub(super) async fn prepare_save(&self, args: &Value) -> Result<(PodSource, Files, Option<String>)> {
+        let id = super::field(args, "id")?;
+        check_id(id)?;
+        let revision = args["revision"].as_i64().context("missing revision")?;
+        let mut before = Files::new();
+        let mut epoch = None;
+        let base = if revision == 0 {
+            None
         } else {
-            ensure!(!source.files.is_empty(), "single-module capsules use code or edits");
-            apply_changes(&mut source.files, &args["changes"])?;
-        }
-        self.put_pod(source, consent).await
+            let row=sqlx::query("SELECT id,title,description,icon,color,revision,code,files,epoch FROM capsule_projects WHERE id=$1")
+                .bind(id).fetch_optional(&self.db.pool).await?.context(Changed)?;
+            epoch = Some(row.try_get("epoch")?);
+            let old = source_row(row)?;
+            ensure!(revision == old.revision, Changed);
+            before = source_files(&old);
+            Some(old)
+        };
+        let source: PodSource = if args.get("changes").is_none() && args.get("edits").is_none() {
+            serde_json::from_value(args.clone())?
+        } else {
+            let mut source = base.context(Changed)?;
+            if let Some(title) = args.get("title") {
+                source.title = title.as_str().context("expected title")?.to_owned();
+            }
+            for (key, target) in [
+                ("description", &mut source.description),
+                ("icon", &mut source.icon),
+                ("color", &mut source.color),
+            ] {
+                if let Some(value) = args.get(key) {
+                    *target = Some(value.as_str().context("expected card string")?.to_owned());
+                }
+            }
+            if let Some(edits) = args.get("edits") {
+                ensure!(args.get("changes").is_none(), "choose changes or edits");
+                if source.files.is_empty() {
+                    let mut legacy = Files::from([("view.js".into(), source.code)]);
+                    apply_edits(&mut legacy, edits)?;
+                    source.code = legacy.remove("view.js").context("missing view.js")?;
+                } else {
+                    apply_edits(&mut source.files, edits)?;
+                }
+            } else {
+                ensure!(!source.files.is_empty(), "single-module capsules use code or edits");
+                apply_changes(&mut source.files, &args["changes"])?;
+            }
+            source
+        };
+        validate_source(&source.code, &source.files)?;
+        Ok((source, before, epoch))
+    }
+
+    #[cfg(test)]
+    async fn save_pod_files(&self, args: &Value, consent: bool) -> Result<PodSummary> {
+        let (source, _, epoch) = self.prepare_save(args).await?;
+        self.commit_save(source, consent, epoch.as_deref()).await
     }
 
     pub(crate) async fn put_pod(&self, source: PodSource, consent: bool) -> Result<PodSummary> {
+        self.commit_save(source, consent, None).await
+    }
+
+    pub(super) async fn commit_save(
+        &self,
+        source: PodSource,
+        consent: bool,
+        epoch: Option<&str>,
+    ) -> Result<PodSummary> {
         check_id(&source.id)?;
         let mut tx = self.db.pool.begin().await?;
         let saved = if source.revision == 0 {
             create(&mut tx, source, consent).await?
         } else {
             lock_pod(&mut tx, &source.id, source.revision, None).await?;
+            // Tool-only projects may be removed and recreated at the same revision.
+            if let Some(expected) = epoch {
+                let actual: String = sqlx::query_scalar("SELECT epoch FROM capsule_projects WHERE id=$1")
+                    .bind(&source.id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                ensure!(actual == expected, Changed);
+            }
             replace(&mut tx, source, true, consent).await?
         };
         tx.commit().await?;
@@ -1214,6 +1262,22 @@ mod tests {
         r.put_pod(source("view"), false).await?;
         assert_eq!(r.schedulable_capsules().await?, ["math"]);
         assert!(r.schedule_digest("view", None, &json!({})).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reviewed_save_cannot_follow_recreated_automation() -> Result<()> {
+        let r = resources().await?;
+        let args = json!({"capsule":"demo"});
+        r.manage("capsule_create", &args).await?;
+        let save = json!({"id":"demo","revision":1,"title":"New","code":"export default 1"});
+        let (draft, before, epoch) = r.prepare_save(&save).await?;
+        assert_eq!(before, super::super::project::initial_files());
+        assert_eq!(source_files(&draft)["view.js"], "export default 1");
+        r.remove_capsule("demo", false).await?;
+        r.manage("capsule_create", &args).await?;
+        assert!(r.commit_save(draft, true, epoch.as_deref()).await.unwrap_err().is::<Changed>());
+        assert!(!r.snapshot("demo").await?.has_view);
         Ok(())
     }
 

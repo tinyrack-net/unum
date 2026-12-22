@@ -10,7 +10,7 @@ Widget scene(String name) {
     throw ArgumentError('Unknown scene: $name. Try ${Scenario.all.map((s) => s.id).join(', ')}');
   }
   return LocaleScope(
-    notifier: LocaleController.preview(const Locale('en')),
+    notifier: LocaleController.preview(Locale(Uri.base.queryParameters['lang'] ?? 'en')),
     child: UnumApp(session: scenario.create()),
   );
 }
