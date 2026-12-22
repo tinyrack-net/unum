@@ -1,4 +1,7 @@
 import 'package:lucide_flutter/lucide_flutter.dart';
+
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -44,6 +47,14 @@ class _Api implements CoreApi {
 
   final revoked = <String>[];
   bool subagentsEnabled = true;
+  Completer<void>? holdReads;
+  final envEnabled = <String, bool>{};
+  @override
+  Future<EnvInfo> setEnvEnabled(String name, bool enabled) async {
+    envEnabled[name] = enabled;
+    return _env(name, enabled: enabled);
+  }
+
   final requests = <String>[];
   final online = <OnlineDevice>[];
   @override
@@ -54,12 +65,16 @@ class _Api implements CoreApi {
   }
 
   @override
-  Future<SubagentSettings> subagentSettings() async =>
-      SubagentSettings.fromJson({'enabled': subagentsEnabled});
+  Future<SubagentSettings> subagentSettings() async {
+    final enabled = subagentsEnabled;
+    await holdReads?.future;
+    return SubagentSettings.fromJson({'enabled': enabled});
+  }
+
   @override
   Future<SubagentSettings> updateSubagents({required bool enabled}) async {
     subagentsEnabled = enabled;
-    return subagentSettings();
+    return SubagentSettings.fromJson({'enabled': enabled});
   }
 
   @override
@@ -99,16 +114,15 @@ class _Session extends ChangeNotifier implements AppSession {
   @override
   bool developer = false;
   @override
-  Future<List<EnvInfo>> fetchEnvironments() async => [
-    for (final name in ['studio', 'long-environment-name-for-project-builds'])
-      EnvInfo.fromJson({
-        'name': name,
-        'state': 'connected',
-        'provider': 'node',
-        'hostname': 'workstation.local',
-        'description': 'Build · 개발 환경 · テスト',
-      }),
-  ];
+  Future<List<EnvInfo>> fetchEnvironments() async {
+    final snapshot = [
+      for (final name in ['studio', 'long-environment-name-for-project-builds'])
+        _env(name, enabled: api.envEnabled[name] ?? true),
+    ];
+    await api.holdReads?.future;
+    return snapshot;
+  }
+
   @override
   ServerStatus? status;
   @override
@@ -116,6 +130,33 @@ class _Session extends ChangeNotifier implements AppSession {
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }
+
+EnvInfo _env(String name, {required bool enabled}) => EnvInfo.fromJson({
+  'name': name,
+  'state': 'connected',
+  'provider': 'node',
+  'enabled': enabled,
+  'hostname': 'workstation.local',
+  'description': 'Build · 개발 환경 · テスト',
+});
+
+/// A background refresh is in flight until [_Api.holdReads] completes.
+Future<void> _changeRemotely(WidgetTester t, _Session session, String collection) async {
+  session.api.holdReads = Completer<void>();
+  session.activity.accept({
+    'type': 'snapshot',
+    'activities': [],
+    'resources': {
+      'instance_id': 'server',
+      'projects': 0,
+      'conversations': 0,
+      'collections': {collection: _version++},
+    },
+  });
+  await t.pump(const Duration(milliseconds: 200));
+}
+
+var _version = 1;
 
 Widget _app(Widget child) => MaterialApp(
   localizationsDelegates: appDelegates,
@@ -163,6 +204,48 @@ void main() {
       await t.pumpAndSettle();
       expect(session.api.subagentsEnabled, enabled);
     }
+  });
+
+  testWidgets('delegation switch stays usable during a background refresh and keeps the change', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    session.activity.resources.reload = null;
+    await t.pumpWidget(_app(SubagentsPage(session: session)));
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(SubagentsPage)).l10n;
+    await _changeRemotely(t, session, 'settings');
+    expect(t.widget<TRSwitch>(find.byType(TRSwitch)).disabled, isFalse);
+    await t.tap(find.text(l.agentsEnable));
+    await t.pump();
+    expect(session.api.subagentsEnabled, isFalse);
+    // The stale read started before the change and must not restore it.
+    session.api.holdReads!.complete();
+    await t.pumpAndSettle();
+    expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isFalse);
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isFalse);
+  });
+
+  testWidgets('environment switch stays usable during a background refresh and keeps the change', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    session.activity.resources.reload = null;
+    await t.pumpWidget(_app(EnvironmentsPage(session: session, onUnauthorized: () => fail('unauthorized'))));
+    await t.pumpAndSettle();
+    await _changeRemotely(t, session, 'envs');
+    final studio = find.byType(TRSwitch).first;
+    expect(t.widget<TRSwitch>(studio).disabled, isFalse);
+    await t.tap(studio);
+    await t.pump();
+    expect(session.api.envEnabled, {'studio': false});
+    session.api.holdReads!.complete();
+    await t.pumpAndSettle();
+    expect(t.widget<TRSwitch>(studio).checked, isFalse);
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(t.widget<TRSwitch>(studio).checked, isFalse);
+    expect(t.widget<TRSwitch>(find.byType(TRSwitch).last).checked, isTrue);
   });
 
   for (final locale in ['ko', 'ja', 'en']) {

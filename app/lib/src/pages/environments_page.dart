@@ -32,8 +32,10 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
   List<EnvInfo>? _envs;
   String? _error;
   String? _busy;
-  bool _loading = false;
-  bool get _idle => !_loading && _busy == null;
+  // Reads never lock the controls. Each change instead supersedes reads
+  // already in flight so they cannot overwrite the saved state.
+  int _generation = 0;
+  bool get _idle => _busy == null;
   List<OnlineDevice> _online = [];
 
   VoidCallback? _updateAction(EnvInfo env) {
@@ -63,9 +65,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
     _envs = widget.session.queries.peek(Queries.envs);
     _online = widget.session.queries.peek(Queries.devices) ?? [];
     watchResources(widget.session, {'envs', 'sessions'}, () async {
-      if (!_idle) throw const RetryResource();
-      await _refresh();
-      if (_error != null) throw const RetryResource();
+      if (!_idle || !await _refresh() || _error != null) throw const RetryResource();
     });
     _refresh();
   }
@@ -78,30 +78,39 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
     }
   }
 
-  Future<void> _refresh() async {
-    if (!mounted || !_idle) return;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  /// Returns false when a later read or change superseded this one.
+  Future<bool> _refresh() async {
+    if (!mounted || !_idle) return false;
+    final generation = ++_generation;
+    bool stale() => !mounted || generation != _generation;
+    setState(() => _error = null);
     try {
       final envs = await widget.session.fetchEnvironments();
-      if (!mounted) return;
+      if (stale()) return false;
       setState(() => _envs = envs);
       await _loadHosts();
-      if (!mounted) return;
+      if (!mounted || stale()) return false;
       widget.session.onScenario(context, 'env.create', _create);
       if (envs.isNotEmpty) {
         widget.session.onScenario(context, 'env.edit', () => _edit(envs.first));
         widget.session.onScenario(context, 'env.delete', () => _delete(envs.first));
       }
     } on ApiException catch (e) {
-      if (e.unauthorized) return widget.onUnauthorized();
+      if (stale()) return false;
+      if (e.unauthorized) {
+        widget.onUnauthorized();
+        return false;
+      }
       _toast(e.message, error: true);
-    } finally {
-      if (mounted) setState(() => _loading = false);
     }
+    return true;
   }
+
+  void _begin(String env) => setState(() {
+    _busy = env;
+    _generation++;
+    _error = null;
+  });
 
   Future<void> _loadHosts() async {
     try {
@@ -114,10 +123,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
 
   Future<void> _run(String env, Future<String> Function() action) async {
     if (!_idle) return;
-    setState(() {
-      _busy = env;
-      _error = null;
-    });
+    _begin(env);
     try {
       _toast(await action());
     } on ApiException catch (e) {
@@ -167,10 +173,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
 
   Future<void> _toggle(EnvInfo env, bool enabled) async {
     if (!_idle) return;
-    setState(() {
-      _busy = env.name;
-      _error = null;
-    });
+    _begin(env.name);
     try {
       final saved = await _api.setEnvEnabled(env.name, enabled);
       if (mounted) {
