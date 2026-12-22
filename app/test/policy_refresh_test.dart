@@ -92,11 +92,14 @@ void main() {
     );
   }
 
-  testWidgets('Reset returns Ask without exceptions to Auto only after confirmation', (tester) async {
+  testWidgets('Reset returns Ask without exceptions to Allow all only after confirmation', (tester) async {
     final session = _Session();
     await tester.pumpWidget(_app(PolicySettings(session: session)));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Advanced permissions'));
+    final advanced = find.text('Advanced permissions');
+    await tester.ensureVisible(advanced);
+    await tester.pumpAndSettle();
+    await tester.tap(advanced);
     await tester.pumpAndSettle();
     final reset = find.text('Reset permissions');
     await tester.ensureVisible(reset);
