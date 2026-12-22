@@ -355,7 +355,7 @@ fn setup_provider(
         }
         input.api_key = app.args.llm_api_key.clone();
     }
-    providers::prepare(Uuid::new_v4(), input)
+    providers::prepare(Uuid::new_v4(), input, None)
 }
 
 async fn stop_subagent(State(app): State<AppState>, _: Authed, Path(id): Path<Uuid>) -> ApiResult<bool> {
@@ -707,7 +707,7 @@ pub(crate) async fn profile_llm(
     }
     .ok_or_else(|| anyhow::anyhow!("Configure a model for this agent"))?;
     let model = profile.model.as_ref().map_or(&provider.model, |m| &m.model);
-    Ok(LlmClient::provider(provider, &app.vault, conversation).for_model(&app.models, model.clone(), None))
+    Ok(LlmClient::for_model(provider, &app.vault, conversation, &app.models, model.clone(), None))
 }
 
 /// The client for a conversation's next turn, by id, and the route to save.
@@ -773,11 +773,7 @@ async fn resolve_model(
     let app = app.clone();
     Ok((
         move |id| {
-            LlmClient::provider(&connection, &app.vault, id).for_model(
-                &app.models,
-                model.clone(),
-                override_window,
-            )
+            LlmClient::for_model(&connection, &app.vault, id, &app.models, model.clone(), override_window)
         },
         route,
     ))
@@ -1181,8 +1177,14 @@ async fn chat_session(
                     && let Some(saved) = &opened.usage
                 {
                     let route = conv.route();
-                    if route.is_none_or(|r| {
-                        r.model != saved.model || r.context_window.is_some_and(|w| w != saved.window)
+                    // A settings edit or fresh discovery can change the window or just its source.
+                    let settings = app.store.llm().await.ok();
+                    let current = settings.as_ref().and_then(|s| s.route(route.as_ref()));
+                    if current.is_none_or(|(p, model, configured)| {
+                        route.as_ref().is_none_or(|r| r.provider != p.id)
+                            || model != saved.model
+                            || app.models.for_provider(p, &model, configured)
+                                != (saved.window, saved.window_source)
                     }) {
                         opened.usage = None;
                     }

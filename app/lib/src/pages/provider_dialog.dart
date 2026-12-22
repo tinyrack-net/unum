@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:intl/intl.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +12,7 @@ import '../settings_framework.dart';
 import '../widgets.dart';
 import '../loading.dart';
 import 'provider_headers.dart';
+import 'provider_window.dart';
 
 class ProviderDialog extends StatefulWidget {
   const ProviderDialog({
@@ -43,6 +46,8 @@ class _ProviderDialogState extends State<ProviderDialog> {
   late final model = TextEditingController(text: saved?.model);
   final keyField = TextEditingController();
   final headers = <ProviderHeader>[];
+  late final overrides = <String, int>{...?saved?.modelOverrides};
+  bool get limitsChanged => !mapEquals(overrides, saved?.modelOverrides ?? const <String, int>{});
   bool busy = false, loading = false;
   String? error;
   List<String> models = [];
@@ -70,6 +75,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
       preset = next;
       url.text = preset.baseUrl;
       model.clear();
+      overrides.clear();
       keyField.clear();
       for (final h in headers) {
         h.dispose();
@@ -99,6 +105,41 @@ class _ProviderDialogState extends State<ProviderDialog> {
       }
     } finally {
       if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> editLimit([String? id]) async {
+    final current = model.text.trim();
+    final result = await showTREditor<(String, int?)>(
+      context: context,
+      builder: (_) => ProviderWindowEditor(
+        initialModel: id ?? (overrides.containsKey(current) ? '' : current),
+        overrides: overrides,
+        automatic: canLoad ? saved!.automaticWindows : const {},
+        models: {if (current.isNotEmpty) current, if (canLoad) ...models},
+        discover: id == null && canLoad && models.isEmpty ? discover : null,
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      final (modelId, window) = result;
+      if (window == null) {
+        overrides.remove(modelId);
+      } else {
+        overrides[modelId] = window;
+      }
+    });
+  }
+
+  bool get canLoad => saved != null && !replacing && !urlChanged;
+
+  Future<List<String>> discover() async {
+    final queries = widget.session.queries;
+    try {
+      return await queries.fetch(queries.models(saved!.id), staleTime: const Duration(minutes: 5));
+    } on ApiException catch (e) {
+      if (e.unauthorized && mounted) await widget.session.unauthorized();
+      rethrow;
     }
   }
 
@@ -139,6 +180,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
       keepCredentials: keep,
       apiKey: key.isEmpty ? null : key,
       headers: values,
+      modelOverrides: limitsChanged ? overrides : null,
     );
     await submit(() => widget.session.api.saveProvider(input, id: saved?.id));
   }
@@ -164,7 +206,8 @@ class _ProviderDialogState extends State<ProviderDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final canLoad = saved != null && !replacing && !urlChanged;
+    final l = context.l10n;
+    final numbers = NumberFormat.decimalPattern(l.localeName);
     return AppEditor(
       title: Text(saved == null ? context.l10n.providerAdd : context.l10n.providerEdit),
       content: Column(
@@ -245,7 +288,6 @@ class _ProviderDialogState extends State<ProviderDialog> {
                   variant: TRTextVariant.bodySm,
                   color: TRTextColor.muted,
                 ),
-              ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(() => error = null)),
             ],
           ),
           TRSettingsForm(
@@ -289,6 +331,29 @@ class _ProviderDialogState extends State<ProviderDialog> {
                 ),
             ],
           ),
+          TRCollapsible(
+            key: const ValueKey('provider-advanced'),
+            trigger: Text(l.providerAdvanced),
+            content: TRDividedRows(
+              children: [
+                TRText(l.providerWindows),
+                for (final entry in overrides.entries)
+                  TRNavigationRow(
+                    label: Text(entry.key, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    description: Text(l.providerWindowCount(numbers.format(entry.value))),
+                    onPressed: () => editLimit(entry.key),
+                  ),
+                TRNavigationRow(
+                  key: const ValueKey('provider-add-window'),
+                  leading: const Icon(LucideIcons.plus),
+                  label: Text(l.providerAddWindow),
+                  onPressed: editLimit,
+                ),
+                TRText(l.providerWindowsHint, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+                ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(() => error = null)),
+              ],
+            ),
+          ),
           if (widget.canRemove)
             TRButton(
               intent: TRIntent.danger,
@@ -301,7 +366,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
       ),
 
       busy: busy,
-      changed: headers.isNotEmpty || preset.id != (saved?.preset ?? 'custom'),
+      changed: limitsChanged || headers.isNotEmpty || preset.id != (saved?.preset ?? 'custom'),
       fields: {
         name: saved?.name ?? '',
         url: saved?.baseUrl ?? preset.baseUrl,
