@@ -11,12 +11,14 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../device/feature.dart';
 import 'local_server_settings.dart';
-import 'local_mcp.dart';
 import '../device/this_computer.dart';
 import '../notifications/settings_section.dart';
 import '../session.dart';
 import '../settings.dart';
 import '../widgets.dart';
+import '../router.dart';
+
+import 'package:go_router/go_router.dart';
 
 /// Settings → This device: what this app offers, drawn from the platform's
 /// feature registry.
@@ -68,14 +70,19 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
         heading: const SettingsHeading.category(SettingsCategory.thisDevice),
         error: _error,
         children: [
-          ValueListenableBuilder<bool>(
-            valueListenable: widget.session.groupTools,
-            builder: (context, checked, _) => TRSettingsForm(
+          ListenableBuilder(
+            listenable: Listenable.merge([widget.session.groupTools, widget.session.pageTurns]),
+            builder: (context, _) => TRSettingsForm(
               children: [
                 ?LanguagePicker.choice(context),
                 TRNavigationRow.toggle(
+                  label: Text(context.l10n.chatPageTurns),
+                  checked: widget.session.pageTurns.value,
+                  onChanged: widget.session.setPageTurns,
+                ),
+                TRNavigationRow.toggle(
                   label: Text(context.l10n.chatGroupTools),
-                  checked: checked,
+                  checked: widget.session.groupTools.value,
                   onChanged: widget.session.setGroupTools,
                 ),
               ],
@@ -126,10 +133,17 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
               ),
             ),
           if (device.computer case final c? when c.enabled) ...[
-            LocalMcpSection(computer: c, name: c.name!),
-            for (final d in c.distributions)
-              if (c.wslEnabled(d.id))
-                LocalMcpSection(key: ValueKey(d.id), computer: c, name: d.name, id: d.id),
+            // Commands for this computer are managed with every other MCP service.
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.plug),
+                  label: Text(context.l10n.mcpLocalLink),
+                  description: Text(context.l10n.mcpLocalLinkHint),
+                  onPressed: () => context.go(Routes.settingsCategory(SettingsCategory.mcp)),
+                ),
+              ],
+            ),
             if (c.discoveryError case final error?) ErrorAlert(error),
             if (c.distributions.isNotEmpty)
               Section(

@@ -126,7 +126,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     // Rebase the centered slivers at the match, not an estimated pixel offset.
     // The row need not have been laid out (or even built) before navigation.
     _match = item;
-    _anchor = null;
+    _pageTurn = null;
     _following.value = false;
     _scroll.restoreOffset = null;
   }
@@ -136,9 +136,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   _Link _link = _Link.connecting;
   // Leave the old offset intact while layout measures the new turn. Otherwise
   // idle tail correction reaches the destination before animateTo can start.
-  bool _pendingSendScroll = false;
+  Object? _pendingSendScroll;
   late final _scroll = TranscriptController(
-    follow: () => _following.value && !_pendingSendScroll,
+    follow: () => _following.value && _pendingSendScroll == null,
     live: () => _running && _items.lastOrNull is _AssistantItem,
   );
   final _following = ValueNotifier(true);
@@ -147,9 +147,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   // Inspection and text selection can pause following even at the tail.
   void _updateJump() => _showJump.value = !_following.value && !_scroll.atTail;
 
-  // Only a locally submitted question gets a viewport. Replayed history
-  // continues to open at its real end, without any trailing blank space.
-  _UserItem? _anchor;
+  // Only a live question gets a viewport; history opens at its real end.
+  // The absolute user turn survives object replacement and older-page inserts.
+  // This is layout state, independent of whether the reader is following.
+  int? _pageTurn;
+  int get _nextTurn => _turnStart + _items.whereType<_UserItem>().length;
   bool _running = false;
   TurnActivity? _activity;
 
@@ -292,6 +294,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (!accepted && update && pending.draft == _current) {
       _input.value = _current.value;
       _items.remove(pending.item);
+      if (_pageTurn == pending.turn) _pageTurn = null;
     }
   }
 
@@ -627,7 +630,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     unawaited(_resolveSummary(id));
     _resultSeq = 0;
     setState(() {
-      _anchor = null;
+      _pendingSendScroll = null;
+      _pageTurn = null;
       _rejected = null;
       _match = null;
       _seeking = false;
@@ -707,13 +711,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
   }
 
-  void _scrollToBottom({_UserItem? sent}) {
-    if (sent != null) _pendingSendScroll = true;
+  void _scrollToBottom({bool sent = false}) {
+    final ticket = sent ? Object() : null;
+    _pendingSendScroll = ticket;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (sent != null) {
-        _pendingSendScroll = false;
-        if (!identical(sent, _anchor)) return;
-      }
+      if (_pendingSendScroll != ticket) return;
+      _pendingSendScroll = null;
       if (!mounted || !_scroll.hasClients || !_following.value) return;
       final pos = _scroll.position;
       // A long animated jump targets a stale estimate when large, unbuilt
@@ -724,8 +727,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       } else if (pos.extentAfter > 0) {
         _scroll.animateTo(
           pos.maxScrollExtent,
-          duration: sent == null ? TRMotion.normal : TRMotion.normal * 2,
-          curve: sent == null ? TRMotion.standard : Curves.easeInOutCubic,
+          duration: sent ? TRMotion.normal * 2 : TRMotion.normal,
+          curve: sent ? Curves.easeInOutCubic : TRMotion.standard,
         );
       }
     });
@@ -819,15 +822,17 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           if (accepted || _checkingAdd) _finishAdd(accepted: accepted);
         case QueueApplied(:final id, :final item):
           if (id == _adding?.message.id) _finishAdd(accepted: true);
+          _pageTurn = _nextTurn;
           _items.add(_fromTranscript(item));
-          _anchor = null;
           _running = true;
           _meter.invalidatePreview();
           _savedModel = ModelSelection.restore([item]) ?? _savedModel;
           _pendingModel = null;
         case Opened(:final items, :final running):
           _checkApplied(e);
-          _anchor = null;
+          // A refresh of the current turn must not drop its reserved space or
+          // rebase the scroll coordinates. Never inherit it on a later turn.
+          final samePage = _turnStart == e.turnStart && _itemStart == e.itemStart && _snapshotStart == null;
           _rejected = null;
           _stopping = false;
           _reconcileSend(items, e.turnStart);
@@ -853,7 +858,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             ..addAll(items.map(_fromTranscript));
           // Lay out the newest turn first. Keep the same origin while reading
           // a cached page, even if its refresh appends another turn.
-          if (_following.value || _origin == null || _origin! >= _items.length) {
+          if (_pageTurn != null && _pageTurn != _nextTurn - 1) _pageTurn = null;
+          final keepOrigin = _pageTurn != null && samePage && (_origin == null || _origin! < _items.length);
+          if (!keepOrigin && (_following.value || _origin == null || _origin! >= _items.length)) {
             final newest = _items.lastIndexWhere((item) => item is _UserItem);
             _origin = newest > 0 ? newest : null;
           }
@@ -979,6 +986,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           _finishSend(accepted: false);
           if (otherDraft) return;
           if (_loading) {
+            _pageTurn = null;
             _items.clear();
             _origin = null;
             _snapshotStart = null;
@@ -1022,13 +1030,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         attachments: _current.submit(text),
         steer: steer,
       );
-      setState(
-        () => _adding = (
-          draft: _current,
-          message: message,
-          turn: _turnStart + _items.whereType<_UserItem>().length,
-        ),
-      );
+      setState(() => _adding = (draft: _current, message: message, turn: _nextTurn));
       _write((conn) => conn.queueAdd(message));
       return;
     }
@@ -1057,16 +1059,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (!_draft.ready) return;
     final files = _current.submit(original);
     final item = _UserItem(text, files);
-    _sending = (
-      draft: _current,
-      item: item,
-      original: original,
-      turn: _turnStart + _items.whereType<_UserItem>().length,
-    );
+    _sending = (draft: _current, item: item, original: original, turn: _nextTurn);
     setState(() {
       _rejected = null;
       _seeking = false;
-      _anchor = item;
+      _pageTurn = _sending!.turn;
       _items.add(item);
       _activity = null;
       _running = true;
@@ -1074,7 +1071,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     });
     _meter.invalidatePreview();
     _write((conn) => conn.send(text, selection: _pendingModel, attachments: files));
-    _scrollToBottom(sent: item);
+    _scrollToBottom(sent: true);
   }
 
   void _write(void Function(ChatConnection) write) {
@@ -1269,7 +1266,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           following: _following,
                           running: _running,
                           online: _synced,
-                          anchor: _anchor,
+                          pageTurn: _pageTurn,
                           activity: _activity,
                           responder: this,
                           conversation: _open,

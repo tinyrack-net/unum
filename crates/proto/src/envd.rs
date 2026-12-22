@@ -12,6 +12,62 @@ use uuid::Uuid;
 pub const ENVD_PATH: &str = "/envd/connect";
 /// Older hubs reject unknown Hello fields. Opt in during the WebSocket upgrade.
 pub const MCP_CAPABILITY: &str = "x-unum-mcp";
+/// The hub can read and replace local MCP settings and accepts catalog updates.
+pub const MCP_CONFIG_CAPABILITY: &str = "x-unum-mcp-config";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalServerState {
+    /// Tools are cached and offered.
+    Ready,
+    /// Turned off in the settings.
+    Off,
+    /// Discovery failed; see `error`.
+    Error,
+    /// Enabled but not discovered yet (for example, WSL waits for a refresh).
+    Unchecked,
+}
+
+/// Per-server summary. Launch settings are only returned by [`Op::McpGet`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalServer {
+    pub name: String,
+    /// `stdio` or `http`.
+    pub transport: String,
+    pub state: LocalServerState,
+    #[serde(default)]
+    pub tools: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Settings as stored by envd (`mcpServers` entries) with their status.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalMcpConfig {
+    pub servers: serde_json::Map<String, serde_json::Value>,
+    pub status: Vec<LocalServer>,
+    /// False when settings were supplied on stdin and cannot be saved.
+    pub writable: bool,
+    /// Where envd keeps the settings, for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// Changes apply atomically. Changed or refreshed servers are tested first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LocalMcpUpdate {
+    /// Added or replaced entries (`mcpServers` format).
+    #[serde(default)]
+    pub set: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+    /// Rediscover tools of these unchanged servers.
+    #[serde(default)]
+    pub refresh: Vec<String>,
+    /// Save even when a changed server fails to start; it is shown with its error.
+    #[serde(default)]
+    pub allow_errors: bool,
+}
 
 /// Only public descriptors cross the pairing connection, never launch settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +89,12 @@ pub struct Hello {
     pub env_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<LocalTool>,
+    /// Only sent after [`MCP_CONFIG_CAPABILITY`] negotiation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<LocalServer>,
+    /// Accepts [`Op::McpGet`] and [`Op::McpUpdate`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_config: bool,
     pub envd_version: String,
     #[serde(default)]
     pub write_bytes: bool,
@@ -52,7 +114,15 @@ pub struct Hello {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EnvdToHub {
     Hello(Hello),
-    Response { id: Uuid, result: OpResult },
+    Response {
+        id: Uuid,
+        result: OpResult,
+    },
+    /// The local MCP catalog changed. Sent before the response that caused it.
+    Catalog {
+        mcp: Vec<LocalTool>,
+        mcp_servers: Vec<LocalServer>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +136,8 @@ pub enum HubToEnvd {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     McpCall { server: String, tool: String, arguments: serde_json::Value },
+    McpGet,
+    McpUpdate(LocalMcpUpdate),
     Exec(ExecRequest),
     ReadBytes { path: String },
     WriteBytes { path: String, data: String },
@@ -112,6 +184,7 @@ pub enum OpResult {
 pub enum OpValue {
     Bytes { data: String },
     McpResult { result: serde_json::Value },
+    McpConfig(LocalMcpConfig),
     Exec(ExecResult),
     File { content: String, truncated: bool },
     Dir { entries: Vec<DirEntry> },

@@ -8,9 +8,11 @@
     scripts/dev-deploy.sh
     uv run scripts/ui/mcp.py http://localhost:7000 <out-dir>
 
-Adds a token server and an OAuth server through the UI (the sign-in opens in
-a popup that the test authorization server approves at once), then lets the
-agent add a server and connects it from the chat card.
+Lists a read-only service from an older envd, adds a token server and an
+OAuth server through the add page (the sign-in opens in a popup that the test
+authorization server approves at once), then lets the agent add a server and
+connects it from the chat card. Editing environment services is covered by
+the widget tests and the desktop integration test.
 """
 
 import asyncio
@@ -102,13 +104,17 @@ async def main():
             f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"
             f"localStorage.setItem('flutter.core.token', JSON.stringify('{token}'));"
         )
-        await page.goto(BASE + "/settings/mcp")
-        await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
-        await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
-        await page.wait_for_timeout(2000)
-        check(await has(page, "No servers yet"), "empty MCP page")
+        async def settings():
+            # A full navigation restarts the app, and with it the semantics tree.
+            await page.goto(BASE + "/settings/mcp")
+            await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=30000)
+            await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
+            await page.wait_for_timeout(2000)
 
-        check(await has(page, 'local_echo'), 'environment tools visible without a remote MCP')
+        await settings()
+        # An envd without the settings capability still lists its tools, read-only.
+        check(await has(page, r'^fixture'), 'environment service visible without a remote MCP')
+        check(not await has(page, "No servers yet"), "the list is not empty")
         for width in (1280,390):
             await page.set_viewport_size({'width':width,'height':900})
             for scheme in ('light','dark'):
@@ -116,41 +122,59 @@ async def main():
                 await page.wait_for_timeout(350)
                 await shot(page, f'local-mcp-{width}-{scheme}')
         await page.set_viewport_size({'width':1280,'height':900})
+        await sem(page).get_by_role('button', name=re.compile(r'^fixture')).first.click()
+        check(await wait(page, 'runs an older Unum', 5) and await has(page, 'local_echo'),
+              'an older envd explains why it cannot be edited')
+        await settings()
 
-        # The empty card is a separate target, not a button spanning
-        # the surrounding security guidance or local tool inventory.
-        empty = sem(page).get_by_role('button', name=re.compile(r'^Add server\s+No servers yet\.$'))
-        await empty.click()
-        await page.wait_for_timeout(800)
-        await fill(page, 0, "Tokens")
-        await fill(page, 1, f"{HOST}/token/mcp")
-        await sem(page).get_by_role("button", name=re.compile("Sign in with an account")).last.click()
-        await page.wait_for_timeout(600)
-        await sem(page).get_by_role("button", name=re.compile("^Access token")).last.click()
-        await page.wait_for_timeout(600)
-        await fill(page, 2, "test-token-123")
+        async def choose(label: str):
+            for role in ("radio", "button"):
+                target = sem(page).get_by_role(role, name=re.compile("^" + re.escape(label)))
+                if await target.count():
+                    await target.last.click()
+                    await page.wait_for_timeout(400)
+                    return
+            (OUT / "aria-options.txt").write_text(await sem(page).aria_snapshot())
+            check(False, f"option {label}")
+
+        async def add(name: str, url: str):
+            await sem(page).get_by_role("button", name="Add server", exact=True).first.click()
+            await page.wait_for_timeout(800)
+            await choose("Internet")
+            # Typing an address keeps "Internet" and suggests a name; a typed name wins.
+            await fill(page, 0, url)
+            await page.wait_for_timeout(300)
+            check(await sem(page).get_by_role("radio", name=re.compile("^Internet")).is_checked(),
+                  "typing an address keeps Internet")
+            await sem(page).get_by_role("textbox", name=re.compile("^Name")).fill(name)
+            await page.wait_for_timeout(300)
+
+        await add("Tokens", f"{HOST}/token/mcp")
+        await choose("API key or token")
+        token_box = sem(page).get_by_role("textbox", name=re.compile("^Token"))
+        await token_box.fill("test-token-123")
+        await page.wait_for_timeout(300)
         await shot(page, "01-add-token")
         await sem(page).get_by_role("button", name="Add", exact=True).click()
-        check(await wait(page, r"\d+ tools", 5), "token server connected with its tools")
+        check(await wait(page, r"Tools \([1-9]\d*\)", 10), "token server connected with its tools")
 
-        permissions = sem(page).get_by_role('button', name='Permissions', exact=True).last
+        permissions = sem(page).get_by_role('button', name=re.compile('^Permissions Choose')).last
         await permissions.click(timeout=3500)
         check(await wait(page, 'Service permission', 4), 'permissions are attached to the connected service')
         await shot(page, '01b-service-permissions')
         await permissions.click(timeout=3500)
 
-        # OAuth server: sign-in opens in a popup.
-        await sem(page).get_by_role("button", name="Add server", exact=True).click()
-        await page.wait_for_timeout(800)
-        await fill(page, 0, "Accounts")
-        await fill(page, 1, f"{HOST}/oauth/mcp")
+        # OAuth server (the default): sign-in opens in a popup.
+        await settings()
+        await add("Accounts", f"{HOST}/oauth/mcp")
         async with ctx.expect_page() as popup_info:
             await sem(page).get_by_role("button", name="Add", exact=True).click()
         popup = await popup_info.value
         await popup.wait_for_load_state()
-        check("is connected" in await popup.content() or popup.is_closed(), "the sign-in popup finishes")
-        check(await wait(page, r"Accounts", 5) and await wait(page, r"\d+ tools", 30), "oauth server connected")
-        await page.wait_for_timeout(1500)
+        popup_text = "" if popup.is_closed() else await popup.content()
+        check("is connected" in popup_text or popup.is_closed(), "the sign-in popup finishes")
+        check(await wait(page, r"Accounts", 5) and await wait(page, r"Tools \([1-9]\d*\)", 30), "oauth server connected")
+        await settings()
         await shot(page, "02-servers")
         servers = c.get(f"{BASE}/api/mcp", headers=h).json()
         check(sorted(s["status"] for s in servers) == ["connected", "connected"], f"both servers connected ({[s['status'] for s in servers]})")
@@ -166,7 +190,11 @@ async def main():
         add = json.dumps({"title": "Echo", "url": f"{HOST}/token/mcp", "auth": "token"})
         await page.keyboard.type(f"Add Echo @call mcp_add {add} @say {{{{last}}}}")
         await page.keyboard.press("Enter")
-        check(await wait(page, r"Connect Echo", 60), "connect card shown")
+        ok = await wait(page, r"Connect Echo", 60)
+        if not ok:
+            # The semantics tree shows where the chat stopped.
+            (OUT / "aria-card.txt").write_text(await sem(page).aria_snapshot())
+        check(ok, "connect card shown")
         await shot(page, "03-connect-card")
         boxes = sem(page).get_by_role("textbox")
         await boxes.nth(0).click()

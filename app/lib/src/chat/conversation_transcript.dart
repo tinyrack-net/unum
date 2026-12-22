@@ -51,7 +51,7 @@ class _ConversationTranscript extends StatefulWidget {
     this.loadOlder,
     this.running = false,
     this.online = false,
-    this.anchor,
+    this.pageTurn,
     this.activity,
     this.responder,
     this.conversation,
@@ -73,7 +73,7 @@ class _ConversationTranscript extends StatefulWidget {
   final bool seeking;
   final bool loadingOlder, olderFailed;
   final VoidCallback? loadOlder;
-  final _UserItem? anchor;
+  final int? pageTurn;
   final TurnActivity? activity;
   final RequestResponder? responder;
   final String? conversation;
@@ -110,9 +110,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-    valueListenable: widget.session.groupTools,
-    builder: (context, grouped, _) => _transcript(context, grouped),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([widget.session.groupTools, widget.session.pageTurns]),
+    builder: (context, _) => _transcript(context, widget.session.groupTools.value),
   );
 
   bool _checkPending = false;
@@ -311,7 +311,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         savedPods[saved.id] = saved;
       }
       final prev = i > 0 ? items[i - 1] : null;
-      final anchored = identical(item, widget.anchor);
+      final anchored = item is _UserItem && turn == widget.pageTurn && widget.session.pageTurns.value;
       if (prev != null) {
         // The floating header is transparent. Keep the previous turn outside
         // the viewport while the new prompt rests at the normal top inset.
@@ -431,6 +431,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     final start = anchorIndex;
     return LayoutBuilder(
       builder: (context, constraints) {
+        final available = constraints.deflate(padding).maxHeight;
         final content = start == null
             ? rows
             : [
@@ -454,7 +455,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         final extents = <TranscriptExtent>[
           for (var i = 0; i < content.length; i++)
             if (i == start)
-              TranscriptExtent(constraints.deflate(padding).maxHeight)
+              TranscriptExtent(available)
             else if (sources[i] case final item?)
               _heights[item] ??= TranscriptExtent(_estimate(item, width, font))
             else
@@ -464,6 +465,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
                     : TRSpacing.twoExtraLarge,
               ),
         ];
+        widget.scroll.page = start == null ? null : (row: extents[start], available: available);
         if (widget.itemStart == 0 && widget.snapshotStart == null) {
           return ListView.custom(
             controller: widget.scroll,

@@ -195,12 +195,15 @@ your own volume if needed. Existing Docker containers, images and volumes are
 not adopted or deleted: stop any old sandbox-1 and migrate its files and pairing
 before enabling the bundled one. Do not use compose down -v to upgrade.
 
-### Local MCP on a desktop
+### MCP services in environments
 
-In **Settings → This device**, enable **Use this computer** for the current
-server. Under the native computer or a WSL distribution, choose **Add server**
-or **Import JSON**. Imports merge by name, replacing matching entries. For
-example (replace the executable with one installed in the target environment):
+**Settings → MCP** lists internet services and the stdio (or local HTTP)
+servers of every connected environment in one list. **Add server** asks where
+the service runs (the internet or an environment), then accepts a pasted
+address, command line (leading `NAME=value` words become variables) or
+`mcpServers` JSON. A pasted document offers each entry; same-name entries are
+replaced. For example (replace the executable with one installed in the target
+environment):
 
 ```json
 {
@@ -214,12 +217,18 @@ example (replace the executable with one installed in the target environment):
 }
 ```
 
-**Test and save** runs the command as your OS user, discovers tools, then
-reconnects that environment. Trust the program and its tool descriptions and
-results: they can expose private data. Use an executable, not a shell command
-line. Optional fields include `cwd` and `enabled`. Native environments also accept
-Streamable HTTP (`{"url":"http://localhost:8000/mcp"}`); WSL supports stdio only.
-Use the switch to disable a server or the menu to edit, delete or reload tools.
+Connecting an environment already grants full control of it, so any signed-in
+client can add, edit, turn off or remove its servers through the server
+(`GET/PATCH /api/envs/{name}/mcp`); no further consent on the device is asked.
+envd owns the file and applies each change: changed servers are started as your
+OS user and must list their tools before the file is written (**Save anyway**
+keeps a failing entry), and unchanged servers keep running. Trust the program
+and its tool descriptions and results: they can expose private data. Use an
+executable, not a shell command line. Optional fields include `cwd` and
+`enabled`. Native environments also accept Streamable HTTP
+(`{"url":"http://localhost:8000/mcp"}`); WSL supports commands only. An
+environment that is off or disconnected keeps its last list, read-only. An
+older envd shows its tools without settings until it is updated.
 
 Code mode uses the same disposable worker and catalog. Inline programs and each
 capsule tool declare an exact `calls` list. Use `await tools.call(name, args)` (in a
@@ -248,24 +257,28 @@ wrapper, determines approvals, execution and history labels. Local MCP
 runs. A project adds instructions and skills and defaults shell and file operations to
 its folder. Explicit environment targets override that default; other hosts never
 inherit the project path. Runtime, notes and scheduling tools remain global. Service policies and approvals
-still apply. The server receives tool metadata, arguments and results over the
-existing envd connection, not launch settings. Other clients can view published
-tools under **MCP**, but cannot configure local commands through the MCP API.
+still apply. Launch settings, including variable values, pass through the
+server to the clients that edit them. Prefer `${env:NAME}` references to
+literal secrets.
 
-Settings are plain JSON in the desktop application support directory under
-`mcp/`, scoped to the pairing. Protect that directory and any backups. The
-catalog is separate. A whole stdio `env` value of `${env:NAME}` reads the native
-process environment or the target WSL process environment at launch. Interactive
-shell profiles are not sourced. Missing variables fail the test or call. No
-substitution occurs in commands, arguments or URLs. Internal `ENVD_*` names are
-reserved. Local settings are not stored in Vault.
+envd stores the settings as plain JSON: `unum/envd/mcp.json` under
+`$XDG_CONFIG_HOME` (default `~/.config`; `%APPDATA%` on Windows), or the
+desktop application support directory under `mcp/`, scoped to the pairing.
+Files are written atomically with mode 0600 in a 0700 directory. Protect them
+and any backups. The catalog is separate. A whole stdio `env` value of
+`${env:NAME}` reads the native process environment or the target WSL process
+environment at launch. Interactive shell profiles are not sourced. Missing
+variables fail the test or call. No substitution occurs in commands, arguments
+or URLs. Internal `ENVD_*` names are reserved. Local settings are not stored
+in Vault.
 
 Registration and explicit tool refresh may start WSL. Reconnecting and listing
 cached tools do not. The first invocation starts the registered distribution
 on demand and checks the catalog. Later calls reuse that server session.
-If tools change, reload them locally. Unum never shuts down the distribution.
-Standalone envd accepts `--mcp-config <file>` (or `ENVD_MCP_CONFIG`) and
-`--mcp-probe --mcp-config <file>` for local discovery. Without a cached catalog,
+If tools change, reload them from the service page. Unum never shuts down the
+distribution. Standalone envd accepts `--mcp-config <file>` (or
+`ENVD_MCP_CONFIG`) and `--mcp-probe --mcp-config <file>` for local discovery.
+`--mcp-config -` reads the settings from stdin once; they cannot be edited. Without a cached catalog,
 standalone envd discovers tools at startup.
 
 ## Install

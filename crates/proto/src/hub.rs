@@ -54,6 +54,12 @@ pub struct EnvDetails {
 pub struct EnvInfo {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mcp_tools: std::collections::BTreeMap<String, Vec<String>>,
+    /// Local MCP servers last reported by the environment, kept while offline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<crate::envd::LocalServer>,
+    /// The connected envd lets clients edit its local MCP settings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_config: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wsl: Option<WslOrigin>,
     pub display_name: String,

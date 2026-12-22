@@ -1,0 +1,169 @@
+import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/main.dart';
+import 'package:unum_app/src/demo/demo_panel.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/session.dart';
+
+/// Settings → MCP add and edit flows against the offline demo backend, which
+/// mirrors envd's test-before-save rules for `/api/envs/{name}/mcp`.
+void main() {
+  final l = lookupAppLocalizations(const Locale('en'));
+
+  Future<void> open(WidgetTester tester, String scenario, {Size size = const Size(1280, 800)}) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final live = AppSession();
+    final locale = LocaleController(await SharedPreferences.getInstance());
+    addTearDown(live.dispose);
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      DemoHost.preview(session: live, locale: locale, initial: Scenario.find(scenario)!),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('a failing command explains itself and can be saved anyway', (tester) async {
+    await open(tester, 'mcp.create.failed');
+    expect(find.text(l.mcpCouldNotConnect), findsOneWidget);
+    expect(find.text(l.mcpErrorNotFound), findsWidgets);
+    expect(find.text('missing-server'), findsWidgets);
+
+    await tester.ensureVisible(find.text(l.mcpSaveAnyway));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.mcpSaveAnyway));
+    await tester.pumpAndSettle();
+    // Saved but not working: the detail page leads with the problem.
+    expect(find.text(l.mcpSaveAnyway), findsNothing);
+    expect(find.text(l.mcpErrorNotFound), findsWidgets);
+  });
+
+  testWidgets('a pasted mcpServers document becomes a pick list', (tester) async {
+    await open(tester, 'mcp.create.json');
+    for (final name in ['filesystem', 'github', 'memory']) {
+      expect(find.text(name), findsOneWidget);
+    }
+    // The demo environment already has filesystem and github; memory is new.
+    expect(find.text(l.mcpReplaces), findsNWidgets(2));
+    Finder box(String name) => find.descendant(
+      of: find.ancestor(of: find.text(name), matching: find.byType(TRNavigationRow)),
+      matching: find.byType(TRCheckbox),
+    );
+    // The row text names each entry once; the checkbox adds only its state.
+    final handle = tester.ensureSemantics();
+    final data = tester.getSemantics(box('github')).getSemanticsData();
+    expect(data.label.split('\n').where((t) => t == 'github'), hasLength(1));
+    handle.dispose();
+    await tester.ensureVisible(box('github'));
+    await tester.pumpAndSettle();
+    await tester.tap(box('github'));
+    await tester.pump();
+    expect(tester.widget<TRCheckbox>(box('github')).checked, isFalse);
+  });
+
+  testWidgets('environments that cannot run a service say why', (tester) async {
+    await open(tester, 'mcp.create');
+    final radios = tester.widgetList<TRRadio>(find.byType(TRRadio)).toList();
+    expect(radios.first.value, 'remote');
+    expect(
+      radios.where((r) => r.disabled).map((r) => r.value),
+      containsAll(['env:sandbox-2', 'env:sandbox-3']),
+    );
+    expect(radios.where((r) => !r.disabled).map((r) => r.value), contains('env:sandbox-1'));
+  });
+
+  testWidgets('each environment option names where the program runs', (tester) async {
+    await open(tester, 'mcp.create');
+    expect(find.text(l.mcpEnvHint('Studio 1')), findsOneWidget);
+    expect(find.textContaining('this computer'), findsNothing);
+  });
+
+  testWidgets('editing names the environment without numbered steps', (tester) async {
+    await open(tester, 'mcp.edit');
+    expect(find.text(l.mcpEditRunsOn('Studio 1')), findsOneWidget);
+    expect(find.byType(TRStepsRoot), findsNothing);
+    expect(find.text(l.mcpStepWhat), findsOneWidget);
+    // Headings and hints stay separate instead of naming the whole form.
+    final handle = tester.ensureSemantics();
+    expect(tester.getSemantics(find.text(l.mcpEditRunsOn('Studio 1'))).label, l.mcpEditRunsOn('Studio 1'));
+    handle.dispose();
+  });
+
+  testWidgets('list rows keep the status by the name and one detail line', (tester) async {
+    await open(tester, 'settings.mcp');
+    expect(find.textContaining(' 1 tools'), findsNothing);
+
+    final handle = tester.ensureSemantics();
+    // An offline environment's service is still a row that opens its page;
+    // its switch keeps its own name instead of taking over the row.
+    final row = find.ancestor(of: find.text('browser'), matching: find.byType(TRNavigationRow));
+    final data = tester.getSemantics(find.text('browser')).getSemanticsData();
+    expect(data.flagsCollection.isButton, isTrue);
+    expect(data.label, startsWith('browser'));
+    expect(data.label, isNot(contains(l.commonUse('browser'))));
+    final toggle = tester.getSemantics(find.bySemanticsLabel(l.commonUse('browser'))).getSemanticsData();
+    expect(toggle.hasAction(SemanticsAction.tap), isFalse);
+    handle.dispose();
+
+    // The badge sits on the title line, so the detail line stays one line.
+    final badge = tester.getRect(find.descendant(of: row, matching: find.byType(TRBadge)));
+    expect(badge.center.dy, closeTo(tester.getRect(find.text('browser')).center.dy, 2));
+  });
+
+  testWidgets('a pasted command fills the fields and suggests a name', (tester) async {
+    await open(tester, 'mcp.create.command');
+    final fields = tester.widgetList<EditableText>(find.byType(EditableText)).map((e) => e.controller.text);
+    expect(fields, containsAll(['filesystem', 'npx']));
+    expect(find.text(l.mcpStepSignIn), findsNothing);
+  });
+
+  testWidgets('typing an address keeps the place and follows the suggested name', (tester) async {
+    await open(tester, 'mcp.create');
+    final paste = find.byType(EditableText).first;
+    for (final text in ['h', 'https://mcp.notion.com', 'https://mcp.notion.com/mcp']) {
+      await tester.enterText(paste, text);
+      await tester.pump();
+    }
+    final radios = tester.widget<TRRadioGroup>(find.byType(TRRadioGroup).first);
+    expect(radios.value, 'remote');
+    final name = tester.widgetList<EditableText>(find.byType(EditableText)).elementAt(1).controller;
+    expect(name.text, 'Notion');
+    name.text = 'My Notion';
+    await tester.enterText(paste, 'https://mcp.linear.app/mcp');
+    await tester.pump();
+    expect(name.text, 'My Notion');
+
+    // A pasted command moves the service to a computer that can run it.
+    await tester.enterText(paste, 'npx -y @playwright/mcp');
+    await tester.pump();
+    expect(tester.widget<TRRadioGroup>(find.byType(TRRadioGroup).first).value, 'env:sandbox-1');
+  });
+
+  // Overflow and layout errors fail the test, so every MCP screen is laid
+  // out at desktop, phone and the narrowest supported width.
+  for (final scenario in [
+    'settings.mcp',
+    'settings.mcp.empty',
+    'mcp.filter',
+    'mcp.create',
+    'mcp.create.command',
+    'mcp.create.json',
+    'mcp.create.failed',
+    'mcp.detail',
+    'mcp.detail.local',
+    'mcp.detail.error',
+    'mcp.edit',
+  ]) {
+    for (final size in const [Size(1280, 800), Size(390, 844), Size(320, 640)]) {
+      testWidgets('$scenario lays out at ${size.width.toInt()}px', (tester) async {
+        await open(tester, scenario, size: size);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+}
