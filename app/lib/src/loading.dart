@@ -135,28 +135,56 @@ class LoadingRows extends StatelessWidget {
     this.disclosure = true,
     this.leading,
     this.trailing,
-    this.description = false,
+    this.statusBadge = false,
+    this.wrapMetadata = false,
+    bool description = false,
+    int? descriptionLines,
     this.divided = false,
     this.settings = false,
     this.widths = const [.58, .38, .69],
     super.key,
-  });
+  }) : assert(!wrapMetadata || description),
+       assert(descriptionLines == null || (!description && descriptionLines > 0)),
+       descriptionLines = descriptionLines ?? (description ? 1 : 0);
   final bool alignToControl, disclosure;
   final Widget? leading, trailing;
-  final bool description;
+  final int descriptionLines;
+  // Metadata generally wraps on compact screens. Status labels occupy the
+  // actual badge line box, not an arbitrary increase in row height.
+  final bool wrapMetadata, statusBadge;
   final List<double> widths;
   final bool divided, settings;
 
   @override
   Widget build(BuildContext context) {
+    final compact =
+        (TRAdaptiveLayoutScope.maybeOf(context)?.widthClass ??
+            TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width)) ==
+        TRAdaptiveWidthClass.compact;
+    final lines = wrapMetadata && compact ? 2 : descriptionLines;
     final rows = <TRNavigationRow>[
       for (final width in widths)
         TRNavigationRow(
           alignToControl: alignToControl,
           disclosure: disclosure,
           leading: leading,
-          label: LoadingLine(width),
-          description: description ? LoadingLine(1 - width / 2) : null,
+          label: statusBadge
+              ? Row(
+                  spacing: TRSpacing.small,
+                  children: [
+                    Flexible(child: LoadingLine(width)),
+                    const LoadingSlot(TRBadge(child: Text(''))),
+                  ],
+                )
+              : LoadingLine(width),
+          description: switch (lines) {
+            0 => null,
+            1 => LoadingLine(1 - width / 2),
+            _ => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [for (var i = 0; i < lines; i++) LoadingLine(i.isEven ? 1 - width / 2 : width)],
+            ),
+          },
           trailing: trailing,
         ),
     ];

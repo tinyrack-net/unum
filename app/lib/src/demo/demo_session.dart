@@ -715,6 +715,9 @@ class DemoBackend implements LocalBackend {
       return http.Response.bytes(previewBytes, 200, request: request, headers: {'content-type': 'image/png'});
     }
     if (method == 'GET' && resources.containsKey(path)) {
+      if (path == '/api/devices' && scenario == 'env.hosts-error') {
+        return reply({'error': 'Demo · HTTP 503'}, 503);
+      }
       if (path == '/api/envs') {
         if (scenario == 'env.loading') return Completer<http.Response>().future;
         if (scenario == 'env.error') return reply({'error': 'Demo · HTTP 503'}, 503);

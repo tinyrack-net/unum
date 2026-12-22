@@ -100,3 +100,63 @@ instead of animating.
 Typing right after a click: Flutter web attaches its text input a few
 milliseconds after focus, so keys sent in the same instant are lost. A person
 cannot hit that window; scripts wait 200 ms after focusing a field.
+
+### Settings pattern contracts
+
+`app/test/ui_contracts_test.dart` is the executable inventory for settings
+entry points. A new destination needs an explicit pattern and a demo route.
+The test mounts the real screen and checks the visible `SettingsPage`, not
+just its URL. Capsules live outside `SettingsCategory.destinations`.
+
+For a list with `DemoFlag.loading` and `DemoFlag.error`, append `.loading`
+or `.error` to its ready scene for web or widget captures. Explicit IDs win;
+unsupported combinations fail instead of silently capturing a healthy page.
+Use the **browse** route for scheduled tasks: the category is preferences.
+
+```sh
+scripts/test flutter:ui_contracts
+scripts/capture settings.scheduled-tasks.browse.loading settings.scheduled-tasks.browse settings.scheduled-tasks.empty settings.scheduled-tasks.browse.error
+```
+
+First audit slice: MCP, environments, skills, Vault and scheduled task lists
+exercise loading, first-read failure, empty and populated states. Use
+`settingsCollection` for the state branches and `LoadingRows` for matching
+row slots. Test row bounds with bundled fonts, not the test font. The
+scheduled-task fixture checks a one-line title and two lines of metadata;
+long localized content can legitimately wrap. This inventory does not yet
+cover all editors, dialogs, refresh failures, focus or keyboard behavior.
+
+The geometry matrix includes the five lists above and Account → Devices.
+At compact and wide widths it compares the first resource row's rectangle,
+label start and trailing edge. Compare the outer edge for unlike actions
+(e.g. a read-only lock versus a switch). Use `statusBadge` for a status
+label, `descriptionLines` for fixed metadata lines and `wrapMetadata` for
+single-line metadata expected to wrap on compact screens. These describe
+representative loading slots; never truncate actual user content to fit.
+
+For partial failures, cover both completion orders: an online-device error
+must not hide pending sessions. Test cached permission refresh separately
+from initial failure, and verify retry only reads. For filtering, check the
+first frame after selection invalidation and the debounce interval, not only
+the settled state. See `account_resources_test.dart`, `policy_refresh_test.dart`,
+`live_settings_test.dart` and `live_notes_capsules_schedules_test.dart`.
+
+### Collection architecture gate
+
+`scripts/test flutter:settings_architecture` parses Dart in `lib/src/pages`
+and is selected automatically for page and settings framework changes. The
+normal Flutter CI suite runs it too. Diagnostics give file, line and column:
+
+- UI-C01: pass the same error expression to the enclosing `SettingsPage` and
+  `settingsCollection` so the retry banner and skeleton agree.
+- UI-C02: never coalesce pending items to a list literal. Null is pending,
+  an empty list is a completed read.
+- UI-C03: the collection already owns `LoadingRegion`.
+- UI-C04: list placeholders use `LoadingRows(settings: true)`; a grid can
+  supply its own matching skeleton.
+
+This is a syntax check, not data-flow analysis. Review extracted helpers and
+conditional builders manually. When adding a collection, update the file
+inventory and add a rendered state test. Check partial reads with
+`scripts/capture env.default env.hosts-error`: the latter fails only the
+host lookup, leaving the environment list and a read-only Retry visible.

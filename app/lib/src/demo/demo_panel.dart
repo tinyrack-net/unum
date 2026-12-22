@@ -89,6 +89,7 @@ class Scenario {
       'default': (l) => l.commonDefault,
       'empty': (l) => l.demoEmpty,
       'offline': (l) => l.projectOffline,
+      'hosts-error': (l) => '${l.settingsDevices} · ${l.demoError}',
       'many': (l) => l.demoMany,
       'loading': (l) => l.demoLoading,
       'error': (l) => l.demoError,

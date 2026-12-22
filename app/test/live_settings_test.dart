@@ -9,6 +9,7 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/developer_page.dart';
 import 'package:unum_app/src/pages/instructions_page.dart';
+import 'package:unum_app/src/pages/mcp_page.dart';
 import 'package:unum_app/src/session.dart';
 
 class _Session extends AppSession {
@@ -29,12 +30,33 @@ class _Session extends AppSession {
       'instance_id': 'test',
       'projects': 0,
       'conversations': 0,
-      'collections': {'instructions': version},
+      'collections': {'instructions': version, 'envs': version},
     },
   });
 }
 
 class _Api implements CoreApi {
+  List<String> environments = ['desk', 'lab'];
+
+  @override
+  Future<List<EnvInfo>> envs() async => [
+    for (final name in environments)
+      EnvInfo.fromJson({
+        'name': name,
+        'provider': 'node',
+        'state': 'connected',
+        'mcp_tools': {
+          '$name-server': ['read'],
+        },
+      }),
+  ];
+
+  @override
+  Future<List<McpServerInfo>> mcpServers() async => [];
+
+  @override
+  Future<String> mcpAccess() async => 'use';
+
   int previews = 0;
   Completer<CustomInstructions>? pending;
   String content = 'initial';
@@ -73,6 +95,25 @@ Future<_Session> _mount(WidgetTester t, Widget Function(_Session) page) async {
 }
 
 void main() {
+  testWidgets('MCP shows remaining servers on the first refresh after the selected environment disappears', (
+    t,
+  ) async {
+    final s = await _mount(t, (s) => McpSettings(session: s));
+    expect(find.text('lab-server'), findsOneWidget);
+    await t.tap(find.byIcon(LucideIcons.listFilter));
+    await t.pumpAndSettle();
+    await t.tap(find.text('desk'));
+    await t.pumpAndSettle();
+    expect(find.text('desk-server'), findsOneWidget);
+    expect(find.text('lab-server'), findsNothing);
+
+    s.api.environments = ['lab'];
+    s.emit(1);
+    await t.pump(const Duration(seconds: 2));
+    expect(find.text('desk-server'), findsNothing);
+    expect(find.text('lab-server'), findsOneWidget);
+  });
+
   testWidgets('prompt preview retries errors and coalesces repeated changes without a refresh button', (
     t,
   ) async {

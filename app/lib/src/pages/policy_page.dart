@@ -185,9 +185,8 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
     }
   }
 
-  Widget loading(Widget child) => error == null
-      ? LoadingRegion(child: child)
-      : SettingsErrorState(error!, title: context.l10n.policyCouldNotLoadPermissions, retry: loadPolicy);
+  Widget get loadError =>
+      SettingsErrorState(error!, title: context.l10n.policyCouldNotLoadPermissions, retry: loadPolicy);
 
   Widget _selector(String key, {bool readOnly = false, String? label}) {
     final p = policy!;
@@ -279,9 +278,8 @@ class _PolicySettingsState extends State<PolicySettings> with LiveResources, _Po
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.policy),
       children: [
-        if (p == null && error != null)
-          loading(const SizedBox.shrink())
-        else ...[
+        if (error != null) loadError,
+        if (p != null || error == null) ...[
           Section(
             title: context.l10n.policyWhenShouldUnumAsk,
             description: context.l10n.policyAppliesToAllChatsChangesSaveAutomatically,
@@ -339,7 +337,7 @@ class _PolicySettingsState extends State<PolicySettings> with LiveResources, _Po
                         alignment: AlignmentDirectional.centerStart,
                         child: TRButton(
                           appearance: TRAppearance.outline,
-                          onPressed: saving || p.rules.isEmpty ? null : _reset,
+                          onPressed: saving || (p.mode == 'auto' && p.rules.isEmpty) ? null : _reset,
                           child: Text(context.l10n.policyResetAction),
                         ),
                       ),
@@ -370,8 +368,9 @@ class _ServicePermissionsState extends State<ServicePermissions> with LiveResour
   Widget build(BuildContext context) {
     final s = widget.server;
     if (policy == null) {
-      return loading(
-        TRDividedRows(
+      if (error != null) return loadError;
+      return LoadingRegion(
+        child: TRDividedRows(
           children: [
             for (final name in [
               context.l10n.policyServicePermission,
@@ -391,6 +390,7 @@ class _ServicePermissionsState extends State<ServicePermissions> with LiveResour
     final prefix = 'service:${s.id}:';
     return TRDividedRows(
       children: [
+        if (error != null) loadError,
         rule(
           '$prefix*',
           context.l10n.policyServicePermission,

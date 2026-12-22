@@ -147,6 +147,8 @@ class _NotesPageState extends State<NotesPage>
         _request();
       });
     }
+    // Hide the previous empty-state action while composing or debouncing.
+    if (notes.isEmpty) setState(() {});
   }
 
   bool get _waiting => _composing || (_debounce?.isActive ?? false);

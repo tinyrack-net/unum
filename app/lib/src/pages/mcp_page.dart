@@ -280,7 +280,6 @@ class _McpSettingsState extends State<McpSettings> with LiveResources, _McpData 
   Widget build(BuildContext context) {
     final l = context.l10n;
     final all = entries;
-    final shown = all?.where(_matches).toList();
     final filters = {
       'all': l.mcpFilterAll,
       'attention': l.mcpFilterAttention,
@@ -289,6 +288,7 @@ class _McpSettingsState extends State<McpSettings> with LiveResources, _McpData 
         if (all?.any((x) => x.env?.name == e.name) ?? false) 'env:${e.name}': e.displayName,
     };
     if (!filters.containsKey(_filter)) _filter = 'all';
+    final shown = all?.where(_matches).toList();
     return SettingsPage(
       pattern: Collection(create: (label: l.mcpAddServer, invoke: _add)),
       leading: widget.leading,
@@ -316,6 +316,7 @@ class _McpSettingsState extends State<McpSettings> with LiveResources, _McpData 
           skeleton: const LoadingRows(
             disclosure: false,
             settings: true,
+            statusBadge: true,
             description: true,
             leading: Icon(LucideIcons.globe),
             trailing: loadingSwitch,

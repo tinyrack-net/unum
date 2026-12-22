@@ -329,6 +329,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         : pods
               ?.where((item) => [item.title, item.description].any((s) => s.toLowerCase().contains(term)))
               .toList();
+    final VoidCallback? create = busy ? null : () => createCapsule(context, widget.session);
     final upload = TRPaneAction(
       label: l.capsuleImport,
       icon: LucideIcons.upload,
@@ -360,13 +361,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
             )
           : null,
       pattern: list
-          ? Collection(
-              create: (
-                label: l.capsuleCreate,
-                invoke: busy ? null : () => createCapsule(context, widget.session),
-              ),
-              secondary: [upload],
-            )
+          ? Collection(create: (label: l.capsuleCreate, invoke: create), secondary: [upload])
           : const Detail(),
       leading: widget.leading,
       heading: SettingsHeading.secondary(list ? l.settingsCapsules : pod?.title ?? l.settingsCapsules),
@@ -411,7 +406,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                 ? SettingsEmptyState.action(
                     l.capsulesEmpty,
                     description: l.capsulesCreateHint,
-                    onPressed: () => createCapsule(context, widget.session),
+                    onPressed: create,
                   )
                 : SettingsEmptyState.action(
                     l.capsuleNoResults,

@@ -251,12 +251,15 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   KeyEventResult _keyEvent(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.escape && (_new || _query.isNotEmpty)) {
-      if (_new) {
-        _creating(false);
-      } else {
+    if (key == LogicalKeyboardKey.escape) {
+      if (_busy) return KeyEventResult.handled;
+      if (!_new && _query.isNotEmpty) {
         _search.clear();
         _changed();
+      } else if (_new && _folder.isEmpty) {
+        _creating(false);
+      } else {
+        Navigator.maybePop(context);
       }
       return KeyEventResult.handled;
     }
@@ -294,6 +297,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   }
 
   Future<void> _open() async {
+    if (_busy) return;
     final env = _env!.name;
     final name = _new ? _folder : String.fromCharCodes(_base(_path).runes.take(80));
     setState(() {
