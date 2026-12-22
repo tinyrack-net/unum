@@ -197,6 +197,9 @@ pub enum RequestKind {
     },
     /// Pick one of a few options.
     Choice { question: String, options: Vec<String> },
+    /// One or more questions shown one at a time. Answered with `Answers`;
+    /// a single plain question is still sent as `Choice` for older clients.
+    Questions { questions: Vec<Question> },
     /// Connect an MCP server the agent added: sign in (OAuth) or enter a
     /// token. The client calls the MCP REST API to do it and then answers.
     McpConnect { server: Uuid, title: String, url: String, auth: crate::mcp::McpAuth },
@@ -236,6 +239,29 @@ pub enum RequestKind {
         /// `login` (site sign-in) or `api_token`.
         secret_kind: crate::vault::SecretKind,
     },
+}
+
+/// One question of a [`RequestKind::Questions`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Question {
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// Several options may be selected.
+    #[serde(default)]
+    pub multiple: bool,
+    /// The user may type an answer of their own.
+    #[serde(default)]
+    pub other: bool,
+}
+
+/// The answer to one [`Question`]. Nothing selected and no text: skipped.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuestionAnswer {
+    #[serde(default)]
+    pub selected: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
 }
 
 /// One field of an [`RequestKind::McpForm`], from the server's JSON schema.
@@ -278,6 +304,10 @@ pub enum RequestResponse {
     Choose {
         option: usize,
     },
+    /// One answer per question of a `Questions` request, in order.
+    Answers {
+        answers: Vec<QuestionAnswer>,
+    },
     Verification {
         sealed_code: Vec<u8>,
     },
@@ -309,6 +339,10 @@ pub enum RequestState {
     Denied,
     Chosen {
         option: usize,
+    },
+    /// The answers to a `Questions` request.
+    Replied {
+        answers: Vec<QuestionAnswer>,
     },
     /// Credential stored in the vault under this id.
     Stored {

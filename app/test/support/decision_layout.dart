@@ -76,10 +76,13 @@ void decisionLayoutTests() {
       for (final label in labels) {
         final text = find.text(label);
         final paragraph = tester.renderObject<RenderParagraph>(text);
-        final button = tester.getRect(find.ancestor(of: text, matching: find.byType(TRButton)));
-        final lines = paragraph.getBoxesForSelection(
-          TextSelection(baseOffset: 0, extentOffset: label.length),
-        );
+        // The whole option row is the target; its ink must contain the label.
+        final button = tester.getRect(find.ancestor(of: text, matching: find.byType(MouseRegion)).first);
+        // Painted glyphs only: a space hanging at a wrap point is not drawn.
+        final lines = [
+          for (final word in RegExp(r'\S+').allMatches(label))
+            ...paragraph.getBoxesForSelection(TextSelection(baseOffset: word.start, extentOffset: word.end)),
+        ];
         expect(lines, isNotEmpty);
         expect(paragraph.didExceedMaxLines, isFalse);
         for (final line in lines) {

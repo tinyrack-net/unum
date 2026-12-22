@@ -1715,6 +1715,15 @@ sealed class AgentRequest {
       question: j['question'] as String,
       options: (j['options'] as List).cast<String>(),
     ),
+    'questions' => QuestionsRequest([
+      for (final q in (j['questions'] as List).cast<Map<String, dynamic>>())
+        Question(
+          question: q['question'] as String,
+          options: ((q['options'] as List?) ?? const []).cast<String>(),
+          multiple: q['multiple'] == true,
+          other: q['other'] == true,
+        ),
+    ]),
     'mcp_form' => McpFormRequest(
       server: j['server'] as String,
       message: j['message'] as String,
@@ -1843,6 +1852,43 @@ class ChoiceRequest extends AgentRequest {
   final List<String> options;
 }
 
+/// One question of a [QuestionsRequest].
+class Question {
+  const Question({
+    required this.question,
+    this.options = const [],
+    this.multiple = false,
+    this.other = false,
+  });
+  final String question;
+  final List<String> options;
+
+  /// Several options may be selected.
+  final bool multiple;
+
+  /// The user may type an answer of their own.
+  final bool other;
+}
+
+/// The answer to one [Question]; nothing selected and no text skips it.
+class QuestionAnswer {
+  const QuestionAnswer({this.selected = const [], this.other});
+  factory QuestionAnswer.fromJson(Map<String, dynamic> j) => QuestionAnswer(
+    selected: ((j['selected'] as List?) ?? const []).cast<int>(),
+    other: j['other'] as String?,
+  );
+  final List<int> selected;
+  final String? other;
+  bool get skipped => selected.isEmpty && (other == null || other!.isEmpty);
+  Map<String, Object?> toJson() => {'selected': selected, if (other != null) 'other': other};
+}
+
+/// Several questions in one card, answered together.
+class QuestionsRequest extends AgentRequest {
+  const QuestionsRequest(this.questions);
+  final List<Question> questions;
+}
+
 class CredentialField {
   const CredentialField({
     required this.name,
@@ -1908,6 +1954,9 @@ sealed class RequestState {
     'approved' => const RequestApproved(),
     'denied' => const RequestDenied(),
     'chosen' => RequestChosen(j['option'] as int),
+    'replied' => RequestReplied([
+      for (final a in (j['answers'] as List).cast<Map<String, dynamic>>()) QuestionAnswer.fromJson(a),
+    ]),
     'stored' => RequestStored(j['secret'] as String),
     'connected' => const RequestConnected(),
     'connection_failed' => const RequestConnectionFailed(),
@@ -1932,6 +1981,11 @@ class RequestDenied extends RequestState {
 class RequestChosen extends RequestState {
   const RequestChosen(this.option);
   final int option;
+}
+
+class RequestReplied extends RequestState {
+  const RequestReplied(this.answers);
+  final List<QuestionAnswer> answers;
 }
 
 class RequestStored extends RequestState {
@@ -2433,6 +2487,10 @@ class ChatConnection {
   });
   void deny(String request) => _respond(request, {'type': 'deny'});
   void choose(String request, int option) => _respond(request, {'type': 'choose', 'option': option});
+  void answer(String request, List<QuestionAnswer> answers) => _respond(request, {
+    'type': 'answers',
+    'answers': [for (final a in answers) a.toJson()],
+  });
   void dismiss(String request) => _respond(request, {'type': 'dismiss'});
   void connected(String request) => _respond(request, {'type': 'connected'});
   void connectionFailed(String request) => _respond(request, {'type': 'connection_failed'});

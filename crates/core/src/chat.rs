@@ -49,6 +49,7 @@ pub enum Answer {
     ApprovedService,
     Denied,
     Chosen(usize),
+    Answers(Vec<unum_proto::client::QuestionAnswer>),
     Stored(Uuid),
     Verification(Vec<u8>),
     Connected,
@@ -1652,6 +1653,10 @@ impl Conversation {
                 if option < options.len() =>
             {
                 (RequestState::Chosen { option }, Answer::Chosen(option))
+            }
+            (RequestKind::Questions { questions }, RequestResponse::Answers { answers }) => {
+                let answers = crate::agent::questions::check(questions, answers)?;
+                (RequestState::Replied { answers: answers.clone() }, Answer::Answers(answers))
             }
             (RequestKind::AccountChoice { accounts, .. }, RequestResponse::Choose { option })
                 if option < accounts.len() =>

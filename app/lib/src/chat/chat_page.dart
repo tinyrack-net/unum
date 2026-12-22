@@ -1107,6 +1107,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   @override
   void choose(String request, int option) => _respond(request, (conn) => conn.choose(request, option));
   @override
+  void answer(String request, List<QuestionAnswer> answers) =>
+      _respond(request, (conn) => conn.answer(request, answers));
+  @override
   void dismiss(String request) => _respond(request, (conn) => conn.dismiss(request));
   @override
   void connected(String request) {

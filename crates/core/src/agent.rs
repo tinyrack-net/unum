@@ -78,11 +78,8 @@ fn user_tools() -> Vec<ToolSpec> {
     vec![
         spec(
             "ask_user",
-            "Ask the user to choose between a few options and wait for the answer.",
-            json!({"type": "object", "properties": {
-                "question": {"type": "string"},
-                "options": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 6}
-            }, "required": ["question", "options"]}),
+            "Ask the user and wait for the answer. Use for decisions you should not make alone. Ask one question with question/options, or several related questions at once with questions; each can allow multiple choices or a typed answer.",
+            questions::schema(),
         ),
         spec(
             "request_credential",
@@ -642,6 +639,7 @@ fn repeatable_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
 }
 
 mod code_host;
+pub(crate) mod questions;
 pub(crate) use code_host::CodeHost;
 
 async fn authorize(
@@ -927,20 +925,9 @@ fn describe(name: &str, args: &Value) -> String {
 }
 
 async fn ask_user(turn: &Turn<'_>, args: &Value) -> Result<String> {
-    #[derive(Deserialize)]
-    struct A {
-        question: String,
-        options: Vec<String>,
-    }
-    let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
-    if a.options.len() < 2 {
-        bail!("give at least two options");
-    }
-    match turn.conv.ask(RequestKind::Choice { question: a.question, options: a.options.clone() }).await {
-        Some(Answer::Chosen(i)) => Ok(format!("The user chose: {}", a.options[i])),
-        Some(_) => Ok("The user dismissed the question without choosing.".into()),
-        None => bail!("cancelled"),
-    }
+    let request = questions::request(args)?;
+    let answer = turn.conv.ask(request.clone()).await;
+    questions::result(&request, answer)
 }
 
 async fn request_credential(turn: &Turn<'_>, args: &Value) -> Result<String> {

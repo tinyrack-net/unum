@@ -643,6 +643,12 @@
   },
   "chatBrowserScreenshot": "Browser screenshot",
   "requestSkip": "Skip",
+  "requestNext": "Next",
+  "requestOtherAnswer": "Something else",
+  "requestStep": "{current} of {total}",
+  "@requestStep": {"placeholders": {"current": {"type": "int"}, "total": {"type": "int"}}},
+  "requestQuestions": "{count} questions",
+  "@requestQuestions": {"placeholders": {"count": {"type": "int"}}},
   "requestHelp": "Continue on {origin} yourself",
   "@requestHelp": {
     "placeholders": {
