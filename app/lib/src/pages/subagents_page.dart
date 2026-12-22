@@ -24,6 +24,8 @@ class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction,
   AppSession get actionSession => widget.session;
   late final api = widget.session.api;
   SubagentSettings? settings;
+  // Background reads leave the switch usable. A change supersedes them.
+  int _generation = 0;
 
   @override
   void initState() {
@@ -31,9 +33,26 @@ class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction,
     settings = widget.session.queries.peek(Queries.subagentSettings);
 
     watchResources(widget.session, {'settings'}, () async {
-      if (busy) throw const RetryResource();
-      await load();
-      if (error != null) throw const RetryResource();
+      if (busy || settings == null) {
+        if (!busy) await load();
+        if (busy || error != null || settings == null) throw const RetryResource();
+        return;
+      }
+      final generation = _generation;
+      try {
+        final next = await widget.session.queries.fresh(Queries.subagentSettings);
+        if (!mounted) return;
+        if (busy || generation != _generation) throw const RetryResource();
+        setState(() {
+          settings = next;
+          error = null;
+        });
+      } on ApiException catch (e) {
+        if (e.unauthorized) rethrow;
+        if (!mounted) return;
+        if (!busy && generation == _generation) setState(() => error = e.message);
+        throw const RetryResource();
+      }
     });
     load();
   }
@@ -68,7 +87,10 @@ class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction,
                   checked: s.enabled,
                   onChanged: busy
                       ? null
-                      : (v) => run(() async => settings = await api.updateSubagents(enabled: v)),
+                      : (v) {
+                          _generation++;
+                          run(() async => settings = await api.updateSubagents(enabled: v));
+                        },
                 ),
             ],
           ),
