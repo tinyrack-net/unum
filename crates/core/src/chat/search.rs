@@ -195,6 +195,7 @@ mod tests {
             }
             st.stored.items.push(TranscriptItem::Tool {
                 id: uuid::Uuid::new_v4(),
+                started_at: None,
                 name: "x".into(),
                 arguments: serde_json::json!({"text":"볼트 secret"}),
                 ok: Some(true),

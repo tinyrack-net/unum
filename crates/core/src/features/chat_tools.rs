@@ -332,6 +332,7 @@ mod tests {
         .await?;
         let tool = TranscriptItem::Tool {
             id: Uuid::new_v4(),
+            started_at: None,
             name: "x".into(),
             arguments: json!({}),
             ok: Some(true),
@@ -389,6 +390,7 @@ mod tests {
     fn rendering_clips_payloads() {
         let tool = TranscriptItem::Tool {
             id: Uuid::new_v4(),
+            started_at: None,
             name: "env_exec".into(),
             arguments: json!({"cmd": "x".repeat(1000)}),
             ok: Some(true),
