@@ -194,20 +194,19 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
       retry: reload,
       children: [
         if (opening != null) ...[
-          Section.list(
+          Section(
             title: l.capsuleTools,
-            children: [
-              for (final width in [.6, .48])
-                LoadingRegion(
-                  child: TRCollapsible(
-                    embedded: true,
-                    disabled: true,
-                    trigger: const LoadingLine(.24),
-                    description: LoadingLine(width),
-                    content: const SizedBox.shrink(),
-                  ),
-                ),
-            ],
+            child: LoadingRegion(
+              child: TRSettingsForm(
+                children: [
+                  for (final width in [.6, .48])
+                    TRDisclosureRow.placeholder(
+                      label: const LoadingLine(.24),
+                      description: LoadingLine(width),
+                    ),
+                ],
+              ),
+            ),
           ),
           Section(
             title: l.capsulesRequestedAccess,
@@ -233,17 +232,19 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
             if (tools is! Map || tools.isEmpty)
               Section(title: l.capsuleTools, child: Text(tools is Map ? l.mcpToolCount(0) : l.capsuleInvalid))
             else
-              Section.list(
+              Section(
                 title: l.capsuleTools,
-                children: [
-                  for (final e in tools.entries)
-                    TRCollapsible(
-                      embedded: true,
-                      trigger: Text(e.key.toString()),
-                      description: _toolDescription(e.value, e.key),
-                      content: TRText.selectable(const JsonEncoder.withIndent('  ').convert(e.value)),
-                    ),
-                ],
+                child: TRSettingsForm(
+                  children: [
+                    for (final e in tools.entries)
+                      TRDisclosureRow(
+                        key: ValueKey(e.key),
+                        label: Text(e.key.toString()),
+                        description: _toolDescription(e.value, e.key),
+                        content: TRText.selectable(const JsonEncoder.withIndent('  ').convert(e.value)),
+                      ),
+                  ],
+                ),
               ),
           if (script != null || tools is Map)
             Section(

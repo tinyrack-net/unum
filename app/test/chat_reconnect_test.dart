@@ -497,6 +497,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('Queued · 1'));
       await tester.pump();
+      await tester.pump(TRMotion.normal);
       await tester.tap(find.text('Original'));
       await tester.pump();
       expect(socket.changes.single.toJson(), {
@@ -754,6 +755,8 @@ void main() {
     expect(anchor.top - bar.bottom, QueuePanel.gap);
     await tester.tap(find.text('Queued · 30'));
     await tester.pump();
+    expect(last.hitTestable(), findsNothing);
+    await tester.pump(TRMotion.normal + const Duration(milliseconds: 16));
     expect(last, findsNothing);
     expect(tester.getTopLeft(composer), origin);
     await tester.pumpWidget(const SizedBox.shrink());

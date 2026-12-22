@@ -293,57 +293,60 @@ class _PolicySettingsState extends State<PolicySettings> with LiveResources, _Po
               },
             ),
           ),
-          if (p != null)
-            Semantics(
-              container: true,
-              explicitChildNodes: true,
-              child: TRCollapsible(
-                embedded: true,
-                trigger: Text(
-                  p.rules.isEmpty
-                      ? context.l10n.policyAdvancedPermissions
-                      : context.l10n.policyExceptionCount(p.rules.length),
-                ),
-                content: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: TRSpacing.large,
-                  children: [
-                    TRText(
-                      context.l10n.policyExceptionsOverrideTheModeManageIndividualServices,
-                      variant: TRTextVariant.bodySm,
-                      color: TRTextColor.muted,
-                    ),
-                    for (final group in _groups.entries)
-                      TRNavigationSection(
-                        label: Semantics(header: true, child: Text(group.key)),
-                        child: TRSettingsForm(
-                          children: [for (final (key, label) in group.value) _setting(key, label)],
+          if (p == null)
+            const LoadingRegion(
+              child: TRSettingsForm(children: [TRDisclosureRow.placeholder(label: LoadingLine(.45))]),
+            )
+          else
+            TRSettingsForm(
+              children: [
+                TRDisclosureRow(
+                  label: Text(
+                    p.rules.isEmpty
+                        ? context.l10n.policyAdvancedPermissions
+                        : context.l10n.policyExceptionCount(p.rules.length),
+                  ),
+                  content: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: TRSpacing.large,
+                    children: [
+                      TRText(
+                        context.l10n.policyExceptionsOverrideTheModeManageIndividualServices,
+                        variant: TRTextVariant.bodySm,
+                        color: TRTextColor.muted,
+                      ),
+                      for (final group in _groups.entries)
+                        Section(
+                          title: group.key,
+                          child: TRDividedRows(
+                            children: [for (final (key, label) in group.value) _setting(key, label)],
+                          ),
+                        ),
+                      if (others.isNotEmpty)
+                        Section(
+                          title: context.l10n.policyPreviousExceptions,
+                          child: TRDividedRows(
+                            children: [
+                              for (final key in others)
+                                _setting(
+                                  key,
+                                  key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
+                                ),
+                            ],
+                          ),
+                        ),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TRButton(
+                          appearance: TRAppearance.outline,
+                          onPressed: saving || p.rules.isEmpty ? null : _reset,
+                          child: Text(context.l10n.policyResetAction),
                         ),
                       ),
-                    if (others.isNotEmpty)
-                      TRNavigationSection(
-                        label: Semantics(header: true, child: Text(context.l10n.policyPreviousExceptions)),
-                        child: TRSettingsForm(
-                          children: [
-                            for (final key in others)
-                              _setting(
-                                key,
-                                key.replaceAll('_', ' ').replaceAll('*', context.l10n.policyAll).trim(),
-                              ),
-                          ],
-                        ),
-                      ),
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: TRButton(
-                        appearance: TRAppearance.outline,
-                        onPressed: saving || p.rules.isEmpty ? null : _reset,
-                        child: Text(context.l10n.policyResetAction),
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
+              ],
             ),
         ],
       ],

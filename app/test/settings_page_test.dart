@@ -557,6 +557,10 @@ void main() {
       expect(find.byType(TRRadioGroup), findsOneWidget);
       await tester.tap(find.textContaining('Advanced permissions'));
       await tester.pumpAndSettle();
+      final details = find.byType(TRDisclosureRow);
+      expect(details, findsOneWidget);
+      expect(find.descendant(of: details, matching: find.byType(TRSettingsForm)), findsNothing);
+      expect(find.descendant(of: details, matching: find.byType(TRListCard)), findsNothing);
       expect(control(0).value, 'inherit');
       expect(control(1).value, 'auto'); // exact rule
       expect(control(2).value, 'inherit');

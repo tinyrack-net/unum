@@ -382,23 +382,28 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
           if (upcoming.isNotEmpty)
             Text(context.l10n.scheduleUpcoming((upcoming.map(_local).join('\n')).toString())),
         ]),
-        _group(context.l10n.scheduleResults, context.l10n.scheduleNotificationHint, [
-          _select(context, context.l10n.scheduleNotify, notify, {
-            'always': context.l10n.scheduleAlways,
-            'failure': context.l10n.scheduleFailureOnly,
-            'never': context.l10n.scheduleNever,
-          }, (v) => update(() => notify = v)),
-          TRCollapsible(
-            embedded: true,
-            trigger: Text(context.l10n.scheduleAdvanced),
-            content: _stack([
-              if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),
-              if (type != 'reminder') ...[field('Timeout', '0'), Text(context.l10n.scheduleTimeoutHint)],
-              field('Grace period', context.l10n.scheduleGraceHint),
-              Text(context.l10n.scheduleGraceHelp),
-            ]),
+        Section(
+          title: context.l10n.scheduleResults,
+          description: context.l10n.scheduleNotificationHint,
+          child: TRSettingsForm(
+            children: [
+              _select(context, context.l10n.scheduleNotify, notify, {
+                'always': context.l10n.scheduleAlways,
+                'failure': context.l10n.scheduleFailureOnly,
+                'never': context.l10n.scheduleNever,
+              }, (v) => update(() => notify = v)),
+              TRDisclosureRow(
+                label: Text(context.l10n.scheduleAdvanced),
+                content: _stack([
+                  if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),
+                  if (type != 'reminder') ...[field('Timeout', '0'), Text(context.l10n.scheduleTimeoutHint)],
+                  field('Grace period', context.l10n.scheduleGraceHint),
+                  Text(context.l10n.scheduleGraceHelp),
+                ]),
+              ),
+            ],
           ),
-        ]),
+        ),
       ],
     );
   }

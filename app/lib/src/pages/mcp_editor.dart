@@ -581,22 +581,25 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
             disabled: _saving,
             onChanged: (v) => setState(() => _env = v),
           ),
-          TRCollapsible(
-            embedded: true,
-            open: _advanced,
-            onOpenChange: (v) => setState(() => _advanced = v),
-            trigger: Text(l.mcpAdvanced),
-            content: TRSettingsForm(
-              children: [
-                TRTextField(
-                  label: l.mcpFolder,
-                  controller: _cwd,
-                  placeholder: '~/projects',
-                  helperText: l.mcpFolderHint,
-                  errorText: _fieldError(McpField.folder),
+          TRSettingsForm(
+            children: [
+              TRDisclosureRow(
+                open: _advanced,
+                onOpenChange: (v) => setState(() => _advanced = v),
+                label: Text(l.mcpAdvanced),
+                content: TRDividedRows(
+                  children: [
+                    TRTextField(
+                      label: l.mcpFolder,
+                      controller: _cwd,
+                      placeholder: '~/projects',
+                      helperText: l.mcpFolderHint,
+                      errorText: _fieldError(McpField.folder),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ],
       ],
@@ -632,19 +635,22 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
         ],
       ),
       if (_auth == 'token')
-        TRCollapsible(
-          embedded: true,
-          trigger: Text(l.mcpAdvanced),
-          content: TRSettingsForm(
-            children: [
-              TRTextField(label: l.mcpHeader, controller: _header),
-              TRTextField(
-                label: l.mcpValue,
-                controller: _scheme,
-                helperText: l.mcpTokenReplacement('{token}'),
+        TRSettingsForm(
+          children: [
+            TRDisclosureRow(
+              label: Text(l.mcpAdvanced),
+              content: TRDividedRows(
+                children: [
+                  TRTextField(label: l.mcpHeader, controller: _header),
+                  TRTextField(
+                    label: l.mcpValue,
+                    controller: _scheme,
+                    helperText: l.mcpTokenReplacement('{token}'),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
     ]);
   }
@@ -663,9 +669,8 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
             children: [
               Text(message),
               if (_errorDetail case final raw? when raw != message)
-                TRCollapsible(
-                  embedded: true,
-                  trigger: Text(l.mcpShowDetails),
+                TRDisclosureButton(
+                  label: Text(l.mcpShowDetails),
                   content: TRText.selectable(raw, variant: TRTextVariant.code),
                 ),
             ],

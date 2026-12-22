@@ -314,6 +314,7 @@ class _McpSettingsState extends State<McpSettings> with LiveResources, _McpData 
           items: all == null ? null : shown,
           error: error,
           skeleton: const LoadingRows(
+            disclosure: false,
             settings: true,
             description: true,
             leading: Icon(LucideIcons.globe),
@@ -376,7 +377,6 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
   @override
   AppSession get session => widget.session;
   LocalMcpConfig? _config;
-  bool _permissions = false;
 
   @override
   void initState() {
@@ -447,9 +447,8 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
             children: [
               Text(sentence),
               if (raw.isNotEmpty)
-                TRCollapsible(
-                  embedded: true,
-                  trigger: Text(l.mcpShowDetails),
+                TRDisclosureButton(
+                  label: Text(l.mcpShowDetails),
                   content: TRText.selectable(raw, variant: TRTextVariant.code),
                 ),
             ],
@@ -556,7 +555,13 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
         children: [
           if (loading)
             const LoadingRegion(
-              child: LoadingRows(settings: true, widths: [.5], description: true, trailing: loadingSwitch),
+              child: LoadingRows(
+                settings: true,
+                disclosure: false,
+                widths: [.5],
+                description: true,
+                trailing: loadingSwitch,
+              ),
             )
           else if (error == null)
             SettingsEmptyState(l.mcpNotFound),
@@ -584,19 +589,15 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
         ),
         _tools(e),
         if (e.server case final s? when s.tools.isNotEmpty)
-          Semantics(
-            container: true,
-            explicitChildNodes: true,
-            child: TRCollapsible(
-              embedded: true,
-              open: _permissions,
-              onOpenChange: (v) => setState(() => _permissions = v),
-              trigger: Text(l.settingsPolicy),
-              description: Text(l.mcpPermissionsHint),
-              content: _permissions
-                  ? ServicePermissions(key: ValueKey(s.id), session: session, server: s)
-                  : const SizedBox.shrink(),
-            ),
+          TRSettingsForm(
+            children: [
+              TRDisclosureRow(
+                key: ValueKey(s.id),
+                label: Text(l.settingsPolicy),
+                description: Text(l.mcpPermissionsHint),
+                content: ServicePermissions(session: session, server: s),
+              ),
+            ],
           ),
         Section.list(title: l.mcpConnection, children: _connection(e)),
         if (e.manageable && (_config?.writable ?? true))

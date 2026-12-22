@@ -221,9 +221,22 @@ void main() {
       await tester.enterText(field, 'demo');
       await tester.pumpAndSettle();
       expect(find.text('Enter your setup code.'), findsNothing);
-      await tester.tap(find.text('How do I find the code?'));
+      final help = find.text('How do I find the code?');
+      final code = find.byKey(const ValueKey('setup-code'));
+      final rail = tester.getTopLeft(code).dx;
+      expect(tester.widget<TRTextField>(code).help, isA<TRDisclosureButton>());
+      expect(find.textContaining('server logs'), findsNothing);
+      expect(find.ancestor(of: help, matching: find.byType(TRButton)), findsNothing);
+      expect(tester.getTopLeft(help).dx, closeTo(rail, .01));
+      await tester.tap(help);
       await tester.pumpAndSettle();
+      expect(find.textContaining('server logs'), findsOneWidget);
       expect(find.textContaining('Docker Compose'), findsOneWidget);
+      expect(tester.getTopLeft(find.textContaining('Docker Compose')).dx, closeTo(rail, .01));
+      expect(tester.getTopLeft(help).dx, closeTo(rail, .01));
+      await tester.tap(help);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Docker Compose'), findsNothing);
       expect(tester.widget<EditableText>(field).controller.text, 'demo');
     });
     testWidgets('sign in requires a password without moving controls at $width', (tester) async {

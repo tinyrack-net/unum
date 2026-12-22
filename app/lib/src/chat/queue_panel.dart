@@ -63,7 +63,7 @@ class _QueuePanelState extends State<QueuePanel> {
                         truncate: true,
                       ),
               ),
-            Icon(_expanded ? LucideIcons.chevronDown : LucideIcons.chevronUp),
+            TRDisclosureIndicator(open: _expanded, upward: true, uiSize: size),
           ],
         ),
       ),
@@ -74,7 +74,6 @@ class _QueuePanelState extends State<QueuePanel> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: QueuePanel.gap,
         children: [
           if (paused)
             // Keep both pills flush even when the translated action wraps.
@@ -99,34 +98,39 @@ class _QueuePanelState extends State<QueuePanel> {
             )
           else
             toggle,
-          if (_expanded && items.isNotEmpty)
-            TRUiDensityScope(
-              controlSize: size,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: (visible - TRMeasurements.measureLg).clamp(
-                    TRMeasurements.measureXs,
-                    TRMeasurements.measureSm,
+          TRDisclosureRegion(
+            open: _expanded && items.isNotEmpty,
+            child: Padding(
+              padding: const EdgeInsets.only(top: QueuePanel.gap),
+              child: TRUiDensityScope(
+                controlSize: size,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: (visible - TRMeasurements.measureLg).clamp(
+                      TRMeasurements.measureXs,
+                      TRMeasurements.measureSm,
+                    ),
                   ),
-                ),
-                child: ReorderableListView.builder(
-                  primary: false,
-                  shrinkWrap: true,
-                  buildDefaultDragHandles: false,
-                  itemCount: items.length,
-                  itemBuilder: (context, index) => _row(context, items[index], index),
-                  onReorderStart: (_) => _dragSnapshot = queue,
-                  onReorderItem: (from, to) {
-                    if (from == to || !identical(queue, _dragSnapshot) || !identical(queue, widget.queue)) {
-                      return;
-                    }
-                    onChange?.call(
-                      QueueChange(queue.revision, QueueAction.move, id: items[from].id, index: to),
-                    );
-                  },
+                  child: ReorderableListView.builder(
+                    primary: false,
+                    shrinkWrap: true,
+                    buildDefaultDragHandles: false,
+                    itemCount: items.length,
+                    itemBuilder: (context, index) => _row(context, items[index], index),
+                    onReorderStart: (_) => _dragSnapshot = queue,
+                    onReorderItem: (from, to) {
+                      if (from == to || !identical(queue, _dragSnapshot) || !identical(queue, widget.queue)) {
+                        return;
+                      }
+                      onChange?.call(
+                        QueueChange(queue.revision, QueueAction.move, id: items[from].id, index: to),
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
+          ),
         ],
       ),
     );

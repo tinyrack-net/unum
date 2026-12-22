@@ -161,17 +161,28 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     }
   }
 
+  int _inspection = 0;
+
   void _inspectActivity(bool opening) {
-    // Opening details is a reading action, not new output. Don't jump past
-    // the command to the bottom of its result.
     if (widget.responder == null) return;
+    final change = ++_inspection;
+    // On the first frame an opening disclosure is still zero-height. Checking
+    // atTail then would scroll the command out of view as its result grows.
     if (opening) widget.following.value = false;
-    // Collapsing can put us back at the tail without a scroll event.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && widget.scroll.hasClients && widget.scroll.atTail) {
-        widget.following.value = true;
+    final duration = MediaQuery.disableAnimationsOf(context) ? Duration.zero : TRMotion.normal;
+    Duration? start;
+    void afterLayout(Duration frame) {
+      if (!mounted || change != _inspection || !widget.scroll.hasClients) return;
+      start ??= frame;
+      if (frame - start! < duration) {
+        WidgetsBinding.instance.addPostFrameCallback(afterLayout);
+        return;
       }
-    });
+      // Collapse may restore the tail without dispatching a scroll event.
+      if (widget.scroll.atTail) widget.following.value = true;
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback(afterLayout);
   }
 
   Widget _batchCard(List<_RunItem> children) => Builder(
