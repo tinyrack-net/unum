@@ -754,20 +754,14 @@ class _LoadingConversations extends StatelessWidget {
   Widget build(BuildContext context) {
     final mobile = _mobile(context);
     final size = mobile ? TRUiSize.xl : TRUiSize.md;
-    Widget slot() => TRIconButton(
-      appearance: TRAppearance.ghost,
-      icon: const Icon(LucideIcons.ellipsis),
-      label: context.l10n.commonOptions(context.l10n.homeConversations),
-      uiSize: TRUiSize.sm,
-      onPressed: null,
-    );
+    const slot = TRSkeleton.iconAction(uiSize: TRUiSize.sm, animate: false);
     Widget row(double width) => TRNavigationRow(
       compact: true,
       uiSize: size,
       disclosure: false,
       label: LoadingLine(width),
       revealActions: !mobile,
-      trailing: mobile ? null : slot(),
+      trailing: mobile ? null : slot,
     );
     return LoadingRegion(
       child: Column(
@@ -785,10 +779,10 @@ class _LoadingConversations extends StatelessWidget {
                 revealActions: !mobile,
                 trailing: mobile
                     ? null
-                    : Row(
+                    : const Row(
                         mainAxisSize: MainAxisSize.min,
                         spacing: TRSpacing.extraSmall,
-                        children: [slot(), slot()],
+                        children: [slot, slot],
                       ),
               ),
               Padding(

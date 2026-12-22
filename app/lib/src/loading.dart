@@ -82,18 +82,7 @@ class LoadingField extends StatelessWidget {
 }
 
 const loadingSwitch = LoadingSlot(TRSwitch());
-const loadingMenu = LoadingAction();
-
-/// A skeleton for a square action, without instantiating an unlabeled control.
-class LoadingAction extends StatelessWidget {
-  const LoadingAction({this.uiSize, super.key});
-  final TRUiSize? uiSize;
-  @override
-  Widget build(BuildContext context) => SizedBox.square(
-    dimension: TRControlMetrics.heightOf(TRUiDensityScope.resolveSize(context, uiSize)),
-    child: const TRSkeleton(shape: TRSkeletonShape.rectangle),
-  );
-}
+const loadingMenu = TRSkeleton.iconAction();
 
 /// Settings rows with an identity, status badge and secondary metadata.
 class LoadingIdentities extends StatelessWidget {
