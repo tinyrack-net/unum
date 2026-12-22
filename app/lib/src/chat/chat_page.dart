@@ -1566,79 +1566,68 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         failed.item.files.indexed.every((e) => refs[e.$1]['id'] == e.$2.id);
   }
 
+  // Reserve only the height. The message determines which edge the actions hug.
+  Widget _messageActions(List<Widget> actions) => actions.isEmpty
+      ? SizedBox(height: TRControlMetrics.heightOf(secondaryActionSize(context)))
+      : Row(spacing: TRSpacing.extraSmall, mainAxisSize: MainAxisSize.min, children: actions);
+
+  Widget _messageAction({required String label, required Icon icon, required VoidCallback onPressed}) {
+    return TRIconButton(
+      label: label,
+      appearance: TRAppearance.ghost,
+      uiSize: secondaryActionSize(context),
+      icon: icon,
+      onPressed: onPressed,
+    );
+  }
+
   Widget _userActions(int turn, _UserItem item, bool unanswered) {
     final local = item == _rejected?.item;
     final enabled = !_branching && !_running && _synced && _sending == null;
     final last = _items.lastOrNull;
     final retry = local || (unanswered && last is _ErrorItem && last.turnFailed);
-    return Row(
-      spacing: TRSpacing.extraSmall,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        // Grow leftward so the persistent buttons never move when retry appears.
-        if (retry && !_running)
-          TRIconButton(
-            label: context.l10n.routerRetry,
-            appearance: TRAppearance.ghost,
-            uiSize: secondaryActionSize(context),
-            icon: const Icon(LucideIcons.refreshCw),
-            onPressed: !enabled || _queueing || (local && !_canRetryDraft)
-                ? null
-                : () {
-                    if (!local) {
-                      if (!_queueing) _send(ChatCommand.resume.label);
-                    } else if (_rejected?.item == item &&
-                        _canRetryDraft &&
-                        _synced &&
-                        !_running &&
-                        !_branching) {
-                      final original = _rejected!.original;
-                      _input.clear();
-                      _send(original);
-                    }
-                  },
-          ),
-        if (item.text.isNotEmpty) CopyIconButton(text: item.text, label: context.l10n.chatCopyMessage),
-        TRIconButton(
-          label: context.l10n.chatEditMessage,
-          appearance: TRAppearance.ghost,
-          uiSize: secondaryActionSize(context),
-          icon: const Icon(LucideIcons.pencil),
-          onPressed: !enabled
-              ? null
-              : local
-              ? _inputFocus.requestFocus
-              : _open == null
-              ? null
-              : () => _branch(turn, true, edit: item),
+    return _messageActions([
+      if (retry && enabled && !_queueing && (!local || _canRetryDraft))
+        _messageAction(
+          label: context.l10n.routerRetry,
+          icon: const Icon(LucideIcons.refreshCw),
+          onPressed: () {
+            if (!local) {
+              if (!_queueing) _send(ChatCommand.resume.label);
+            } else if (_rejected?.item == item && _canRetryDraft && _synced && !_running && !_branching) {
+              final original = _rejected!.original;
+              _input.clear();
+              _send(original);
+            }
+          },
         ),
-      ],
-    );
+      if (item.text.isNotEmpty) CopyIconButton(text: item.text, label: context.l10n.chatCopyMessage),
+      if (enabled && (local || _open != null))
+        _messageAction(
+          label: context.l10n.chatEditMessage,
+          icon: const Icon(LucideIcons.pencil),
+          onPressed: local ? _inputFocus.requestFocus : () => _branch(turn, true, edit: item),
+        ),
+    ]);
   }
 
   Widget _actions(int turn, String text, {required bool latest}) {
     final enabled = !_branching && !_running && _open != null && _synced;
-    final actions = Row(
-      spacing: TRSpacing.extraSmall,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (text.isNotEmpty) CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
-        TRIconButton(
+    final actions = _messageActions([
+      if (text.isNotEmpty) CopyIconButton(text: text, label: context.l10n.chatCopyMessage),
+      if (enabled) ...[
+        _messageAction(
           label: context.l10n.chatBranch,
-          appearance: TRAppearance.ghost,
-          uiSize: secondaryActionSize(context),
           icon: const Icon(LucideIcons.gitBranch),
-          onPressed: enabled ? () => _branch(turn, false) : null,
+          onPressed: () => _branch(turn, false),
         ),
-        TRIconButton(
+        _messageAction(
           label: context.l10n.chatRegenerate,
-          appearance: TRAppearance.ghost,
-          uiSize: secondaryActionSize(context),
           icon: const Icon(LucideIcons.refreshCw),
-          onPressed: enabled ? () => _branch(turn, true) : null,
+          onPressed: () => _branch(turn, true),
         ),
       ],
-    );
+    ]);
     final id = _open;
     if (!latest || _running || _loading || id == null) return actions;
     return ResultVisibility(
