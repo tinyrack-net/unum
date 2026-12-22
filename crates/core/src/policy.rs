@@ -74,6 +74,8 @@ pub fn decide(
                 | "notes_read"
                 | "instructions_read"
                 | "capsule_preview"
+                | "chats_search"
+                | "chats_read"
                 | "skill_read"
                 | "skill_list"
                 | "skill_tree"

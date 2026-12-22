@@ -69,7 +69,7 @@ pg "INSERT INTO capsule_history(id,revision,title,code,files) SELECT id,revision
 curl -fsS "${user[@]}" --json '{"op":"restore","revision":2,"generation":1,"source_revision":1}' "$core/api/capsules/counter/manage" | python3 -c 'import json,sys;p=json.load(sys.stdin);assert p["revision"]==3 and p["generation"]==1'
 copy=$(curl -fsS "${user[@]}" --json '{"op":"duplicate","revision":3,"generation":1}' "$core/api/capsules/counter/manage" | python3 -c 'import json,sys,uuid;p=json.load(sys.stdin);assert p["generation"]==0 and p["id"].isalnum();print(p["id"])')
 curl -fsS "${user[@]}" --json '{"op":"delete","revision":1,"generation":0}' "$core/api/capsules/$copy/manage"
-pg "INSERT INTO conversations(id,title,created_at,updated_at,history,items,running) VALUES ('00000000-0000-4000-8000-000000000000','test',1,1,'[]','[]',1)"
+pg "INSERT INTO conversations(id,title,created_at,updated_at,running) VALUES ('00000000-0000-4000-8000-000000000000','test',1,1,1)"
 # Restore the three databases into new databases; retain the external bucket and key.
 "${compose[@]}" stop -t 1 core
 for db in unum hub vault; do

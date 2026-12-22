@@ -1067,6 +1067,8 @@
   "activitySchedule": "작업 예약",
   "activityRunSchedule": "예약 작업 실행",
   "activityManageSchedule": "예약 작업 관리",
+  "activitySearchChats": "지난 대화 검색",
+  "activityReadChat": "지난 대화 읽기",
   "activitySearchNotes": "저장된 메모 검색",
   "activityReadNote": "메모 읽기",
   "activitySaveNote": "메모 저장",

@@ -1067,6 +1067,8 @@
   "activitySchedule": "タスクを予約",
   "activityRunSchedule": "予約したタスクを実行",
   "activityManageSchedule": "予約したタスクを管理",
+  "activitySearchChats": "過去のチャットを検索",
+  "activityReadChat": "過去のチャットを読む",
   "activitySearchNotes": "保存したメモを検索",
   "activityReadNote": "メモを読む",
   "activitySaveNote": "メモを保存",

@@ -687,6 +687,8 @@ fn repeatable_read(mcp: &mcp_tools::McpTurn, name: &str) -> bool {
                 | "notes_search"
                 | "notes_read"
                 | "instructions_read"
+                | "chats_search"
+                | "chats_read"
         )
 }
 

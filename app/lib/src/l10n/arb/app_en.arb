@@ -1677,6 +1677,8 @@
   "activitySchedule": "Schedule a task",
   "activityRunSchedule": "Run a scheduled task",
   "activityManageSchedule": "Manage a scheduled task",
+  "activitySearchChats": "Search past chats",
+  "activityReadChat": "Read a past chat",
   "activitySearchNotes": "Search saved notes",
   "activityReadNote": "Read a note",
   "activitySaveNote": "Save a note",

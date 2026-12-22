@@ -59,7 +59,7 @@ impl ConversationRepository {
     ) -> Result<Option<(Stored, entries::Progress, ConversationActivity, bool)>> {
         let mut tx = self.0.pool.begin().await?;
         let Some(row) = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history, items, history_count, item_count, project_id, scheduled, running, usage, activity FROM conversations WHERE id=$1 AND archived_at IS NULL",
+            "SELECT id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity FROM conversations WHERE id=$1 AND archived_at IS NULL",
         )
         .bind(id.to_string())
         .fetch_optional(&mut *tx)
@@ -207,8 +207,8 @@ async fn recovery_uses_partial_index_with_many_idle_rows() -> Result<()> {
     let db = Db::connect("sqlite::memory:").await?;
     sqlx::query(
         "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<100000) \
-         INSERT INTO conversations(id,title,created_at,updated_at,history,items) \
-         SELECT printf('00000000-0000-4000-8000-%012d',i),'cold',0,0,'[]','[]' FROM ids",
+         INSERT INTO conversations(id,title,created_at,updated_at) \
+         SELECT printf('00000000-0000-4000-8000-%012d',i),'cold',0,0 FROM ids",
     )
     .execute(&db.pool)
     .await?;
@@ -264,8 +264,8 @@ mod page_tests {
             (8, 1, 9, None),
             (9, 1, 9, Some(project)),
         ] {
-            sqlx::query("INSERT INTO conversations (id,title,created_at,updated_at,project_id,history,items,scheduled,archived_at) \
-                VALUES ($1,'cold',$2,$3,$4,'invalid','invalid',$5,$6)")
+            sqlx::query("INSERT INTO conversations (id,title,created_at,updated_at,project_id,item_count,scheduled,archived_at) \
+                VALUES ($1,'cold',$2,$3,$4,1,$5,$6)")
                 .bind(id(n).to_string()).bind(created).bind(updated).bind(scope.map(|p| p.to_string()))
                 .bind(i64::from(n == 8)).bind((n == 9).then_some(10_i64)).execute(&db.pool).await?;
         }
