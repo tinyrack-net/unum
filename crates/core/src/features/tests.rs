@@ -88,13 +88,34 @@ async fn instruction_edits_compare_revisions() -> Result<()> {
     let initial = Instructions { content: "Be brief.".into(), agent_edit: true, ..Default::default() };
     store.set_instructions(&initial).await?;
     let stale = instructions_revision("Be brief.");
-    let saved = store.edit_instructions(&stale, |v| Ok(v.content.push_str("\nUse Korean."))).await?;
+    let saved = store
+        .edit_instructions(&stale, |v| {
+            v.content.push_str("\nUse Korean.");
+            Ok(())
+        })
+        .await?;
     assert_eq!(saved.content, "Be brief.\nUse Korean.");
     assert!(saved.enabled && saved.agent_edit);
-    assert!(store.edit_instructions(&stale, |v| Ok(v.content.clear())).await.is_err());
+    assert!(
+        store
+            .edit_instructions(&stale, |v| {
+                v.content.clear();
+                Ok(())
+            })
+            .await
+            .is_err()
+    );
     let current = instructions_revision(&saved.content);
     let long = "x".repeat(unum_proto::instructions::MAX_CHARS + 1);
-    assert!(store.edit_instructions(&current, |v| Ok(v.content = long)).await.is_err());
+    assert!(
+        store
+            .edit_instructions(&current, |v| {
+                v.content = long;
+                Ok(())
+            })
+            .await
+            .is_err()
+    );
     assert!(store.edit_instructions(&current, |_| anyhow::bail!("rejected")).await.is_err());
     assert_eq!(store.instructions().await?.content, saved.content);
     Ok(())
