@@ -107,7 +107,6 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
   final _shell = TRAppShellController();
   // The drawer route is disposed between visits. Keep list and fold state here.
   final _sidebarStorage = PageStorageBucket();
-  final _sidebarScroll = ScrollController();
   Widget? _leavingSettings;
   int _unread = 0, _unreadRevision = 0;
   String _returnLocation = Routes.chat;
@@ -208,7 +207,6 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
   @override
   void dispose() {
     widget.session.removeListener(_checkOpenChat);
-    _sidebarScroll.dispose();
     _shell.dispose();
     super.dispose();
   }
@@ -254,16 +252,18 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
         scroll: false,
         child: PageStorage(
           bucket: _sidebarStorage,
-          child: ListenableBuilder(
-            listenable: Listenable.merge([widget.session, widget.session.activity]),
-            builder: (context, _) => _Sidebar(
-              scrollController: _sidebarScroll,
-              onSearch: _searchFromSidebar,
-              onArchive: _archive,
-              unread: _unread,
-              session: widget.session,
-              location: widget.location,
-              onGo: _go,
+          child: _SidebarScroll(
+            builder: (controller) => ListenableBuilder(
+              listenable: Listenable.merge([widget.session, widget.session.activity]),
+              builder: (context, _) => _Sidebar(
+                scrollController: controller,
+                onSearch: _searchFromSidebar,
+                onArchive: _archive,
+                unread: _unread,
+                session: widget.session,
+                location: widget.location,
+                onGo: _go,
+              ),
             ),
           ),
         ),
@@ -323,6 +323,29 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
 }
 
 bool _mobile(BuildContext context) => TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width);
+
+// A swipe preview and its replacement route can coexist during layout.
+// Share the saved offset via PageStorage, but give each pane one position.
+class _SidebarScroll extends StatefulWidget {
+  const _SidebarScroll({required this.builder});
+  final Widget Function(ScrollController) builder;
+
+  @override
+  State<_SidebarScroll> createState() => _SidebarScrollState();
+}
+
+class _SidebarScrollState extends State<_SidebarScroll> {
+  final _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_controller);
+}
 
 class _Sidebar extends StatelessWidget {
   final VoidCallback onSearch;

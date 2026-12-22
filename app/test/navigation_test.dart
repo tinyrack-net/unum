@@ -167,7 +167,7 @@ void main() {
     expect(find.text('Chat 23').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('scrolled phone sidebar hides the brand from the first swipe frame', (t) async {
+  testWidgets('scrolled phone sidebar hides the brand throughout the swipe and route handoff', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
     addTearDown(t.view.resetPhysicalSize);
@@ -207,8 +207,14 @@ void main() {
     await t.pump();
     expect(brandOpacity(), 0);
     await swipe.up();
-    await t.pumpAndSettle();
-    expect(brandOpacity(), 0);
+    // The swipe preview is replaced by a modal route after the spring settles.
+    // Skipping directly to pumpAndSettle misses a one-frame flash at handoff.
+    final preview = t.element(list);
+    do {
+      await t.pump(const Duration(milliseconds: 16));
+      expect(brandOpacity(), 0);
+    } while (t.binding.hasScheduledFrame);
+    expect(t.element(list), isNot(same(preview)));
   });
 
   testWidgets('phone navigation opens by header tap with IME or deliberate right swipe', (t) async {
