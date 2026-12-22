@@ -436,6 +436,7 @@
   "chatCancelledCount": "취소 {count}건",
   "chatActionCount": "동작 {count}개",
   "chatWebBrowsing": "웹 탐색",
+  "chatPageTurns": "새 메시지를 화면 상단에서 시작",
   "chatGroupTools": "도구 호출 그룹화",
   "chatBranch": "여기서 새 대화 시작",
   "chatRegenerate": "답변 재생성",

@@ -566,6 +566,7 @@
     }
   },
   "chatWebBrowsing": "Web browsing",
+  "chatPageTurns": "Start each message on a new page",
   "chatGroupTools": "Group tool calls",
   "chatBranch": "Branch from here",
   "chatRegenerate": "Regenerate answer",

@@ -68,14 +68,19 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
         heading: const SettingsHeading.category(SettingsCategory.thisDevice),
         error: _error,
         children: [
-          ValueListenableBuilder<bool>(
-            valueListenable: widget.session.groupTools,
-            builder: (context, checked, _) => TRSettingsForm(
+          ListenableBuilder(
+            listenable: Listenable.merge([widget.session.groupTools, widget.session.pageTurns]),
+            builder: (context, _) => TRSettingsForm(
               children: [
                 ?LanguagePicker.choice(context),
                 TRNavigationRow.toggle(
+                  label: Text(context.l10n.chatPageTurns),
+                  checked: widget.session.pageTurns.value,
+                  onChanged: widget.session.setPageTurns,
+                ),
+                TRNavigationRow.toggle(
                   label: Text(context.l10n.chatGroupTools),
-                  checked: checked,
+                  checked: widget.session.groupTools.value,
                   onChanged: widget.session.setGroupTools,
                 ),
               ],

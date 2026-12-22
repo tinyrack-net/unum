@@ -198,6 +198,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     activity.dispose();
     mobilePreview.dispose();
     groupTools.dispose();
+    pageTurns.dispose();
     _queries?.dispose();
     _queries = null;
     super.dispose();
@@ -258,6 +259,13 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     );
   }
 
+  final pageTurns = ValueNotifier(true);
+  static const _pageTurnsKey = 'chat.pageTurns';
+  Future<void> setPageTurns(bool value) async {
+    pageTurns.value = value;
+    if (!isDemo) await (await SharedPreferences.getInstance()).setBool(_pageTurnsKey, value);
+  }
+
   final groupTools = ValueNotifier(true);
   static const _groupKey = 'chat.groupTools';
   Future<void> setGroupTools(bool value) async {
@@ -268,7 +276,9 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   /// Picks the server (stored, the page origin on the web, or ask) and
   /// checks what it needs.
   Future<void> boot() async {
-    groupTools.value = (await SharedPreferences.getInstance()).getBool(_groupKey) ?? true;
+    final preferences = await SharedPreferences.getInstance();
+    pageTurns.value = preferences.getBool(_pageTurnsKey) ?? true;
+    groupTools.value = preferences.getBool(_groupKey) ?? true;
     final stored = await _store.load();
     await device.init();
     final origin = webOrigin();
