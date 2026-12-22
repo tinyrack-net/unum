@@ -110,6 +110,14 @@ class LlmPreset {
   final String id, name, baseUrl;
 }
 
+class AutomaticWindow {
+  AutomaticWindow.fromJson(Map<String, dynamic> j)
+    : window = j['window'] as int,
+      windowSource = WindowSource.values.asNameMap()[j['window_source']] ?? WindowSource.fallback;
+  final int window;
+  final WindowSource windowSource;
+}
+
 class LlmProviderView {
   LlmProviderView.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
@@ -118,7 +126,15 @@ class LlmProviderView {
       baseUrl = j['base_url'] as String,
       model = j['model'] as String,
       keySource = j['key_source'] as String,
-      headerNames = (j['header_names'] as List).cast<String>();
+      headerNames = (j['header_names'] as List).cast<String>(),
+      modelOverrides = (j['model_overrides'] as Map<String, dynamic>? ?? const {}).map(
+        (id, value) => MapEntry(id, value['context_window'] as int),
+      ),
+      automaticWindows = (j['automatic_windows'] as Map<String, dynamic>? ?? const {}).map(
+        (id, value) => MapEntry(id, AutomaticWindow.fromJson(value as Map<String, dynamic>)),
+      );
+  final Map<String, int> modelOverrides;
+  final Map<String, AutomaticWindow> automaticWindows;
   final String id, name, preset, baseUrl, model, keySource;
   final List<String> headerNames;
 }
@@ -144,7 +160,9 @@ class PutLlmProvider {
     this.baseUrl,
     this.apiKey,
     this.headers = const {},
+    this.modelOverrides,
   });
+  final Map<String, int>? modelOverrides;
   final String name, preset, model;
   final bool keepCredentials;
   final String? baseUrl, apiKey;
@@ -157,6 +175,7 @@ class PutLlmProvider {
     'base_url': ?baseUrl,
     'api_key': ?apiKey,
     'headers': headers,
+    'model_overrides': ?modelOverrides?.map((id, window) => MapEntry(id, {'context_window': window})),
   };
 }
 

@@ -34,7 +34,10 @@ async fn execute(app: &Arc<App>, id: &str, d: &Definition) -> Result<(&'static s
     let llm = if model.is_none() && script.is_none() {
         crate::api::profile_llm(app, profile, conv.id).await?
     } else {
-        LlmClient::provider(provider, &app.vault, conv.id).for_model(
+        LlmClient::for_model(
+            provider,
+            &app.vault,
+            conv.id,
             &app.models,
             model.clone().unwrap_or_else(|| provider.model.clone()),
             None,

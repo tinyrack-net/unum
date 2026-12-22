@@ -288,7 +288,7 @@ void main() {
       tester.view.physicalSize = Size(width, 800);
       addTearDown(tester.view.reset);
       final before = ContextUsage.fromJson(_usage(200));
-      final after = ContextUsage.fromJson(_usage(600));
+      final after = ContextUsage.fromJson({..._usage(600), 'window_source': 'provider'});
       int calls = 0;
       Future<void> render(ContextUsage? usage, {bool enabled = true}) async {
         await tester.pumpWidget(
@@ -312,12 +312,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Conversation: 200', findRichText: true), findsOneWidget);
       expect(enabled(), isTrue);
+      expect(find.text('Window source: Default limit', findRichText: true), findsOneWidget);
+      for (final (source, label) in [('configured', 'Custom setting'), ('known', 'Built-in model limit')]) {
+        await render(ContextUsage.fromJson({..._usage(200), 'window_source': source}));
+        expect(find.text('Window source: $label', findRichText: true), findsOneWidget);
+      }
       await render(before, enabled: false);
       expect(enabled(), isFalse);
       await render(after, enabled: false);
       expect(find.text('Conversation: 600', findRichText: true), findsOneWidget);
       expect(enabled(), isFalse);
+      expect(find.text('Window source: Provider', findRichText: true), findsOneWidget);
       await render(null);
+      expect(find.textContaining('Window source:', findRichText: true), findsNothing);
       expect(find.text('Conversation: 600', findRichText: true), findsNothing);
       expect(enabled(), isFalse);
       await render(ContextUsage.fromJson(_usage(0)));
