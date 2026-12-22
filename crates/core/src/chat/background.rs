@@ -127,7 +127,8 @@ mod tests {
     use unum_proto::subagents::{Status, Task};
 
     async fn start(c: &Conversation) -> Result<()> {
-        let route = TurnModel { provider: Uuid::nil(), model: "mock".into(), context_window: None };
+        let route =
+            TurnModel { agent_id: None, provider: Uuid::nil(), model: "mock".into(), context_window: None };
         prepare_turn(c, "owner".into(), None, route, false, vec![]).await
     }
 
@@ -318,7 +319,10 @@ mod tests {
         Ok(())
     }
     async fn model() -> Result<((), TurnModel)> {
-        Ok(((), TurnModel { provider: Uuid::nil(), model: "mock".into(), context_window: None }))
+        Ok((
+            (),
+            TurnModel { agent_id: None, provider: Uuid::nil(), model: "mock".into(), context_window: None },
+        ))
     }
 
     #[tokio::test]

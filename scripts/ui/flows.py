@@ -154,7 +154,7 @@ async def desktop(page: Page):
     await button(page, "Back")
     check(path(page) == "/", f"new chat is / ({path(page)})")
     check(not await has(page, "All environments"), "global composer omits environment label")
-    await button(page, "Chat model: mock-model")
+    await button(page, "Agent and model · Unum: mock-model")
     await sem(page).get_by_text("mock-other").or_(sem(page).get_by_label("mock-other")).last.click(timeout=3000)
     check(await wait_text(page, "mock-other", 5), "chat picker shows the selected model")
     await type_into(page, ESSAY)

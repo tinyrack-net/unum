@@ -207,7 +207,8 @@ mod tests {
     use serde_json::json;
 
     async fn start(c: &Conversation) -> Result<()> {
-        let route = TurnModel { provider: Uuid::nil(), model: "mock".into(), context_window: None };
+        let route =
+            TurnModel { agent_id: None, provider: Uuid::nil(), model: "mock".into(), context_window: None };
         prepare_turn(c, "question".into(), None, route, false, vec![]).await
     }
 

@@ -54,7 +54,7 @@ enum _SettingsGroup {
 
 enum SettingsCategory {
   model(_SettingsGroup.unum, LucideIcons.sparkles),
-  instructions(_SettingsGroup.unum, LucideIcons.notebook),
+  agents(_SettingsGroup.unum, LucideIcons.bot),
   skills(_SettingsGroup.unum, LucideIcons.bookOpenText),
   subagents(_SettingsGroup.unum, LucideIcons.network),
   notes(_SettingsGroup.features, LucideIcons.notebook),
@@ -79,7 +79,7 @@ enum SettingsCategory {
   final _SettingsGroup _group;
   final IconData icon;
   String label(AppLocalizations l) => switch (this) {
-    SettingsCategory.instructions => l.customInstructions,
+    SettingsCategory.agents => l.profileAgents,
     SettingsCategory.developer => l.developerOptions,
     SettingsCategory.model => l.settingsModel,
     SettingsCategory.skills => l.settingsSkills,
@@ -102,7 +102,7 @@ enum SettingsCategory {
   // Exhaustive by design: every category needs localized guidance.
   String description(AppLocalizations l) => switch (this) {
     SettingsCategory.model => l.settingsModelDescription,
-    SettingsCategory.instructions => l.settingsInstructionsDescription,
+    SettingsCategory.agents => l.settingsInstructionsDescription,
     SettingsCategory.skills => l.settingsSkillsDescription,
     SettingsCategory.subagents => l.settingsSubagentsDescription,
     SettingsCategory.notes => l.settingsNotesDescription,
@@ -268,7 +268,12 @@ class SettingsCategoryList extends StatelessWidget {
       SettingsCategory.vault => [l.vaultStoredCredentials, l.vaultAPIToken],
       SettingsCategory.capsules => <String>[],
       SettingsCategory.developer => [l.promptInspector, l.demoTitle],
-      SettingsCategory.instructions => [l.instructionsEnable, l.instructionsAgentEdit],
+      SettingsCategory.agents => [
+        l.customInstructions,
+        l.instructionsEnable,
+        l.instructionsAgentEdit,
+        l.policyAdvancedPermissions,
+      ],
     };
     return [c.label(l), c._group.label(l), ...keywords].any((s) => s.toLowerCase().contains(term));
   }
@@ -391,7 +396,7 @@ class SettingsCategoryPage extends StatelessWidget {
     final compact = TRAdaptiveLayoutScope.of(context).widthClass == TRAdaptiveWidthClass.compact;
     final leading = compact ? SettingsUp(label: context.l10n.settingsBackToSettings) : null;
     return switch (category) {
-      SettingsCategory.instructions => InstructionsPage(session: session, leading: leading),
+      SettingsCategory.agents => InstructionsPage(session: session, leading: leading),
       SettingsCategory.developer => DeveloperPage(session: session, leading: leading),
       SettingsCategory.model => ModelSettings(session: session, leading: leading),
       SettingsCategory.environments => EnvironmentsPage(

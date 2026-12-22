@@ -37,7 +37,7 @@ pub struct Usage {
 pub struct LlmClient {
     transport: Transport,
     protocol: Protocol,
-    provider_id: uuid::Uuid,
+    pub(crate) provider_id: uuid::Uuid,
     binding: String,
     pub model: String,
     // Messages requires a positive generation limit even when the caller

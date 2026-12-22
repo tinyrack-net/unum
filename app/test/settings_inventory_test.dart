@@ -19,7 +19,7 @@ import 'package:unum_app/src/router.dart';
 // Public deep links must survive regrouping, including the gated developer page.
 const _destinations = {
   SettingsCategory.model: 'model',
-  SettingsCategory.instructions: 'instructions',
+  SettingsCategory.agents: 'agents',
   SettingsCategory.skills: 'skills',
   SettingsCategory.subagents: 'subagents',
   SettingsCategory.notes: 'notes',

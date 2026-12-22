@@ -30,6 +30,9 @@ class ModelSelect extends StatefulWidget {
     this.compact = false,
     this.controller,
     this.label,
+    this.agents = const [],
+    this.agent,
+    this.onAgent,
   });
   final AppSession session;
   final ModelChoice? value;
@@ -40,6 +43,9 @@ class ModelSelect extends StatefulWidget {
   final TRSelectController? controller;
   final bool compact;
   final String? label;
+  final List<AgentProfile> agents;
+  final AgentProfile? agent;
+  final ValueChanged<AgentProfile>? onAgent;
 
   @override
   State<ModelSelect> createState() => _ModelSelectState();
@@ -106,7 +112,8 @@ class _ModelSelectState extends State<ModelSelect> {
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
-    final label = widget.label ?? l.modelChat;
+    final mixed = widget.agents.isNotEmpty;
+    final label = widget.label ?? (mixed ? [l.chatAgentModel, ?widget.agent?.name].join(' · ') : l.modelChat);
     final data = catalog;
     if (loading) {
       return LoadingRegion(
@@ -155,7 +162,16 @@ class _ModelSelectState extends State<ModelSelect> {
           if (id.isNotEmpty) (provider: p.id, model: id),
       ?selected,
     };
-    final select = TRSelect<ModelChoice>.controlled(
+    final modelItems = [
+      for (final c in choices)
+        TRSelectItem<ModelChoice>(
+          value: c,
+          label: c.model,
+          description: providers[c.provider]!.name,
+          leading: const Icon(LucideIcons.cpu),
+        ),
+    ];
+    TRSelect<T> menu<T>(T? value, List<TRSelectItem<T>> items) => TRSelect<T>.controlled(
       controller: widget.controller,
       enabled: widget.enabled,
       label: widget.compact ? null : label,
@@ -172,23 +188,38 @@ class _ModelSelectState extends State<ModelSelect> {
             : const TRSelectLayerPresentation(),
       ),
       searchable: true,
-      searchPlaceholder: l.modelSearch,
-      noResultsText: l.modelNoResults,
+      searchPlaceholder: mixed ? l.chatAgentSearch : l.modelSearch,
+      noResultsText: mixed ? l.commandNone : l.modelNoResults,
       placeholder: l.modelChoose,
-      value: selected,
-      items: [
-        for (final c in choices)
-          TRSelectItem(
-            value: c,
-            label: c.model,
-            description: providers[c.provider]!.name,
-            leading: const Icon(LucideIcons.cpu),
-          ),
-      ],
+      value: value,
+      items: items,
       onValueChange: (choice) {
-        if (choice != null && choice != selected && widget.enabled) widget.onChanged(choice);
+        if (!widget.enabled) return;
+        if (choice is AgentProfile) {
+          // Reselecting the active profile also clears a manual model override.
+          widget.onAgent?.call(choice);
+        } else if (choice is ModelChoice && choice != selected) {
+          widget.onChanged(choice);
+        }
       },
     );
+    final select = mixed
+        ? menu<Object>(selected, [
+            for (final a in widget.agents)
+              TRSelectItem<AgentProfile>(
+                value: a,
+                label: a.name,
+                description: [
+                  l.chatAgentLabel,
+                  ?a.model?.model ?? fallback?.model,
+                  if (a.description.isNotEmpty) a.description,
+                ].join(' · '),
+                leading: const Icon(LucideIcons.bot),
+                trailing: a.id == widget.agent?.id ? const Icon(LucideIcons.check) : null,
+              ),
+            ...modelItems,
+          ])
+        : menu<ModelChoice>(selected, modelItems);
     if (!partial) return widget.compact ? select : TRSettingsForm(children: [select]);
     final retry = TRIconButton(
       label: '${l.modelFailed} · ${l.routerRetry}',

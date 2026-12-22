@@ -132,6 +132,8 @@ def select(files):
                 tasks.add("flutter:settings")
                 name = p.stem.removesuffix("_page").replace("_", "-")
                 scene = {
+                    "instructions": "settings.agents",
+                    "agent-permissions": "agents.edit",
                     "environments": "env.default",
                     "login": "auth.login",
                     "setup": "auth.setup",

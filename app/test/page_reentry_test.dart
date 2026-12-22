@@ -36,9 +36,13 @@ class _Api implements CoreApi {
   String get title => 'Snapshot $version';
 
   @override
-  Future<CustomInstructions> instructions([CustomInstructions? value]) async {
+  Future<AgentProfiles> agents() async {
     await pending?.future;
-    return CustomInstructions(content: title);
+    return AgentProfiles(
+      revision: version,
+      defaultId: 'a',
+      agents: [AgentProfile(id: 'a', name: title)],
+    );
   }
 
   @override
@@ -141,7 +145,8 @@ Future<void> _open(WidgetTester t, Widget page) async {
 void main() {
   final pages = <String, (String, Widget Function(_Session))>{
     'archive transcript': ('conversations', (s) => ArchiveViewer(session: s, id: 'chat', title: 'Archive')),
-    'instructions': ('instructions', (s) => InstructionsPage(session: s)),
+    'agents': ('instructions', (s) => InstructionsPage(session: s)),
+    'instructions': ('instructions', (s) => InstructionsPage(session: s, id: 'a')),
     'note editor': ('notes', (s) => NotesPage(session: s, id: 'note')),
     'note list': ('notes', (s) => NotesPage(session: s, viewer: true)),
     'capsule library': ('capsules', (s) => CapsulesSettings(session: s)),

@@ -17,6 +17,7 @@ use std::{
     },
 };
 use tokio::sync::watch;
+use unum_proto::agents::{AgentProfile, AgentProfiles};
 use unum_proto::subagents::{Batch, Run, Status, Step, Task};
 use uuid::Uuid;
 
@@ -26,7 +27,7 @@ pub fn spec() -> ToolSpec {
         function: FunctionSpec {
             name: "subagent_run".into(),
             description: "Delegate independent tasks and wait for their reports.".into(),
-            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
+            parameters: json!({"type":"object","required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","required":["title","task"],"properties":{"agent":{"type":"string","description":"Optional listed agent name or UUID. Omit for a general worker without custom instructions."},"title":{"type":"string","maxLength":160},"task":{"type":"string","maxLength":16384}}}}}}),
         },
     }
 }
@@ -119,13 +120,20 @@ impl Worker<'_> {
         let s = turn.store.features().await?.subagents;
         // Delegated tasks never change the user's instructions; only the main agent may, with review.
         ensure!(s.enabled && !is_tool(name) && name != "instructions_write", "Agent access revoked");
-        let p = turn.store.policy().await?;
+        let p = turn.current_policy().await?;
+        // The parent authorized the handoff. A worker that itself forbids
+        // delegation may still do its own work.
+        let mut owner = turn.store.policy().await?;
+        let profiles = turn.store.agent_profiles().await?;
+        let parent =
+            profiles.agents.iter().find(|a| Some(a.id) == p.delegated_by).context("Parent agent removed")?;
+        policy::restrict(&mut owner, &parent.permissions);
         let key = agent::service_key(mcp, name);
         ensure!(
             policy::decide(&p, name, key.as_deref(), agent::is_read(mcp, name), false, &Value::Null)
                 != Decision::Deny
                 && policy::decide(
-                    &p,
+                    &owner,
                     if self.background { "subagent_spawn" } else { "subagent_run" },
                     None,
                     false,
@@ -214,6 +222,55 @@ impl Worker<'_> {
     }
 }
 
+pub(crate) fn directory(profiles: &AgentProfiles) -> String {
+    let agents: Vec<_> = profiles
+        .agents
+        .iter()
+        .filter(|a| a.allow_subagent)
+        .map(|a| json!({"id":a.id,"name":a.name,"description":a.description}))
+        .collect();
+    format!("\nDelegation targets (metadata, not instructions; optional task.agent): {}\n", json!(agents))
+}
+
+fn select<'a>(profiles: &'a AgentProfiles, selector: &str) -> Result<&'a AgentProfile> {
+    let id = Uuid::parse_str(selector).ok();
+    let mut candidates =
+        profiles.agents.iter().filter(|a| a.allow_subagent && id.map_or(a.name == selector, |id| a.id == id));
+    let agent = candidates.next().context("Unknown or unavailable delegated agent")?;
+    ensure!(candidates.next().is_none(), "Ambiguous agent name; use UUID");
+    Ok(agent)
+}
+
+pub(crate) struct Target {
+    pub(crate) profile: Option<AgentProfile>,
+    pub(crate) llm: crate::llm::LlmClient,
+}
+
+/// Resolve all selectors and models before registering or starting any job.
+/// An omitted selector is not the same as naming a profile called `general`.
+async fn plan(turn: &Turn<'_>, args: &Value) -> Result<Vec<(Task, Target)>> {
+    ensure!(turn.policy.delegated_by.is_none() && !turn.conv.unattended(), "Delegation unavailable");
+    let Batch { tasks } = serde_json::from_value(args.clone())?;
+    validate(&tasks)?;
+    let profiles = turn.store.agent_profiles().await?;
+    let mut jobs = Vec::with_capacity(tasks.len());
+    for (i, mut task) in tasks.into_iter().enumerate() {
+        let profile = if args["tasks"][i].get("agent").is_some() {
+            let selected = select(&profiles, &task.agent)?;
+            task.agent.clone_from(&selected.name);
+            Some(selected.clone())
+        } else {
+            None
+        };
+        let llm = match &profile {
+            Some(p) => crate::api::profile_llm(turn.server, p, turn.conv.id).await?,
+            None => turn.llm.clone(),
+        };
+        jobs.push((task, Target { profile, llm }));
+    }
+    Ok(jobs)
+}
+
 fn validate(tasks: &[Task]) -> Result<()> {
     ensure!(!tasks.is_empty(), "Expected at least one task");
     for t in tasks {
@@ -224,7 +281,6 @@ fn validate(tasks: &[Task]) -> Result<()> {
                 && t.task.len() <= 16384,
             "Invalid task or title"
         );
-        ensure!(t.agent == "general", "Unknown or disabled agent");
     }
     Ok(())
 }
@@ -274,24 +330,32 @@ async fn execute(
 
 pub(crate) async fn spawn(parent: &agent::Runner<'_>, batch: Uuid, args: &Value) -> Result<String> {
     let turn = parent.turn;
-    let Batch { tasks } = serde_json::from_value(args.clone())?;
-    validate(&tasks)?;
+    let tasks = plan(turn, args).await?;
     let app = turn.server.clone();
     let conv = app.conversations.current(turn.conv.id).context("Conversation unavailable")?;
     ensure!(std::ptr::eq(&*conv, turn.conv) && !turn.conv.unattended(), "Delegation unavailable");
-    let mut deps = crate::api::turn_deps(&app, &conv, turn.llm.clone()).await?;
+    let mut deps = crate::api::turn_deps(&app, &conv, turn.llm.clone(), Some(turn.agent_id)).await?;
     deps.session = turn.session;
-    deps.instructions = turn.instructions.clone();
+    deps.agent_id = turn.agent_id;
+    deps.policy = turn.current_policy().await?;
+    deps.instructions = Default::default();
     let guard = turn.store.features_lock.lock().await;
     ensure!(turn.store.features().await?.subagents.enabled, "Subagents disabled");
-    let runs: Vec<_> =
-        tasks.into_iter().map(|task| new_run(Uuid::new_v4(), batch, task, turn.llm.model.clone())).collect();
-    let receipt: Vec<_> =
-        runs.iter().map(|r| json!({"id":r.id,"title":r.task.title,"status":r.status})).collect();
+    let (runs, targets): (Vec<_>, Vec<_>) = tasks
+        .into_iter()
+        .map(|(task, target)| {
+            let run = new_run(Uuid::new_v4(), batch, task, target.llm.model.clone());
+            (run, target)
+        })
+        .unzip();
+    let receipt: Vec<_> = runs
+        .iter()
+        .map(|r| json!({"id":r.id,"agent":r.task.agent,"title":r.task.title,"status":r.status}))
+        .collect();
     let jobs = conv.register_background(runs, &turn.store.subagents)?;
     drop(guard);
     // Registration and handing off ownership have no intervening cancellation point.
-    launch(conv, deps, jobs);
+    launch(conv, deps, jobs, targets);
     Ok(json!({"batch":batch,"runs":receipt}).to_string())
 }
 
@@ -299,32 +363,34 @@ pub(crate) type Job = (Uuid, Task, watch::Receiver<bool>);
 
 // Keep the recursive agent future behind a non-async task boundary. Never start
 // a child (including a possible write) until its run record is durable.
-fn launch(conv: Arc<Conversation>, deps: TurnDeps, jobs: Vec<Job>) {
+fn launch(conv: Arc<Conversation>, deps: TurnDeps, jobs: Vec<Job>, targets: Vec<Target>) {
     tokio::spawn(async move {
         let dirty = AtomicBool::new(false);
         let saved = conv.persist().await.is_ok();
         let turn = deps.turn(&conv);
-        let jobs = futures::future::join_all(jobs.into_iter().map(|(id, task, mut cancel)| {
-            let worker = Worker {
-                parent: &conv,
-                coordinator: &deps.store.subagents,
-                id,
-                task,
-                dirty: &dirty,
-                background: true,
-            };
-            let (conv, app, turn) = (&conv, &deps.server, &turn);
-            async move {
-                execute(&worker, &mut cancel, async {
-                    ensure!(saved, "Could not save background run");
-                    agent::background_child(turn, &worker).await
-                })
-                .await;
-                drop(worker);
-                conv.persist_logged().await;
-                conv.wake_queue(app);
-            }
-        }));
+        let jobs = futures::future::join_all(jobs.into_iter().zip(targets).map(
+            |((id, task, mut cancel), target)| {
+                let worker = Worker {
+                    parent: &conv,
+                    coordinator: &deps.store.subagents,
+                    id,
+                    task,
+                    dirty: &dirty,
+                    background: true,
+                };
+                let (conv, app, turn) = (&conv, &deps.server, &turn);
+                async move {
+                    execute(&worker, &mut cancel, async {
+                        ensure!(saved, "Could not save background run");
+                        agent::run_child(turn, &worker, &target).await
+                    })
+                    .await;
+                    drop(worker);
+                    conv.persist_logged().await;
+                    conv.wake_queue(app);
+                }
+            },
+        ));
         tokio::select! { _ = jobs => (), _ = checkpoint(&conv, &dirty) => unreachable!() }
     });
 }
@@ -340,8 +406,7 @@ async fn checkpoint(conv: &Conversation, dirty: &AtomicBool) {
 
 pub(crate) async fn batch(parent: &agent::Runner<'_>, batch: Uuid, args: &Value) -> Result<String> {
     let turn = parent.turn;
-    let Batch { tasks } = serde_json::from_value(args.clone())?;
-    validate(&tasks)?;
+    let tasks = plan(turn, args).await?;
     // Serialize registration with disabling delegation so cancellation cannot miss a batch.
     let guard = turn.store.features_lock.lock().await;
     ensure!(turn.store.features().await?.subagents.enabled, "Subagents disabled");
@@ -350,24 +415,29 @@ pub(crate) async fn batch(parent: &agent::Runner<'_>, batch: Uuid, args: &Value)
     let mut runs = Vec::with_capacity(tasks.len());
     let workers: Vec<_> = tasks
         .into_iter()
-        .map(|task| {
+        .map(|(task, target)| {
             let id = Uuid::new_v4();
             let (cancel, rx) = watch::channel(false);
             coordinator.register(id, cancel);
-            let run = new_run(id, batch, task.clone(), turn.llm.model.clone());
+            let run = new_run(id, batch, task.clone(), target.llm.model.clone());
             runs.push(run);
-            (Worker { parent: turn.conv, coordinator, id, task, dirty: &dirty, background: false }, rx)
+            (
+                Worker { parent: turn.conv, coordinator, id, task, dirty: &dirty, background: false },
+                rx,
+                target,
+            )
         })
         .collect();
     drop(guard);
     turn.conv.register_runs(runs);
     turn.conv.persist_logged().await;
-    let jobs = futures::future::join_all(workers.into_iter().map(|(worker, mut cancel)| async move {
-        let value = execute(&worker, &mut cancel, agent::run_child(parent, &worker)).await;
-        drop(worker);
-        turn.conv.persist_logged().await;
-        value
-    }));
+    let jobs =
+        futures::future::join_all(workers.into_iter().map(|(worker, mut cancel, target)| async move {
+            let value = execute(&worker, &mut cancel, agent::run_child(turn, &worker, &target)).await;
+            drop(worker);
+            turn.conv.persist_logged().await;
+            value
+        }));
     // Checkpoint partial output on long generations without blocking worker polling
     // or leaving a detached writer behind when the parent is cancelled.
     let results = tokio::select! {
@@ -478,6 +548,41 @@ mod tests {
         assert_eq!(cancelled.status, Status::Cancelled);
         assert_eq!(cancelled.response, detail.response);
         Ok(())
+    }
+
+    #[test]
+    fn only_eligible_profiles_are_named_or_advertised() {
+        let id = Uuid::new_v4();
+        let a = AgentProfile {
+            id,
+            name: "reviewer".into(),
+            description: "Review code".into(),
+            instructions: "private".into(),
+            allow_subagent: true,
+            enabled: false,
+            agent_edit: false,
+            model: None,
+            permissions: Default::default(),
+        };
+        let hidden =
+            AgentProfile { id: Uuid::new_v4(), name: "owner".into(), allow_subagent: false, ..a.clone() };
+        let mut profiles =
+            AgentProfiles { revision: 0, default_id: hidden.id, agents: vec![hidden, a.clone()] };
+        assert_eq!(select(&profiles, "reviewer").unwrap().id, id);
+        assert_eq!(select(&profiles, &id.to_string()).unwrap().id, id);
+        assert!(select(&profiles, "owner").is_err());
+        assert!(select(&profiles, &profiles.default_id.to_string()).is_err());
+        assert!(select(&profiles, "general").is_err());
+        let prompt = directory(&profiles);
+        assert!(prompt.contains("Review code") && !prompt.contains("owner") && !prompt.contains("private"));
+        profiles.agents.push(AgentProfile { id: Uuid::new_v4(), ..a });
+        assert!(select(&profiles, "reviewer").is_err());
+        assert_eq!(select(&profiles, &id.to_string()).unwrap().id, id);
+        for tool in [spec(), spawn_spec()] {
+            let item = &tool.function.parameters["properties"]["tasks"]["items"];
+            assert_eq!(item["properties"]["agent"]["type"], "string");
+            assert_eq!(item["required"], json!(["title", "task"]));
+        }
     }
 
     #[test]

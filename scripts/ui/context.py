@@ -118,10 +118,15 @@ async def snapshots(token, large, small):
         assert streams[0][0] == streams[1][0], streams
         current = await idle(reader, cid, 104, streams[0][0][-1]['revision'], small)
         async with httpx.AsyncClient(base_url=BASE, headers={'Authorization': 'Bearer '+token}) as api:
-            url = '/api/settings/instructions'
+            url = '/api/agents'
             original = (await api.get(url)).raise_for_status().json()
+            profiles = [
+                {**agent, 'enabled': True, 'instructions': ' extra' * 400}
+                if agent['id'] == original['default_id'] else agent
+                for agent in original['agents']
+            ]
+            saved = (await api.put(url, json={**original, 'agents': profiles})).raise_for_status().json()
             try:
-                (await api.put(url, json={'enabled': True, 'content': ' extra' * 400})).raise_for_status()
                 for ws in (reader, writer):
                     await receive(ws, 'context_changed')
                     await ws.send('{"type":"usage","request_id":205}')
@@ -129,7 +134,7 @@ async def snapshots(token, large, small):
                     check_meter(updated, cid, 205, current['revision'])
                     assert updated['usage']['fixed'] > current['usage']['fixed'] + 300, updated
             finally:
-                (await api.put(url, json=original)).raise_for_status()
+                (await api.put(url, json={**original, 'revision': saved['revision']})).raise_for_status()
 
 
 async def exercise(token):
@@ -452,14 +457,19 @@ async def main():
                 await page.screenshot(path=pathlib.Path(OUT) / f'compact-{size}-{scheme}.png')
         await page.goto(BASE + '/c/' + cid)
         await page.locator('flt-semantics-placeholder').evaluate('(e) => e.click()')
-        download = host.get_by_role('button', name='Download', exact=True).first
-        await download.wait_for()
+        attachment = host.get_by_role('button', name='system.txt', exact=True).last
+        await attachment.wait_for()
         for size, w, h in [('desktop', 1280, 800), ('mobile', 390, 844)]:
             await page.set_viewport_size({'width': w, 'height': h})
             for scheme in ('dark', 'light'):
                 await page.emulate_media(color_scheme=scheme)
                 await page.wait_for_timeout(250)
                 await page.screenshot(path=pathlib.Path(OUT) / f'attachment-{size}-{scheme}.png')
+        await attachment.click()
+        await host.get_by_role('button', name='Close', exact=True).first.wait_for()
+        download = host.get_by_role('button', name='Download', exact=True).first
+        if not await download.count():
+            await host.get_by_role('button', name='More', exact=True).first.click()
         async with page.expect_download(timeout=5000) as pending:
             await download.click()
         saved = await pending.value

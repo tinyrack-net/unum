@@ -388,7 +388,26 @@ start with the default model. Each chat keeps the model it last used, so
 changing the default model does not change existing chats. A chat moves to the
 default model only when its provider is removed.
 
-The composer's model select lists every provider's models by raw model ID with
+### Agents
+
+Settings → Agents manages profiles. Each has its own instructions, optional
+model override, delegation opt-in and additional permission restrictions.
+On first use, Unum migrates the previous custom instructions and editing
+consent into one default profile that follows the system model. The existing
+instruction tools operate only on the current profile when explicitly enabled.
+
+Choose an agent or override its model in the upper-right chat menu. Choosing
+an agent resets the model to its configured default. Sending saves both on the
+turn. A deleted profile falls back to the default on the next turn.
+
+Both `subagent_run` and `subagent_spawn` accept an optional `agent` name or
+UUID on each task. Only opted-in profiles appear in the delegation directory.
+Unnamed workers use the parent's model without profile instructions. Named
+workers use their own instructions and model. Tool restrictions accumulate
+across global, parent and worker policies. Restricting a file tool is not a
+filesystem sandbox: also restrict shell and other write-capable tools.
+
+The chat header's model select lists every provider's models by raw model ID with
 the provider name and searches both. The next message saves the choice.
 Changing providers sends the existing conversation history, including tool
 results, to the new provider. A provider whose endpoint cannot list models

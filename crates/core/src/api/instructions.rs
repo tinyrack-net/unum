@@ -1,9 +1,10 @@
 use super::*;
+use unum_proto::agents::AgentProfiles;
 use unum_proto::instructions::{Diagnostics, Instructions, Prompt};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/settings/instructions", get(read).put(save))
+        .route("/agents", get(read).put(save))
         .route("/diagnostics", axum::routing::put(enable))
         .route("/diagnostics/prompt", get(preview))
         .layer(axum::middleware::map_response(|mut response: Response| async move {
@@ -13,16 +14,24 @@ pub(super) fn routes() -> Router<AppState> {
             response
         }))
 }
-async fn read(State(app): State<AppState>, _: Authed) -> ApiResult<Instructions> {
-    Ok(Json(app.store.instructions().await?))
+async fn read(State(app): State<AppState>, _: Authed) -> ApiResult<AgentProfiles> {
+    Ok(Json(app.store.agent_profiles().await?))
 }
 async fn save(
     State(app): State<AppState>,
     _: Authed,
-    Json(value): Json<Instructions>,
-) -> ApiResult<Instructions> {
-    app.store.set_instructions(&value).await.map_err(bad_request)?;
-    Ok(Json(value))
+    Json(value): Json<AgentProfiles>,
+) -> ApiResult<AgentProfiles> {
+    save_profiles(&app.store, value).await
+}
+async fn save_profiles(store: &Store, value: AgentProfiles) -> ApiResult<AgentProfiles> {
+    store.set_agent_profiles(value).await.map(Json).map_err(|e| {
+        if e.is::<crate::store::AgentRevisionConflict>() {
+            ApiError::new(StatusCode::CONFLICT, e)
+        } else {
+            bad_request(e)
+        }
+    })
 }
 async fn enable(State(app): State<AppState>, Authed(s): Authed, Json(d): Json<Diagnostics>) -> StatusCode {
     app.diagnostics.set(s.id, d.enabled);
@@ -40,8 +49,28 @@ async fn preview(State(app): State<AppState>, Authed(s): Authed) -> ApiResult<Pr
     // As with new-chat token estimation, this draft is never registered or persisted.
     let draft = app.conversations.draft(None);
     let llm = LlmClient::new(String::new(), None, String::new());
-    let deps = turn_deps_with_instructions(&app, &draft, llm, Instructions::default()).await?;
+    let mut deps = turn_deps(&app, &draft, llm, None).await?;
+    deps.instructions = Instructions::default();
     let text = crate::agent::preview(&deps.turn(&draft)).await?;
     check()?;
     Ok(Json(Prompt { text }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn replacement_returns_new_revision_and_distinguishes_conflicts() -> anyhow::Result<()> {
+        let store = Store::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let mut initial = store.agent_profiles().await?;
+        let Ok(Json(saved)) = save_profiles(&store, initial.clone()).await else { panic!("save failed") };
+        assert_eq!(saved.revision, initial.revision + 1);
+        assert_eq!(save_profiles(&store, initial.clone()).await.unwrap_err().0, StatusCode::CONFLICT);
+        initial.revision = saved.revision;
+        initial.agents.clear();
+        assert_eq!(save_profiles(&store, initial).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(store.agent_profiles().await?, saved);
+        Ok(())
+    }
 }

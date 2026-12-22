@@ -61,6 +61,7 @@ class Scenario {
     Scenario('settings.capsules', Routes.capsules, (l) => l.settingsCapsules),
     Scenario('settings.capsules.empty', Routes.capsules, (l) => '${l.settingsCapsules} · ${l.demoEmpty}'),
     Scenario('capsules.counter', Routes.capsule('counter-0'), (l) => '${l.settingsCapsules} · Counter'),
+    Scenario('agents.edit', '/settings/agents/c06840cd-3515-4100-947d-633b039c7ba0', (l) => l.profileAgents),
     Scenario('model.create', '/settings/model', (l) => l.providerAdd),
     Scenario('model.edit', '/settings/model', (l) => l.providerEdit),
     Scenario('mcp.create', '/settings/mcp/new', (l) => l.mcpAddServer),

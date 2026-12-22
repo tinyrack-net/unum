@@ -245,7 +245,7 @@ mod tests {
             &c,
             "owner".into(),
             None,
-            TurnModel { provider: Uuid::nil(), model: "mock".into(), context_window: None },
+            TurnModel { agent_id: None, provider: Uuid::nil(), model: "mock".into(), context_window: None },
             false,
             vec![],
         )
