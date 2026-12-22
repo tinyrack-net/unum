@@ -44,6 +44,51 @@ void main() {
     expect(p.text!.endsWith('x'), isTrue);
     expect(await p.file.read(), same(bytes));
   });
+  test('large files without a renderer are unsupported, not too large', () async {
+    const mib = 1024 * 1024;
+    final blend = Uint8List(3 * mib)..setAll(0, utf8.encode('BLENDER-v300'));
+    final unknown = await loadPreview(FileSource.memory('scene.blend', blend));
+    expect(unknown.kind, FileKind.unknown);
+    expect(unknown.unavailable, PreviewUnavailable.unsupported);
+    final pdf = Uint8List(33 * mib)..setAll(0, utf8.encode('%PDF-1.4'));
+    final large = await loadPreview(FileSource.memory('large.pdf', pdf));
+    expect(large.kind, FileKind.unknown);
+    expect(large.unavailable, PreviewUnavailable.tooLarge);
+    final small = await loadPreview(FileSource.memory('scene.blend', Uint8List(16)));
+    expect(small.unavailable, PreviewUnavailable.unsupported);
+  });
+  for (final (name, size, tooLarge) in [
+    ('scene.blend', 3 * 1024 * 1024, false),
+    ('large.pdf', 33 * 1024 * 1024, true),
+  ]) {
+    testWidgets('viewer explains why $name cannot be previewed', (tester) async {
+      final data = Uint8List(size)..setAll(0, utf8.encode(name.endsWith('.pdf') ? '%PDF-1.4' : 'BLENDER'));
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(
+            body: FileWorkspace(
+              child: Builder(
+                builder: (c) => Center(
+                  child: TRButton(
+                    onPressed: () => viewFile(c, FileSource.memory(name, data)),
+                    child: const Text('open'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pumpAndSettle();
+      final l = lookupAppLocalizations(const Locale('en'));
+      expect(find.text(tooLarge ? l.viewerLarge : l.viewerUnsupported), findsOneWidget);
+      expect(find.text(tooLarge ? l.viewerUnsupported : l.viewerLarge), findsNothing);
+    });
+  }
   test('HTML and SVG are inert', () {
     expect(
       htmlBlocks('<h1>Hi</h1><script>bad()</script><p>OK<img src="https://example.org"></p>')
