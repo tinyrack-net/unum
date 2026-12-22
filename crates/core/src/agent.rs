@@ -259,7 +259,7 @@ async fn prepare(turn: &Turn<'_>) -> Result<Prepared> {
     ));
     specs.push(spec(
         "file_send",
-        "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or existing id from this chat. 32 MiB per file. Returns an array.",
+        "Send files together in order or none. Each item: UTF-8 text with name, environment path (env required outside projects, optional name), or existing id from this chat. 32 MiB per file. Standalone .html files support visual diagrams and mockups (inline CSS/SVG, no scripts or external resources). Returns an array.",
         json!({"type":"object","required":["files"],"additionalProperties":false,"properties":{
             "files":{"type":"array","minItems":1,"maxItems":MAX_ATTACHMENTS,"items":{
                 "type":"object","additionalProperties":false,"properties":{

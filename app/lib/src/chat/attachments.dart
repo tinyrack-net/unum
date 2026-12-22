@@ -354,6 +354,9 @@ class _AttachmentGridState extends State<AttachmentGrid> {
   // plus one). Keep a trio together even in a phone-sized reading column.
   ({double width, int columns}) _layout(double width) {
     final count = widget.files.length;
+    if (count == 1 && const {'html', 'htm'}.contains(sources[widget.files.single]?.extension)) {
+      return (width: math.min(width, TRMeasurements.measureXl), columns: 1);
+    }
     if (count == 1) return (width: math.min(width, TRMeasurements.measureMd), columns: 1);
     const gap = TRSpacing.small;
     const minWidth = TRMeasurements.measureMd / 2;
@@ -443,7 +446,10 @@ class _AttachmentTileState extends State<_AttachmentTile> {
       'expired' => l.filesExpired,
       _ => l.filesRemoved,
     };
-    final ratio = widget.single && file.isImage && (file.height ?? 0) > 0
+    final html = widget.single && const {'html', 'htm'}.contains(source?.extension);
+    final ratio = html
+        ? 1.0
+        : widget.single && file.isImage && (file.height ?? 0) > 0
         ? (file.width! / file.height!).clamp(1.0, 2.0)
         : 4 / 3;
     final preview = AspectRatio(
@@ -460,6 +466,7 @@ class _AttachmentTileState extends State<_AttachmentTile> {
                     ? Icon(LucideIcons.fileX, color: colors.textMuted)
                     : FileThumbnail(
                         source: source,
+                        renderHtml: html,
                         fallback: Icon(image ? LucideIcons.image : _icon(source), color: colors.textMuted),
                       ),
               ),

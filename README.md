@@ -704,8 +704,12 @@ is limited to 512 KiB of input. JSON falls back to plain text beyond 64 levels
 of nesting or 1 Mi UTF-16 units of formatted output. Large or long-line text
 uses virtualized blocks, including during search (first 10,000 hits). Archives
 are limited to 8 MiB (16 MiB inflated gzip); other binary previews to 32 MiB.
-Media playback uses a local snapshot, not a network playlist. HTML is a static
-text projection, not a browser. SVG supports passive vector primitives only.
+Media playback uses a local snapshot, not a network playlist. HTML and HTM previews rebuild allowlisted static HTML, inline CSS and basic
+SVG in an opaque sandbox with a restrictive CSP. Scripts, navigation and
+remote resources are disabled. Single small HTML attachments (up to 64 KiB)
+can preview inline. Without a supported surface, the viewer falls back to
+inert text. Source view and downloads retain the unmodified original; external
+apps do not apply these restrictions. Standalone SVG supports passive vector primitives only.
 No document is sent to an external conversion service.
 
 New image uploads retain their original bytes, including metadata, when saved

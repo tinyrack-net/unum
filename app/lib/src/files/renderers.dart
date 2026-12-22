@@ -13,6 +13,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
 import '../l10n/localization.dart';
+import '../pages/pod_browser.dart' show StaticHtmlSurface;
+import 'static_html.dart';
 import 'documents.dart';
 import 'picture_gestures.dart';
 import 'players.dart';
@@ -58,7 +60,7 @@ class PreviewBody extends StatelessWidget {
     FileKind.markdown ||
     FileKind.table ||
     FileKind.html ||
-    FileKind.svg => _Document(preview, chrome),
+    FileKind.svg => _Document(preview, chrome, key: ObjectKey(preview.data)),
   };
 }
 
@@ -296,7 +298,7 @@ class _ArchiveState extends State<_Archive> {
 }
 
 class _Document extends StatefulWidget {
-  const _Document(this.preview, this.chrome);
+  const _Document(this.preview, this.chrome, {super.key});
   final Preview preview;
   final ViewerChrome chrome;
   @override
@@ -311,6 +313,7 @@ class _DocumentState extends State<_Document> {
   String get source => p.text!;
   late final rows = tableRows(source, p.file.extension);
   late final blocks = htmlBlocks(source);
+  late final htmlDocument = staticHtml(source);
   late final String? formatted = formatJson();
   String? formatJson() {
     if (p.kind != FileKind.json) return null;
@@ -411,35 +414,44 @@ class _DocumentState extends State<_Document> {
       case FileKind.json:
         return code(formatted ?? source);
       case FileKind.html:
-        return Align(
-          alignment: Alignment.topCenter,
-          child: Padding(
-            padding: const EdgeInsets.all(TRSpacing.large),
-            child: TRCard(
-              semanticContainer: false,
-              padding: TRCardPadding.lg,
-              child: ListView.separated(
-                shrinkWrap: true,
-                separatorBuilder: (_, _) => const SizedBox(height: TRSpacing.medium),
-                itemCount: blocks.length + 1,
-                itemBuilder: (context, i) {
-                  if (i == 0) {
-                    return TRText(l.viewerStatic, variant: TRTextVariant.caption, color: TRTextColor.muted);
-                  }
-                  final b = blocks[i - 1];
-                  return TRText.selectable(
-                    (b.tag == 'li' ? '• ' : '') + b.text,
-                    variant: switch (b.tag) {
-                      'h1' => TRTextVariant.headingLg,
-                      'h2' || 'h3' => TRTextVariant.headingMd,
-                      'pre' => TRTextVariant.code,
-                      _ => TRTextVariant.body,
-                    },
-                  );
-                },
+        return Column(
+          children: [
+            TRText(l.viewerStatic, variant: TRTextVariant.caption, color: TRTextColor.muted),
+            Expanded(
+              child: StaticHtmlSurface(
+                key: ValueKey((htmlDocument, Theme.of(context).brightness)),
+                dark: Theme.of(context).brightness == Brightness.dark,
+                document: htmlDocument,
+                fallback: Align(
+                  alignment: Alignment.topCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.all(TRSpacing.large),
+                    child: TRCard(
+                      semanticContainer: false,
+                      padding: TRCardPadding.lg,
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        separatorBuilder: (_, _) => const SizedBox(height: TRSpacing.medium),
+                        itemCount: blocks.length,
+                        itemBuilder: (context, i) {
+                          final b = blocks[i];
+                          return TRText.selectable(
+                            (b.tag == 'li' ? '• ' : '') + b.text,
+                            variant: switch (b.tag) {
+                              'h1' => TRTextVariant.headingLg,
+                              'h2' || 'h3' => TRTextVariant.headingMd,
+                              'pre' => TRTextVariant.code,
+                              _ => TRTextVariant.body,
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
+          ],
         );
       default:
         return code(source);

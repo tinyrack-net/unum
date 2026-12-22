@@ -53,6 +53,26 @@ void main() {
     });
   });
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  test('static preview shell keeps files opaque and never serves API requests', () async {
+    final pending = renderer.staticThumbnail(attack, dark: true);
+    final args = await started.future;
+    final shell = args['html'] as String;
+    expect(shell, contains("frame.setAttribute('sandbox', '')"));
+    expect(shell, isNot(contains('parent.evil')));
+    expect(shell, isNot(contains('unumMountPod')));
+    expect(shell, isNot(contains('allow-scripts')));
+    final check = expectLater(pending, throwsStateError);
+    await message(packet, id: args['id'] as String);
+    await check;
+    expect(calls.map((c) => c.method), ['supported', 'start', 'stop']);
+  });
+  test('static preview snapshot is scoped to the matching ID', () async {
+    final pending = renderer.staticThumbnail('sample', dark: false);
+    final args = await started.future;
+    await message('done:{}', id: 'other');
+    await message('done:{}', id: args['id'] as String);
+    expect(await pending, [255, 216, 255, 217]);
+  });
   test('offline shell carries only encoded data and scopes messages to one view', () async {
     expect(await captureSupported(), isTrue);
     final shot = render();
