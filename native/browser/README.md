@@ -23,6 +23,12 @@ verify the upstream notices. Ship security updates with Unum. Never compile
 Chromium or fetch browser code at runtime. CI and local packaging build the
 wrapper and host only. Build outputs and SDK trees can take several GiB.
 
+Desktop packages retain the English (US/UK), Korean and Japanese CEF UI
+resources and their variants. Add matching resources in `pack-locales.py` and
+`bundle.py` when adding a UI language. This does not limit page languages or
+remove ICU or fonts. On Linux only the packaged `libcef.so` is stripped of
+non-runtime symbols; use the matching unstripped SDK for symbolization.
+
 ## Windows x64 / ARM64
 
 Requires VS 2022 or 2026 Desktop C++, CMake, tar, and the pinned [Windows x64 Minimal archive](https://cef-builds.spotifycdn.com/cef_binary_156.0.35%2Bgee5e2fa%2Bchromium-156.0.8078.149_windows64_minimal.tar.xz).

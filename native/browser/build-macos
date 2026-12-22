@@ -29,6 +29,7 @@ for target in host helper; do
     "$src/host-mac.mm" glue/libcef_dll_wrapper/libcef_dll_wrapper.a \
     -framework Cocoa -framework IOSurface -Wl,-dead_strip -o "$target"
 done
+python3 -I "$src/pack-locales.py" "sdk/Release/Chromium Embedded Framework.framework/Resources" --mac
 python3 -I "$src/package-macos.py"
 "$src/sign-macos" "$build/Unum Browser.app" '' -
 mkdir "$dest"

@@ -1,5 +1,6 @@
 """Offline packaging checks: no SDK download, CEF or desktop compiler needed."""
 import hashlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,9 +25,37 @@ class BrowserBundle(unittest.TestCase):
                     file.write_bytes(b'fixture')
                     file.chmod(0o755)
                 bundle.check(target, root)
+                korean = next(path for path in paths if path.name == 'ko.pak' or 'ko.lproj' in path.parts)
+                (root / korean).write_bytes(b'')
+                with self.assertRaises(ValueError):
+                    bundle.check(target, root)
+                (root / korean).write_bytes(b'fixture')
                 (root / paths[0]).write_bytes(b'')
                 with self.assertRaises(ValueError):
                     bundle.check(target, root)
+
+    def test_only_localized_resources_are_filtered(self):
+        script = Path(bundle.__file__).with_name('pack-locales.py')
+        for mac in (False, True):
+            with self.subTest(mac=mac), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'resources'
+                root.mkdir()
+                keep = ['en', 'en_GB', 'ja', 'ko'] if mac else ['en-US', 'en-GB', 'ja', 'ko']
+                keep += [tag + '_NEUTER' for tag in keep]
+                def resource(tag):
+                    return root / (f'{tag}.lproj/locale.pak' if mac else f'{tag}.pak')
+                for tag in [*keep, 'fr', 'fr_NEUTER']:
+                    path = resource(tag)
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_bytes(b'fixture')
+                (root / 'icudtl.dat').write_bytes(b'icu')
+                subprocess.run([sys.executable, script, root, *(['--mac'] if mac else [])],
+                               cwd=directory, check=True)
+                self.assertEqual((root / 'icudtl.dat').read_bytes(), b'icu')
+                self.assertFalse(resource('fr').exists())
+                self.assertFalse(resource('fr_NEUTER').exists())
+                for tag in keep:
+                    self.assertEqual(resource(tag).read_bytes(), b'fixture')
 
     def test_cache_hits_must_match_lock(self):
         payload = b'local fixture'
