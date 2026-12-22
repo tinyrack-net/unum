@@ -108,6 +108,13 @@ void main() {
     final menu = find.descendant(of: row, matching: find.byType(TRMenu));
     final audit = find.ancestor(of: find.text('Dependency audit'), matching: find.byType(TRNavigationRow));
     final slot = t.getCenter(menu);
+    final frame = t.getRect(row);
+    final folder = t.getRect(find.descendant(of: row, matching: find.byType(Icon)).first);
+    final more = t.getRect(find.descendant(of: menu, matching: find.byType(Icon)).first);
+    expect(frame.right - more.right, closeTo(folder.left - frame.left, .01));
+    final heading = find.byType(TRNavigationSection).first;
+    final add = t.getRect(find.descendant(of: heading, matching: find.byType(Icon)).first);
+    expect(add.right, closeTo(more.right, .01));
     expect(slot.dx, t.getCenter(find.descendant(of: audit, matching: find.byType(TRMenu))).dx);
     Finder marker(String label) => find.descendant(
       of: row,
@@ -151,6 +158,17 @@ void main() {
     expect(find.text('Review changes'), findsOneWidget);
     expect(labels('Waiting for your response'), findsNWidgets(2));
     expect(labels('In progress'), findsNWidgets(2));
+    // Opening a scrollable popup must not read the folder state as its offset.
+    await t.pump(const Duration(milliseconds: 400));
+    final project = find.ancestor(of: find.text('Workspace'), matching: find.byType(TRNavigationRow));
+    await t.tap(find.descendant(of: project, matching: find.byType(TRMenu)));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Rename'), findsOneWidget);
+    await t.tapAt(const Offset(700, 500));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Review changes'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
 
