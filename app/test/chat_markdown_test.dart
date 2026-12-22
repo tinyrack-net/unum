@@ -43,10 +43,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(42), SystemMouseCursors.click);
     }
+    final block = tester.getRect(find.byType(TRCodeBlock));
+    final viewport = tester.getRect(
+      find.descendant(of: find.byType(TRCodeBlock), matching: find.byType(SingleChildScrollView)),
+    );
+    final copy = tester.getRect(
+      find.descendant(of: find.byType(CopyIconButton), matching: find.byType(Icon)),
+    );
+    expect(label.left, closeTo(viewport.left, .01));
+    expect(block.right - copy.right, closeTo(viewport.left - block.left, .01));
     await mouse.down(label.center);
     await mouse.up();
     await tester.pumpAndSettle();
     expect(find.text('third'), findsOneWidget);
+    final header = find.byType(TRPaneHeader).last;
+    final frame = tester.getRect(header);
+    final icons = find.descendant(of: header, matching: find.byType(Icon));
+    expect(icons, findsNWidgets(2));
+    expect(
+      tester.getRect(icons.first).left - frame.left,
+      closeTo(frame.right - tester.getRect(icons.last).right, .01),
+    );
   });
 
   for (final ordered in [false, true]) {

@@ -120,6 +120,39 @@ Widget _app(Widget child, {bool reduceMotion = false}) => MaterialApp(
 );
 
 void main() {
+  for (final size in [TRUiSize.lg, TRUiSize.xl]) {
+    testWidgets('Loading menu and adjacent switch retain their positions at $size', (tester) async {
+      Widget view(Widget action) => _app(
+        TRUiDensityScope(
+          controlSize: size,
+          child: TRSettingsGroup(
+            children: [
+              TRNavigationRow.staticContent(
+                label: const Text('Environment'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: TRSpacing.small,
+                  children: [const TRSwitch(), action],
+                ),
+              ),
+            ],
+          ),
+        ),
+        reduceMotion: true,
+      );
+      await tester.pumpWidget(view(loadingMenu));
+      final slot = tester.getRect(find.byWidget(loadingMenu));
+      final toggle = tester.getRect(find.byType(TRSwitch));
+      await tester.pumpWidget(
+        view(
+          const TRMenu.icon(icon: Icon(LucideIcons.ellipsis), label: 'Options', menuChildren: [Text('Edit')]),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(TRMenu)), slot);
+      expect(tester.getRect(find.byType(TRSwitch)), toggle);
+    });
+  }
   testWidgets('phone chat and settings keep system bars outside the routed content', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
