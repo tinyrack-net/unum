@@ -518,4 +518,53 @@ mod tests {
         assert!(matches!(read, ActivityEvent::Snapshot{activities,..} if activities.is_empty()));
         Ok(())
     }
+
+    #[tokio::test]
+    async fn several_questions_are_answered_once_and_recorded() -> Result<()> {
+        use unum_proto::client::{Question, QuestionAnswer};
+        let db = Db::connect("sqlite::memory:").await?;
+        let chats = Conversations::load(db).await?;
+        let c = chats.create("test", None).await?;
+        start(&c).await?;
+        let tmp = tempfile::tempdir()?;
+        let (vault, _) = Vault::open(tmp.path().to_owned(), None, None).await?;
+        let q = |text: &str, multiple| Question {
+            question: text.into(),
+            options: vec!["a".into(), "b".into()],
+            multiple,
+            other: true,
+        };
+        let ask = c.ask(RequestKind::Questions { questions: vec![q("one", false), q("many", true)] });
+        let answer = async {
+            let id = loop {
+                if let Some(id) = c.with(|st| st.waiting.keys().next().copied()) {
+                    break id;
+                }
+                tokio::task::yield_now().await;
+            };
+            let wrong = vec![QuestionAnswer { selected: vec![0, 1], other: None }, QuestionAnswer::default()];
+            assert!(c.respond(&vault, id, RequestResponse::Answers { answers: wrong }).await.is_err());
+            assert!(c.respond(&vault, id, RequestResponse::Choose { option: 0 }).await.is_err());
+            let answers = vec![
+                QuestionAnswer::default(),
+                QuestionAnswer { selected: vec![1, 0], other: Some("c".into()) },
+            ];
+            c.respond(&vault, id, RequestResponse::Answers { answers }).await
+        };
+        let (response, answered) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(ask, answer) })
+                .await?;
+        answered?;
+        let expected =
+            vec![QuestionAnswer::default(), QuestionAnswer { selected: vec![0, 1], other: Some("c".into()) }];
+        assert!(matches!(response, Some(Answer::Answers(ref a)) if *a == expected));
+        let state = c.with(|st| {
+            st.stored.items.iter().find_map(|i| match i {
+                TranscriptItem::Request { state, .. } => Some(state.clone()),
+                _ => None,
+            })
+        });
+        assert!(matches!(state, Some(RequestState::Replied { answers }) if answers == expected));
+        Ok(())
+    }
 }

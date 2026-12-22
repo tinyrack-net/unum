@@ -108,7 +108,7 @@ async def main():
         allow = sem(page).get_by_role("button", name="Allow", exact=True)
         check(await wait(page, lambda: allow.count()), "approval card shows Allow")
         approval_text = await sem(page).aria_snapshot()
-        check("Run command on sandbox-1?" in approval_text, "approval names command and environment")
+        check("Run command?" in approval_text and "sandbox-1" in approval_text, "approval names command and environment")
         await shots(page, "01-approval")
         check(await sem(page).get_by_role("button", name="Copy", exact=True).count() > 0,
               "approval exposes its arguments and copy action")
@@ -127,7 +127,7 @@ async def main():
 
         # Choice.
         await send(page, 'Ask me @call ask_user {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]} @say {{last}}')
-        coffee = sem(page).get_by_role("button", name=re.compile("^[Cc]offee"))
+        coffee = sem(page).get_by_role("radio", name=re.compile("^[Cc]offee"))
         check(await wait(page, lambda: coffee.count()), "choice card shows the options")
         short = await shots(page, "02-choice", coffee.first)
         await coffee.first.click()
@@ -140,7 +140,7 @@ async def main():
         options = [prefix + "this project only", prefix + "all projects"]
         question = {"question": "Where should the external skill pack be copied?", "options": options}
         await send(page, f"Choose @call ask_user {json.dumps(question)} @say {{{{last}}}}")
-        choice = sem(page).get_by_role("button", name=options[1], exact=True)
+        choice = sem(page).get_by_role("radio", name=options[1], exact=True)
         check(await wait(page, lambda: choice.count(), 5), "long choices expose their full labels")
         long = await shots(page, "02-long-choice", choice)
         for viewport, height in long.items():

@@ -29,6 +29,7 @@ abstract interface class RequestResponder {
   void linkDone(String request);
   void deny(String request);
   void choose(String request, int option);
+  void answer(String request, List<QuestionAnswer> answers);
   void dismiss(String request);
   void verify(String request, List<int> sealedCode);
   void submitCredential(String request, Map<String, String> fields);
@@ -56,41 +57,31 @@ class RequestCard extends StatelessWidget {
     final pending = state is RequestPending;
     return switch (request) {
       final ApprovalRequest r => _ApprovalCard(id: id, request: r, state: state, responder: responder),
-      final ChoiceRequest r => TRChatRequestCard(
-        maxWidth: TRMeasurements.overlayWidthMd,
-        icon: LucideIcons.messageCircleQuestionMark,
-        title: r.question,
-        resolvedLabel: pending
-            ? null
-            : switch (state) {
-                RequestChosen(:final option) when option >= 0 && option < r.options.length =>
-                  r.options[option],
-                _ => _resolved(context.l10n, state),
-              },
-        body: Wrap(
-          spacing: TRSpacing.small,
-          runSpacing: TRSpacing.small,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            for (final (i, o) in r.options.indexed)
-              TRButton(
-                appearance: TRAppearance.outline,
-                multiline: true,
-                onPressed: () => responder.choose(id, i),
-                child: Text(o),
-              ),
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: () => responder.dismiss(id),
-              child: Text(context.l10n.requestSkip),
-            ),
-          ],
-        ),
+      final ChoiceRequest r => _QuestionsCard(
+        key: ValueKey(id),
+        id: id,
+        questions: [Question(question: r.question, options: r.options)],
+        legacy: true,
+        state: state,
+        responder: responder,
+        resolvedLabel: switch (state) {
+          RequestPending() => null,
+          RequestChosen(:final option) when option >= 0 && option < r.options.length => r.options[option],
+          _ => _resolved(context.l10n, state),
+        },
+      ),
+      final QuestionsRequest r => _QuestionsCard(
+        key: ValueKey(id),
+        id: id,
+        questions: r.questions,
+        state: state,
+        responder: responder,
+        resolvedLabel: pending ? null : _repliedLabel(context.l10n, r.questions, state),
       ),
       final AccountChoiceRequest r => TRChatRequestCard(
         icon: LucideIcons.userRound,
+        eyebrow: _host(r.origin),
         title: context.l10n.requestAccountTitle,
-        description: _host(r.origin),
         resolvedLabel: pending
             ? null
             : switch (state) {
@@ -98,20 +89,12 @@ class RequestCard extends StatelessWidget {
                   r.accounts[option],
                 _ => _resolved(context.l10n, state),
               },
-        body: Wrap(
-          spacing: TRSpacing.small,
-          runSpacing: TRSpacing.small,
-          children: [
-            for (final (i, a) in r.accounts.indexed)
-              TRButton(
-                appearance: TRAppearance.outline,
-                multiline: true,
-                onPressed: () => responder.choose(id, i),
-                child: Text(a),
-              ),
-          ],
+        body: TRChatRequestOptions(
+          options: r.accounts,
+          selected: const {},
+          onSelect: (i) => responder.choose(id, i),
         ),
-        actions: [
+        secondaryActions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => responder.dismiss(id),
@@ -121,6 +104,7 @@ class RequestCard extends StatelessWidget {
       ),
       final BrowserHelpRequest r => TRChatRequestCard(
         icon: LucideIcons.globe,
+        eyebrow: _host(r.origin),
         title: context.l10n.requestHelp(_host(r.origin)),
         description: context.l10n.requestHelpPrivate,
         resolvedLabel: pending
@@ -128,12 +112,14 @@ class RequestCard extends StatelessWidget {
             : state is RequestAnswered
             ? context.l10n.requestControlReturned
             : context.l10n.chatCancelled,
-        actions: [
+        secondaryActions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => responder.dismiss(id),
             child: Text(context.l10n.commonCancel),
           ),
+        ],
+        actions: [
           TRButton(
             intent: TRIntent.primary,
             onPressed: () => showTRViewer<void>(
@@ -162,16 +148,18 @@ class RequestCard extends StatelessWidget {
       final McpFormRequest r => _McpFormCard(id: id, request: r, state: state, responder: responder),
       final McpLinkRequest r => TRChatRequestCard(
         icon: LucideIcons.externalLink,
+        eyebrow: Uri.tryParse(r.url)?.host ?? r.url,
         title: context.l10n.requestOpenPageTitle(r.server.toString()),
-        description: '${r.message}\n${Uri.tryParse(r.url)?.host ?? r.url}',
+        description: r.message,
         resolvedLabel: pending ? null : _resolved(context.l10n, state),
-        body: TRText(r.url, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-        actions: [
+        secondaryActions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => responder.dismiss(id),
             child: Text(context.l10n.requestDecline),
           ),
+        ],
+        actions: [
           TRButton(
             appearance: TRAppearance.outline,
             leading: const Icon(LucideIcons.externalLink),
@@ -189,7 +177,7 @@ class RequestCard extends StatelessWidget {
         icon: LucideIcons.circleHelp,
         title: context.l10n.requestUnsupported(kind.toString()),
         resolvedLabel: pending ? null : _resolved(context.l10n, state),
-        actions: [
+        secondaryActions: [
           TRButton(
             appearance: TRAppearance.ghost,
             onPressed: () => responder.dismiss(id),
@@ -310,10 +298,12 @@ class _ApprovalCard extends StatelessWidget {
       body = preview;
     }
     return TRChatRequestCard(
-      maxWidth: TRMeasurements.overlayWidthMd,
       icon: schedule ? LucideIcons.calendarClock : LucideIcons.shieldQuestionMark,
       intent: destructive ? TRIntent.danger : TRIntent.warning,
-      title: pending ? '$target?' : target,
+      // The environment, or the raw tool for actions without one, so a
+      // translated title never hides what actually runs.
+      eyebrow: env ?? request.tool,
+      title: pending ? '$title?' : target,
       description: switch (request.tool) {
         'env_write_file' => context.l10n.requestAnExistingFileAtThisPathWill,
         'env_exec' when env != null => null,
@@ -365,12 +355,14 @@ class _ApprovalCard extends StatelessWidget {
       resolvedLabel: pending ? null : _resolved(context.l10n, state, approvals: true),
       resolvedIcon: state is RequestApproved ? LucideIcons.check : LucideIcons.ban,
       body: body,
-      actions: [
+      secondaryActions: [
         TRButton(
-          appearance: TRAppearance.outline,
+          appearance: TRAppearance.ghost,
           onPressed: () => responder.deny(id),
           child: Text(context.l10n.requestDeny),
         ),
+      ],
+      actions: [
         TRButton(
           intent: destructive ? TRIntent.danger : TRIntent.primary,
           onPressed: () => responder.approve(
@@ -417,7 +409,7 @@ String _host(String origin) {
 String _resolved(AppLocalizations l, RequestState state, {bool approvals = false}) => switch (state) {
   RequestApproved() => l.requestAllowed,
   RequestDenied() => l.requestDenied,
-  RequestChosen() => l.requestAnswered,
+  RequestChosen() || RequestReplied() => l.requestAnswered,
   RequestStored() => l.requestSavedToTheVault,
   RequestConnected() => l.requestConnected,
   RequestConnectionFailed() => l.authConnectionFailed,
@@ -443,6 +435,7 @@ class ResolvedRequest extends StatelessWidget {
       (AccountChoiceRequest(:final accounts), RequestChosen(:final option))
           when option >= 0 && option < accounts.length =>
         accounts[option],
+      (QuestionsRequest(:final questions), RequestReplied()) => _repliedLabel(l, questions, state),
       (_, RequestPending()) => l.chatCancelled,
       _ => _resolved(l, state, approvals: request is ApprovalRequest),
     };
@@ -453,6 +446,7 @@ class ResolvedRequest extends StatelessWidget {
         ApprovalRequest(tool: 'capsule_save') => l.activitySaveCapsule,
         ApprovalRequest(:final action, :final tool) => action ?? tool,
         ChoiceRequest(:final question) => question,
+        QuestionsRequest(:final questions) => _questionsTitle(l, questions),
         AccountChoiceRequest() => l.requestAccountTitle,
         BrowserHelpRequest(:final origin) => l.requestHelp(_host(origin)),
         CredentialRequest(:final name) => name,
@@ -526,7 +520,7 @@ class _VerificationCardState extends State<_VerificationCard> {
     return TRChatRequestCard(
       title: context.l10n.requestCodeTitle,
       icon: LucideIcons.shieldCheck,
-      description: _host(r.origin),
+      eyebrow: _host(r.origin),
       resolvedLabel: widget.state is RequestPending
           ? null
           : widget.state is RequestAnswered
@@ -557,7 +551,7 @@ class _VerificationCardState extends State<_VerificationCard> {
           ],
         ),
       ),
-      actions: [
+      secondaryActions: [
         TRButton(
           appearance: TRAppearance.ghost,
           onPressed: _sent
@@ -568,6 +562,8 @@ class _VerificationCardState extends State<_VerificationCard> {
                 },
           child: Text(context.l10n.requestNotNow),
         ),
+      ],
+      actions: [
         TRButton(
           intent: TRIntent.primary,
           loading: _sent,
@@ -663,9 +659,8 @@ class _CredentialCardState extends State<_CredentialCard> {
         : context.l10n.requestAccessTitle(r.name.toString());
     return TRChatRequestCard(
       icon: LucideIcons.keyRound,
+      eyebrow: _host(r.origin),
       title: title,
-      // A name defaulted to the host would only repeat it.
-      description: r.name == _host(r.origin) ? null : _host(r.origin),
       resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
       resolvedIcon: widget.state is RequestStored ? LucideIcons.lockKeyhole : null,
       body: AutofillGroup(
@@ -695,12 +690,14 @@ class _CredentialCardState extends State<_CredentialCard> {
           ],
         ),
       ),
-      actions: [
+      secondaryActions: [
         TRButton(
           appearance: TRAppearance.ghost,
           onPressed: _sent ? null : () => widget.responder.dismiss(widget.id),
           child: Text(context.l10n.requestNotNow),
         ),
+      ],
+      actions: [
         TRButton(
           intent: TRIntent.primary,
           loading: _sent,
@@ -782,8 +779,9 @@ class _McpConnectCardState extends State<_McpConnectCard> {
     final host = Uri.tryParse(r.url)?.host ?? r.url;
     return TRChatRequestCard(
       icon: LucideIcons.plug,
+      eyebrow: host,
       title: context.l10n.requestConnectService(r.title.toString()),
-      description: r.auth == 'oauth' ? '$host\n${context.l10n.requestVaultReassurance}' : host,
+      description: r.auth == 'oauth' ? context.l10n.requestVaultReassurance : null,
       resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
       body: r.auth == 'token'
           ? TRTextField(
@@ -796,12 +794,14 @@ class _McpConnectCardState extends State<_McpConnectCard> {
               onSubmitted: (_) => _connect(),
             )
           : null,
-      actions: [
+      secondaryActions: [
         TRButton(
           appearance: TRAppearance.ghost,
           onPressed: _busy ? null : () => widget.responder.dismiss(widget.id),
           child: Text(context.l10n.requestNotNow),
         ),
+      ],
+      actions: [
         TRButton(
           intent: TRIntent.primary,
           loading: _busy,
@@ -914,19 +914,21 @@ class _McpFormCardState extends State<_McpFormCard> {
           spacing: TRSpacing.small,
           children: [
             TRText(label, variant: TRTextVariant.label),
-            Wrap(
-              spacing: TRSpacing.small,
-              runSpacing: TRSpacing.small,
-              children: [
-                for (final (v, l) in f.options)
-                  TRToggle(
-                    pressed: selected.contains(v),
-                    onPressedChange: (on) => setState(
-                      () => _values[f.name] = (on ? ({...selected, v}) : ({...selected}..remove(v))).toList(),
-                    ),
-                    child: Text(l),
-                  ),
-              ],
+            TRChatRequestOptions(
+              multiple: true,
+              enabled: !_sent,
+              options: [for (final (_, l) in f.options) l],
+              selected: {
+                for (final (i, (v, _)) in f.options.indexed)
+                  if (selected.contains(v)) i,
+              },
+              onSelect: (i) {
+                final v = f.options[i].$1;
+                setState(
+                  () => _values[f.name] =
+                      (selected.contains(v) ? ({...selected}..remove(v)) : {...selected, v}).toList(),
+                );
+              },
             ),
           ],
         );
@@ -946,10 +948,9 @@ class _McpFormCardState extends State<_McpFormCard> {
     final r = widget.request;
     final pending = widget.state is RequestPending;
     return TRChatRequestCard(
-      maxWidth: TRMeasurements.overlayWidthMd,
       icon: LucideIcons.messageSquareText,
-      title: context.l10n.requestServiceQuestion(r.server.toString()),
-      description: r.message,
+      eyebrow: context.l10n.requestServiceQuestion(r.server.toString()),
+      title: r.message,
       resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -964,18 +965,224 @@ class _McpFormCardState extends State<_McpFormCard> {
           if (_error != null) TRText(_error!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
         ],
       ),
-      actions: [
+      secondaryActions: [
         TRButton(
           appearance: TRAppearance.ghost,
           onPressed: _sent ? null : () => widget.responder.dismiss(widget.id),
           child: Text(context.l10n.requestDecline),
         ),
+      ],
+      actions: [
         TRButton(
           intent: TRIntent.primary,
           loading: _sent,
           onPressed: _sent ? null : _submit,
           child: Text(context.l10n.requestSend),
         ),
+      ],
+    );
+  }
+}
+
+String _questionsTitle(AppLocalizations l, List<Question> questions) =>
+    questions.length == 1 ? questions.single.question : l.requestQuestions(questions.length);
+
+/// What was answered, in question order; a skipped question reads as such.
+String _repliedLabel(AppLocalizations l, List<Question> questions, RequestState state) {
+  if (state is! RequestReplied || state.answers.length != questions.length) return _resolved(l, state);
+  String one(Question q, QuestionAnswer a) {
+    final parts = [
+      for (final i in a.selected)
+        if (i >= 0 && i < q.options.length) q.options[i],
+      if (a.other case final text? when text.isNotEmpty) text,
+    ];
+    return parts.isEmpty ? l.requestSkipped : parts.join(', ');
+  }
+
+  return [for (final (i, q) in questions.indexed) one(q, state.answers[i])].join(' · ');
+}
+
+/// One or more questions, one at a time. Circular tabs move between them
+/// freely; nothing is sent until the last step, so the agent gets every
+/// answer in one turn. A single plain question answers on the first tap.
+class _QuestionsCard extends StatefulWidget {
+  const _QuestionsCard({
+    required this.id,
+    required this.questions,
+    required this.state,
+    required this.responder,
+    required this.resolvedLabel,
+    this.legacy = false,
+    super.key,
+  });
+
+  final String id;
+  final List<Question> questions;
+
+  /// A plain `choice` request: one tap answers it and Skip dismisses it.
+  final bool legacy;
+  final RequestState state;
+  final RequestResponder responder;
+  final String? resolvedLabel;
+
+  @override
+  State<_QuestionsCard> createState() => _QuestionsCardState();
+}
+
+class _QuestionsCardState extends State<_QuestionsCard> {
+  int _current = 0;
+  bool _sent = false;
+  late final List<Set<int>> _selected = [for (final _ in widget.questions) <int>{}];
+  late final List<TextEditingController?> _other = [
+    for (final q in widget.questions) q.other ? TextEditingController() : null,
+  ];
+
+  /// Questions the reader moved past without answering.
+  final Set<int> _skipped = {};
+
+  @override
+  void initState() {
+    super.initState();
+    for (final (i, c) in _other.indexed) {
+      c?.addListener(() {
+        if (!mounted) return;
+        setState(() {
+          // A typed answer replaces a single choice; it adds to several.
+          if (c.text.trim().isNotEmpty) {
+            _skipped.remove(i);
+            if (!widget.questions[i].multiple) _selected[i].clear();
+          }
+        });
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _other) {
+      c?.dispose();
+    }
+    super.dispose();
+  }
+
+  bool _answered(int i) => _selected[i].isNotEmpty || (_other[i]?.text.trim().isNotEmpty ?? false);
+
+  QuestionAnswer _answer(int i) {
+    final text = _other[i]?.text.trim();
+    return QuestionAnswer(
+      selected: _selected[i].toList()..sort(),
+      other: text == null || text.isEmpty ? null : text,
+    );
+  }
+
+  /// The next question still open, after the current one first.
+  int? _nextOpen() {
+    final n = widget.questions.length;
+    for (var step = 1; step < n; step++) {
+      final i = (_current + step) % n;
+      if (!_answered(i) && !_skipped.contains(i)) return i;
+    }
+    return null;
+  }
+
+  void _advance() {
+    final next = _nextOpen();
+    if (next == null) return _submit();
+    setState(() => _current = next);
+  }
+
+  void _submit() {
+    if (_sent) return;
+    setState(() => _sent = true);
+    widget.responder.answer(widget.id, [for (var i = 0; i < widget.questions.length; i++) _answer(i)]);
+  }
+
+  void _select(int option) {
+    final q = widget.questions[_current];
+    if (_legacyChoice) {
+      setState(() => _sent = true);
+      widget.responder.choose(widget.id, option);
+      return;
+    }
+    setState(() {
+      _skipped.remove(_current);
+      final chosen = _selected[_current];
+      if (q.multiple) {
+        if (!chosen.remove(option)) chosen.add(option);
+      } else {
+        chosen
+          ..clear()
+          ..add(option);
+        _other[_current]?.clear();
+      }
+    });
+    if (!q.multiple) _advance();
+  }
+
+  void _skip() {
+    if (_legacyChoice) {
+      widget.responder.dismiss(widget.id);
+      return;
+    }
+    setState(() {
+      _selected[_current].clear();
+      _other[_current]?.clear();
+      _skipped.add(_current);
+    });
+    _advance();
+  }
+
+  bool get _legacyChoice => widget.legacy;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final questions = widget.questions;
+    final q = questions[_current];
+    final other = _other[_current];
+    final last = _nextOpen() == null;
+    final steps = questions.length > 1;
+    return TRChatRequestCard(
+      icon: LucideIcons.messageCircleQuestionMark,
+      title: widget.resolvedLabel == null ? q.question : _questionsTitle(l, questions),
+      header: steps
+          ? TRChatRequestSteps(
+              count: questions.length,
+              current: _current,
+              answered: {
+                for (var i = 0; i < questions.length; i++)
+                  if (_answered(i)) i,
+              },
+              semanticLabels: [for (final q in questions) q.question],
+              label: l.requestStep(_current + 1, questions.length),
+              onSelect: (i) => setState(() => _current = i),
+            )
+          : null,
+      resolvedLabel: widget.resolvedLabel,
+      body: TRChatRequestOptions(
+        key: ValueKey(_current),
+        options: q.options,
+        selected: _selected[_current],
+        onSelect: _select,
+        multiple: q.multiple,
+        enabled: !_sent,
+        otherController: other,
+        otherPlaceholder: other == null ? null : l.requestOtherAnswer,
+        onOtherSubmitted: other == null ? null : (_) => _answered(_current) ? _advance() : null,
+      ),
+      secondaryActions: [
+        TRButton(appearance: TRAppearance.ghost, onPressed: _sent ? null : _skip, child: Text(l.requestSkip)),
+      ],
+      actions: [
+        // A single choice answers on tap; the button is for typed or
+        // multiple answers.
+        if (!widget.legacy && (q.multiple || q.other || steps))
+          TRButton(
+            intent: TRIntent.primary,
+            loading: _sent,
+            onPressed: _sent || !_answered(_current) ? null : _advance,
+            child: Text(last ? l.requestSend : l.requestNext),
+          ),
       ],
     );
   }
