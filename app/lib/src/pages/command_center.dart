@@ -406,7 +406,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
       'schedule' => Routes.schedule(hit.id),
       'capsule' => Routes.detail(SettingsCategory.capsules, hit.id),
       'env' => Routes.settingsCategory(SettingsCategory.environments),
-      'mcp' => Routes.settingsCategory(SettingsCategory.mcp),
+      'mcp' => Routes.detail(SettingsCategory.mcp, hit.id),
       _ => null,
     };
     if (route == null) return;

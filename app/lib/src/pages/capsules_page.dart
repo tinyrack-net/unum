@@ -249,10 +249,7 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
         ] else if (name != null) ...[
           if (script == null)
             if (tools is! Map || tools.isEmpty)
-              Section(
-                title: l.capsuleTools,
-                child: Text(tools is Map ? l.mcpToolCount('0') : l.capsuleInvalid),
-              )
+              Section(title: l.capsuleTools, child: Text(tools is Map ? l.mcpToolCount(0) : l.capsuleInvalid))
             else
               Section.list(
                 title: l.capsuleTools,

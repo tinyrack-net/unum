@@ -41,12 +41,14 @@ impl State {
 
     async fn dispatch(&self, op: Op) -> Result<OpValue> {
         if let Some(wsl) = &self.wsl
-            && !matches!(op, Op::Exec(_) | Op::Status)
+            && !matches!(op, Op::Exec(_) | Op::Status | Op::McpCall { .. } | Op::McpGet | Op::McpUpdate(_))
         {
             return wsl.files(op).await;
         }
         match op {
-            Op::McpCall { .. } => anyhow::bail!("MCP requires a negotiated session"),
+            Op::McpCall { .. } | Op::McpGet | Op::McpUpdate(_) => {
+                anyhow::bail!("MCP requires a negotiated session")
+            }
             Op::Home => anyhow::bail!("Home is advertised at connection"),
             Op::Exec(req) => Ok(OpValue::Exec(self.exec(req).await?)),
             Op::ReadFile { path, max_bytes } => {

@@ -46,6 +46,16 @@ Future<Object?> _get(String path, String token) async {
   return jsonDecode(r.body);
 }
 
+Future<Map<String, dynamic>> _patch(String path, String token, Object body) async {
+  final r = await http.patch(
+    Uri.parse('$base$path'),
+    headers: {'authorization': 'Bearer $token', 'content-type': 'application/json'},
+    body: jsonEncode(body),
+  );
+  expect(r.statusCode, 200, reason: r.body);
+  return jsonDecode(r.body) as Map<String, dynamic>;
+}
+
 Future<void> _until(WidgetTester t, bool Function() ok, {int seconds = 20}) async {
   for (var i = 0; i < seconds * 10; i++) {
     if (ok()) return;
@@ -145,21 +155,9 @@ void main() {
     expect(env['state'], 'connected');
     expect(env.containsKey('mode') || env.containsKey('roots'), isFalse);
     if (Platform.isLinux) {
-      final add = find.text('Add server');
-      await t.pumpAndSettle();
-      await t.ensureVisible(add);
-      await t.pumpAndSettle();
-      await t.tap(add.hitTestable());
-      await t.pumpAndSettle();
-      expect(find.text('Command'), findsOneWidget);
-      final fields = find.byType(EditableText);
-      await t.enterText(fields.at(0), 'desktop-fixture');
-      await t.enterText(fields.at(1), 'python3');
-      await t.enterText(
-        fields.at(2),
-        jsonEncode([
-          '-c',
-          '''
+      // The settings live with envd. Any client edits them through the server.
+      expect(find.text('MCP services on this computer'), findsOneWidget);
+      const script = '''
 import sys, json
 for line in sys.stdin:
     req=json.loads(line)
@@ -167,19 +165,29 @@ for line in sys.stdin:
     if req['method']=='initialize': result=dict(protocolVersion='2025-11-25',capabilities={'tools':{}},serverInfo=dict(name='fixture',version='1'))
     else: result=dict(tools=[dict(name='demo_tool',inputSchema=dict(type='object'))])
     print(json.dumps(dict(jsonrpc='2.0',id=req['id'],result=result)),flush=True)
-''',
-        ]),
-      );
-      await t.tap(find.text('Test and save'));
-      await _until(
-        t,
-        () => find.text('desktop-fixture').evaluate().isNotEmpty && computer.state == EnvdState.running,
-        seconds: 6,
-      );
+''';
+      final saved = await _patch('/api/envs/$name/mcp', token, {
+        'set': {
+          'desktop-fixture': {
+            'command': 'python3',
+            'args': ['-c', script],
+          },
+        },
+      });
+      expect((saved['status'] as List).single, containsPair('tools', 1));
+      await t.tap(find.text('MCP services on this computer'));
+      await _until(t, () => find.text('desktop-fixture').evaluate().isNotEmpty, seconds: 6);
       await t.pumpAndSettle();
-      expect(find.textContaining('demo_tool'), findsOneWidget);
-      await computer.saveMcp(null, {});
-      await _until(t, () => computer.state == EnvdState.running, seconds: 6);
+      await t.tap(find.text('desktop-fixture'));
+      await t.pumpAndSettle();
+      expect(find.text('demo_tool'), findsOneWidget);
+      final removed = await _patch('/api/envs/$name/mcp', token, {
+        'remove': ['desktop-fixture'],
+      });
+      expect(removed['servers'], isEmpty);
+      expect(computer.state, EnvdState.running);
+      await t.tap(find.text('This device').first);
+      await t.pumpAndSettle();
     }
     String? runningGuest;
     if (Platform.isWindows) {
@@ -230,6 +238,39 @@ for line in sys.stdin:
           expect(await session.api.envDirs(guest.name, '/'), contains('etc'));
           runningGuest = guest.name;
           stdout.writeln('ok   WSL ${d.name}: home and folder browsing');
+          // The guest keeps its own MCP file. A command is tested inside WSL;
+          // a URL is refused there, and nothing is written for a failure.
+          final mcp = '/api/envs/${guest.name}/mcp';
+          final added = await _patch(mcp, token, {
+            'set': {
+              'desktop-wsl-fixture': {
+                'command': 'sh',
+                'args': [
+                  '-c',
+                  r'''while read -r l; do id=$(printf %s "$l" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'); [ -z "$id" ] && continue; case "$l" in *initialize*) r='{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"w","version":"1"}}';; *) r='{"tools":[{"name":"wsl_tool","inputSchema":{"type":"object"}}]}';; esac; printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$r"; done''',
+                ],
+              },
+            },
+          });
+          expect(
+            (added['status'] as List).cast<Map>().singleWhere((s) => s['name'] == 'desktop-wsl-fixture'),
+            containsPair('tools', 1),
+          );
+          final url = await http.patch(
+            Uri.parse('$base$mcp'),
+            headers: {'authorization': 'Bearer $token', 'content-type': 'application/json'},
+            body: jsonEncode({
+              'set': {
+                'desktop-wsl-url': {'url': 'http://localhost:1/mcp'},
+              },
+            }),
+          );
+          expect(url.statusCode, 400, reason: url.body);
+          final removed = await _patch(mcp, token, {
+            'remove': ['desktop-wsl-fixture'],
+          });
+          expect((removed['servers'] as Map).containsKey('desktop-wsl-fixture'), isFalse);
+          stdout.writeln('ok   WSL ${d.name}: MCP add, test and remove');
         }
       }
       final drives = await session.api.envDirs(name, '');

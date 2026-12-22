@@ -25,7 +25,7 @@ import 'settings.dart';
 enum AppStage { loading, connect, unreachable, setup, login, ready }
 
 /// One guard per nested settings editor, not one shared flag across routes.
-enum SettingsDraft { skill, note, schedule, instructions, server }
+enum SettingsDraft { skill, note, schedule, instructions, server, mcp }
 
 class SettingsExits {
   final _guards = <SettingsDraft, Future<bool> Function()>{};
