@@ -139,7 +139,7 @@ run_suite() {
   compose=(docker compose -p "$STACK" --env-file /dev/null -f deploy/compose.yaml -f deploy/compose.test.yaml)
   # Exercise the desktop fallback without a configured server browser.
   if [[ $suite == desktop-linux || $suite == desktop-windows ]]; then
-    printf 'services:\n  core:\n    environment:\n      BROWSER_CDP_URL: ""\n' >"$OUT/$id.no-cdp.yaml"
+    printf 'services:\n  core:\n    environment:\n      BROWSER_BACKEND: disabled\n      BROWSER_CDP_URL: ""\n' >"$OUT/$id.no-cdp.yaml"
     compose+=(-f "$OUT/$id.no-cdp.yaml")
   fi
   trap finish_suite EXIT

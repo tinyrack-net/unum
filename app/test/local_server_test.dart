@@ -9,7 +9,7 @@ import 'package:unum_app/src/core_client.dart' show CoreConfig, ResourceVersionW
 
 void main() {
   test('browser server accepts only a CDP HTTP origin with port', () {
-    expect(LocalServer.validBrowser(''), isTrue);
+    expect(LocalServer.validBrowser(''), isFalse);
     expect(LocalServer.validBrowser('http://localhost:9222'), isTrue);
     for (final bad in [
       'https://localhost:9222',
@@ -21,7 +21,108 @@ void main() {
       expect(LocalServer.validBrowser(bad), isFalse);
     }
   });
+  test('only the fixed browser beside the server is eligible', () async {
+    final dir = await Directory.systemTemp.createTemp('unum-bundle-');
+    addTearDown(() => dir.delete(recursive: true));
+    final server = LocalServer(executable: '${dir.path}/MacOS/unum-server');
+    expect(server.browserBundled, isFalse);
+    final root = await Directory('${dir.path}/MacOS/browser').create(recursive: true);
+    if (Platform.isWindows) {
+      await File('${root.path}/bootstrap.exe').create();
+      expect(server.browserBundled, isFalse);
+      await File('${root.path}/unum_browser.dll').create();
+    } else {
+      final helper = await File(
+        Platform.isMacOS
+            ? '${dir.path}/Helpers/Unum Browser.app/Contents/MacOS/Unum Browser'
+            : '${root.path}/unum-browser',
+      ).create(recursive: true);
+      expect(server.browserBundled, isFalse);
+      await Process.run('chmod', ['+x', helper.path]);
+    }
+    expect(server.browserBundled, isTrue);
+  });
+
+  test('legacy URL migration, explicit child arguments and no missing-bundle fallback', () async {
+    const key = 'desktop.server.options';
+    const url = 'http://localhost:9222';
+    SharedPreferences.setMockInitialValues({
+      key: jsonEncode({'browser': ''}),
+    });
+    final dir = await Directory.systemTemp.createTemp('unum-modes-');
+    addTearDown(() => dir.delete(recursive: true));
+    final child = await (await File('${dir.path}/MacOS/unum-server').create(recursive: true))
+        .writeAsString(r"""#!/bin/sh
+printf '%s\n' "$@" > args
+echo 'UNUM_READY -'
+cat >/dev/null
+""");
+    final helper = await File(
+      Platform.isMacOS
+          ? '${dir.path}/Helpers/Unum Browser.app/Contents/MacOS/Unum Browser'
+          : '${dir.path}/MacOS/browser/unum-browser',
+    ).create(recursive: true);
+    await Process.run('chmod', ['+x', child.path, helper.path]);
+    final server = LocalServer(executable: child.path, directory: dir);
+    addTearDown(server.stop);
+    void check(BrowserBackend mode) {
+      final args = File('${dir.path}/args').readAsLinesSync();
+      expect(args.skipWhile((arg) => arg != '--browser-backend'), [
+        '--browser-backend',
+        mode.name,
+        if (mode == BrowserBackend.cdp) ...['--browser-cdp-url', url],
+      ]);
+      expect(server.backend, mode);
+    }
+
+    await server.start();
+    check(BrowserBackend.disabled);
+    await server.stop();
+    SharedPreferences.setMockInitialValues({
+      key: jsonEncode({'browser': url}),
+    });
+    await server.start();
+    check(BrowserBackend.cdp);
+    await expectLater(server.configure(false, BrowserBackend.cdp, ''), throwsFormatException);
+    expect(server.running, isTrue);
+    await server.configure(false, BrowserBackend.disabled, url);
+    await server.stop();
+    await server.start();
+    check(BrowserBackend.disabled);
+    expect(server.browser, url);
+    await server.configure(false, BrowserBackend.embedded, url);
+    check(BrowserBackend.embedded);
+    await server.stop();
+    await helper.delete();
+    await server.start();
+    check(BrowserBackend.embedded);
+    expect(server.browserBundled, isFalse);
+  }, skip: Platform.isWindows);
+
   final exe = Platform.environment['UNUM_TEST_SERVER'];
+  test('bundled desktop server persists opt-in and can disable the browser', () async {
+    final path = Platform.environment['UNUM_TEST_CEF_SERVER']!;
+    SharedPreferences.setMockInitialValues({});
+    final tmp = await Directory.systemTemp.createTemp('unum-embedded-');
+    addTearDown(() => tmp.delete(recursive: true));
+    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final server = LocalServer(executable: path, directory: tmp, port: socket.port);
+    await socket.close();
+    addTearDown(server.stop);
+    expect(server.browserBundled, isTrue);
+    await server.start();
+    expect(server.backend, BrowserBackend.disabled);
+    await server.configure(false, BrowserBackend.embedded, '');
+    await server.stop();
+    await server.start();
+    expect(server.backend, BrowserBackend.embedded);
+    expect(server.shared, isFalse);
+    expect((await http.get(Uri.parse('${server.url}/healthz'))).body, 'ok');
+    await server.configure(false, BrowserBackend.disabled, '');
+    expect(server.backend, BrowserBackend.disabled);
+    expect(server.running, isTrue);
+  }, skip: !Platform.environment.containsKey('UNUM_TEST_CEF_SERVER'));
+
   test('setup check needs no provider; skip survives restart and first provider becomes default', () async {
     SharedPreferences.setMockInitialValues({});
     final tmp = await Directory.systemTemp.createTemp('unum-skip-');
@@ -127,7 +228,7 @@ void main() {
       }),
     );
     expect(result.statusCode, 200);
-    await server.configure(false, 'http://127.0.0.1:9222');
+    await server.configure(false, BrowserBackend.cdp, 'http://127.0.0.1:9222');
     expect(server.setupCode, isNull);
     await server.stop();
     expect(server.running, isFalse);

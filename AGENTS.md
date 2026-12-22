@@ -48,8 +48,9 @@ Read `README.md` for the architecture. Keep these invariants:
   vault (sign-ins, tokens, saved browser state) are never readable by the
   agent, core or any environment; only the vault and, for typing a sign-in
   into a page of its own origin, browser-hub handle their values.
-* browser-hub alone drives one operator-run Chromium over private CDP. Each
-  session owns a disposable context. Sign-in state is sealed in the vault.
+* browser-hub alone drives a dedicated browser over private CDP or an
+  explicitly enabled, bundled desktop CEF host over private pipes. Never
+  fall back between backends. Each session owns a disposable context. Sign-in state is sealed in the vault.
 
 ## Agent prompts
 

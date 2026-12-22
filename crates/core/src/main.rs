@@ -64,7 +64,10 @@ pub struct Args {
     vault_database_url: Option<String>,
     #[arg(long, env = "VAULT_KEY_FILE")]
     vault_key_file: Option<PathBuf>,
-    #[arg(long, env = "BROWSER_CDP_URL")]
+    /// Without a mode, a configured CDP URL retains the legacy external behavior.
+    #[arg(long, env = "BROWSER_BACKEND", value_enum)]
+    browser_backend: Option<browser::Mode>,
+    #[arg(long, env = "BROWSER_CDP_URL", hide_env_values = true)]
     browser_cdp_url: Option<String>,
     #[arg(long, env = "BROWSER_IDLE_SECS", default_value_t = 600)]
     browser_idle_secs: u64,
@@ -185,7 +188,9 @@ async fn serve() -> Result<()> {
         skills: std::sync::Arc::new(skills::Skills::new(db.clone())),
         mcp: mcp::Mcp::new(db.clone(), vault),
         devices: devices::Devices::default(),
-        browsers: browser::Browsers::new(
+        browsers: browser::Browsers::from_config(
+            args.browser_backend,
+            desktop,
             args.browser_cdp_url.take(),
             browser_vault,
             std::time::Duration::from_secs(args.browser_idle_secs),

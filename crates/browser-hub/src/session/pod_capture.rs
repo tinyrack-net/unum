@@ -1,7 +1,7 @@
 //! One approved view, without Session, sign-in state, bindings or a local HTTP server.
 use super::Services;
 use anyhow::{Context, Result, ensure};
-use cdp::{BrowserContext, Cdp};
+use cdp::Cdp;
 use serde_json::{Value, json};
 use std::{future::Future, time::Duration};
 use tokio::time::{sleep, timeout};
@@ -27,12 +27,15 @@ impl Services {
     {
         ensure!(bundle["internet"] == false, "capture requires an offline Pod");
         ensure!((1..=4096).contains(&width) && (1..=4096).contains(&height), "invalid capture size");
-        // Cancellation (including timeout during setup or disposal) also drops
-        // the dedicated browser websocket with disposeOnDetach set.
+        // The capture uses the configured engine, never a signed-in Session.
+        // Dropping the context on cancellation closes the socket or native pipe.
         timeout(Duration::from_secs(10), async {
-            let (context, page) = BrowserContext::open_offline(&self.cdp_url).await?;
+            let (context, page, reaper) = self.open_page(true).await?;
             let result = capture(&page, bundle, width, height, dark, callback).await;
             context.dispose().await?;
+            if let Some(reaper) = reaper {
+                reaper.await?;
+            }
             result
         })
         .await

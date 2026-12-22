@@ -3,6 +3,8 @@
 # stack takes its networks from its own /24 (NET, e.g. 10.241.3).
 services:
   core:
+    # scripts/test.sh targets core and sandbox explicitly; --wait checks health.
+    depends_on: [browser]
     extra_hosts: ["host.docker.internal:host-gateway"]
   browser:
     extra_hosts: ["host.docker.internal:host-gateway"]

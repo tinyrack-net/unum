@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
 };
@@ -30,13 +31,41 @@ const ONE_TAB_JS: &str = r#"(() => {
   }, true);
 })()"#;
 
+enum Backend {
+    External(String),
+    Embedded(PathBuf),
+}
+
 pub struct Services {
-    cdp_url: String,
+    backend: Backend,
     vault: vault::BrowserVault,
 }
 impl Services {
     pub fn new(cdp_url: String, vault: vault::BrowserVault) -> Self {
-        Self { cdp_url, vault }
+        Self { backend: Backend::External(cdp_url), vault }
+    }
+    /// Opt in to a bundled, trusted single-page host fixed by the operator.
+    pub fn embedded(executable: PathBuf, vault: vault::BrowserVault) -> Self {
+        Self { backend: Backend::Embedded(executable), vault }
+    }
+    async fn open_page(
+        &self,
+        offline: bool,
+    ) -> Result<(BrowserContext, Cdp, Option<tokio::task::JoinHandle<()>>)> {
+        match &self.backend {
+            Backend::External(url) => {
+                let (context, page) = if offline {
+                    BrowserContext::open_offline(url).await?
+                } else {
+                    BrowserContext::open(url).await?
+                };
+                Ok((context, page, None))
+            }
+            Backend::Embedded(executable) => {
+                let (context, page, reaper) = embedded::spawn(executable, offline)?;
+                Ok((context, page, Some(reaper)))
+            }
+        }
     }
     async fn state(&self, site: &str) -> Result<BrowserState> {
         Ok(self.vault.get_state(site).await?)
@@ -89,10 +118,12 @@ struct Shared {
     scripts: Mutex<Vec<String>>,
 }
 
+mod embedded;
 mod pod_capture;
 mod viewer;
 
 pub struct Session {
+    reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     viewer: Mutex<Option<viewer::Lease>>,
     private_documents: StdMutex<HashSet<String>>,
     refs: StdMutex<Vec<u64>>,
@@ -109,7 +140,7 @@ pub struct Session {
 
 impl Session {
     pub async fn open(services: Arc<Services>) -> Result<Self> {
-        let (context, cdp) = BrowserContext::open(&services.cdp_url).await?;
+        let (context, cdp, reaper) = services.open_page(false).await?;
         let shared = Arc::new(Shared {
             services,
             cdp: cdp.clone(),
@@ -149,6 +180,7 @@ impl Session {
             .await?;
         let id = Uuid::new_v4();
         Ok(Self {
+            reaper: Mutex::new(reaper),
             id,
             shared,
             secrets: StdMutex::default(),
@@ -202,6 +234,11 @@ impl Session {
         }
         if let Err(e) = self.shared.context.dispose().await {
             warn!(id = %self.id, "could not dispose browser context: {e:#}");
+        }
+        if let Some(reaper) = self.reaper.lock().await.take()
+            && !matches!(tokio::time::timeout(Duration::from_secs(10), reaper).await, Ok(Ok(())))
+        {
+            warn!(id = %self.id, "embedded browser cleanup did not complete in time");
         }
     }
 
@@ -584,8 +621,13 @@ impl Shared {
     async fn flush_scripts(&self) {
         let scripts = std::mem::take(&mut *self.scripts.lock().await);
         for src in scripts {
-            if let Err(e) =
-                self.cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": src})).await
+            if let Err(e) = self
+                .cdp
+                .call(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    json!({"source": src, "worldName": "unum-storage"}),
+                )
+                .await
             {
                 warn!("could not add the storage restore script: {e:#}");
             }
@@ -594,7 +636,7 @@ impl Shared {
 
     /// Puts a site's saved state into the browser before its first request.
     async fn load(&self, site: String) {
-        let state = match self.services.state(&site).await {
+        let mut state = match self.services.state(&site).await {
             Ok(s) => s,
             Err(e) => {
                 warn!(%site, "could not load saved state: {e:#}");
@@ -604,6 +646,13 @@ impl Shared {
         if let Ok(j) = serde_json::to_string(&state) {
             self.saved.lock().await.insert(site.clone(), j);
         }
+        // The Vault groups records by site, not by origin. Never restore a
+        // foreign record or turn an opaque partition into a regular cookie.
+        state.cookies.retain(|c| cookie_site(c).as_ref() == Some(&site));
+        state.local_storage.retain(|origin, _| {
+            origin_of(origin).as_ref() == Some(origin)
+                && host_of(origin).and_then(|h| site_of(&h)).as_ref() == Some(&site)
+        });
         if !state.cookies.is_empty() {
             let cookies: Vec<Value> = state.cookies.iter().map(cookie_param).collect();
             if let Err(e) = self.cdp.call("Network.setCookies", json!({"cookies": cookies})).await {
@@ -615,7 +664,7 @@ impl Shared {
             // Written once per origin per session, before the page's scripts.
             let data = serde_json::to_string(&state.local_storage).unwrap_or_default();
             let src = format!(
-                "(() => {{ const d = {data}[location.origin]; if (!d) return; try {{ \
+                "(() => {{ if (window !== top) return; const d = {data}[location.origin]; if (!d) return; try {{ \
                  if (sessionStorage.getItem('__unum_restored')) return; \
                  for (const [k, v] of Object.entries(d)) if (localStorage.getItem(k) === null) localStorage.setItem(k, v); \
                  sessionStorage.setItem('__unum_restored', '1'); }} catch (e) {{}} }})()"
@@ -624,17 +673,21 @@ impl Shared {
         }
     }
 
-    /// Reads the current page's local storage into the per-origin cache.
+    /// Bind the read to the browser-reported origin. Evaluating localStorage
+    /// in the current page after a redirect could save B's data as A's.
     async fn remember_storage(&self, url: &str) {
         let Some(origin) = origin_of(url) else { return };
         let Ok(v) = self
             .cdp
-            .eval("(() => { try { return Object.entries(localStorage); } catch (e) { return null; } })()")
+            .call(
+                "DOMStorage.getDOMStorageItems",
+                json!({"storageId":{"securityOrigin":origin,"isLocalStorage":true}}),
+            )
             .await
         else {
             return;
         };
-        let Some(entries) = v.as_array() else { return };
+        let Some(entries) = v["entries"].as_array() else { return };
         let map: BTreeMap<String, String> = entries
             .iter()
             .filter_map(|e| Some((e.get(0)?.as_str()?.to_string(), e.get(1)?.as_str()?.to_string())))
@@ -646,10 +699,10 @@ impl Shared {
     async fn save(&self) -> Result<()> {
         let cookies = self.context.cookies().await?;
         let mut by_site: HashMap<String, BrowserState> = HashMap::new();
-        for c in cookies.get("cookies").and_then(Value::as_array).into_iter().flatten() {
+        for c in cookies["cookies"].as_array().context("invalid browser cookie response")? {
             // Session cookies are kept too: the browser is short-lived, the
             // sign-in should not be.
-            if let Some(site) = c.get("domain").and_then(Value::as_str).and_then(site_of) {
+            if let Some(site) = cookie_site(c) {
                 by_site.entry(site).or_default().cookies.push(c.clone());
             }
         }
@@ -673,6 +726,13 @@ impl Shared {
     }
 }
 
+fn cookie_site(c: &Value) -> Option<String> {
+    if c["partitionKeyOpaque"] == true {
+        return None;
+    }
+    site_of(c["domain"].as_str()?)
+}
+
 /// `Network.Cookie` -> `Network.CookieParam`.
 fn cookie_param(c: &Value) -> Value {
     let mut p = json!({});
@@ -693,6 +753,12 @@ fn cookie_param(c: &Value) -> Value {
             p[k] = v.clone();
         }
     }
+    // Never widen a host-only cookie to a domain cookie on round-trip.
+    if let Some(host) = c["domain"].as_str().filter(|d| !d.starts_with('.')) {
+        let scheme = if c["secure"] == true || c["sourceScheme"] == "Secure" { "https" } else { "http" };
+        p.as_object_mut().unwrap().remove("domain");
+        p["url"] = json!(format!("{scheme}://{host}/"));
+    }
     if let Some(exp) = c.get("expires").and_then(Value::as_f64).filter(|e| *e > 0.0) {
         p["expires"] = json!(exp);
     }
@@ -711,6 +777,16 @@ mod tests {
         assert_eq!(site_of("localhost").as_deref(), Some("localhost"));
         assert_eq!(site_of("10.0.0.1").as_deref(), Some("10.0.0.1"));
         assert_eq!(site_of("::1"), None);
+    }
+
+    #[test]
+    fn cookie_scope_is_not_widened() {
+        let host = cookie_param(&json!({"domain":"a.example.org", "secure":true}));
+        assert_eq!(host["url"], "https://a.example.org/");
+        assert!(host.get("domain").is_none());
+        let domain = cookie_param(&json!({"domain":".example.org"}));
+        assert_eq!(domain["domain"], ".example.org");
+        assert!(cookie_site(&json!({"domain":"a.example.org", "partitionKeyOpaque":true})).is_none());
     }
 
     #[test]

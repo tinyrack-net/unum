@@ -76,8 +76,8 @@ Web, iOS, debug, default and store builds do not check GitHub. Versions before 0
 
 With Flutter and Rust installed, run `scripts/desktop-build.sh` on Linux or
 `scripts/desktop-build.ps1` on Windows. On macOS install the signed DMG.
-The bundle includes unum-server,
-its web client and envd, not Docker or Chromium. Choose **Run a server on
+Desktop packages include unum-server, its web client, envd and an optional-use
+CEF browser. Browser updates ship with Unum. Choose **Run a server on
 this computer** or connect to a remote URL. First-run setup receives the
 one-time code directly from the child. Set an admin password. You can add a model later.
 The app stores server data in the application support directory under
@@ -85,7 +85,13 @@ The app stores server data in the application support directory under
 
 Hosting listens on 127.0.0.1:7117 by default. Settings → This device can
 share the server over HTTP on all IPv4 interfaces (trusted networks only),
-or connect a dedicated Chromium CDP endpoint such as http://127.0.0.1:9222.
+or explicitly select a browser. The default is off. Choose the
+[bundled browser](native/browser/README.md) for local browsing without a
+separate installation (macOS 13+ on Apple Silicon). External CDP
+requires a trusted, dedicated Chrome HTTP origin such as http://127.0.0.1:9222.
+Only Chrome is the external compatibility target; other CDP implementations
+may work but are not officially supported. A browser operator can see page
+data, cookies and filled credentials. Use an isolated profile and private network.
 Do not publish CDP. Saving restarts the server and interrupts active work.
 Shell access requires separate local consent. Closing hides the window by
 default on Linux and Windows. On macOS closing the last window quits the app.
@@ -115,7 +121,7 @@ Desktop CI reuses the matching envd and web artifacts from the same run.
 that target and exports `UNUM_SERVER` alongside `UNUM_ENVD` in GitHub Actions.
 Linux and Windows install both executables and web/ via CMake. The macOS
 packager places the executables in Contents/MacOS and web/ in Contents/Resources,
-then signs both helpers before the app. Packaging checks the executables,
+and the nested browser in Contents/Helpers. Packaging checks the browser, executables,
 server version, JavaScript worker and web files before distribution.
 
 ## Layout
@@ -127,7 +133,7 @@ crates/
   runtime/   JavaScript worker (one QuickJS process per run)
   vault/     sealed credentials and origin-bound requests
   env-hub/   envd pairing and operation relay
-  browser-hub/ private CDP sessions on one fixed Chromium service
+  browser-hub/ private CDP sessions on a dedicated service or desktop CEF host
   envd/      daemon inside every environment (sandbox or "My Computer")
 app/         Flutter client (tinyrack_ui), mobile and desktop
 deploy/      Dockerfile and compose stack for local development
@@ -149,8 +155,16 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox o
 * core stores settings, sessions and conversations in SQLite (default, a file
   in the data volume) or Postgres (`DATABASE_URL=postgres://...`, compose
   profile `postgres`).
-* No runtime socket is needed. Only the browser module drives BROWSER_CDP_URL
-  (Compose sets http://browser:9222; unset disables browser tools). Never publish this unauthenticated port.
+* No runtime socket is needed. Only the browser module drives the browser.
+  `BROWSER_BACKEND=disabled` ignores any CDP URL, `cdp` selects `BROWSER_CDP_URL`,
+  and `embedded` requires local desktop hosting with a fixed adjacent host.
+  If the mode is absent, a configured URL still selects CDP, otherwise off.
+  No automatic fallback. Cookies and origin-local storage follow the site, not
+  the browser. Only select trusted endpoints: they receive saved site data.
+  Operators control network access. Unum does not filter private networks or
+  loopback during normal browsing.
+  Compose defaults to isolated Chromium at http://browser:9222; see
+  [browser modes](deploy/browser/README.md) to disable or replace it. Never publish this unauthenticated port.
   Each chat gets a disposable context, not a separate security sandbox.
   Closing the session or losing the hub connection disposes its context.
   Cookies and local storage persist across sessions, sealed separately from
@@ -158,8 +172,7 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox o
   closes all Unum browser sessions and clears their saved data without
   deleting credentials. Runtime scripts cannot use the browser.
 * Compose requires Linux user namespaces and a Chromium-compatible seccomp
-  profile (BROWSER_SECCOMP_PROFILE, default /usr/share/containers/seccomp.json
-  from containers-common). Keep Chromium sandboxing enabled. Restrict browser
+  profile (BROWSER_SECCOMP_PROFILE, bundled under deploy/security/). Keep Chromium sandboxing enabled. Restrict browser
   egress to public sites using host or cluster firewall policies.
 * The sandbox connects to the authenticated server on port 7000. Its pairing
   token is not a user session. Keep secrets out of the sandbox.
@@ -514,10 +527,11 @@ for small datasets, not a general SQL server or OS-level sandbox.
 
 ### Debugging Capsule layouts
 
-`capsule_capture` prefers the configured private Chromium service. When the
-desktop app hosts its own server without CDP, the built-in WebView is available
-without a settings switch. Browser execution requires owner consent. Manually
-connecting to a loopback URL does not count as hosting.
+`capsule_capture` uses the configured browser (embedded CEF or external CDP)
+with a fresh offline context and no saved site state. When the desktop app
+hosts its own server without a configured browser, the built-in WebView is
+available without a settings switch. Browser execution requires owner consent.
+Manually connecting to a loopback URL does not count as hosting.
 
 On a **remote** connection, opt in via **Settings → This device → Capsule
 screenshots** on a supported desktop (WebView2, WKWebView or WebKitGTK).

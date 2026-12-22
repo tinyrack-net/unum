@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Build the host against the pinned binary SDK; never build Chromium.
+set -euo pipefail
+src=$(cd "$(dirname "$0")" && pwd)
+root=$(realpath "$src/../..")
+work=$root/target/native-cef
+if [[ $# != 2 || -z $2 ]]; then
+  echo 'usage: build-linux MINIMAL.tar.xz SERVER_DIRECTORY' >&2
+  exit 2
+fi
+case $(uname -sm) in
+  'Linux x86_64') platform=linux-amd64; arch=x86_64 ;;
+  'Linux aarch64'|'Linux arm64') platform=linux-arm64; arch=arm64 ;;
+  *) echo 'Expected native Linux x86_64 or ARM64' >&2; exit 2 ;;
+esac
+archive=$(realpath "$1")
+dest=$(realpath -m "$2")/browser
+if [[ -e $dest || -L $dest ]]; then
+  echo "Refusing to replace $dest" >&2
+  exit 2
+fi
+mkdir -p "$work"
+export TMPDIR=$work
+build=$(mktemp -d "$work/build.XXXXXXXX")
+cd "$build"
+# Check and unpack a private copy, not a mutable SDK tree from another build.
+cp --reflink=auto "$archive" minimal.tar.xz
+python3 "$src/sdk.py" "$platform" --verify minimal.tar.xz >/dev/null
+mkdir sdk
+tar -xJf minimal.tar.xz --strip-components=1 -C sdk
+cmake -S sdk -B glue -G Ninja -DPROJECT_ARCH="$arch" -DCMAKE_BUILD_TYPE=Release -DUSE_SANDBOX=ON
+ninja -C glue -j"${JOBS:-12}" libcef_dll_wrapper
+g++ -std=c++20 -DNDEBUG -DCEF_USE_SANDBOX -fno-rtti -fno-exceptions -Isdk \
+  "$src/host.cc" glue/libcef_dll_wrapper/libcef_dll_wrapper.a \
+  -Lsdk/Release -lcef -pthread -Wl,-rpath,'$ORIGIN' -o unum-browser
+mkdir -p "$(dirname "$dest")"
+mkdir "$dest"
+cp -R sdk/Release/. sdk/Resources/. sdk/LICENSE.txt sdk/CREDITS.html "$dest/"
+# Remove debug sections from the packaged copy, never from the SDK cache.
+strip --strip-debug "$dest/libcef.so"
+install -m755 unum-browser "$dest/unum-browser"

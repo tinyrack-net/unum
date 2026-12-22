@@ -197,6 +197,18 @@ Future<void> checkBundle(String root, {required bool mac}) async {
     for (final program in ['unum', 'unum-server', 'envd'])
       mac ? '$bin${program == 'unum' ? 'Unum' : program}' : '$program.exe',
     if (!mac) ...['flutter_windows.dll', 'data/app.so', 'data/icudtl.dat'],
+    if (mac) ...[
+      'Contents/Helpers/Unum Browser.app/Contents/MacOS/Unum Browser',
+      'Contents/Helpers/Unum Browser.app/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework',
+    ] else ...[
+      'browser/bootstrap.exe',
+      'browser/unum_browser.dll',
+      'browser/libcef.dll',
+      'browser/chrome_elf.dll',
+      'browser/icudtl.dat',
+      'browser/resources.pak',
+      'browser/v8_context_snapshot.bin',
+    ],
     '$web/index.html',
     '$web/main.dart.js',
     '$web/flutter_bootstrap.js',
