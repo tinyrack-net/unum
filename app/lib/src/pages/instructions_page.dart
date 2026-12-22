@@ -91,7 +91,7 @@ class _InstructionsPageState extends State<InstructionsPage>
   }
 
   void _updated() {
-    if (queries.peek(Queries.agents) case final data?) setState(() => restore(data));
+    if (queries.currentAgents case final data?) setState(() => restore(data));
   }
 
   @override

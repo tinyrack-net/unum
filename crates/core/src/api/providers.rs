@@ -1,10 +1,13 @@
 //! Saving replaces credentials together, never borrowing another connection’s defaults.
 use super::*;
-use crate::store::{Connections, Provider};
+use crate::{
+    llm::catalog::Catalog,
+    store::{Connections, Provider},
+};
 use reqwest::header::{HeaderName, HeaderValue};
 use std::collections::BTreeMap;
 use unum_proto::{
-    client::{DefaultModel, LlmPreset, LlmProviderView, LlmProviders, PutLlmProvider},
+    client::{AutomaticWindow, DefaultModel, LlmPreset, LlmProviderView, LlmProviders, PutLlmProvider},
     vault::SecretKind,
 };
 
@@ -38,7 +41,11 @@ fn missing() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "unknown provider")
 }
 
-pub(super) fn prepare(id: Uuid, input: PutLlmProvider) -> Result<(Provider, Option<PutSecret>), ApiError> {
+pub(super) fn prepare(
+    id: Uuid,
+    input: PutLlmProvider,
+    previous: Option<&Provider>,
+) -> Result<(Provider, Option<PutSecret>), ApiError> {
     let preset = presets().into_iter().find(|p| p.id == input.preset).ok_or_else(|| bad("unknown preset"))?;
     let base = input.base_url.as_deref().unwrap_or(&preset.base_url).trim();
     let url = reqwest::Url::parse(base).map_err(|_| bad("invalid base URL"))?;
@@ -55,6 +62,17 @@ pub(super) fn prepare(id: Uuid, input: PutLlmProvider) -> Result<(Provider, Opti
     let model = input.model.trim().to_owned();
     if name.is_empty() || model.is_empty() {
         return Err(bad("name and model are required"));
+    }
+    let model_overrides = input
+        .model_overrides
+        .unwrap_or_else(|| previous.map(|p| p.model_overrides.clone()).unwrap_or_default());
+    for (id, settings) in &model_overrides {
+        if id.trim().is_empty() || id != id.trim() || id.len() > 512 || id.chars().any(char::is_control) {
+            return Err(bad("Choose a valid model ID."));
+        }
+        if !(1024..=100_000_000).contains(&settings.context_window) {
+            return Err(bad("Invalid context window"));
+        }
     }
     let mut fields = BTreeMap::new();
     for (key, value) in input.headers {
@@ -103,6 +121,7 @@ pub(super) fn prepare(id: Uuid, input: PutLlmProvider) -> Result<(Provider, Opti
             id,
             name,
             model,
+            model_overrides,
             preset: preset.id,
             base_url: url.as_str().trim_end_matches('/').to_owned(),
             credential: None,
@@ -113,7 +132,7 @@ pub(super) fn prepare(id: Uuid, input: PutLlmProvider) -> Result<(Provider, Opti
     ))
 }
 
-fn view(c: &Connections) -> LlmProviders {
+fn view(c: &Connections, catalog: &Catalog) -> LlmProviders {
     let providers = c
         .providers
         .iter()
@@ -122,6 +141,14 @@ fn view(c: &Connections) -> LlmProviders {
             name: p.name.clone(),
             preset: p.preset.clone(),
             model: p.model.clone(),
+            model_overrides: p.model_overrides.clone(),
+            automatic_windows: std::iter::once(&p.model)
+                .chain(p.model_overrides.keys().filter(|id| *id != &p.model))
+                .map(|id| {
+                    let (window, window_source) = catalog.resolve(&p.window_key(id), id, None);
+                    (id.clone(), AutomaticWindow { window, window_source })
+                })
+                .collect(),
             base_url: p.base_url.clone(),
             key_source: if p.bearer { "vault" } else { "none" }.into(),
             header_names: p.header_names.clone(),
@@ -131,7 +158,7 @@ fn view(c: &Connections) -> LlmProviders {
 }
 
 pub(super) async fn list(State(app): State<AppState>, _: Authed) -> ApiResult<LlmProviders> {
-    Ok(Json(view(&app.store.llm().await?)))
+    Ok(Json(view(&app.store.llm().await?, &app.models)))
 }
 
 pub(super) async fn create(
@@ -161,13 +188,13 @@ pub(super) async fn discard(app: &App, id: Option<Uuid>) {
 
 async fn save(app: &App, id: Option<Uuid>, input: PutLlmProvider) -> ApiResult<LlmProviders> {
     let keep = input.keep_credentials;
-    let (mut p, secret) = prepare(id.unwrap_or_else(Uuid::new_v4), input)?;
     let _guard = app.store.llm_lock.lock().await;
     let mut c = app.store.llm().await?;
     let slot = match id {
         Some(id) => Some(c.providers.iter_mut().find(|p| p.id == id).ok_or_else(missing)?),
         None => None,
     };
+    let (mut p, secret) = prepare(id.unwrap_or_else(Uuid::new_v4), input, slot.as_deref())?;
     if keep {
         let previous = slot.ok_or_else(|| bad("only existing providers have credentials"))?;
         if secret.is_some() || previous.base_url != p.base_url || previous.preset != p.preset {
@@ -175,8 +202,9 @@ async fn save(app: &App, id: Option<Uuid>, input: PutLlmProvider) -> ApiResult<L
         }
         previous.name = p.name;
         previous.model = p.model;
+        previous.model_overrides = p.model_overrides;
         app.store.set_llm(&c).await?;
-        return Ok(Json(view(&c)));
+        return Ok(Json(view(&c, &app.models)));
     }
     if let Some(secret) = secret {
         p.credential = Some(app.vault.create(&secret).await?.id);
@@ -195,7 +223,7 @@ async fn save(app: &App, id: Option<Uuid>, input: PutLlmProvider) -> ApiResult<L
         return Err(e.into());
     }
     discard(app, old).await;
-    Ok(Json(view(&c)))
+    Ok(Json(view(&c, &app.models)))
 }
 
 pub(super) async fn remove(
@@ -215,7 +243,7 @@ pub(super) async fn remove(
     let old = c.providers.remove(index);
     app.store.set_llm(&c).await?;
     discard(&app, old.credential).await;
-    Ok(Json(view(&c)))
+    Ok(Json(view(&c, &app.models)))
 }
 
 pub(super) async fn select(
@@ -234,7 +262,7 @@ pub(super) async fn select(
     p.model = model.to_owned();
     c.default_id = Some(id);
     app.store.set_llm(&c).await?;
-    Ok(Json(view(&c)))
+    Ok(Json(view(&c, &app.models)))
 }
 
 pub(super) async fn models(
@@ -246,4 +274,78 @@ pub(super) async fn models(
     let p = c.providers.iter().find(|p| p.id == id).ok_or_else(missing)?;
     let client = LlmClient::provider(p, &app.vault, Uuid::new_v4());
     list_models(&app, client).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use unum_proto::client::WindowSource::{Configured, Known, Provider as Reported};
+
+    fn input() -> PutLlmProvider {
+        serde_json::from_value(json!({"name":"test", "preset":"anthropic", "model":"claude-default"}))
+            .unwrap()
+    }
+
+    #[test]
+    fn validates_model_overrides() {
+        for (model, window) in [("", 1024), (" bad", 1024), ("a\nb", 1024), ("ok", 1023), ("ok", 100_000_001)]
+        {
+            let mut request = input();
+            request.model_overrides =
+                Some(serde_json::from_value(json!({(model):{"context_window":window}})).unwrap());
+            assert!(prepare(Uuid::nil(), request, None).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn model_overrides_survive_edits_without_shadowing_discovery() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(&unum_proto::sqlite::url(&dir.path().join("core.db"))).await?;
+        let store = crate::store::Store::new(db.clone());
+        let (vault, _) = vault::Vault::open(dir.path().into(), None, None).await?;
+        let id = Uuid::new_v4();
+        let overrides =
+            json!({"gateway/claude-x":{"context_window":1_000_000}, "local":{"context_window":4096}});
+        let mut request = input();
+        request.model_overrides = Some(serde_json::from_value(overrides.clone())?);
+        let (p, _) = prepare(id, request, None).map_err(|e| anyhow::anyhow!(e.1))?;
+        let mut legacy = serde_json::to_value(&p)?;
+        legacy.as_object_mut().unwrap().remove("model_overrides");
+        assert!(serde_json::from_value::<Provider>(legacy)?.model_overrides.is_empty());
+        store.set_llm(&Connections { providers: vec![p], default_id: Some(id) }).await?;
+        let settings = store.llm().await?;
+        let p = settings.selected().unwrap();
+        let model = "gateway/claude-x";
+        let draft = crate::chat::Conversations::load(db.clone()).await?.draft(None);
+        let catalog = Catalog::load(db).await?;
+        let client = LlmClient::provider(p, &vault, id);
+        catalog.record_limits([(client.window_key(model), Some(300_000), Some(16384))]).await?;
+        let result = serde_json::to_value(view(&settings, &catalog))?;
+        let provider = &result["providers"][0];
+        assert_eq!(provider["model_overrides"], overrides);
+        assert_eq!(
+            provider["automatic_windows"],
+            json!({
+                "claude-default":{"window":200_000,"window_source":"known"},
+                (model):{"window":300_000,"window_source":"provider"},
+                "local":{"window":32768,"window_source":"fallback"}
+            })
+        );
+        let (edited, _) = prepare(id, input(), Some(p)).map_err(|e| anyhow::anyhow!(e.1))?;
+        for (conversation, expected) in [(None, 1_000_000), (Some(8192), 8192)] {
+            let llm = LlmClient::for_model(&edited, &vault, id, &catalog, model.into(), conversation);
+            let manager = crate::context::Manager::for_chat(Some(&draft), &llm, "system", &[])?;
+            let usage = manager.estimate(&draft).await?;
+            assert_eq!((usage.window, usage.window_source), (expected, Configured));
+            assert!(usage.budget < expected && usage.budget > expected / 2);
+        }
+        assert_eq!(catalog.for_provider(&edited, "claude-x", None), (200_000, Known));
+        let mut clear = input();
+        clear.model_overrides = Some(BTreeMap::new());
+        let (cleared, _) = prepare(id, clear, Some(p)).map_err(|e| anyhow::anyhow!(e.1))?;
+        assert_eq!(catalog.for_provider(&cleared, model, None), (300_000, Reported));
+        assert_eq!(catalog.get(&cleared.window_key(model)).output, Some(16384));
+        Ok(())
+    }
 }

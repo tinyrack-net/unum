@@ -403,7 +403,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   late final _agentRevision = widget.session.queries.agentRevision;
 
   void _onAgentsChanged() {
-    final data = widget.session.queries.peek(Queries.agents);
+    final data = widget.session.queries.currentAgents;
     if (data == null) {
       unawaited(_loadProfiles());
       return;
@@ -535,7 +535,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _agentRevision.addListener(_onAgentsChanged);
     _providerRevision.addListener(_onProvidersChanged);
     _checkProviders();
-    _profiles = widget.session.queries.peek(Queries.agents);
+    _profiles = widget.session.queries.currentAgents;
     _loadProfiles();
     _bindDraft(widget.conversationId, initial: true);
     _input.addListener(() {

@@ -143,10 +143,15 @@ class SessionQueries {
     }
   }
 
+  // Editors may show their previous snapshot while revalidating. Chat must
+  // not select an invalidated profile or skip its revision-triggered fetch.
+  AgentProfiles? get currentAgents => _entries[Queries.agents]?.stale == false ? peek(Queries.agents) : null;
+
   Future<AgentProfiles> saveAgents(AgentProfiles value) async {
     final saved = await api.saveAgents(value);
     if (!_closed) {
       _entries[Queries.agents] = _Entry()
+        ..stale = false
         ..data = saved
         ..touched = _clock.elapsed;
       agentRevision.value++;
@@ -199,7 +204,6 @@ class SessionQueries {
       case 'instructions':
       case 'agents':
         invalidate([Queries.agents]);
-        _entries[Queries.agents]?.data = null;
         agentRevision.value++;
     }
   }

@@ -157,7 +157,7 @@ pub struct ContextUsage {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowSource {
-    /// Set for this conversation.
+    /// Set for this conversation or provider/model.
     Configured,
     /// Reported by the provider's model list.
     Provider,
@@ -866,6 +866,18 @@ pub struct LlmPreset {
     pub base_url: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LlmModelOverride {
+    pub context_window: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct AutomaticWindow {
+    pub window: usize,
+    pub window_source: WindowSource,
+}
+
 /// Credentials are write-only. PUT can explicitly retain an existing binding.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -877,6 +889,9 @@ pub struct PutLlmProvider {
     #[serde(default)]
     pub base_url: Option<String>,
     pub model: String,
+    /// Omit to preserve the saved map; an empty map clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_overrides: Option<BTreeMap<String, LlmModelOverride>>,
     pub api_key: Option<String>,
     #[serde(default)]
     pub headers: std::collections::BTreeMap<String, String>,
@@ -889,6 +904,10 @@ pub struct LlmProviderView {
     pub preset: String,
     pub base_url: String,
     pub model: String,
+    #[serde(default)]
+    pub model_overrides: BTreeMap<String, LlmModelOverride>,
+    #[serde(default)]
+    pub automatic_windows: BTreeMap<String, AutomaticWindow>,
     pub key_source: String,
     pub header_names: Vec<String>,
 }

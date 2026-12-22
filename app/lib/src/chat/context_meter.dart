@@ -59,6 +59,12 @@ class _ContextMeterState extends State<ContextMeter> {
         children: [
           TRText(u.model),
           TRText(_totals(u, numbers)),
+          TRText(switch (u.windowSource) {
+            WindowSource.configured => l.contextWindowSourceConfigured,
+            WindowSource.provider => l.contextWindowSourceProvider,
+            WindowSource.known => l.contextWindowSourceKnown,
+            WindowSource.fallback => l.contextWindowSourceFallback,
+          }),
           TRText('${l.chatFixed}: ${numbers.format(u.fixed)}'),
           TRText('${l.chatHistory}: ${numbers.format(u.history)}'),
           TRText('${l.chatCompactAt}: ${numbers.format(u.fixed + u.compactAt)}'),

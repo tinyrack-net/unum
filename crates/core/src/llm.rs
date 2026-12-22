@@ -112,6 +112,16 @@ fn detected(item: &Value) -> Option<usize> {
         .filter(|n| (1024..=100_000_000).contains(n))
         .map(|n| n as usize)
 }
+fn window_key(provider: uuid::Uuid, binding: &str, model: &str) -> String {
+    format!("{provider}:{binding}:{model}")
+}
+
+impl crate::store::Provider {
+    pub fn window_key(&self, model: &str) -> String {
+        window_key(self.id, &binding(&self.base_url, &self.preset, self.credential), model)
+    }
+}
+
 impl LlmClient {
     /// Test helper: a fixed window.
     #[cfg(test)]
@@ -121,22 +131,25 @@ impl LlmClient {
     }
     /// Sets the model and resolves its window (see [`catalog::Catalog::resolve`]).
     pub fn for_model(
-        mut self,
+        provider: &crate::store::Provider,
+        vault: &vault::Vault,
+        session: uuid::Uuid,
         catalog: &catalog::Catalog,
         model: String,
         override_window: Option<usize>,
     ) -> Self {
-        self.model = model;
-        self.messages_output = std::sync::Arc::new(tokio::sync::OnceCell::new_with(
-            catalog.get(&self.window_key(&self.model)).output,
+        let mut client = Self::provider(provider, vault, session);
+        client.messages_output = std::sync::Arc::new(tokio::sync::OnceCell::new_with(
+            catalog.get(&client.window_key(&model)).output,
         ));
-        (self.window, self.window_source) =
-            catalog.resolve(&self.window_key(&self.model), &self.model, override_window);
-        self
+        (client.window, client.window_source) = catalog.for_provider(provider, &model, override_window);
+        client.model = model;
+        client
     }
     pub fn window_key(&self, id: &str) -> String {
-        format!("{}:{}:{}", self.provider_id, self.binding, id)
+        window_key(self.provider_id, &self.binding, id)
     }
+    /// Discovery only; inference uses `for_model` to resolve the active model's limits.
     pub fn provider(p: &crate::store::Provider, vault: &vault::Vault, session: uuid::Uuid) -> Self {
         Self {
             transport: Transport::provider(p, vault, session),

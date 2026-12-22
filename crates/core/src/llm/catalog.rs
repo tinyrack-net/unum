@@ -1,6 +1,7 @@
 //! Provider-specific input window, output ceiling and image support.
 //!
 //! A turn's window comes from, in order: the conversation's own override,
+//! the provider’s configured override for this exact model ID,
 //! the window the provider reported for the model (stored, so it survives a
 //! restart), the built-in table of model families, and a conservative
 //! fallback. Every caller resolves through [`Catalog::resolve`], so the
@@ -101,6 +102,17 @@ impl Catalog {
             *info
         };
         self.write(key, info).await
+    }
+
+    pub fn for_provider(
+        &self,
+        provider: &crate::store::Provider,
+        model: &str,
+        conversation_window: Option<usize>,
+    ) -> (usize, WindowSource) {
+        let configured =
+            conversation_window.or_else(|| provider.model_overrides.get(model).map(|m| m.context_window));
+        self.resolve(&provider.window_key(model), model, configured)
     }
 
     /// The window for `model` reached through `key`, and where it came from.

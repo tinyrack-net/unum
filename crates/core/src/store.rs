@@ -33,6 +33,8 @@ pub struct Provider {
     pub preset: String,
     pub base_url: String,
     pub model: String,
+    #[serde(default)]
+    pub model_overrides: std::collections::BTreeMap<String, unum_proto::client::LlmModelOverride>,
     pub credential: Option<Uuid>,
     pub bearer: bool,
     pub header_names: Vec<String>,
