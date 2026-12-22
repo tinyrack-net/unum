@@ -340,12 +340,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
           if (step.savedPod case final saved?) savedPods[saved.id] = saved;
         }
         children.add(
-          _Activity(
-            steps: steps,
-            liveTail: live && i == items.length - 1,
-            onInspect: _inspectActivity,
-            activity: widget.activity,
-          ),
+          _Activity(steps: steps, liveTail: live && i == items.length - 1, onInspect: _inspectActivity),
         );
       } else {
         final next = i + 1 < items.length ? items[i + 1] : null;
@@ -643,12 +638,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       description: Text(context.l10n.serverError(message)),
     ),
     final _RunItem child => _batchCard([child]),
-    final _ToolItem tool => _Activity(
-      steps: [tool],
-      liveTail: streaming,
-      onInspect: _inspectActivity,
-      activity: widget.activity,
-    ),
+    final _ToolItem tool => _Activity(steps: [tool], liveTail: streaming, onInspect: _inspectActivity),
     final _RequestItem r when widget.responder == null => ResolvedRequest(request: r.request, state: r.state),
     final _RequestItem r => AbsorbPointer(
       absorbing: !widget.online || r.responding,
@@ -777,13 +767,7 @@ class _TurnProgress extends StatelessWidget {
 /// stay in transcript order and are never hidden inside a disclosure.
 class _Activity extends StatefulWidget {
   final bool liveTail;
-  const _Activity({
-    required this.liveTail,
-    required this.steps,
-    required this.onInspect,
-    required this.activity,
-  });
-  final TurnActivity? activity;
+  const _Activity({required this.liveTail, required this.steps, required this.onInspect});
   final ValueChanged<bool> onInspect;
   final List<_ToolItem> steps;
 
@@ -800,7 +784,9 @@ class _ActivityState extends State<_Activity> {
     if (active == null || (grouped && !(steps.first.groupOpen ?? steps.first.detailsOpen))) {
       return _rows('');
     }
-    return _Ticker(builder: (now) => _rows(elapsed(widget.activity, now, messages: context.l10n)));
+    // Time the running call, not the turn: a turn can span hours of waiting
+    // for the user before this call started.
+    return _Ticker(builder: (now) => _rows(elapsed(active.startedAt, now, messages: context.l10n)));
   }
 
   Widget _rows(String duration) {

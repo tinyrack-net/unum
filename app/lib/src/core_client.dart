@@ -1872,6 +1872,7 @@ sealed class TranscriptItem {
       j['arguments'],
       ok: j['ok'] as bool?,
       output: j['output'] as String?,
+      startedAt: _unixSeconds(j['started_at']),
     ),
     'request' => RequestItem(
       j['id'] as String,
@@ -2002,13 +2003,19 @@ class SubagentItem extends TranscriptItem {
 }
 
 class ToolItem extends TranscriptItem {
-  const ToolItem(this.id, this.name, this.arguments, {this.ok, this.output});
+  const ToolItem(this.id, this.name, this.arguments, {this.ok, this.output, this.startedAt});
   final String id;
   final String name;
   final Object? arguments;
   final bool? ok;
   final String? output;
+
+  /// When this call started. Null in transcripts from older servers.
+  final DateTime? startedAt;
 }
+
+DateTime? _unixSeconds(Object? seconds) =>
+    seconds is int ? DateTime.fromMillisecondsSinceEpoch(seconds * 1000) : null;
 
 double? _imageRatio(Object? size) => switch (size) {
   [int w, int h] when w > 0 && h > 0 => w / h,
@@ -2475,7 +2482,12 @@ sealed class CoreEvent {
     'assistant_start' => const AssistantStart(),
     'assistant_delta' => AssistantDelta(j['text'] as String),
     'subagent' => SubagentEvent(SubagentRun.fromJson(j['run'] as Map<String, dynamic>)),
-    'tool_call' => ToolCallEvent(j['id'] as String, j['name'] as String, j['arguments']),
+    'tool_call' => ToolCallEvent(
+      j['id'] as String,
+      j['name'] as String,
+      j['arguments'],
+      startedAt: _unixSeconds(j['started_at']),
+    ),
     'tool_result' => ToolResultEvent(j['id'] as String, j['ok'] as bool, j['output'] as String),
     'request' => RequestEvent(j['id'] as String, AgentRequest.fromJson(j['request'] as Map<String, dynamic>)),
     'request_updated' => RequestUpdated(
@@ -2573,10 +2585,11 @@ class SubagentEvent extends CoreEvent {
 }
 
 class ToolCallEvent extends CoreEvent {
-  const ToolCallEvent(this.id, this.name, this.arguments);
+  const ToolCallEvent(this.id, this.name, this.arguments, {this.startedAt});
   final String id;
   final String name;
   final Object? arguments;
+  final DateTime? startedAt;
 }
 
 class ToolResultEvent extends CoreEvent {

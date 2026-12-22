@@ -52,7 +52,7 @@ class _RunItem extends _Item {
 }
 
 class _ToolItem extends _Item {
-  _ToolItem(this.id, this.name, this.arguments, {this.ok, this.output}) {
+  _ToolItem(this.id, this.name, this.arguments, {this.ok, this.output, this.startedAt}) {
     if (output != null) finish(ok, output!);
   }
 
@@ -96,6 +96,9 @@ class _ToolItem extends _Item {
   bool? ok;
   String? output;
   PodSummary? savedPod;
+
+  /// Start of this call, not of the turn, which may include waiting for the user.
+  final DateTime? startedAt;
 
   // ListView recycles off-screen rows. Keep explicit choices with the call,
   // including when a second call turns an open single row into a group.
@@ -156,12 +159,13 @@ _Item _fromTranscript(TranscriptItem i) => switch (i) {
   SummaryItem(:final id, :final text) => _SummaryItem(id, text),
   AssistantItem(:final text) => _AssistantItem(text),
   SubagentItem(:final run) => _RunItem(run),
-  ToolItem(:final id, :final name, :final arguments, :final ok, :final output) => _ToolItem(
+  ToolItem(:final id, :final name, :final arguments, :final ok, :final output, :final startedAt) => _ToolItem(
     id,
     name,
     arguments,
     ok: ok,
     output: output,
+    startedAt: startedAt,
   ),
   ErrorItem(:final message) => _ErrorItem(message, turnFailed: true),
   RequestItem(:final id, :final request, :final state) => _RequestItem(id, request, state),
