@@ -1309,11 +1309,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                         key: _dockKey,
                         child: _centered(
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(
-                              TRSpacing.extraLarge,
-                              0,
-                              TRSpacing.extraLarge,
-                              TRSpacing.large,
+                            padding: TRChatComposer.dockInsets(
+                              mobile: TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width),
                             ),
                             child: _ComposerFeedback(
                               child: Focus(
@@ -1388,13 +1385,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                           builder: (menu, content) => ValueListenableBuilder(
                                             valueListenable: _input,
                                             builder: (context, value, _) {
-                                              final showActions =
+                                              final showSeparateStop =
                                                   _running &&
                                                   !secureEntry &&
                                                   (value.text.trim().isNotEmpty || _draft.hasFiles);
                                               return TRChatComposer(
                                                 adaptive: true,
-                                                expanded: showActions,
                                                 sendWhileComposing: true,
                                                 contextMenuBuilder: menu,
                                                 contentInsertionConfiguration: content,
@@ -1403,32 +1399,24 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                     : _draft.menu(context),
                                                 attachments: _draft.chips(context),
                                                 canSendEmpty: _draft.hasFiles && _draft.ready,
-                                                accessory: Row(
-                                                  mainAxisSize: MainAxisSize.min,
-                                                  spacing: TRSpacing.small,
-                                                  children: [
-                                                    ContextMeter(
-                                                      usage: _meter.usage,
-                                                      onReady: (open) => widget.session.onScenario(
-                                                        context,
-                                                        'chat.context',
-                                                        open,
-                                                      ),
-                                                      compact: !ready || queueing || secureEntry
-                                                          ? null
-                                                          : () => _send('/compact'),
-                                                    ),
-                                                    if (showActions) ...[
-                                                      TextFieldTapRegion(
-                                                        child: TRIconButton(
-                                                          label: context.l10n.chatStop,
-                                                          icon: const Icon(LucideIcons.square),
-                                                          onPressed: _synced && !_stopping ? _stop : null,
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ],
+                                                accessory: ContextMeter(
+                                                  usage: _meter.usage,
+                                                  onReady: (open) => widget.session.onScenario(
+                                                    context,
+                                                    'chat.context',
+                                                    open,
+                                                  ),
+                                                  compact: !ready || queueing || secureEntry
+                                                      ? null
+                                                      : () => _send('/compact'),
                                                 ),
+                                                secondaryAction: showSeparateStop
+                                                    ? TRIconButton(
+                                                        label: context.l10n.chatStop,
+                                                        icon: const Icon(LucideIcons.square),
+                                                        onPressed: _synced && !_stopping ? _stop : null,
+                                                      )
+                                                    : null,
                                                 sendLabel: queueing
                                                     ? context.l10n.chatEnqueue
                                                     : context.l10n.requestSend,
@@ -1436,7 +1424,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                                 controller: _input,
                                                 focusNode: _inputFocus,
                                                 enabled: !secureEntry,
-                                                running: _running && !showActions,
+                                                running: _running && !showSeparateStop,
                                                 showStopProgress: _synced && !_approvalNeeded.value,
                                                 onStop: _synced && !_stopping ? _stop : null,
                                                 // The draft stays editable while the socket reconnects.
