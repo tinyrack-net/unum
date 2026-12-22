@@ -91,6 +91,7 @@ pub async fn call(hub: &Environments, name: &str, args: &Value) -> Result<String
                     // EnvInfo omits empty maps. Strip before serialization and truncation.
                     for env in &mut envs {
                         env.mcp_tools.clear();
+                        env.mcp_servers.clear();
                     }
                 }
                 serde_json::to_string_pretty(&envs)?

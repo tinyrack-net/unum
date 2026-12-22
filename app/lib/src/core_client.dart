@@ -215,8 +215,48 @@ class WslOrigin {
   };
 }
 
+/// Mirrors `unum_proto::envd::LocalServer`.
+class LocalMcpServer {
+  LocalMcpServer.fromJson(Map<String, dynamic> j)
+    : name = j['name'] as String,
+      transport = j['transport'] as String? ?? 'stdio',
+      state = j['state'] as String,
+      tools = j['tools'] as int? ?? 0,
+      error = j['error'] as String?;
+  final String name;
+
+  /// `stdio` or `http`.
+  final String transport;
+
+  /// `ready`, `off`, `error` or `unchecked`.
+  final String state;
+  final int tools;
+  final String? error;
+}
+
+/// Mirrors `unum_proto::envd::LocalMcpConfig`: launch settings with their states.
+class LocalMcpConfig {
+  LocalMcpConfig.fromJson(Map<String, dynamic> j)
+    : servers = Map<String, dynamic>.from(j['servers'] as Map),
+      status = [for (final s in j['status'] as List) LocalMcpServer.fromJson(s as Map<String, dynamic>)],
+      writable = j['writable'] as bool,
+      path = j['path'] as String?;
+
+  /// `mcpServers` entries.
+  final Map<String, dynamic> servers;
+  final List<LocalMcpServer> status;
+  final bool writable;
+  final String? path;
+}
+
 class EnvInfo {
   final Map<String, List<String>> mcpTools;
+
+  /// Last reported local MCP servers, also while offline.
+  final List<LocalMcpServer> mcpServers;
+
+  /// The connected envd accepts MCP settings changes.
+  final bool mcpConfig;
   final WslOrigin? wsl;
   final String? home;
   final bool createDir;
@@ -227,6 +267,11 @@ class EnvInfo {
     : mcpTools = (j['mcp_tools'] as Map<String, dynamic>? ?? {}).map(
         (k, v) => MapEntry(k, (v as List).cast<String>()),
       ),
+      mcpServers = [
+        for (final s in j['mcp_servers'] as List? ?? const [])
+          LocalMcpServer.fromJson(s as Map<String, dynamic>),
+      ],
+      mcpConfig = j['mcp_config'] == true,
       wsl = j['wsl'] == null ? null : WslOrigin.fromJson(j['wsl'] as Map<String, dynamic>),
       displayName = (j['display_name'] ?? j['name']) as String,
       description = j['description'] as String? ?? '',
@@ -1210,6 +1255,32 @@ class CoreApi {
     final body = await _json(_metadata(config.http('/api/envs')));
     return (body as List).map((e) => EnvInfo.fromJson(e as Map<String, dynamic>)).toList();
   }
+
+  Future<LocalMcpConfig> envMcp(String env) async => LocalMcpConfig.fromJson(
+    await _json(_http.get(config.http('/api/envs/${Uri.encodeComponent(env)}/mcp'), headers: _headers))
+        as Map<String, dynamic>,
+  );
+
+  /// Changed or refreshed servers are started and tested before saving.
+  /// [allowErrors] keeps a failing changed server with its error instead of rejecting.
+  Future<LocalMcpConfig> updateEnvMcp(
+    String env, {
+    Map<String, dynamic> set = const {},
+    List<String> remove = const [],
+    List<String> refresh = const [],
+    bool allowErrors = false,
+  }) async => LocalMcpConfig.fromJson(
+    await _json(
+      _http
+          .patch(
+            config.http('/api/envs/${Uri.encodeComponent(env)}/mcp'),
+            headers: _headers,
+            body: jsonEncode({'set': set, 'remove': remove, 'refresh': refresh, 'allow_errors': allowErrors}),
+          )
+          // Each tested server may take up to 15 seconds.
+          .timeout(Duration(seconds: 45 + 15 * ((set.length + refresh.length + 3) ~/ 4))),
+    ) as Map<String, dynamic>,
+  );
 
   Future<String> envHome(String name) async =>
       await _json(_http.get(config.http('/api/envs/$name/home'), headers: _headers)) as String;

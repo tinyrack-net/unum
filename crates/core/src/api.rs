@@ -143,6 +143,7 @@ pub fn router(app: AppState, changes: ConversationChanges) -> Router {
         .route("/envs/{name}", delete(delete_env).put(set_env_details))
         .route("/envs/{name}/enabled", axum::routing::put(set_env_enabled))
         .route("/envs/{name}/home", get(env_home))
+        .route("/envs/{name}/mcp", get(env_mcp).patch(update_env_mcp))
         .route("/envs/{name}/dir", get(list_env_dir))
         .route("/envs/{name}/search-dirs", get(search_env_dirs))
         // An unknown API path is an error, not the web client.
@@ -558,6 +559,32 @@ async fn resolve_home(app: &AppState, env: &unum_proto::hub::EnvInfo) -> Result<
         .clone()
         .filter(|h| !h.is_empty())
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Home folder unavailable; check envd"))
+}
+
+/// Local MCP launch settings. Pairing an environment already grants shell access.
+async fn env_mcp(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+) -> ApiResult<unum_proto::envd::LocalMcpConfig> {
+    app.hub.mcp_settings(&name).await.map(Json).map_err(hub_error)
+}
+
+/// Keep the hub's status (disabled, offline, outdated envd, rejected settings).
+fn hub_error(e: anyhow::Error) -> ApiError {
+    match env_hub::error_status(&e) {
+        Some(status) => ApiError(status, format!("{e:#}")),
+        None => e.into(),
+    }
+}
+
+async fn update_env_mcp(
+    State(app): State<AppState>,
+    _: Authed,
+    Path(name): Path<String>,
+    Json(change): Json<unum_proto::envd::LocalMcpUpdate>,
+) -> ApiResult<unum_proto::envd::LocalMcpConfig> {
+    app.hub.update_mcp(&name, change).await.map(Json).map_err(hub_error)
 }
 
 async fn env_home(State(app): State<AppState>, _: Authed, Path(name): Path<String>) -> ApiResult<String> {

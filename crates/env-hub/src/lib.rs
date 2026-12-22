@@ -56,18 +56,25 @@ impl App {
     fn info(&self, rec: &EnvRecord, parent: Option<&EnvRecord>) -> EnvInfo {
         let conn = self.conns.get(&rec.name);
         let state = if conn.is_some() { EnvState::Connected } else { EnvState::Disconnected };
+        let catalog = conn.as_ref().map(|c| c.catalog());
         EnvInfo {
-            mcp_tools: conn
+            mcp_tools: catalog
                 .as_ref()
                 .filter(|_| rec.enabled)
                 .map(|c| {
                     let mut servers = std::collections::BTreeMap::<String, Vec<String>>::new();
-                    for t in &c.hello.mcp {
+                    for t in &c.tools {
                         servers.entry(t.server.clone()).or_default().push(t.name.clone());
                     }
                     servers
                 })
                 .unwrap_or_default(),
+            mcp_servers: match &catalog {
+                Some(c) if conn.as_ref().is_some_and(|c| c.hello.mcp_config) => c.servers.clone(),
+                Some(_) => vec![],
+                None => rec.mcp_servers.clone(),
+            },
+            mcp_config: conn.as_ref().is_some_and(|c| c.hello.mcp_config),
             wsl: rec.wsl.clone(),
             enabled: rec.enabled,
             display_name: match (&rec.details, &rec.wsl) {
@@ -89,6 +96,21 @@ impl App {
             hostname: conn.as_ref().map(|c| c.hello.hostname.clone()),
             home: conn.as_ref().and_then(|c| c.hello.home.clone()),
             create_dir: conn.as_ref().is_some_and(|c| c.hello.create_dir),
+        }
+    }
+
+    /// Caller holds `pairing`. Failure only affects the offline display.
+    async fn remember_servers(&self, name: &str, token: &str, servers: Vec<unum_proto::envd::LocalServer>) {
+        let result = async {
+            let Some(mut rec) = self.registry.get(name).await? else { return anyhow::Ok(()) };
+            if rec.token != token || rec.mcp_servers == servers {
+                return Ok(());
+            }
+            rec.mcp_servers = servers;
+            self.registry.update(&rec).await
+        };
+        if let Err(e) = result.await {
+            warn!(env = %name, "could not remember MCP servers: {e:#}");
         }
     }
 
@@ -165,6 +187,7 @@ impl Environments {
             name: req.name.clone(),
             provider: ProviderKind::Node,
             token: token.clone(),
+            mcp_servers: vec![],
         };
         app.registry.insert(rec.clone()).await.map_err(ApiError::bad_request)?;
         app.conns.changed();
@@ -216,7 +239,50 @@ impl Environments {
     }
     pub fn mcp_catalog(&self, name: &str) -> Option<(uuid::Uuid, Vec<unum_proto::envd::LocalTool>)> {
         let conn = self.0.conns.get(name)?;
-        Some((*conn.mcp_session.lock().unwrap(), conn.hello.mcp.clone()))
+        let session = conn.mcp_session.lock().unwrap();
+        Some((*session, conn.catalog.lock().unwrap().tools.clone()))
+    }
+
+    /// Read the environment's local MCP settings, including launch commands.
+    pub async fn mcp_settings(&self, name: &str) -> Result<unum_proto::envd::LocalMcpConfig> {
+        self.mcp_op(name, Op::McpGet, Duration::from_secs(30)).await
+    }
+
+    /// Replace local MCP settings. Changed servers are started and tested first.
+    pub async fn update_mcp(
+        &self,
+        name: &str,
+        change: unum_proto::envd::LocalMcpUpdate,
+    ) -> Result<unum_proto::envd::LocalMcpConfig> {
+        // Each server may take 15 seconds; four are tested at a time.
+        let tested = change.set.len() + change.refresh.len();
+        let timeout = 30 + 15 * tested.div_ceil(4) as u64;
+        self.mcp_op(name, Op::McpUpdate(change), Duration::from_secs(timeout)).await
+    }
+
+    async fn mcp_op(
+        &self,
+        name: &str,
+        op: Op,
+        timeout: Duration,
+    ) -> Result<unum_proto::envd::LocalMcpConfig> {
+        use unum_proto::envd::OpValue;
+        let app = &self.0;
+        let rec = app.record(name).await?;
+        if !rec.enabled {
+            return Err(ApiError(StatusCode::FORBIDDEN, format!("environment {name} is disabled")).into());
+        }
+        let conn = app.conns.get(name).ok_or_else(|| {
+            ApiError(StatusCode::SERVICE_UNAVAILABLE, format!("environment {name} is not connected"))
+        })?;
+        if !conn.hello.mcp_config {
+            return Err(ApiError(StatusCode::CONFLICT, "Update envd to manage its MCP servers".into()).into());
+        }
+        match conn.call(op, timeout).await? {
+            OpResult::Ok { value: OpValue::McpConfig(config) } => Ok(config),
+            OpResult::Err { message } => Err(ApiError::bad_request(message).into()),
+            _ => bail!("Unexpected envd reply"),
+        }
     }
 
     /// Never forward a call approved for an earlier connection, even under the same name.
@@ -235,8 +301,14 @@ impl Environments {
                 .conns
                 .get(name)
                 .filter(|c| {
-                    *c.mcp_session.lock().unwrap() == generation
-                        && c.hello.mcp.iter().any(|t| t.server == server && t.name == tool)
+                    let session = c.mcp_session.lock().unwrap();
+                    *session == generation
+                        && c.catalog
+                            .lock()
+                            .unwrap()
+                            .tools
+                            .iter()
+                            .any(|t| t.server == server && t.name == tool)
                 })
                 .ok_or_else(|| anyhow::anyhow!("Environment MCP changed; start a new turn"))?
         };
@@ -248,7 +320,10 @@ impl Environments {
     }
 
     pub async fn op(&self, name: &str, op: &Op) -> Result<OpResult> {
-        anyhow::ensure!(!matches!(op, Op::McpCall { .. }), "Use the authorized MCP route");
+        anyhow::ensure!(
+            !matches!(op, Op::McpCall { .. } | Op::McpGet | Op::McpUpdate(_)),
+            "Use the authorized MCP route"
+        );
         let app = &self.0;
 
         let rec = app.record(name).await?;
@@ -311,6 +386,11 @@ impl From<anyhow::Error> for ApiError {
     }
 }
 
+/// The HTTP status the hub chose for an error, if any.
+pub fn error_status(e: &anyhow::Error) -> Option<StatusCode> {
+    e.downcast_ref::<ApiError>().map(|e| e.0)
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(ErrorBody { error: self.1 })).into_response()
@@ -318,6 +398,20 @@ impl IntoResponse for ApiError {
 }
 
 // envd endpoint
+
+fn check_catalog(
+    tools: &[unum_proto::envd::LocalTool],
+    servers: &[unum_proto::envd::LocalServer],
+) -> Result<()> {
+    anyhow::ensure!(
+        tools.len() <= 2048
+            && serde_json::to_vec(tools)?.len() <= 4 << 20
+            && servers.len() <= 64
+            && serde_json::to_vec(servers)?.len() <= 1 << 20,
+        "MCP catalog too large"
+    );
+    Ok(())
+}
 
 #[derive(Deserialize)]
 struct ConnectQuery {
@@ -341,6 +435,7 @@ async fn envd_connect(
         }
     });
     response.headers_mut().insert(unum_proto::envd::MCP_CAPABILITY, "1".parse().unwrap());
+    response.headers_mut().insert(unum_proto::envd::MCP_CONFIG_CAPABILITY, "1".parse().unwrap());
     response.headers_mut().insert(unum_proto::envd::FOLDER_CAPABILITY, "1".parse().unwrap());
     response.headers_mut().insert(unum_proto::envd::SEARCH_CAPABILITY, "1".parse().unwrap());
     response.headers_mut().insert(unum_proto::envd::READ_BYTES_CAPABILITY, "1".parse().unwrap());
@@ -359,10 +454,7 @@ async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Resul
     if hello.env_name != rec.name {
         bail!("envd announced {} but authenticated as {}", hello.env_name, rec.name);
     }
-    anyhow::ensure!(
-        hello.mcp.len() <= 2048 && serde_json::to_vec(&hello.mcp)?.len() <= 4 << 20,
-        "MCP catalog too large"
-    );
+    check_catalog(&hello.mcp, &hello.mcp_servers)?;
     info!(env = %rec.name, os = %hello.os, "envd connected");
 
     let (tx, mut rx) = mpsc::channel(64);
@@ -371,7 +463,13 @@ async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Resul
         if !app.registry.get(&rec.name).await?.is_some_and(|r| r.token == rec.token) {
             bail!("pairing removed");
         }
-        app.conns.register(&rec.name, hello, tx)
+        let managed = hello.mcp_config;
+        let servers = hello.mcp_servers.clone();
+        let conn = app.conns.register(&rec.name, hello, tx);
+        if managed {
+            app.remember_servers(&rec.name, &rec.token, servers).await;
+        }
+        conn
     };
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -389,6 +487,17 @@ async fn envd_session(app: AppState, rec: EnvRecord, socket: WebSocket) -> Resul
         };
         match serde_json::from_str::<EnvdToHub>(&text) {
             Ok(EnvdToHub::Response { id, result }) => conn.complete(id, result),
+            Ok(EnvdToHub::Catalog { mcp, mcp_servers }) if conn.hello.mcp_config => {
+                if let Err(e) = check_catalog(&mcp, &mcp_servers) {
+                    warn!(env = %rec.name, "rejected MCP catalog: {e:#}");
+                    break;
+                }
+                conn.replace_catalog(conn::Catalog { tools: mcp, servers: mcp_servers.clone() });
+                let _guard = app.pairing.lock().await;
+                app.remember_servers(&rec.name, &rec.token, mcp_servers).await;
+                app.conns.changed();
+            }
+            Ok(EnvdToHub::Catalog { .. }) => warn!(env = %rec.name, "unexpected MCP catalog"),
             Ok(EnvdToHub::Hello(_)) => warn!(env = %rec.name, "duplicate hello"),
             Err(e) => warn!(env = %rec.name, "bad frame: {e}"),
         }

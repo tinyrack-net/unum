@@ -253,7 +253,113 @@ class DemoBackend implements LocalBackend {
             ? 'Workspace $i ${'Release candidate ' * 6}'
             : 'Studio $i',
       },
+  ]..forEach(_syncMcp);
+
+  /// `mcpServers` saved by each environment's envd, and its last test results.
+  late final localMcp = <String, Map<String, _Json>>{
+    'sandbox-1': {
+      'filesystem': {
+        'command': 'npx',
+        'args': ['-y', '@modelcontextprotocol/server-filesystem', '/workspace'],
+      },
+      'github': {
+        'command': 'github-mcp-server',
+        'args': ['stdio'],
+        'env': {r'GITHUB_TOKEN': r'${env:GITHUB_TOKEN}'},
+      },
+      'notes': {
+        'command': 'uvx',
+        'args': ['mcp-notes'],
+        'enabled': false,
+      },
+    },
+    'sandbox-2': {
+      'browser': {
+        'command': 'npx',
+        'args': ['@playwright/mcp'],
+      },
+    },
+  };
+  late final _localErrors = <String, String>{
+    'sandbox-1/github': 'Command or folder not found: github-mcp-server',
+  };
+
+  List<_Json> _localStatus(String env) => [
+    for (final MapEntry(key: name, value: raw) in (localMcp[env] ?? {}).entries)
+      {
+        'name': name,
+        'transport': raw['url'] == null ? 'stdio' : 'http',
+        'state': raw['enabled'] == false
+            ? 'off'
+            : _localErrors.containsKey('$env/$name')
+            ? 'error'
+            : 'ready',
+        'tools': raw['enabled'] == false || _localErrors.containsKey('$env/$name')
+            ? 0
+            : _localTools(name).length,
+        'error': ?_localErrors['$env/$name'],
+      },
   ];
+  static List<String> _localTools(String name) => switch (name) {
+    'filesystem' => ['read_file', 'write_file', 'list_directory'],
+    'browser' => ['browser_navigate', 'browser_click'],
+    _ => ['${name}_search', '${name}_read'],
+  };
+
+  void _syncMcp(_Json env) {
+    final name = env['name'] as String;
+    final online = env['state'] == 'connected';
+    final status = _localStatus(name);
+    env['mcp_config'] = online;
+    env['mcp_servers'] = status;
+    env['mcp_tools'] = {
+      if (online && env['enabled'] == true)
+        for (final s in status)
+          if (s['state'] == 'ready') s['name']: _localTools(s['name'] as String),
+    };
+  }
+
+  _Json _localConfig(String env) => {
+    'servers': localMcp[env] ?? {},
+    'status': _localStatus(env),
+    'writable': true,
+    'path': '/workspace/.config/unum/envd/mcp.json',
+  };
+
+  /// Mirrors envd: changed servers are tested before the file is written.
+  http.Response _patchMcp(_Json env, _Json input, http.Response Function(Object, [int]) reply) {
+    final name = env['name'] as String;
+    final servers = Map<String, _Json>.from(localMcp[name] ?? {});
+    final set = Map<String, dynamic>.from(input['set'] as Map? ?? {});
+    final errors = <String, String>{};
+    for (final MapEntry(key: server, value: raw) in set.entries) {
+      final command = (raw as Map)['command'] as String?;
+      if (raw['enabled'] != false && (command?.startsWith('missing') ?? false)) {
+        errors[server] = 'Command or folder not found: $command';
+      }
+    }
+    if (errors.isNotEmpty && input['allow_errors'] != true) {
+      return reply({'error': '${errors.keys.first}: ${errors.values.first}'}, 400);
+    }
+    for (final server in (input['remove'] as List? ?? const [])) {
+      servers.remove(server);
+      _localErrors.remove('$name/$server');
+    }
+    for (final MapEntry(key: server, value: raw) in set.entries) {
+      servers[server] = Map<String, dynamic>.from(raw as Map);
+      _localErrors.remove('$name/$server');
+    }
+    for (final server in (input['refresh'] as List? ?? const [])) {
+      if (server == 'github') _localErrors.remove('$name/$server');
+    }
+    for (final e in errors.entries) {
+      _localErrors['$name/${e.key}'] = e.value;
+    }
+    localMcp[name] = servers;
+    _syncMcp(env);
+    return reply(_localConfig(name));
+  }
+
   late final resources = <String, Object>{
     '/api/status': status,
     '/api/envs': envs,
@@ -570,6 +676,14 @@ class DemoBackend implements LocalBackend {
     }
     if (path.startsWith('/api/envs/')) {
       final env = envs.where((e) => e['name'] == request.url.pathSegments[2]).firstOrNull;
+      if (env != null && request.url.pathSegments.length == 4 && request.url.pathSegments[3] == 'mcp') {
+        if (env['enabled'] != true) return reply({'error': 'environment ${env['name']} is disabled'}, 403);
+        if (env['state'] != 'connected') {
+          return reply({'error': 'environment ${env['name']} is not connected'}, 503);
+        }
+        if (method == 'GET') return reply(_localConfig(env['name'] as String));
+        if (method == 'PATCH') return _patchMcp(env, body(), reply);
+      }
       if (env != null) {
         if (method == 'PUT') return reply(env..addAll(body()));
         if (method == 'DELETE') return reply(envs.remove(env));
