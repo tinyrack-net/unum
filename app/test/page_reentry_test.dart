@@ -93,6 +93,12 @@ class _Api implements CoreApi {
   }
 
   @override
+  Future<List<PodSummary>> capsuleLibrary() async {
+    await pending?.future;
+    return [PodSummary('demo', title, version)];
+  }
+
+  @override
   Future<List<String>> capsules() async => [];
   @override
   Future<ScheduleIndex> schedules() async {
@@ -138,6 +144,7 @@ void main() {
     'instructions': ('instructions', (s) => InstructionsPage(session: s)),
     'note editor': ('notes', (s) => NotesPage(session: s, id: 'note')),
     'note list': ('notes', (s) => NotesPage(session: s, viewer: true)),
+    'capsule library': ('capsules', (s) => CapsulesSettings(session: s)),
     'capsule': ('capsules', (s) => CapsulesSettings(session: s, name: 'demo')),
     'skill': ('skills', (s) => SkillEditor(session: s, id: 'demo')),
     'schedule': ('schedules', (s) => SchedulesPage(session: s, id: 'task')),

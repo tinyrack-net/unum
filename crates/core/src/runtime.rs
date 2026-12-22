@@ -17,6 +17,7 @@ use unum_proto::{
 };
 
 mod database;
+pub(crate) mod pods;
 mod project;
 mod worker;
 use worker::Worker;
@@ -73,18 +74,21 @@ impl Resources {
     }
 }
 
-const TOOLS: [&str; 11] = [
+const TOOLS: [&str; 14] = [
     "dry_run",
     "fetch",
     "runtime_run",
     "capsule_list",
     "capsule_create",
     "capsule_info",
-    "capsule_read",
     "capsule_write",
     "capsule_edit",
     "capsule_delete_file",
     "capsule_validate",
+    "capsule_read",
+    "capsule_save",
+    "capsule_preview",
+    "capsule_capture",
 ];
 pub fn is_tool(name: &str) -> bool {
     TOOLS.contains(&name) || name.starts_with("capsule__")
@@ -104,6 +108,19 @@ pub fn specs() -> Vec<ToolSpec> {
     dry["inputs"] = json!({"type":"object","additionalProperties":string});
     dry["responses"] = json!({"type":"object","additionalProperties":{"type":"object","properties":{"status":{"type":"integer"},"body":string},"required":["status","body"]}});
     dry["storage"] = json!({"type":"object"});
+    let pod_files = json!({"type":"object","required":["server.js"],"maxProperties":64,"additionalProperties":{"type":"string"}});
+    let pod_requests = json!({"type":"array","minItems":1,"maxItems":6,"items":{"type":"object","properties":{"path":string,"method":{"enum":["GET","POST"]},"body":string,"content_type":{"enum":["application/json","text/plain"]}},"required":["method","path"],"additionalProperties":false}});
+    let pod_id = json!({"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"});
+    let edits = json!({"type":"array","minItems":1,"maxItems":32,"items":{
+        "type":"object","additionalProperties":false,"required":["path","oldText","newText"],
+        "properties":{"path":{"type":"string","minLength":1,"maxLength":200},"oldText":{"type":"string","minLength":1},"newText":string}
+    }});
+    let selector = json!({"type":"string","minLength":1,"maxLength":256});
+    let actions = json!({"type":"array","minItems":1,"maxItems":12,"items":{
+        "type":"object","additionalProperties":false,
+        "properties":{"click":selector,"fill":selector,"select":selector,"expectText":selector,"value":{"type":"string","maxLength":2048}},
+        "not":{"required":["click","value"]},"oneOf":[{"required":["click"]},{"required":["fill","value"]},{"required":["select","value"]},{"required":["expectText","value"]}]
+    }});
     let forms = [
         (
             "Debug JavaScript or a saved capsule with mock inputs, responses and storage only. Optional tests: test('name',()=>assert(result===42)). Never commits.",
@@ -120,14 +137,17 @@ pub fn specs() -> Vec<ToolSpec> {
             run,
             vec![],
         ),
-        ("List capsules", json!({}), vec![]),
+        (
+            "List capsule names, or library:true for card metadata",
+            json!({"library":{"type":"boolean"}}),
+            vec![],
+        ),
         (
             "Create an empty capsule. Read capsule-development first.",
             json!({"capsule":string}),
             vec!["capsule"],
         ),
         ("Inspect capsule manifest, revision and file paths", json!({"capsule":string}), vec!["capsule"]),
-        ("Read capsule source", json!({"capsule":string,"path":string}), vec!["capsule", "path"]),
         (
             "Create or replace a file immediately",
             json!({"capsule":string,"path":string,"content":string,"revision":{"type":"integer"}}),
@@ -148,8 +168,60 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({"capsule":string}),
             vec!["capsule"],
         ),
+        (
+            "Read capsule source only. Prefer list:true for paths and byte sizes, then path for a file (Unicode character offset, limit defaults to 8000, follow next_offset). Optional revision rejects stale reads. Without list or path returns all source.",
+            json!({"capsule":string,"list":{"type":"boolean"},"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":16000},"revision":{"type":"integer","minimum":1}}),
+            vec!["capsule"],
+        ),
+        (
+            "Save a capsule view with owner approval. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. With Internet: public HTTPS GET JSON via fetch; frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Optional owner-only personal data via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits reset grants. Use capsule_preview for offline tests. Read the capsule-development skill before writing code.",
+            json!({
+                "capsule":pod_id,
+                "title":{"type":"string","minLength":1,"maxLength":100},
+                "description":{"type":"string","maxLength":120,"description":"Card text. Omit card fields to retain them; empty string clears."},
+                "icon":{"type":"string","enum":pods::ICONS},
+                "color":{"type":"string","enum":pods::COLORS},
+                "revision":{"type":"integer","minimum":0,"description":"0 for new; exact current revision for edits"},
+                "edits":edits,
+                "changes":{"type":"object","minProperties":1,"maxProperties":64,"additionalProperties":{"type":["string","null"]}},
+                "files":pod_files,"code":{"type":"string","minLength":1,"description":"Complete ES module, up to 128 KiB"}
+            }),
+            vec!["capsule", "revision"],
+        ),
+        (
+            "Test unsaved Capsule code or files (same as capsule_save) from empty storage and SQLite, without any grants. Returns initial HTML followed by views for up to five simulated form submissions. Empty fields reopen read-only. For files, use requests instead of steps for ordered HTTP responses. No installed Capsule or user data is accessed.",
+            json!({"files":pod_files,"requests":pod_requests,"code":{"type":"string","minLength":1},"steps":{"type":"array","maxItems":5,"items":{"type":"object","additionalProperties":{"type":"string"}}}}),
+            vec![],
+        ),
+        (
+            "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) after one-time approval. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Optional synthetic requests seed temporary storage. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
+            json!({"edits":edits,"actions":actions,"capsule":pod_id,"revision":{"type":"integer","minimum":1},"files":pod_files,"changes":{"type":"object","minProperties":1,"maxProperties":64,"additionalProperties":{"type":["string","null"]}},"requests":pod_requests,"viewports":{"type":"array","items":{"enum":["mobile","tablet","desktop"]},"minItems":1,"maxItems":3,"uniqueItems":true},"theme":{"enum":["light","dark"]}}),
+            vec![],
+        ),
     ];
-    TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|ToolSpec{kind:"function",function:FunctionSpec{name:name.into(),description:description.into(),parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})}}).collect()
+    TOOLS.into_iter().zip(forms).map(|(name,(description,properties,required))|{
+        let mut parameters=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+        if name=="capsule_preview" {
+            parameters["oneOf"]=json!([{"required":["code"]},{"required":["files"]}]);
+        }
+        if name=="capsule_save" {
+            parameters["oneOf"]=json!([{"required":["code"]},{"required":["files"]},{"required":["changes"]},{"required":["edits"]}]);
+            parameters["if"]=json!({"required":["edits"]});
+            parameters["else"]=json!({"required":["title"]});
+            parameters["not"]=json!({"properties":{"revision":{"const":0}},"anyOf":[{"required":["changes"]},{"required":["edits"]}]});
+        }
+        if name=="capsule_capture" {
+            parameters["oneOf"]=json!([{"required":["files"],"not":{"anyOf":[{"required":["capsule"]},{"required":["revision"]},{"required":["changes"]}]}},{"required":["capsule","revision"],"not":{"required":["files"]}}]);
+            parameters["not"]=json!({"required":["changes","edits"]});
+        }
+        if name=="capsule_read" {
+            parameters["dependentRequired"]=json!({"offset":["path"],"limit":["path"]});
+        }
+        if name=="capsule_preview" {
+            parameters["not"]=json!({"anyOf":[{"required":["steps","requests"]},{"required":["code","requests"]}]});
+        }
+        ToolSpec{kind:"function",function:FunctionSpec{name:name.into(),description:description.into(),parameters}}
+    }).collect()
 }
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -174,8 +246,29 @@ async fn allowed(turn: &Turn<'_>, name: &str) -> Result<Decision> {
     ensure!(decision != Decision::Deny, "policy denies {name}");
     Ok(decision)
 }
-async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<()> {
+async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> {
+    let mut arguments = arguments;
+    if matches!(name, "capsule_save" | "capsule_capture" | "capsule_read")
+        && let Some(id) = arguments.as_object_mut().and_then(|o| o.remove("id"))
+    {
+        arguments["capsule"] = id;
+    }
     let summary = match name {
+        "capsule_capture" => {
+            let location = arguments["capture_device"]
+                .as_str()
+                .map(|name| format!(" on desktop {:?} (receives the public frontend and test actions)", name))
+                .unwrap_or_default();
+            format!(
+                "Run this Capsule revision and any listed test actions in a temporary offline browser{location} with blank storage and no grants. Browser scripts may transmit data. Screenshots and diagnostics are shared with this chat and model."
+            )
+        }
+        "capsule_save" => format!(
+            "{} Capsule {} ({}). The view can read private Capsule storage and change it on POST. Declared tools become available under tool policy and can read, change and return stored data. Opening runs JavaScript that may transmit data. Other permissions reset.",
+            if arguments["revision"] == 0 { "Create" } else { "Update" },
+            arguments.get("title").unwrap_or(&arguments["capsule"]),
+            arguments["capsule"]
+        ),
         "runtime_run" => {
             let s = &arguments["script"];
             format!(
@@ -195,24 +288,23 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<()> {
 
         _ => format!("{name}: review this one-time request and its data access"),
     };
+    let answer = turn
+        .conv
+        .ask(RequestKind::Approval {
+            tool: name.into(),
+            arguments,
+            summary,
+            remember_chat: false,
+            remember_service: false,
+            action: None,
+        })
+        .await;
     ensure!(
-        matches!(
-            turn.conv
-                .ask(RequestKind::Approval {
-                    tool: name.into(),
-                    arguments,
-                    summary,
-                    remember_chat: false,
-                    remember_service: false,
-                    action: None
-                })
-                .await,
-            Some(Answer::Approved)
-        ),
+        matches!(answer, Some(Answer::Approved | Answer::ApprovedCapsule)),
         "request not approved; do not retry"
     );
     tracing::info!(tool = name, "approved runtime operation");
-    Ok(())
+    Ok(matches!(answer, Some(Answer::ApprovedCapsule)))
 }
 fn field<'a>(args: &'a Value, k: &str) -> Result<&'a str> {
     args[k].as_str().context("missing string argument")
@@ -228,6 +320,44 @@ pub(crate) async fn call(
         return run(host, turn, "runtime_run", json!({"capsule":capsule,"tool":tool,"args":args}), ask, None)
             .await;
     }
+    // Owner APIs identify projects by id; all agent tools use capsule.
+    let mut normalized;
+    let args = if matches!(name, "capsule_save" | "capsule_read" | "capsule_capture")
+        && args.get("capsule").is_some()
+    {
+        normalized = args.clone();
+        normalized["id"] =
+            normalized.as_object_mut().unwrap().remove("capsule").context("capsule required")?;
+        &normalized
+    } else {
+        args
+    };
+    if matches!(name, "capsule_save" | "capsule_preview") {
+        ensure!(
+            ["code", "files", "changes", "edits"].iter().filter(|k| args.get(**k).is_some()).count() == 1
+                && (name == "capsule_save" || (args.get("changes").is_none() && args.get("edits").is_none())),
+            "supply exactly one source format"
+        );
+    }
+    if name == "capsule_save" {
+        ensure!(!turn.conv.unattended(), "scheduled runs cannot save capsules");
+        if args.get("edits").is_some() || args.get("changes").is_some() {
+            allowed(turn, "capsule_read").await?;
+        }
+    }
+    if name == "capsule_capture" {
+        ensure!(!turn.conv.unattended(), "interactive capture only");
+        pods::capture::check(turn, args).await?;
+        let renderer = turn.capture_renderer().context("no unambiguous capture renderer available")?;
+        let mut approval = args.clone();
+        let fields = approval.as_object_mut().context("expected capture arguments")?;
+        fields.remove("capture_device");
+        if let crate::agent::CaptureRenderer::Desktop(target) = &renderer {
+            fields.insert("capture_device".into(), json!(target.name));
+        }
+        approve(turn, name, approval).await?;
+        return Ok(pods::capture::run(host, turn, args, renderer).await?.to_string());
+    }
     let mut ask = allowed(turn, name).await? == Decision::Ask;
     let r = turn.runtime;
     if matches!(name, "runtime_run" | "dry_run") {
@@ -237,10 +367,16 @@ pub(crate) async fn call(
     if name == "fetch" && args.get("save_to").is_some() {
         ask |= allowed(turn, "file_send").await? == Decision::Ask;
     }
-    if ask {
-        approve(turn, name, args.clone()).await?;
+    let execution_consent = ask && approve(turn, name, args.clone()).await?;
+    if name == "capsule_save" && (args.get("edits").is_some() || args.get("changes").is_some()) {
+        allowed(turn, "capsule_read").await?;
+        allowed(turn, "capsule_save").await?;
     }
     let out = match name {
+        "capsule_preview" => pods::preview(args).await?,
+        "capsule_read" => r.read_pod_files(args).await?,
+        "capsule_save" => json!(r.save_pod_files(args, execution_consent).await?),
+        "capsule_list" if args["library"] == true => json!(r.pods().await?),
         "capsule_list" => json!(r.capsule_names().await?),
         "fetch" => {
             let mut data = args.clone();
@@ -284,7 +420,8 @@ async fn input_path(turn: &Turn<'_>, name: &str) -> Result<Path> {
 
 async fn exchange(host: &mut CodeHost<'_>, turn: &Turn<'_>, req: Execution, s: &Script) -> Result<Output> {
     // Never trust a guest's trace when deciding if a request can transmit private inputs.
-    let mut sensitive = !s.read.is_empty() || !req.storage.is_empty();
+    let mut sensitive =
+        !s.read.is_empty() || !req.storage.is_empty() || req.pod_db.as_ref().is_some_and(|db| !db.is_empty());
     let mut worker = Worker::start(req).await?;
     for _ in 0..65 {
         let frame = match worker.next().await? {
@@ -399,6 +536,7 @@ async fn run(
     };
     let capsule_name = obj.remove("capsule");
     let mut original = None;
+    let mut pod_db = None;
     let mut modules = BTreeMap::new();
     let mut selected = None;
     let mut capsule = if let Some(name) = &capsule_name {
@@ -412,7 +550,6 @@ async fn run(
             }
             modules = snapshot.modules();
         }
-        original = Some(snapshot.generation.clone());
         ensure!(obj.keys().all(|k| k == "args"), "cannot change installed grants");
         let script = snapshot.script(selected.as_deref(), obj.get("args").unwrap_or(&json!({})), false)?;
         if let Some(expected) = digest {
@@ -429,6 +566,11 @@ async fn run(
                 pins.get(&key) == Some(&snapshot.digest(selected.as_deref())?),
                 "Capsule changed. Review and save the task again."
             );
+        }
+        original = Some(snapshot.generation);
+        if selected.is_some() {
+            // A simulation can exercise SQL but must never inherit the installed image.
+            pod_db = Some(if dry { String::new() } else { snapshot.db_image });
         }
         Capsule { script, storage: snapshot.storage }
     } else {
@@ -449,8 +591,10 @@ async fn run(
         "invalid script or too many grants"
     );
     if let Some(mut req) = mock {
+        req.pod_db_write = pod_db.is_some();
+        req.pod_db = pod_db;
         req.modules = modules;
-        req.code = s.code.clone();
+        req.code = execution_code(s, selected.is_some());
         if req.tests.is_empty() {
             req.tests = s.tests.clone();
         }
@@ -458,9 +602,10 @@ async fn run(
         ensure!(serde_json::to_vec(&req)?.len() <= 2 * 1024 * 1024, "snapshot too large");
         ensure!(!req.live, "dry runs cannot make live requests");
         let has_tests = !req.tests.trim().is_empty();
-        let WorkerMessage::Done(out) = Worker::start(req).await?.next().await? else {
+        let WorkerMessage::Done(mut out) = Worker::start(req).await?.next().await? else {
             bail!("unexpected host call during dry run")
         };
+        out.pod_db = None;
         let ok = out.error.is_none()
             && out.tests.iter().all(|t| t.error.is_none())
             && (!has_tests || !out.tests.is_empty());
@@ -492,12 +637,18 @@ async fn run(
         )
         .await?;
     }
+    // Permission or source may have changed while the user was reviewing the call.
+    if let (Some(name), Some(stamp)) = (capsule_name.as_ref().and_then(Value::as_str), original.as_deref()) {
+        r.check_capsule_stamp(name, stamp).await?;
+    }
     let stored_keys = capsule.storage.len();
     let mut req = Execution {
+        pod_db_write: pod_db.is_some(),
+        pod_db,
         modules,
         live: true,
         tests: String::new(),
-        code: s.code.clone(),
+        code: execution_code(s, selected.is_some()),
         inputs: Default::default(),
         args: args.clone(),
         storage: std::mem::take(&mut capsule.storage),
@@ -523,6 +674,7 @@ async fn run(
     if let Some(error) = out.error {
         bail!("{error}")
     }
+    ensure!(out.tests.iter().all(|t| t.error.is_none()), "capsule tests failed");
     ensure!(
         out.files.keys().chain(out.binary_files.keys()).all(|k| s.write.contains(k)),
         "unapproved output file"
@@ -531,7 +683,8 @@ async fn run(
         out.binary_files.iter().map(|(k, v)| Ok((k, STANDARD.decode(v)?))).collect::<Result<Vec<_>>>()?;
     if let Some(name) = capsule_name {
         let name = name.as_str().context("capsule name")?;
-        r.commit_storage(name, original.as_deref().context("missing snapshot")?, &out.storage).await?;
+        let expected = original.as_deref().context("missing snapshot")?;
+        r.commit_capsule(name, expected, &out.storage, out.pod_db.as_deref()).await?;
         // Capsule metadata exposes the key count, not values or execution generations.
         if stored_keys != out.storage.len() {
             r.db.changed("capsules");
@@ -547,4 +700,9 @@ async fn run(
     }
     let response = json!({"result":out.result,"log":out.log,"files":out.files.keys().chain(out.binary_files.keys()).collect::<Vec<_>>()});
     Ok(response.to_string())
+}
+
+// Only generated tool wrappers receive the DB binding. Legacy scripts keep their original scope.
+fn execution_code(script: &Script, tool: bool) -> String {
+    if tool { [include_str!("runtime/capsule_db.js"), &script.code].concat() } else { script.code.clone() }
 }

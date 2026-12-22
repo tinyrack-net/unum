@@ -1,0 +1,12 @@
+:root {
+  color-scheme:light dark;
+  --bg:#f4f5fb; --paper:white; --ink:#202037; --muted:#666982;
+  --line:#e8e9f2; --soft:#f4f3fb; --accent:#6041dc; --wash:#ede9ff;
+  --pad:24px;
+}
+@media(prefers-color-scheme:dark){
+  :root {
+    --bg:#11111b; --paper:#1d1d2c; --ink:#f5f5ff; --muted:#b9b9d1;
+    --line:#343448; --soft:#28283b; --accent:#bdaaff; --wash:#3a305f;
+  }
+}

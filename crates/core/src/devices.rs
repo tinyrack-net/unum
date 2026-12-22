@@ -21,6 +21,9 @@ use crate::{
     policy::{self, Decision, Policy},
 };
 
+mod capture;
+pub(crate) use capture::{CaptureTarget, MAX_CAPTURE_BYTES};
+
 /// How long a device may take to answer (a location fix can be slow).
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -33,6 +36,7 @@ struct Conn {
     update_host: Option<String>,
     tools: Vec<DeviceTool>,
     tx: mpsc::Sender<CoreToDevice>,
+    capture: capture::Offer,
     pending: HashMap<Uuid, oneshot::Sender<(bool, String)>>,
 }
 
@@ -43,7 +47,11 @@ pub struct Devices {
 
 // `device_list` is server-owned, never a remotely supplied capability.
 fn capabilities(mut tools: Vec<DeviceTool>) -> Vec<DeviceTool> {
-    tools.retain(|t| t.name != "list" && unum_proto::device::valid_tool_name(&t.name));
+    tools.retain(|t| {
+        !matches!(t.name.as_str(), "list" | "capture" | "capsule_capture")
+            && !t.name.starts_with("capture_")
+            && unum_proto::device::valid_tool_name(&t.name)
+    });
     tools.sort_by(|a, b| a.name.cmp(&b.name));
     tools.dedup_by(|a, b| a.name == b.name);
     tools
@@ -92,6 +100,7 @@ impl Devices {
                 update_host: None,
                 tools,
                 tx,
+                capture: Default::default(),
                 pending: HashMap::new(),
             },
         );
@@ -128,7 +137,8 @@ impl Devices {
 
     /// Removes a connection; calls waiting on it fail.
     pub fn disconnect(&self, id: Uuid) {
-        if let Some(c) = self.conns.lock().unwrap().remove(&id) {
+        if let Some(mut c) = self.conns.lock().unwrap().remove(&id) {
+            c.cancel_capture();
             for (_, tx) in c.pending {
                 let _ = tx.send((false, "the device went offline".into()));
             }

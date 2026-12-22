@@ -1,0 +1,469 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/pages/capsules_page.dart';
+import 'package:unum_app/src/session.dart';
+import 'package:unum_app/src/settings_framework.dart';
+
+class _Version implements PodVersion {
+  _Version(this.revision);
+  @override
+  final int revision;
+  @override
+  String get title => 'Counter';
+  @override
+  dynamic noSuchMethod(Invocation invocation) => fail('Unexpected ${invocation.memberName}');
+}
+
+class _Source extends _Version implements PodSource {
+  _Source(super.revision);
+  @override
+  String get id => 'counter';
+  @override
+  String? get code => revision == 1 ? 'old source' : null;
+  @override
+  Map<String, String> get files =>
+      revision == 1 ? {} : {'server.js': 'server source', 'public/index.html': '<script>example()</script>'};
+  @override
+  String exportJson() => throw UnsupportedError('Export was cancelled');
+}
+
+class _Api implements CoreApi {
+  var item = PodSummary.fromJson({
+    'has_view': true,
+    'id': 'counter',
+    'title': 'Counter',
+    'revision': 2,
+    'generation': 7,
+  });
+  final writes = <(String, String?, int?)>[];
+  final metadata = <(String, String, String, String, String)>[];
+  @override
+  Future<PodSummary> updatePodMetadata(
+    PodSummary pod, {
+    required String title,
+    required String description,
+    required String icon,
+    required String color,
+  }) async {
+    if (pod.hasView) expect(pod, same(item));
+    metadata.add((pod.id, title, description, icon, color));
+    return pod;
+  }
+
+  final imports = <String>[];
+  int reads = 0;
+  bool conflict = false;
+  @override
+  Future<List<PodSummary>> capsuleLibrary() async {
+    reads++;
+    return [
+      item,
+      const PodSummary('automation', 'Daily report', 1, tools: ['run']),
+    ];
+  }
+
+  @override
+  Future<PodSummary?> managePod(PodSummary pod, String op, {String? title, int? sourceRevision}) async {
+    expect(pod, same(item));
+    writes.add((op, title, sourceRevision));
+    if (conflict) throw const ApiException(409, 'Conflict');
+    return op == 'delete' ? null : item;
+  }
+
+  @override
+  Future<List<PodVersion>> podHistory(String id) async => [_Version(2), _Version(1)];
+  @override
+  Future<PodSource> podSource(String id, int revision) async => _Source(revision);
+  @override
+  Future<PodSummary> importPod(String sourceJson) async {
+    imports.add(sourceJson);
+    return item;
+  }
+
+  // Unexpected calls, including runPod and podBundle, fail the test.
+  @override
+  dynamic noSuchMethod(Invocation invocation) => fail('Unexpected ${invocation.memberName}');
+}
+
+class _Session extends AppSession {
+  _Session() : super.demo();
+  @override
+  final _Api api = _Api();
+  @override
+  bool get isDemo => false;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => fail('Unexpected ${invocation.memberName}');
+}
+
+// Avoid asynchronous browser Blob reads in Flutter's fake clock. The live
+// Playwright suite exercises the actual downloaded file and file chooser.
+class _FixtureFile implements XFile {
+  _FixtureFile(String source) : bytes = utf8.encode(source);
+  Uint8List bytes;
+  int reads = 0;
+  int? reportedLength;
+  @override
+  Future<int> length() async => reportedLength ?? bytes.length;
+  @override
+  Future<Uint8List> readAsBytes() async {
+    reads++;
+    return bytes;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => fail('Unexpected file operation: $invocation');
+}
+
+Future<_Api> _show(WidgetTester t, {String? file, XFile? picked}) async {
+  final session = _Session();
+  addTearDown(session.dispose);
+  await t.pumpWidget(
+    MaterialApp(
+      localizationsDelegates: appDelegates,
+      theme: TinyrackTheme.light(),
+      home: Scaffold(
+        body: CapsulesSettings(
+          session: session,
+          pickSource: () async => picked ?? (file == null ? null : _FixtureFile(file)),
+        ),
+      ),
+    ),
+  );
+  await t.pumpAndSettle();
+  return session.api;
+}
+
+Future<void> _tap(WidgetTester t, String text) async {
+  await t.tap(find.text(text).last);
+  await t.pumpAndSettle();
+}
+
+final _l = lookupAppLocalizations(const Locale('en'));
+
+Finder _options(String title) =>
+    find.byWidgetPredicate((w) => w is TRMenu && w.label == _l.commonOptions(title));
+
+Future<void> _menu(WidgetTester t, String text, {String title = 'Counter'}) async {
+  await t.tap(_options(title));
+  await t.pumpAndSettle();
+  await _tap(t, text);
+}
+
+Future<void> _pick(WidgetTester t) async {
+  t
+      .widget<SettingsPage>(find.byType(SettingsPage))
+      .pattern
+      .actions
+      .singleWhere((action) => action.label == _l.capsuleImport)
+      .onPressed!();
+  await t.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('each capsule card has a separate options trigger', (t) async {
+    final api = await _show(t);
+    expect(api.reads, 1);
+    expect(find.text('Counter'), findsOneWidget);
+    expect(find.text('Daily report'), findsOneWidget);
+    expect(_options('Counter'), findsOneWidget);
+    expect(_options('Daily report'), findsOneWidget);
+    await t.tap(_options('Counter'));
+    await t.pumpAndSettle();
+    expect(find.text(_l.capsulePermissions), findsOneWidget);
+    expect(find.text(_l.capsuleSourceCode), findsOneWidget);
+    expect(api.reads, 1);
+  });
+  testWidgets('automation allows editing but keeps view-only commands out of its menu', (t) async {
+    final api = await _show(t);
+    await t.tap(_options('Daily report'));
+    await t.pumpAndSettle();
+    expect(find.text(_l.capsulePermissions), findsNothing);
+    expect(find.text(_l.capsuleSourceCode), findsNothing);
+    expect(find.text(_l.capsuleOpen), findsOneWidget);
+    await _tap(t, _l.capsuleEditInfo);
+    await t.enterText(find.byType(EditableText).last, 'Daily');
+    await t.pumpAndSettle();
+    await _tap(t, _l.commonSave);
+    expect(api.metadata, [('automation', 'Daily report', 'Daily', '', '')]);
+  });
+  testWidgets('source code only shows the current revision without running it', (t) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsuleSourceCode);
+    expect(t.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code, 'server source');
+    expect(find.byType(TRSelect<int>), findsNothing);
+    expect(find.text(_l.capsuleRestore), findsNothing);
+    await _tap(t, _l.windowClose);
+    expect(api.writes, isEmpty);
+  });
+  test('metadata uses optimistic concurrency and sends explicit clears without execution', () async {
+    final api = CoreApi(
+      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+      client: MockClient((request) async {
+        expect(request.method, 'POST');
+        expect(request.url.path, '/api/capsules/counter/manage');
+        expect(request.headers.containsKey('x-unum-capsule-execution'), isFalse);
+        expect(jsonDecode(request.body), {
+          'op': 'metadata',
+          'revision': 2,
+          'generation': 7,
+          'title': 'Counter',
+          'description': '',
+          'icon': '',
+          'color': '',
+        });
+        return http.Response('{"id":"counter","revision":3,"title":"Counter"}', 200);
+      }),
+    );
+    final item = PodSummary.fromJson({
+      'id': 'counter',
+      'revision': 2,
+      'title': 'Counter',
+      'generation': 7,
+      'description': 'Count',
+      'icon': 'timer',
+      'color': 'pink',
+    });
+    expect((item.description, item.icon, item.color), ('Count', 'timer', 'pink'));
+    final cleared = await api.updatePodMetadata(
+      item,
+      title: item.title,
+      description: '',
+      icon: '',
+      color: '',
+    );
+    expect((cleared.description, cleared.icon, cleared.color), ('', '', ''));
+  });
+  test('export never transfers user state, identity, approval or revision', () {
+    for (final body in [
+      {'code': 'example'},
+      {'code': 'example', 'description': 'Example note', 'icon': 'book', 'color': 'pink'},
+      {
+        'files': {'server.js': 'example'},
+      },
+    ]) {
+      final source = PodSource.fromJson({
+        'id': 'private',
+        'title': 'Example',
+        'revision': 4,
+        'storage': 'private',
+        'browser': true,
+        ...body,
+      });
+      expect(jsonDecode(source.exportJson()), {'format': 'unum-capsule-v1', 'title': 'Example', ...body});
+    }
+  });
+  testWidgets('import rejects extra fields locally', (t) async {
+    final api = await _show(
+      t,
+      file: '{"format":"unum-pod-v1","title":"Example","code":"example","browser":true}',
+    );
+    await _pick(t);
+    expect(find.byType(TRAlertDialog), findsNothing);
+    expect(find.textContaining('valid UTF-8'), findsOneWidget);
+    expect(api.imports, isEmpty);
+  });
+  testWidgets('import rejects invalid card metadata and ambiguous sources before consent', (t) async {
+    final file = _FixtureFile('');
+    final api = await _show(t, picked: file);
+    for (final extra in [
+      {'icon': 'unlisted'},
+      {'color': 'unlisted'},
+      {'description': 'a' * 121},
+      {'description': 0},
+      {
+        'files': {'server.js': 'example'},
+      },
+    ]) {
+      file.bytes = utf8.encode(
+        jsonEncode({'format': 'unum-capsule-v1', 'title': 'Test', 'code': 'example', ...extra}),
+      );
+      await _pick(t);
+      expect(find.byType(TRAlertDialog), findsNothing);
+      expect(find.textContaining('valid UTF-8'), findsOneWidget);
+    }
+    expect(api.imports, isEmpty);
+  });
+  testWidgets('rejects oversized files before reading and changed lengths before consent', (t) async {
+    final file = _FixtureFile('{"format":"unum-capsule-v1","title":"Example","code":"ok"}')
+      ..reportedLength = 2 * 1024 * 1024 + 1;
+    final api = await _show(t, picked: file);
+    await _pick(t);
+    expect(file.reads, 0);
+    expect(find.byType(TRAlertDialog), findsNothing);
+    file.reportedLength = file.bytes.length - 1;
+    await _pick(t);
+    expect(file.reads, 1);
+    expect(find.byType(TRAlertDialog), findsNothing);
+    expect(api.imports, isEmpty);
+  });
+  testWidgets('invalid tool manifests never reach consent or upload', (t) async {
+    final api = await _show(
+      t,
+      file: jsonEncode({
+        'format': 'unum-capsule-v1',
+        'title': 'Example',
+        'files': {'server.js': 'export default {}', 'capsule.json': '{"tools":[]}'},
+      }),
+    );
+    await _pick(t);
+    expect(find.byType(TRAlertDialog), findsNothing);
+    expect(find.textContaining('valid UTF-8'), findsOneWidget);
+    expect(api.imports, isEmpty);
+  });
+  testWidgets('import sends only the reviewed snapshot even if the file changes', (t) async {
+    final source = jsonEncode({
+      'format': 'unum-capsule-v1',
+      'title': 'Ledger',
+      'icon': 'wallet',
+      'color': 'blue',
+      'description': 'Track expenses',
+      'files': {
+        'server.js': 'export default {}',
+        'capsule.json': jsonEncode({
+          'tools': {'sum': {}, 'list': {}},
+        }),
+      },
+    });
+    final file = _FixtureFile(source);
+    final api = await _show(t, picked: file);
+    await _pick(t);
+    expect(file.reads, 1);
+    expect(find.text('Import “Ledger”?'), findsOneWidget);
+    expect(find.textContaining('Tools provided: 2'), findsOneWidget);
+    expect(find.textContaining('Data may be transmitted even with Internet off'), findsOneWidget);
+    expect(api.imports, isEmpty);
+    file.bytes = utf8.encode(source.replaceFirst('Ledger', 'Edited'));
+    await _tap(t, 'Import capsule (.json)');
+    expect(file.reads, 1);
+    expect(api.imports, [source]);
+  });
+  testWidgets('generation is refreshed before review, a conflict is not replayed', (t) async {
+    final api = await _show(t);
+    api.item = const PodSummary('counter', 'Counter', 2, hasView: true, generation: 8);
+    await _menu(t, 'Delete');
+    expect(api.reads, 2);
+    api.conflict = true;
+    await _tap(t, 'Delete');
+    expect(api.writes, [('delete', null, null)]);
+    expect(api.reads, 3);
+    expect(find.textContaining('This capsule changed'), findsOneWidget);
+  });
+  testWidgets('changed revision updates the list and requires a new action', (t) async {
+    final api = await _show(t);
+    api.item = const PodSummary('counter', 'Updated', 3, hasView: true, generation: 8);
+    await _menu(t, 'Delete');
+    expect(find.byType(TRAlertDialog), findsNothing);
+    expect(find.text('Updated'), findsOneWidget);
+    expect(find.textContaining('This capsule changed'), findsOneWidget);
+    expect(api.writes, isEmpty);
+    await _menu(t, 'Delete', title: 'Updated');
+    await _tap(t, 'Delete');
+    expect(api.writes, [('delete', null, null)]);
+  });
+  testWidgets('metadata and source-only duplicate use the selected summary; deletion requires confirmation', (
+    t,
+  ) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsuleEditInfo);
+    await t.enterText(find.byType(EditableText).first, '  Renamed  ');
+    await t.enterText(find.byType(EditableText).last, 'a' * 121);
+    await t.pumpAndSettle();
+    expect(t.widget<TRButton>(find.widgetWithText(TRButton, _l.commonSave)).onPressed, isNull);
+    await t.enterText(find.byType(EditableText).last, '  Daily count  ');
+    final choices = find.byType(TRSelect<String>);
+    t.widget<TRSelect<String>>(choices.first).onValueChange!('timer');
+    t.widget<TRSelect<String>>(choices.last).onValueChange!('teal');
+    await t.pumpAndSettle();
+    expect(find.text('Daily count'), findsOneWidget);
+    await _tap(t, _l.commonSave);
+    expect(api.metadata, [('counter', 'Renamed', 'Daily count', 'timer', 'teal')]);
+    await _menu(t, 'Duplicate source only');
+    await t.enterText(find.byType(EditableText), 'Copy');
+    await t.pumpAndSettle();
+    await _tap(t, 'Duplicate');
+    await _menu(t, 'Delete');
+    await _tap(t, 'Cancel');
+    expect(api.writes, [('duplicate', 'Copy', null)]);
+    await _menu(t, 'Delete');
+    await _tap(t, 'Delete');
+    expect(api.writes.last, ('delete', null, null));
+    expect(api.reads, 8);
+  });
+  testWidgets('restore stops if the current revision changed during history review', (t) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsuleHistory);
+    t.widget<TRSelect<int>>(find.byType(TRSelect<int>)).onValueChange!(1);
+    await t.pumpAndSettle();
+    api.item = const PodSummary('counter', 'Updated', 3, hasView: true, generation: 9);
+    await _tap(t, 'Restore version');
+    expect(find.byType(TRAlertDialog), findsNothing);
+    expect(find.textContaining('This capsule changed'), findsOneWidget);
+    expect(find.text('Restore version'), findsNothing);
+    expect(api.writes, isEmpty);
+    await _tap(t, 'Close');
+    expect(find.text('Updated'), findsOneWidget);
+  });
+  testWidgets('source is inert; restore only after reviewing the selected old version and warning', (
+    t,
+  ) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsuleHistory);
+    String code() => t.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code;
+    expect(code(), 'server source');
+    expect(find.text('Restore version'), findsNothing);
+    t.widget<TRSelect<String>>(find.byType(TRSelect<String>)).onValueChange!('public/index.html');
+    await t.pumpAndSettle();
+    expect(code(), '<script>example()</script>');
+    t.widget<TRSelect<int>>(find.byType(TRSelect<int>)).onValueChange!(1);
+    await t.pumpAndSettle();
+    expect(code(), 'old source');
+    await _tap(t, 'Restore version');
+    expect(find.textContaining('turns off Internet and personal data access'), findsOneWidget);
+    expect(find.textContaining('current database and key-value data'), findsOneWidget);
+    await _tap(t, 'Cancel');
+    expect(api.writes, isEmpty);
+    api.item = const PodSummary('counter', 'Counter', 2, hasView: true, generation: 9);
+    await _tap(t, 'Restore version');
+    await _tap(t, 'Restore version');
+    expect(api.writes, [('restore', null, 1)]);
+    expect(api.reads, 5);
+    expect(find.byType(TRCodeBlock), findsNothing);
+  });
+  for (final format in ['unum-capsule-v1', 'unum-pod-v1']) {
+    testWidgets('$format export warns before saving; import requires consent and only refreshes the list', (
+      t,
+    ) async {
+      final json = '{"format":"$format","title":"例","code":"source"}';
+      final api = await _show(t, file: json);
+      await _menu(t, 'Export source (.json)');
+      expect(find.textContaining('source itself may contain private information'), findsOneWidget);
+      await _tap(t, 'Cancel');
+      for (final action in ['Cancel', 'Import capsule (.json)']) {
+        final importAction = t
+            .widget<SettingsPage>(find.byType(SettingsPage))
+            .pattern
+            .actions
+            .singleWhere((action) => action.label == _l.capsuleImport);
+        expect(importAction.label, 'Import capsule (.json)');
+        importAction.onPressed!();
+        await t.pumpAndSettle();
+        expect(find.text('Import “例”?'), findsOneWidget);
+        expect(find.textContaining('Tools provided:'), findsNothing);
+        expect(api.imports, isEmpty);
+        await _tap(t, action);
+        if (action == 'Cancel') expect(api.imports, isEmpty);
+      }
+      expect(api.imports, [json]);
+      expect(api.reads, 3);
+    });
+  }
+}

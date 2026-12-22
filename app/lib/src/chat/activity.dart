@@ -12,6 +12,9 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
   final l = messages ?? currentMessages;
   final a = args is Map ? args : const {};
   final (icon, label) = switch (name) {
+    'capsule_capture' => (LucideIcons.camera, l.activityCaptureCapsule),
+    'capsule_save' => (LucideIcons.box, l.activitySaveCapsule),
+    'capsule_preview' => (LucideIcons.circleCheck, l.activityPreviewCapsule),
     'capsule_list' => (LucideIcons.layers, l.activityInstalledCapsules),
     'capsule_read' || 'capsule_info' || 'capsule_validate' => (LucideIcons.layers, l.commonCapsule),
     'capsule_create' ||
@@ -45,6 +48,8 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'schedule_pause' ||
     'schedule_resume' ||
     'schedule_delete' => (LucideIcons.calendarClock, l.activityManageSchedule),
+    'chats_search' => (LucideIcons.messagesSquare, l.activitySearchChats),
+    'chats_read' => (LucideIcons.messagesSquare, l.activityReadChat),
     'notes_search' => (LucideIcons.notebook, l.activitySearchNotes),
     'notes_read' => (LucideIcons.notebook, l.activityReadNote),
     'notes_write' => (LucideIcons.notebook, l.activitySaveNote),
@@ -132,7 +137,8 @@ String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? me
     TurnPhase.reasoning => l.chatThinking,
     TurnPhase.generating => switch (activity.tool) {
       'capsule_create' || 'capsule_edit' || 'capsule_write' => l.activityPreparingCapsule,
-      'dry_run' => l.activityPreparingCodeTest,
+      'capsule_save' => l.activityPreparingFileContents,
+      'capsule_preview' || 'capsule_capture' || 'dry_run' => l.activityPreparingCodeTest,
       'runtime_run' => l.activityPreparingCodeRun,
       'env_write_file' || 'file_send' => l.activityPreparingFileContents,
       'ask_user' => l.activityPreparingAQuestion,
@@ -144,10 +150,12 @@ String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? me
   };
 }
 
-String elapsed(TurnActivity? activity, DateTime now, {AppLocalizations? messages}) {
+/// Time since [start], such as the start of a single tool call. Empty when
+/// unknown or under ten seconds.
+String elapsed(DateTime? start, DateTime now, {AppLocalizations? messages}) {
   final l = messages ?? currentMessages;
-  if (activity == null) return '';
-  final seconds = now.difference(activity.startedAt).inSeconds;
+  if (start == null) return '';
+  final seconds = now.difference(start).inSeconds;
   if (seconds < 10) return '';
   return seconds < 60
       ? l.activitySeconds(seconds.toString())

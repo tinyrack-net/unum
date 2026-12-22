@@ -89,6 +89,7 @@ struct Shared {
     scripts: Mutex<Vec<String>>,
 }
 
+mod pod_capture;
 mod viewer;
 
 pub struct Session {

@@ -272,6 +272,7 @@ pub struct CredentialField {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RequestResponse {
     Approve,
+    ApproveCapsule,
     ApproveChat,
     ApproveService,
     Deny,
@@ -460,6 +461,9 @@ pub enum CoreToClient {
         id: Uuid,
         name: String,
         arguments: serde_json::Value,
+        /// Unix seconds when the call started. Absent from older servers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at: Option<u64>,
     },
     ToolResult {
         id: Uuid,
@@ -556,6 +560,9 @@ pub enum TranscriptItem {
         ok: Option<bool>,
         #[serde(default)]
         output: Option<String>,
+        /// Unix seconds when the call started. Absent from older transcripts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at: Option<u64>,
     },
     Error {
         message: String,

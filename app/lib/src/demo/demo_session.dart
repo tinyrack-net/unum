@@ -146,7 +146,7 @@ class DemoBackend implements LocalBackend {
       {'id': 'workspace', 'name': 'Workspace', 'env': 'sandbox-1', 'path': '/workspace'},
   ];
   late final summaries = [
-    summary('demo', 'Release review'),
+    summary('demo', scenario == 'chat.capsule' ? 'Counter' : 'Release review'),
     if (scenario == 'chat.activity') ...[
       summary('build', 'Build artifacts')..['project'] = 'workspace',
       summary('review', 'Review changes')..['project'] = 'workspace',
@@ -171,48 +171,70 @@ class DemoBackend implements LocalBackend {
       'tests': [const UserItem('Run the tests.'), const ErrorItem('Runtime unavailable')],
       for (final id in ['build', 'review', 'audit', 'translations']) id: [UserItem('Review $id.')],
     },
-    'demo': [
-      if (scenario == 'chat.long' || flags.contains(DemoFlag.longChat))
-        for (var i = 1; i <= 50; i++) ...[
-          UserItem('Review #$i'),
-          AssistantItem('**#$i** · ${'Report ' * 30}'),
-        ],
-      UserItem(
-        'Review the release checklist.',
-        attachments: scenario == 'chat.attachments' || flags.contains(DemoFlag.files)
-            ? attachments
-            : const [],
-      ),
-      if (const {'chat.history', 'chat.tools', 'chat.running'}.contains(scenario) ||
-          flags.contains(DemoFlag.tools))
-        ...toolBatch,
-      if (scenario == 'chat.agents') ...agentBatch(),
-      if (scenario == 'chat.attachments')
-        const AssistantAttachmentItem(
-          ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
-        ),
-      if (scenario == 'chat.history')
-        const AssistantItem('One test failed. I’ll check the log before the release.')
-      else if (scenario == 'chat.approval')
-        const RequestItem(
-          'review',
-          ApprovalRequest(
-            tool: 'read',
-            arguments: {'path': 'README.md'},
-            summary: 'Read README.md',
-            rememberChat: true,
-          ),
-          RequestPending(),
-        )
-      else if (scenario == 'chat.error')
-        const ErrorItem('429 · Too many requests')
-      else if (scenario == 'chat.streaming' || scenario == 'chat.queue')
-        const AssistantItem('Checking **release notes**…')
-      else if (!const {'chat.waiting', 'chat.running'}.contains(scenario))
-        const AssistantItem(
-          '## Release checklist\n\n- **Build** complete\n- Review translations\n\n| Platform | Status |\n| --- | --- |\n| Web | Ready |\n| Mobile | Pending |\n\n```dart\nvoid main() => runApp(const App());\n```',
-        ),
-    ],
+    'demo': scenario == 'chat.capsule'
+        ? const [
+            UserItem('Make a counter with a step size I can change.'),
+            ToolItem('test', 'capsule_preview', {}, ok: true, output: '{"views":["<p>Count: 3</p>"]}'),
+            ToolItem(
+              'save',
+              'capsule_save',
+              {'capsule': 'counter-0', 'title': 'Counter 1', 'revision': 0},
+              ok: true,
+              output: '{"id":"counter-0","title":"Counter 1","revision":1}',
+            ),
+            RequestItem(
+              'grant',
+              ApprovalRequest(
+                tool: 'capsule_save',
+                arguments: {'capsule': 'counter-0', 'title': 'Counter 1', 'revision': 0},
+                summary: 'Create capsule',
+              ),
+              RequestApproved(),
+            ),
+            AssistantItem('Your counter is ready. Change **Step**, then choose **Add** or **Subtract**.'),
+          ]
+        : [
+            if (scenario == 'chat.long' || flags.contains(DemoFlag.longChat))
+              for (var i = 1; i <= 50; i++) ...[
+                UserItem('Review #$i'),
+                AssistantItem('**#$i** · ${'Report ' * 30}'),
+              ],
+            UserItem(
+              'Review the release checklist.',
+              attachments: scenario == 'chat.attachments' || flags.contains(DemoFlag.files)
+                  ? attachments
+                  : const [],
+            ),
+            if (const {'chat.history', 'chat.tools', 'chat.running'}.contains(scenario) ||
+                flags.contains(DemoFlag.tools))
+              ...toolBatch,
+            if (scenario == 'chat.agents') ...agentBatch(),
+            if (scenario == 'chat.attachments')
+              const AssistantAttachmentItem(
+                ChatAttachment('summary', 'summary.md', 'text/markdown', 128, null, null),
+              ),
+            if (scenario == 'chat.history')
+              const AssistantItem('One test failed. I’ll check the log before the release.')
+            else if (scenario == 'chat.approval')
+              const RequestItem(
+                'review',
+                ApprovalRequest(
+                  tool: 'read',
+                  arguments: {'path': 'README.md'},
+                  summary: 'Read README.md',
+                  rememberChat: true,
+                ),
+                RequestPending(),
+              )
+            else if (scenario == 'chat.error')
+              const ErrorItem('429 · Too many requests')
+            else if (scenario == 'chat.streaming' || scenario == 'chat.queue')
+              const AssistantItem('Checking **release notes**…')
+            else if (!const {'chat.waiting', 'chat.running'}.contains(scenario))
+              const AssistantItem(
+                '## Release checklist\n\n- **Build** complete\n- Review translations\n\n| Platform | Status |\n| --- | --- |\n| Web | Ready |\n| Mobile | Pending |\n\n```dart\nvoid main() => runApp(const App());\n```',
+              ),
+          ],
   };
   late final queues = <String?, QueueChanged>{
     if (scenario == 'chat.queue')
@@ -253,7 +275,165 @@ class DemoBackend implements LocalBackend {
             ? 'Workspace $i ${'Release candidate ' * 6}'
             : 'Studio $i',
       },
+  ]..forEach(_syncMcp);
+
+  /// `mcpServers` saved by each environment's envd, and its last test results.
+  late final localMcp = <String, Map<String, _Json>>{
+    'sandbox-1': {
+      'filesystem': {
+        'command': 'npx',
+        'args': ['-y', '@modelcontextprotocol/server-filesystem', '/workspace'],
+      },
+      'github': {
+        'command': 'github-mcp-server',
+        'args': ['stdio'],
+        'env': {r'GITHUB_TOKEN': r'${env:GITHUB_TOKEN}'},
+      },
+      'notes': {
+        'command': 'uvx',
+        'args': ['mcp-notes'],
+        'enabled': false,
+      },
+    },
+    'sandbox-2': {
+      'browser': {
+        'command': 'npx',
+        'args': ['@playwright/mcp'],
+      },
+    },
+  };
+  late final _localErrors = <String, String>{
+    'sandbox-1/github': 'Command or folder not found: github-mcp-server',
+  };
+
+  List<_Json> _localStatus(String env) => [
+    for (final MapEntry(key: name, value: raw) in (localMcp[env] ?? {}).entries)
+      {
+        'name': name,
+        'transport': raw['url'] == null ? 'stdio' : 'http',
+        'state': raw['enabled'] == false
+            ? 'off'
+            : _localErrors.containsKey('$env/$name')
+            ? 'error'
+            : 'ready',
+        'tools': raw['enabled'] == false || _localErrors.containsKey('$env/$name')
+            ? 0
+            : _localTools(name).length,
+        'error': ?_localErrors['$env/$name'],
+      },
   ];
+  final _counters = <String, ({int count, int generation})>{};
+  static const _dashboards = [
+    (
+      icon: 'wallet',
+      color: 'emerald',
+      description: 'Summarize monthly spending by category.',
+      tool: 'spending',
+    ),
+    (
+      icon: 'calendar',
+      color: 'orange',
+      description: 'Find open time on the team calendar.',
+      tool: 'availability',
+    ),
+    (icon: 'heart', color: 'pink', description: 'Review exercise and sleep trends.', tool: 'weeklyStats'),
+    (
+      icon: 'chart',
+      color: 'indigo',
+      description: 'Compare release metrics across platforms.',
+      tool: 'metrics',
+    ),
+  ];
+  _Json _dashboard(int index, String name) {
+    final card = _dashboards[index % _dashboards.length];
+    return {
+      'id': name,
+      'title': name,
+      'revision': 1,
+      'has_view': false,
+      'icon': card.icon,
+      'color': card.color,
+      'description': card.description,
+      'tools': [card.tool],
+    };
+  }
+
+  late final _pods = [
+    for (var i = 0; i < size(1); i++)
+      {
+        'has_view': true,
+        'tools': scenario == 'settings.capsules' ? ['getCount', 'add'] : <String>[],
+        'id': 'counter-$i',
+        'title': fixtures.name('Counter', i),
+        'icon': 'timer',
+        'color': 'violet',
+        'description': 'Count up or down in custom steps.',
+        'revision': 1,
+        'browser': false,
+        'internet': false,
+        'personal_data': false,
+      },
+  ];
+  static List<String> _localTools(String name) => switch (name) {
+    'filesystem' => ['read_file', 'write_file', 'list_directory'],
+    'browser' => ['browser_navigate', 'browser_click'],
+    _ => ['${name}_search', '${name}_read'],
+  };
+
+  void _syncMcp(_Json env) {
+    final name = env['name'] as String;
+    final online = env['state'] == 'connected';
+    final status = _localStatus(name);
+    env['mcp_config'] = online;
+    env['mcp_servers'] = status;
+    env['mcp_tools'] = {
+      if (online && env['enabled'] == true)
+        for (final s in status)
+          if (s['state'] == 'ready') s['name']: _localTools(s['name'] as String),
+    };
+  }
+
+  _Json _localConfig(String env) => {
+    'servers': localMcp[env] ?? {},
+    'status': _localStatus(env),
+    'writable': true,
+    'path': '/workspace/.config/unum/envd/mcp.json',
+  };
+
+  /// Mirrors envd: changed servers are tested before the file is written.
+  http.Response _patchMcp(_Json env, _Json input, http.Response Function(Object, [int]) reply) {
+    final name = env['name'] as String;
+    final servers = Map<String, _Json>.from(localMcp[name] ?? {});
+    final set = Map<String, dynamic>.from(input['set'] as Map? ?? {});
+    final errors = <String, String>{};
+    for (final MapEntry(key: server, value: raw) in set.entries) {
+      final command = (raw as Map)['command'] as String?;
+      if (raw['enabled'] != false && (command?.startsWith('missing') ?? false)) {
+        errors[server] = 'Command or folder not found: $command';
+      }
+    }
+    if (errors.isNotEmpty && input['allow_errors'] != true) {
+      return reply({'error': '${errors.keys.first}: ${errors.values.first}'}, 400);
+    }
+    for (final server in (input['remove'] as List? ?? const [])) {
+      servers.remove(server);
+      _localErrors.remove('$name/$server');
+    }
+    for (final MapEntry(key: server, value: raw) in set.entries) {
+      servers[server] = Map<String, dynamic>.from(raw as Map);
+      _localErrors.remove('$name/$server');
+    }
+    for (final server in (input['refresh'] as List? ?? const [])) {
+      if (server == 'github') _localErrors.remove('$name/$server');
+    }
+    for (final e in errors.entries) {
+      _localErrors['$name/${e.key}'] = e.value;
+    }
+    localMcp[name] = servers;
+    _syncMcp(env);
+    return reply(_localConfig(name));
+  }
+
   late final resources = <String, Object>{
     '/api/status': status,
     '/api/envs': envs,
@@ -295,6 +475,11 @@ class DemoBackend implements LocalBackend {
     '/api/vault/secrets': fixtures.secrets,
     '/api/skills': fixtures.skills,
     '/api/mcp': fixtures.servers,
+    '/api/capsules/-/library': [
+      ..._pods,
+      if (!flags.contains(DemoFlag.single))
+        for (final (i, name) in fixtures.capsules.indexed) _dashboard(i, name),
+    ],
     '/api/capsules': fixtures.capsules,
     '/api/settings/providers/demo/models': ['demo', 'demo-fast'],
   };
@@ -423,6 +608,56 @@ class DemoBackend implements LocalBackend {
       if (flags.contains(DemoFlag.error)) return reply({'error': 'Demo · HTTP 503'}, 503);
     }
     _Json body() => jsonDecode(request.body) as _Json;
+    if (request.url.pathSegments case ['api', 'capsules', final name]
+        when fixtures.capsules.contains(name) && method == 'GET') {
+      return reply({
+        'name': name,
+        ..._dashboard(fixtures.capsules.indexOf(name), name),
+        'stored_keys': 0,
+        'source_id': name,
+        'revision': 1,
+        'script': {'code': 'return {};', 'tests': ''},
+      });
+    }
+    if (request.url.pathSegments case ['api', 'capsules', final id, 'permissions'] when method == 'PUT') {
+      final pod = _pods.firstWhere((p) => p['id'] == id);
+      if (pod['revision'] != body()['revision']) return reply({'error': 'Capsule changed'}, 409);
+      final input = body();
+      pod['revision'] = (pod['revision'] as int) + 1;
+      if (input['browser'] case bool granted) pod['browser'] = granted;
+      pod['internet'] = input['internet'] as bool;
+      pod['personal_data'] = input['personal_data'] as bool;
+      return reply({});
+    }
+    if (request.url.pathSegments case ['api', 'capsules', final id, 'run'] when method == 'POST') {
+      if (!_pods.any((pod) => pod['id'] == id)) return reply({'error': 'Unknown capsule'}, 404);
+      final input = body();
+      final fields = input['fields'] as Map;
+      var state = _counters[id] ?? (count: 3, generation: 0);
+      final revision = _pods.firstWhere((p) => p['id'] == id)['revision'];
+      if (input['revision'] != revision || fields.isNotEmpty && input['generation'] != state.generation) {
+        return reply({'error': 'Capsule changed'}, 409);
+      }
+      if (fields.isNotEmpty) {
+        final step = int.tryParse(fields['Step'] as String) ?? 1;
+        state = (
+          count: state.count + (fields['action'] == 'add' ? step : -step),
+          generation: state.generation + 1,
+        );
+        _counters[id] = state;
+      }
+      return reply({
+        'revision': revision,
+        'generation': state.generation,
+        'html':
+            '''
+<h1>Count: ${state.count}</h1>
+<p>Choose a <strong>step</strong> to adjust the counter.</p>
+<form><input type="text" name="Step" value="1">
+<button name="action" value="add">Add</button>
+<button name="action" value="subtract">Subtract</button></form>''',
+      });
+    }
     if (path == '/api/conversations/page') return reply({}, 404);
     if (path == '/api/conversations/archived') return reply({'days': archiveDays, 'conversations': archives});
     if (method == 'PUT' && path == '/api/conversations/retention') {
@@ -570,6 +805,14 @@ class DemoBackend implements LocalBackend {
     }
     if (path.startsWith('/api/envs/')) {
       final env = envs.where((e) => e['name'] == request.url.pathSegments[2]).firstOrNull;
+      if (env != null && request.url.pathSegments.length == 4 && request.url.pathSegments[3] == 'mcp') {
+        if (env['enabled'] != true) return reply({'error': 'environment ${env['name']} is disabled'}, 403);
+        if (env['state'] != 'connected') {
+          return reply({'error': 'environment ${env['name']} is not connected'}, 503);
+        }
+        if (method == 'GET') return reply(_localConfig(env['name'] as String));
+        if (method == 'PATCH') return _patchMcp(env, body(), reply);
+      }
       if (env != null) {
         if (method == 'PUT') return reply(env..addAll(body()));
         if (method == 'DELETE') return reply(envs.remove(env));

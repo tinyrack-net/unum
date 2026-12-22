@@ -11,7 +11,12 @@ ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 [[ $2 =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || exit 2
 case $1 in
   android-test) exec 7>"/tmp/unum-$UID-android.lock"; flock -w 600 7; args=(-Port "${2##*:}");;
-  desktop-windows) args=(-Base "$2");;
+  desktop-windows)
+    args=(-Base "$2")
+    # The bundled host uses the same isolated mock as the remote test stack.
+    if [[ ${MOCK_LLM_PORT:-} =~ ^[0-9]+$ ]]; then
+      export WSLENV="${WSLENV:+$WSLENV:}MOCK_LLM_PORT/w"
+    fi;;
   *) exit 2;;
 esac
 local_app=$(cd /mnt/c && "$ps" -NoProfile -NonInteractive -Command '$env:LOCALAPPDATA' | tr -d '\r')
@@ -39,5 +44,12 @@ rsync -r --checksum --from0 --files-from="$list" . "$dir/"
   python3 -c 'import sys; f=sys.stdin.buffer.read().split(b"\0"); sys.stdout.buffer.write(b"".join(f[i+3]+b"\0" for i in range(0,len(f)-3,4) if not f[i]))' |
   ( cd "$dir" && xargs -0 -r rm -f -- )
 echo "windows snapshot: $(wslpath -w "$dir")"
+dest=${OUT:-}
+if [[ -n $dest ]]; then dest=$(realpath "$dest"); fi
+# Slots persist; never copy an artifact left by an earlier run.
+rm -f -- "$dir/pod-android.png"
 cd /mnt/c
-timeout 900 "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w "$dir/scripts/$1.ps1")" "${args[@]}"
+timeout 1200 "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w "$dir/scripts/$1.ps1")" "${args[@]}"
+if [[ $1 == android-test && -n $dest && -s $dir/pod-android.png ]]; then
+  cp "$dir/pod-android.png" "$dest/"
+fi

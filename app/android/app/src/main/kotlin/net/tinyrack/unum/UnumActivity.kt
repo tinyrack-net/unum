@@ -6,8 +6,16 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
 
 open class UnumActivity : FlutterActivity() {
+    override fun configureFlutterEngine(engine: FlutterEngine) {
+        super.configureFlutterEngine(engine)
+        engine.platformViewsController.registry.registerViewFactory(
+            PodViewFactory.TYPE, PodViewFactory(engine.dartExecutor.binaryMessenger)
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

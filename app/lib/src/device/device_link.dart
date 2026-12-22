@@ -11,7 +11,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../core_client.dart';
+import 'capture.dart';
 import 'feature.dart';
+import 'local_server.dart';
 
 /// This app's features and its device connection to the server.
 ///
@@ -38,7 +40,8 @@ class DeviceLink extends ChangeNotifier {
   }
 
   VoidCallback? onRequestUpdate;
-  bool get busy => _running.isNotEmpty;
+  CaptureFeature? get _capture => features.whereType<CaptureFeature>().firstOrNull;
+  bool get busy => _running.isNotEmpty || (_capture?.busy ?? false);
   int _sessionEpoch = 0;
   int get sessionEpoch => _sessionEpoch;
   void reportUpdate(String state) {
@@ -56,7 +59,15 @@ class DeviceLink extends ChangeNotifier {
 
   static String _key(String id) => 'device.feature.$id';
 
-  bool enabled(PlatformFeature f) => _enabled[f.id] ?? false;
+  // Only the locally launched child qualifies. A loopback URL alone is not ownership.
+  LocalServer? _localServer;
+  bool get _hosting =>
+      _localServer?.running == true && _localServer?.url == _config?.baseUrl && _config?.local == true;
+  Iterable<PlatformFeature> get settingsFeatures => features.where((f) => f is! CaptureFeature || !_hosting);
+
+  bool enabled(PlatformFeature f) => f is CaptureFeature && _hosting
+      ? supported(f) && _config?.token != null && _localServer!.browser.isEmpty
+      : _enabled[f.id] ?? false;
 
   bool supported(PlatformFeature f) => _supported[f.id] ?? false;
 
@@ -76,6 +87,8 @@ class DeviceLink extends ChangeNotifier {
         ok = false;
       }
       _supported[f.id] = ok;
+      // Capture consent belongs to the current login, never preferences.
+      if (f is CaptureFeature) continue;
       try {
         final on = ok && await f.initialEnabled(prefs.getBool(_key(f.id)) ?? f.defaultEnabled);
         await f.apply(on);
@@ -84,6 +97,8 @@ class DeviceLink extends ChangeNotifier {
         debugPrint('feature ${f.id}: $e');
       }
     }
+    final capture = _capture;
+    if (capture != null && !supported(capture)) features.remove(capture);
     notifyListeners();
   }
 
@@ -103,6 +118,21 @@ class DeviceLink extends ChangeNotifier {
   /// Turns a feature on or off. Throws [FeatureException] with a message for
   /// the user when the OS refused.
   Future<void> set(PlatformFeature f, bool on) async {
+    if (f is CaptureFeature) {
+      if (_hosting ||
+          _closed ||
+          f != _capture ||
+          !supported(f) ||
+          _config?.token == null ||
+          enabled(f) == on) {
+        return;
+      }
+      _enabled[f.id] = on;
+      if (!on) f.cancel(report: online);
+      if (online) _channel?.sink.add(jsonEncode(DeviceCaptureWire.available(on)));
+      notifyListeners();
+      return;
+    }
     final took = await f.setEnabled(on);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_key(f.id), took);
@@ -126,11 +156,17 @@ class DeviceLink extends ChangeNotifier {
   }
 
   /// Connects (or reconnects) for a signed-in server; null disconnects.
-  void connectTo(CoreConfig? config) {
-    if (config?.baseUrl == _config?.baseUrl && config?.token == _config?.token) return;
+  void connectTo(CoreConfig? config, {LocalServer? host}) {
+    if (config?.baseUrl == _config?.baseUrl &&
+        config?.token == _config?.token &&
+        config?.local == _config?.local &&
+        identical(_localServer, host)) {
+      return;
+    }
     _sessionEpoch++;
-    _config = config;
     _disconnect();
+    _config = config;
+    _localServer = host;
     if (config?.token != null) {
       _monitor = ConnectionMonitor(
         keepAliveWhenHidden: !kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS),
@@ -139,6 +175,7 @@ class DeviceLink extends ChangeNotifier {
         changed: () {
           if (_monitor?.offline == true) onOffline?.call();
           final next = _monitor?.online ?? false;
+          if (!next) _capture?.cancel();
           if (online != next) {
             online = next;
             notifyListeners();
@@ -150,6 +187,12 @@ class DeviceLink extends ChangeNotifier {
   }
 
   void _disconnect() {
+    _localServer = null;
+    final capture = _capture;
+    if (capture != null) {
+      capture.cancel();
+      _enabled.remove(capture.id);
+    }
     _monitor?.dispose();
     _monitor = null;
     _channel?.sink.close();
@@ -173,7 +216,6 @@ class DeviceLink extends ChangeNotifier {
       return;
     }
     if (_channel != channel) return;
-    _monitor?.connected();
     channel.sink.add(
       jsonEncode({
         'type': 'hello',
@@ -183,10 +225,13 @@ class DeviceLink extends ChangeNotifier {
         'tools': _tools(),
       }),
     );
+    final capture = _capture;
+    channel.sink.add(jsonEncode(DeviceCaptureWire.available(capture != null && enabled(capture))));
+    _monitor?.connected();
     if (_host != null) channel.sink.add(jsonEncode(DeviceUpdateWire.updateHost(_host)));
     channel.stream.listen(
       (data) {
-        if (_channel != channel) return;
+        if (_channel != channel || !online) return;
         _monitor?.received();
         _onMessage(channel, jsonDecode(data as String) as Map<String, dynamic>);
       },
@@ -198,6 +243,7 @@ class DeviceLink extends ChangeNotifier {
   void _scheduleRetry(WebSocketChannel channel) {
     if (_channel != channel || _closed) return;
     _channel = null;
+    _capture?.cancel();
     _monitor?.lost();
   }
 
@@ -205,6 +251,19 @@ class DeviceLink extends ChangeNotifier {
 
   Future<void> _onMessage(WebSocketChannel channel, Map<String, dynamic> msg) async {
     switch (msg['type']) {
+      case DeviceCaptureWire.start:
+        final id = msg['id'];
+        if (id is! String) return;
+        final capture = _capture;
+        if (capture == null || !enabled(capture)) {
+          channel.sink.add(jsonEncode(DeviceCaptureWire.result(id)));
+          return;
+        }
+        await capture.start(msg, (frame) {
+          if (_channel == channel && online) channel.sink.add(jsonEncode(frame));
+        });
+      case DeviceCaptureWire.reply:
+        if (msg case {'id': final String id, 'reply': final String reply}) _capture?.reply(id, reply);
       case DeviceUpdateWire.requestUpdate:
         if (_updateState != null) onRequestUpdate?.call();
       case 'call':
@@ -230,6 +289,7 @@ class DeviceLink extends ChangeNotifier {
           channel.sink.add(jsonEncode({'type': 'result', 'id': id, 'ok': ok, 'output': output}));
         }
       case 'cancel':
+        if (msg['id'] case final String id) _capture?.cancel(id: id);
         _running.remove(msg['id']);
     }
   }

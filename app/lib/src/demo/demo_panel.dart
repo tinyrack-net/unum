@@ -51,12 +51,32 @@ class Scenario {
     Scenario('chat.error', '/c/demo', (l) => l.demoError),
     Scenario('chat.attachments', '/c/demo', (l) => l.demoAttachments),
     Scenario('chat.history', '/c/demo', (_) => 'Paged history'),
+    Scenario('chat.capsule', '/c/demo', (l) => l.settingsCapsules),
     Scenario('chat.tools', '/c/demo', (l) => l.demoTools),
     Scenario('chat.agents', '/c/demo', (l) => l.settingsSubagents),
     Scenario('chat.context', '/c/demo', (l) => l.chatContext),
+    Scenario('settings.capsules', Routes.capsules, (l) => l.settingsCapsules),
+    Scenario('settings.capsules.empty', Routes.capsules, (l) => '${l.settingsCapsules} · ${l.demoEmpty}'),
+    Scenario('capsules.counter', Routes.capsule('counter-0'), (l) => '${l.settingsCapsules} · Counter'),
     Scenario('model.create', '/settings/model', (l) => l.providerAdd),
     Scenario('model.edit', '/settings/model', (l) => l.providerEdit),
-    Scenario('mcp.create', '/settings/mcp', (l) => l.mcpAddServer),
+    Scenario('mcp.create', '/settings/mcp/new', (l) => l.mcpAddServer),
+    Scenario('mcp.create.command', '/settings/mcp/new', (l) => '${l.mcpAddServer} · ${l.mcpCommand}'),
+    Scenario('mcp.create.json', '/settings/mcp/new', (l) => '${l.mcpAddServer} · JSON'),
+    Scenario('mcp.create.failed', '/settings/mcp/new', (l) => '${l.mcpAddServer} · ${l.mcpCouldNotConnect}'),
+    Scenario('mcp.filter', '/settings/mcp', (l) => '${l.settingsMcp} · ${l.mcpFilterAttention}'),
+    Scenario('mcp.detail', '/settings/mcp/item-1', (l) => '${l.settingsMcp} · ${l.mcpSignInNeeded}'),
+    Scenario(
+      'mcp.detail.local',
+      '/settings/mcp/sandbox-1~filesystem',
+      (l) => '${l.settingsMcp} · ${l.mcpCommand}',
+    ),
+    Scenario('mcp.detail.error', '/settings/mcp/sandbox-1~github', (l) => '${l.settingsMcp} · ${l.mcpError}'),
+    Scenario(
+      'mcp.edit',
+      '/settings/mcp/sandbox-1~github/edit',
+      (l) => '${l.settingsMcp} · ${l.mcpEditSettings}',
+    ),
     Scenario('browser.reset', '/settings/browser', (l) => l.browserResetAction),
     Scenario('vault.delete', '/settings/vault', (l) => '${l.settingsVault} · ${l.commonDelete}'),
     for (final entry in <String, String Function(AppLocalizations)>{
@@ -85,7 +105,7 @@ class Scenario {
     Scenario('settings.files.browse', Routes.files, (l) => l.manageFiles),
     Scenario('settings.scheduled-tasks.browse', Routes.schedules, (l) => l.schedulesTitle),
     Scenario('settings.archive.browse', Routes.viewer(SettingsCategory.archive), (l) => l.manageArchive),
-    for (final category in SettingsCategory.values)
+    for (final category in SettingsCategory.destinations)
       if (category != SettingsCategory.environments)
         Scenario('settings.${category.slug}', Routes.settingsCategory(category), category.label),
     for (final category in [
@@ -95,7 +115,6 @@ class Scenario {
       SettingsCategory.mcp,
       SettingsCategory.scheduledTasks,
       SettingsCategory.files,
-      SettingsCategory.capsules,
     ])
       Scenario(
         'settings.${category.slug}.empty',

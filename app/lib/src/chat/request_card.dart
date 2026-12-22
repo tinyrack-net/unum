@@ -250,6 +250,9 @@ class _ApprovalCard extends StatelessWidget {
           'env_list_dir' => context.l10n.requestListFiles,
           'env_list' => context.l10n.requestListWorkspaces,
           'env_status' => context.l10n.requestCheckWorkspaceStatus,
+          'capsule_preview' ||
+          'capsule_capture' ||
+          'capsule_save' ||
           'capsule_list' ||
           'capsule_create' ||
           'capsule_read' ||
@@ -319,6 +322,12 @@ class _ApprovalCard extends StatelessWidget {
         'browser_click' ||
         'browser_press' ||
         'browser_type' => context.l10n.requestThisMaySubmitInformationOrChangeSomething,
+        'capsule_capture' => [
+          if (args case {'capture_device': final String name} when name.isNotEmpty)
+            context.l10n.approvalCaptureDevice(name),
+          context.l10n.approvalCapsuleCapture,
+        ].join(' '),
+        'capsule_save' => context.l10n.approvalCapsuleSave,
         'capsule_create' ||
         'capsule_write' ||
         'capsule_edit' ||
@@ -364,7 +373,10 @@ class _ApprovalCard extends StatelessWidget {
         ),
         TRButton(
           intent: destructive ? TRIntent.danger : TRIntent.primary,
-          onPressed: () => responder.approve(id),
+          onPressed: () => responder.approve(
+            id,
+            scope: request.tool == 'capsule_save' ? ApprovalScope.capsule : ApprovalScope.once,
+          ),
           child: Text(
             request.tool == 'schedule_create'
                 ? context.l10n.scheduleTitle
@@ -437,6 +449,8 @@ class ResolvedRequest extends StatelessWidget {
     return TRChatRequestCard(
       icon: LucideIcons.messageSquare,
       title: switch (request) {
+        ApprovalRequest(tool: 'capsule_capture') => l.activityCaptureCapsule,
+        ApprovalRequest(tool: 'capsule_save') => l.activitySaveCapsule,
         ApprovalRequest(:final action, :final tool) => action ?? tool,
         ChoiceRequest(:final question) => question,
         AccountChoiceRequest() => l.requestAccountTitle,

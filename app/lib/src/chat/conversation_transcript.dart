@@ -51,7 +51,7 @@ class _ConversationTranscript extends StatefulWidget {
     this.loadOlder,
     this.running = false,
     this.online = false,
-    this.anchor,
+    this.pageTurn,
     this.activity,
     this.responder,
     this.conversation,
@@ -73,7 +73,7 @@ class _ConversationTranscript extends StatefulWidget {
   final bool seeking;
   final bool loadingOlder, olderFailed;
   final VoidCallback? loadOlder;
-  final _UserItem? anchor;
+  final int? pageTurn;
   final TurnActivity? activity;
   final RequestResponder? responder;
   final String? conversation;
@@ -110,9 +110,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-    valueListenable: widget.session.groupTools,
-    builder: (context, grouped, _) => _transcript(context, grouped),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([widget.session.groupTools, widget.session.pageTurns]),
+    builder: (context, _) => _transcript(context, widget.session.groupTools.value),
   );
 
   bool _checkPending = false;
@@ -298,6 +298,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
     var turn = widget.turnStart - 1;
     final answer = <String>[];
+    final savedPods = <String, PodSummary>{};
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
       if (item is _UserItem) {
@@ -306,8 +307,11 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       } else if (item is _AssistantItem) {
         answer.add(item.text);
       }
+      if (item case _ToolItem(savedPod: final PodSummary saved)) {
+        savedPods[saved.id] = saved;
+      }
       final prev = i > 0 ? items[i - 1] : null;
-      final anchored = identical(item, widget.anchor);
+      final anchored = item is _UserItem && turn == widget.pageTurn && widget.session.pageTurns.value;
       if (prev != null) {
         // The floating header is transparent. Keep the previous turn outside
         // the viewport while the new prompt rests at the normal top inset.
@@ -331,15 +335,12 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       } else if (grouped && item is _ToolItem && i + 1 < items.length && items[i + 1] is _ToolItem) {
         final steps = [item];
         while (i + 1 < items.length && items[i + 1] is _ToolItem) {
-          steps.add(items[++i] as _ToolItem);
+          final step = items[++i] as _ToolItem;
+          steps.add(step);
+          if (step.savedPod case final saved?) savedPods[saved.id] = saved;
         }
         children.add(
-          _Activity(
-            steps: steps,
-            liveTail: live && i == items.length - 1,
-            onInspect: _inspectActivity,
-            activity: widget.activity,
-          ),
+          _Activity(steps: steps, liveTail: live && i == items.length - 1, onInspect: _inspectActivity),
         );
       } else {
         final next = i + 1 < items.length ? items[i + 1] : null;
@@ -375,6 +376,33 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         );
       }
       final latest = i + 1 == items.length;
+      // The approval follows the tool call in a persisted transcript. Keep the
+      // result after both and outside the collapsible tool history.
+      final followingItem = i + 1 < items.length ? items[i + 1] : null;
+      if (savedPods.isNotEmpty && followingItem is! _RequestItem && followingItem is! _ToolItem) {
+        children.add(const SizedBox(height: TRSpacing.medium));
+        children.add(
+          TRNavigationGroup(
+            children: [
+              for (final pod in savedPods.values)
+                TRNavigationRow(
+                  leading: const Icon(LucideIcons.box),
+                  label: Text(pod.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  description: Text(context.l10n.capsuleChatLink(pod.id)),
+                  onPressed: () {
+                    final route = Routes.capsule(pod.id);
+                    final inSearch = GoRouterState.of(context).uri.path.startsWith('${Routes.search}/');
+                    context.push(
+                      inSearch ? '${Routes.search}$route' : route,
+                      extra: CapsuleLaunch(pod.id, pod.revision),
+                    );
+                  },
+                ),
+            ],
+          ),
+        );
+        savedPods.clear();
+      }
       if (latest && progress != null && item is! _AssistantItem) {
         children.add(SizedBox(height: _gap(item, null)));
         children.add(TRChatResponse(footer: progress));
@@ -403,6 +431,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     final start = anchorIndex;
     return LayoutBuilder(
       builder: (context, constraints) {
+        final available = constraints.deflate(padding).maxHeight;
         final content = start == null
             ? rows
             : [
@@ -426,7 +455,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         final extents = <TranscriptExtent>[
           for (var i = 0; i < content.length; i++)
             if (i == start)
-              TranscriptExtent(constraints.deflate(padding).maxHeight)
+              TranscriptExtent(available)
             else if (sources[i] case final item?)
               _heights[item] ??= TranscriptExtent(_estimate(item, width, font))
             else
@@ -436,6 +465,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
                     : TRSpacing.twoExtraLarge,
               ),
         ];
+        widget.scroll.page = start == null ? null : (row: extents[start], available: available);
         if (widget.itemStart == 0 && widget.snapshotStart == null) {
           return ListView.custom(
             controller: widget.scroll,
@@ -610,12 +640,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       description: Text(context.l10n.serverError(message)),
     ),
     final _RunItem child => _batchCard([child]),
-    final _ToolItem tool => _Activity(
-      steps: [tool],
-      liveTail: streaming,
-      onInspect: _inspectActivity,
-      activity: widget.activity,
-    ),
+    final _ToolItem tool => _Activity(steps: [tool], liveTail: streaming, onInspect: _inspectActivity),
     final _RequestItem r when widget.responder == null => ResolvedRequest(request: r.request, state: r.state),
     final _RequestItem r => AbsorbPointer(
       absorbing: !widget.online || r.responding,
@@ -744,13 +769,7 @@ class _TurnProgress extends StatelessWidget {
 /// stay in transcript order and are never hidden inside a disclosure.
 class _Activity extends StatefulWidget {
   final bool liveTail;
-  const _Activity({
-    required this.liveTail,
-    required this.steps,
-    required this.onInspect,
-    required this.activity,
-  });
-  final TurnActivity? activity;
+  const _Activity({required this.liveTail, required this.steps, required this.onInspect});
   final ValueChanged<bool> onInspect;
   final List<_ToolItem> steps;
 
@@ -767,7 +786,9 @@ class _ActivityState extends State<_Activity> {
     if (active == null || (grouped && !(steps.first.groupOpen ?? steps.first.detailsOpen))) {
       return _rows('');
     }
-    return _Ticker(builder: (now) => _rows(elapsed(widget.activity, now, messages: context.l10n)));
+    // Time the running call, not the turn: a turn can span hours of waiting
+    // for the user before this call started.
+    return _Ticker(builder: (now) => _rows(elapsed(active.startedAt, now, messages: context.l10n)));
   }
 
   Widget _rows(String duration) {

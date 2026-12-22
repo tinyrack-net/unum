@@ -11,12 +11,21 @@ use std::{
 
 use anyhow::{Result, bail};
 use tokio::sync::{mpsc, oneshot};
-use unum_proto::envd::{Hello, HubToEnvd, Op, OpResult};
+use unum_proto::envd::{Hello, HubToEnvd, LocalServer, LocalTool, Op, OpResult};
 use uuid::Uuid;
+
+/// Tools and server states as last advertised by envd.
+#[derive(Clone, Default)]
+pub struct Catalog {
+    pub tools: Vec<LocalTool>,
+    pub servers: Vec<LocalServer>,
+}
 
 pub struct Conn {
     pub generation: u64,
+    /// Replaced together with the catalog so earlier approvals never reach new tools.
     pub mcp_session: Mutex<Uuid>,
+    pub catalog: Mutex<Catalog>,
     pub hello: Hello,
     tx: mpsc::Sender<HubToEnvd>,
     pending: Mutex<HashMap<Uuid, oneshot::Sender<OpResult>>>,
@@ -57,6 +66,16 @@ impl Conn {
         }
     }
 
+    pub fn catalog(&self) -> Catalog {
+        self.catalog.lock().unwrap().clone()
+    }
+
+    pub fn replace_catalog(&self, catalog: Catalog) {
+        let mut session = self.mcp_session.lock().unwrap();
+        *self.catalog.lock().unwrap() = catalog;
+        *session = Uuid::new_v4();
+    }
+
     pub fn complete(&self, id: Uuid, result: OpResult) {
         if let Some(tx) = self.pending.lock().unwrap().remove(&id) {
             let _ = tx.send(result);
@@ -85,6 +104,7 @@ impl Conns {
     pub fn register(&self, name: &str, hello: Hello, tx: mpsc::Sender<HubToEnvd>) -> Arc<Conn> {
         let conn = Arc::new(Conn {
             mcp_session: Mutex::new(Uuid::new_v4()),
+            catalog: Mutex::new(Catalog { tools: hello.mcp.clone(), servers: hello.mcp_servers.clone() }),
             generation: self.next_generation.fetch_add(1, Ordering::Relaxed),
             hello,
             tx,

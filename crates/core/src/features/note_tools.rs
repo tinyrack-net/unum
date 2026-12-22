@@ -66,13 +66,40 @@ pub fn instructions(names: &[Tool]) -> String {
     out
 }
 pub(super) async fn call(tool: Tool, turn: &Turn<'_>, args: &Value) -> Result<String> {
-    let mut notes = Notes { db: &turn.store.db, project: turn.project.map(|p| p.id) };
+    let notes = Notes { db: &turn.store.db, project: turn.project.map(|p| p.id) };
+    Ok(execute(tool, notes, &turn.server.projects, args).await?.to_string())
+}
+
+// Deletion is available to authorized Pod requests only, not the agent registry.
+pub(crate) async fn personal_note(app: &crate::App, name: &str, args: &Value) -> Result<Value> {
+    let _guard = app.store.features_lock.lock().await;
+    let access = app.store.features().await?.notes;
+    anyhow::ensure!(access != Access::Off, "notes disabled");
+    let mut notes = Notes { db: &app.store.db, project: None };
+    if matches!(name, "notes_write" | "notes_delete") {
+        anyhow::ensure!(access == Access::ReadWrite, "notes are read-only");
+    }
+    if name == "notes_delete" {
+        let id = serde_json::from_value(args["id"].clone())?;
+        let revision = args["revision"].as_i64().context("revision required")?;
+        notes.project = notes.read_any(id).await?.context("note not found")?.project_id;
+        anyhow::ensure!(notes.delete(id, revision).await?, "note unavailable or changed; read again");
+        return Ok(Value::Bool(true));
+    }
+    let tool = REGISTRY.into_iter().find(|t| t.name() == name).context("unknown note tool")?;
+    execute(tool, notes, &app.projects, args).await
+}
+
+async fn execute(
+    tool: Tool,
+    mut notes: Notes<'_>,
+    projects: &crate::projects::Projects,
+    args: &Value,
+) -> Result<Value> {
     Ok(match tool {
-        Tool::Search => {
-            serde_json::to_string(&notes.search_all(serde_json::from_value(args.clone())?).await?)?
-        }
-        Tool::Read => serde_json::to_string(
-            &notes.read_any(serde_json::from_value(args["id"].clone())?).await?.context("note not found")?,
+        Tool::Search => serde_json::to_value(notes.search_all(serde_json::from_value(args.clone())?).await?)?,
+        Tool::Read => serde_json::to_value(
+            notes.read_any(serde_json::from_value(args["id"].clone())?).await?.context("note not found")?,
         )?,
         Tool::Write => {
             let mut fields = args.clone();
@@ -86,11 +113,11 @@ pub(super) async fn call(tool: Tool, turn: &Turn<'_>, args: &Value) -> Result<St
             } else if let Some(target) = target {
                 notes.project = serde_json::from_value(target)?;
                 if let Some(id) = notes.project {
-                    turn.server.projects.get(id).await?.context("unknown project")?;
+                    projects.get(id).await?.context("unknown project")?;
                 }
             }
             let n = notes.write(input).await?.context("note unavailable or changed; read again")?;
-            json!({"id":n.id,"revision":n.revision}).to_string()
+            json!({"id":n.id,"revision":n.revision})
         }
     })
 }

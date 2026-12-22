@@ -212,6 +212,15 @@ async fn serve() -> Result<()> {
             }
         }
     });
+    // Resumes from rows still unextracted after any restart.
+    let indexing = app.store.db.clone();
+    tokio::spawn(async move {
+        match chat::search::backfill(&indexing).await {
+            Ok(0) => (),
+            Ok(n) => tracing::info!("indexed {n} transcript entries for search"),
+            Err(e) => tracing::warn!("transcript search backfill: {e}"),
+        }
+    });
     let setup_for_app = app.setup_code.clone();
     let listen = listener.local_addr()?;
     tokio::spawn(scheduler::worker(app.clone()));

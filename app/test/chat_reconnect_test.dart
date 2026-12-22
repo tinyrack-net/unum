@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
+import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/chat/queue_panel.dart';
 import 'package:unum_app/src/chat/model_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -53,7 +54,13 @@ class _Socket extends ChatConnection {
     opens.add(requestId);
   }
 
-  void snapshot(List<TranscriptItem> items, {bool running = false, int? request, int turnStart = 0}) {
+  void snapshot(
+    List<TranscriptItem> items, {
+    bool running = false,
+    int? request,
+    int turnStart = 0,
+    TurnActivity? activity,
+  }) {
     onReceive?.call();
     frames.add(
       Opened(
@@ -64,6 +71,7 @@ class _Socket extends ChatConnection {
         itemStart: turnStart * 2,
         requestId: request ?? opens.single,
         revision: 0,
+        activity: activity,
       ),
     );
   }
@@ -113,6 +121,122 @@ void _resume(WidgetTester tester) {
 }
 
 void main() {
+  for (final paged in [true, false]) {
+    testWidgets('follow actual overflow, respect reading and resume at tail (pages: $paged)', (t) async {
+      final backend = await _mount(t);
+      final session = t.widget<ChatPage>(find.byType(ChatPage)).session;
+      await session.setPageTurns(paged);
+      final socket = backend.sockets.single;
+      socket.snapshot([
+        for (var i = 0; i < 10; i++) ...[UserItem('q$i'), AssistantItem('a$i')],
+      ]);
+      await t.pumpAndSettle();
+      final scroll = t
+          .widgetList<Scrollable>(find.byType(Scrollable))
+          .map((w) => w.controller)
+          .whereType<TranscriptController>()
+          .single;
+      _composer(t).onSend('test position');
+      socket.frames
+        ..add(const AssistantStart())
+        ..add(const AssistantDelta('short'));
+      Future<void> advance() async {
+        for (var i = 0; i < 12; i++) {
+          await t.pump(const Duration(milliseconds: 80));
+        }
+      }
+
+      await advance();
+      double y() => t.getTopLeft(find.text('test position')).dy;
+      expect(y(), paged ? lessThan(150) : greaterThan(200));
+      expect(scroll.mode, paged ? TranscriptScrollMode.anchored : TranscriptScrollMode.following);
+      await session.setPageTurns(!paged);
+      await advance();
+      expect(y(), paged ? greaterThan(200) : lessThan(150));
+      await session.setPageTurns(paged);
+      await advance();
+      socket.frames.add(AssistantDelta('\n\nLong paragraph.' * 40));
+      await advance();
+      expect(scroll.atTail, isTrue);
+      expect(scroll.mode, TranscriptScrollMode.following);
+      scroll.position.pointerScroll(-190);
+      await t.pump();
+      expect(scroll.follow(), isFalse);
+      expect(scroll.mode, TranscriptScrollMode.detached);
+      final reading = scroll.offset;
+      socket.frames.add(const AssistantDelta('\n\nMore text.'));
+      _composer(t).controller!.text = 'one\ntwo\nthree';
+      await advance();
+      expect(scroll.offset, closeTo(reading, 1));
+      expect(scroll.follow(), isFalse);
+      scroll.position.pointerScroll(10000);
+      await t.pump();
+      expect(scroll.follow(), isTrue);
+      socket.frames.add(const AssistantDelta('\n\nFinal.'));
+      await advance();
+      expect(scroll.atTail, isTrue);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('live page survives resize, editor growth, reconnect and completion at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final backend = await _mount(t);
+      final first = backend.sockets.single;
+      final history = [
+        for (var i = 0; i < 9; i++) ...[UserItem('old $i'), AssistantItem('answer $i ' * 18)],
+      ];
+      first.snapshot(history);
+      await t.pumpAndSettle();
+      _composer(t).onSend('current question');
+      first.frames
+        ..add(const AssistantStart())
+        ..add(const AssistantDelta('partial'));
+      Future<void> settle() async {
+        for (var i = 0; i < 12; i++) {
+          await t.pump(const Duration(milliseconds: 80));
+        }
+      }
+
+      await settle();
+      double y() => t.getTopLeft(find.text('current question')).dy;
+      final top = y();
+      expect(top, lessThan(160));
+      _composer(t).controller!.text = 'one\ntwo\nthree';
+      await settle();
+      expect(y(), closeTo(top, 1));
+      t.view.physicalSize = Size(width * .84, 844);
+      for (var i = 0; i < 16; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+        expect(y(), closeTo(top, 1), reason: 'width reflow frame $i');
+      }
+      t.view.physicalSize = Size(width * .93, 740);
+      await settle();
+      expect(y(), closeTo(top, 1));
+      first.frames.add(const CoreError(ChatConnection.disconnected));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump();
+      final second = backend.sockets.last;
+      expect(second, isNot(same(first)));
+      second.snapshot([
+        ...history,
+        const UserItem('current question'),
+        const AssistantItem('partial'),
+      ], running: true);
+      await settle();
+      expect(y(), closeTo(top, 1));
+      second.frames.add(const TurnDone());
+      await t.pumpAndSettle();
+      expect(y(), closeTo(top, 1));
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('project chat keeps the model picker in the header and the editor adaptive', (t) async {
     final session = DemoSession('chat.activity', Routes.conversation('review'), AppStage.ready);
     final router = buildRouter(session);
@@ -707,6 +831,36 @@ void main() {
     socket.frames.add(const TurnDone());
     await tester.pumpAndSettle();
     expect(progress, findsNothing);
+  });
+
+  testWidgets('a running tool shows its own elapsed time, not the turn age', (tester) async {
+    final socket = (await _mount(tester)).sockets.single;
+    final now = DateTime.now();
+    // The turn started hours ago and waited for the user before this call.
+    final turnStart = now.subtract(const Duration(hours: 9, minutes: 31));
+    socket.snapshot(
+      [
+        const UserItem('inspect'),
+        ToolItem('a', 'env_exec', const {}, startedAt: now.subtract(const Duration(minutes: 11, seconds: 5))),
+      ],
+      running: true,
+      activity: TurnActivity(TurnPhase.executing, 'env_exec', turnStart, now),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.byType(TRChatToolDisclosure).first);
+    await tester.pump();
+    expect(find.textContaining('571m'), findsNothing);
+    expect(find.text('11m 5s'), findsOneWidget);
+
+    // A live call is timed from its event even when an older server omits the start.
+    socket.frames.add(const ToolResultEvent('a', true, 'ok'));
+    socket.frames.add(const ToolCallEvent('b', 'env_exec', {}));
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('571m'), findsNothing);
+    expect(find.textContaining('11m'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('restored prompt has progress before text, during streaming and until stop', (tester) async {

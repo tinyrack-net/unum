@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "pod_desktop.h"
 
 void RegisterSystemAlerts(flutter::BinaryMessenger* messenger);
 
@@ -29,6 +30,9 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   RegisterSystemAlerts(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  pod_desktop_ = std::make_unique<PodDesktop>(
+      flutter_controller_->engine()->messenger(),
+      flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -43,6 +47,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  pod_desktop_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

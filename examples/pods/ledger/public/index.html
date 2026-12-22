@@ -1,0 +1,11 @@
+<h1>지출 기록</h1>
+<p>합계 <strong>{{TOTAL}}원</strong></p>
+{{WARNING}}
+<p>항목과 금액(원)을 순서대로 입력하세요.</p>
+<form method="post" action="/">
+  <input name="item" type="text">
+  <input name="amount" type="text">
+  <button name="action" value="add">추가</button>
+</form>
+<h2>최근 지출</h2>
+<ul>{{ROWS}}</ul>

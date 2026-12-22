@@ -43,9 +43,14 @@ fn prompt_follows_policy() {
     assert!(!writable.contains("Save durable"));
     p.rules.insert("notes_write".into(), Decision::Deny);
     let turn = Prepared::prepare(&access(&settings, &p, &i));
-    assert_eq!(turn.specs().count(), 2);
+    let notes = |t: &Prepared| t.specs().filter(|s| s.function.name.starts_with("notes_")).count();
+    assert_eq!(notes(&turn), 2);
     assert!(!turn.instructions().contains("Never store secrets"));
     p.rules.insert("notes_*".into(), Decision::Deny);
+    let turn = Prepared::prepare(&access(&settings, &p, &i));
+    assert_eq!(notes(&turn), 0);
+    assert!(!turn.instructions().contains("Persistent notes"));
+    p.rules.insert("chats_*".into(), Decision::Deny);
     let turn = Prepared::prepare(&access(&settings, &p, &i));
     assert_eq!(turn.specs().count(), 0);
     assert!(turn.instructions().is_empty());
@@ -55,6 +60,8 @@ fn prompt_follows_policy() {
 fn instruction_tools_need_enabled_instructions_and_agent_edit() {
     let settings = FeatureSettings { notes: Access::Off, ..Default::default() };
     let mut p = Policy::default();
+    // Past chat tools are always offered; keep only instruction tools in view.
+    p.rules.insert("chats_*".into(), Decision::Deny);
     let names =
         |a: &super::Access<'_>| Prepared::prepare(a).specs().map(|s| s.function.name).collect::<Vec<_>>();
     // Off by default: no tool and a byte-identical prompt.
@@ -78,6 +85,7 @@ fn instruction_tools_need_enabled_instructions_and_agent_edit() {
     let p = Policy { mode: crate::policy::Mode::Smart, ..Default::default() };
     let decide = |name| crate::policy::decide(&p, name, None, false, false, &Value::Null);
     assert_eq!(decide("instructions_read"), Decision::Auto);
+    assert_eq!(decide("chats_search"), Decision::Auto);
     assert_eq!(decide("instructions_write"), Decision::Ask);
 }
 
@@ -88,13 +96,34 @@ async fn instruction_edits_compare_revisions() -> Result<()> {
     let initial = Instructions { content: "Be brief.".into(), agent_edit: true, ..Default::default() };
     store.set_instructions(&initial).await?;
     let stale = instructions_revision("Be brief.");
-    let saved = store.edit_instructions(&stale, |v| Ok(v.content.push_str("\nUse Korean."))).await?;
+    let saved = store
+        .edit_instructions(&stale, |v| {
+            v.content.push_str("\nUse Korean.");
+            Ok(())
+        })
+        .await?;
     assert_eq!(saved.content, "Be brief.\nUse Korean.");
     assert!(saved.enabled && saved.agent_edit);
-    assert!(store.edit_instructions(&stale, |v| Ok(v.content.clear())).await.is_err());
+    assert!(
+        store
+            .edit_instructions(&stale, |v| {
+                v.content.clear();
+                Ok(())
+            })
+            .await
+            .is_err()
+    );
     let current = instructions_revision(&saved.content);
     let long = "x".repeat(unum_proto::instructions::MAX_CHARS + 1);
-    assert!(store.edit_instructions(&current, |v| Ok(v.content = long)).await.is_err());
+    assert!(
+        store
+            .edit_instructions(&current, |v| {
+                v.content = long;
+                Ok(())
+            })
+            .await
+            .is_err()
+    );
     assert!(store.edit_instructions(&current, |_| anyhow::bail!("rejected")).await.is_err());
     assert_eq!(store.instructions().await?.content, saved.content);
     Ok(())

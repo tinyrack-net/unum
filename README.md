@@ -140,7 +140,7 @@ Flutter app ──ws/REST──► unum-server ◄──ws── envd (sandbox o
                            └─► LLM API
 ```
 
-* One process hosts core, environments, Vault and browser sessions. Each script
+* One process hosts core, environments, Vault and browser sessions. Each server-side script
   runs in a disposable child of the same binary (`unum-server runtime`), using
   plain JavaScript. Process separation contains engine crashes, not OS access.
   The parent limits time and message size and authorizes host calls. QuickJS
@@ -190,17 +190,20 @@ daemon and keeps its pairing. The choice is separate for each server.
 
 Stop standalone envd to withdraw access locally. You own provisioning, isolation, restarts, backups, resets and removal.
 No environment lifecycle or snapshot tools are available. Compose mounts a
-workspace volume; Kubernetes uses emptyDir (lost on Pod replacement). Supply
+workspace volume; Kubernetes uses emptyDir (lost on Capsule replacement). Supply
 your own volume if needed. Existing Docker containers, images and volumes are
 not adopted or deleted: stop any old sandbox-1 and migrate its files and pairing
 before enabling the bundled one. Do not use compose down -v to upgrade.
 
-### Local MCP on a desktop
+### MCP services in environments
 
-In **Settings → This device**, enable **Use this computer** for the current
-server. Under the native computer or a WSL distribution, choose **Add server**
-or **Import JSON**. Imports merge by name, replacing matching entries. For
-example (replace the executable with one installed in the target environment):
+**Settings → MCP** lists internet services and the stdio (or local HTTP)
+servers of every connected environment in one list. **Add server** asks where
+the service runs (the internet or an environment), then accepts a pasted
+address, command line (leading `NAME=value` words become variables) or
+`mcpServers` JSON. A pasted document offers each entry; same-name entries are
+replaced. For example (replace the executable with one installed in the target
+environment):
 
 ```json
 {
@@ -214,12 +217,18 @@ example (replace the executable with one installed in the target environment):
 }
 ```
 
-**Test and save** runs the command as your OS user, discovers tools, then
-reconnects that environment. Trust the program and its tool descriptions and
-results: they can expose private data. Use an executable, not a shell command
-line. Optional fields include `cwd` and `enabled`. Native environments also accept
-Streamable HTTP (`{"url":"http://localhost:8000/mcp"}`); WSL supports stdio only.
-Use the switch to disable a server or the menu to edit, delete or reload tools.
+Connecting an environment already grants full control of it, so any signed-in
+client can add, edit, turn off or remove its servers through the server
+(`GET/PATCH /api/envs/{name}/mcp`); no further consent on the device is asked.
+envd owns the file and applies each change: changed servers are started as your
+OS user and must list their tools before the file is written (**Save anyway**
+keeps a failing entry), and unchanged servers keep running. Trust the program
+and its tool descriptions and results: they can expose private data. Use an
+executable, not a shell command line. Optional fields include `cwd` and
+`enabled`. Native environments also accept Streamable HTTP
+(`{"url":"http://localhost:8000/mcp"}`); WSL supports commands only. An
+environment that is off or disconnected keeps its last list, read-only. An
+older envd shows its tools without settings until it is updated.
 
 Code mode uses the same disposable worker and catalog. Inline programs and each
 capsule tool declare an exact `calls` list. Use `await tools.call(name, args)` (in a
@@ -248,24 +257,28 @@ wrapper, determines approvals, execution and history labels. Local MCP
 runs. A project adds instructions and skills and defaults shell and file operations to
 its folder. Explicit environment targets override that default; other hosts never
 inherit the project path. Runtime, notes and scheduling tools remain global. Service policies and approvals
-still apply. The server receives tool metadata, arguments and results over the
-existing envd connection, not launch settings. Other clients can view published
-tools under **MCP**, but cannot configure local commands through the MCP API.
+still apply. Launch settings, including variable values, pass through the
+server to the clients that edit them. Prefer `${env:NAME}` references to
+literal secrets.
 
-Settings are plain JSON in the desktop application support directory under
-`mcp/`, scoped to the pairing. Protect that directory and any backups. The
-catalog is separate. A whole stdio `env` value of `${env:NAME}` reads the native
-process environment or the target WSL process environment at launch. Interactive
-shell profiles are not sourced. Missing variables fail the test or call. No
-substitution occurs in commands, arguments or URLs. Internal `ENVD_*` names are
-reserved. Local settings are not stored in Vault.
+envd stores the settings as plain JSON: `unum/envd/mcp.json` under
+`$XDG_CONFIG_HOME` (default `~/.config`; `%APPDATA%` on Windows), or the
+desktop application support directory under `mcp/`, scoped to the pairing.
+Files are written atomically with mode 0600 in a 0700 directory. Protect them
+and any backups. The catalog is separate. A whole stdio `env` value of
+`${env:NAME}` reads the native process environment or the target WSL process
+environment at launch. Interactive shell profiles are not sourced. Missing
+variables fail the test or call. No substitution occurs in commands, arguments
+or URLs. Internal `ENVD_*` names are reserved. Local settings are not stored
+in Vault.
 
 Registration and explicit tool refresh may start WSL. Reconnecting and listing
 cached tools do not. The first invocation starts the registered distribution
 on demand and checks the catalog. Later calls reuse that server session.
-If tools change, reload them locally. Unum never shuts down the distribution.
-Standalone envd accepts `--mcp-config <file>` (or `ENVD_MCP_CONFIG`) and
-`--mcp-probe --mcp-config <file>` for local discovery. Without a cached catalog,
+If tools change, reload them from the service page. Unum never shuts down the
+distribution. Standalone envd accepts `--mcp-config <file>` (or
+`ENVD_MCP_CONFIG`) and `--mcp-probe --mcp-config <file>` for local discovery.
+`--mcp-config -` reads the settings from stdin once; they cannot be edited. Without a cached catalog,
 standalone envd discovers tools at startup.
 
 ## Install
@@ -363,6 +376,13 @@ replacing credentials replaces the entire set. The server preset can use the
 environment key at setup only for the configured endpoint. Bifrost requests an
 empty gateway MCP selection so Unum owns its tools.
 
+For normal responses Unum omits optional output limits. Anthropic Messages
+requires `max_tokens`: use the output ceiling from Models API discovery (cached
+per provider, endpoint and model), or look up a manually entered ID on demand.
+If unavailable, use a known family ceiling or the legacy 4,096 compatibility
+fallback. This is separate from the input window. Explicit smaller budgets,
+such as context compaction, still apply. Provider limits are never disabled.
+
 Settings → Language model lists the providers and one default model. New chats
 start with the default model. Each chat keeps the model it last used, so
 changing the default model does not change existing chats. A chat moves to the
@@ -378,14 +398,262 @@ Use provider API keys, not consumer session tokens. Direct Claude.ai and ChatGPT
 subscription login is not available. See [Anthropic's authentication policy](https://code.claude.com/docs/en/legal-and-compliance)
 and [Codex authentication](https://developers.openai.com/codex/auth/).
 
+## Capsules: views and tools
+
+Open **Capsules** in the sidebar (Ctrl/Cmd+4). Search the grid by name or
+description. Select a card to open a view, or inspect a tool-only automation.
+The + button starts a new conversation for building a capsule; importing a file
+does not run it. Old settings links redirect to the grid or inert management page. A capsule can provide a view, agent tools, or both. Each project shares its own SQL and KV across entry points. The agent can list Capsules, read source,
+preview new code on synthetic data and request one-time approval to save an exact
+revision. It cannot read live Capsule storage through these tools. Code updates retain
+private storage and reset all permissions. Revoking a grant does
+not erase previously saved copies. The approved code can see existing Capsule data.
+
+Use the card menu in **Capsules** to edit presentation, duplicate, inspect source,
+restore or delete a Capsule. The history keeps up to ten source versions including
+the current one. Restore creates a new revision with the old title and code,
+retains the current SQL and KV data and clears permissions. It is not a database
+rollback. Delete removes the Capsule and its history, retaining only a reserved ID
+so stale links and approvals cannot address another Capsule.
+
+A `capsule.json` manifest may live alongside `server.js`. The same relative
+backend modules can be imported by both. Tool handlers receive `ctx.storage`
+and `ctx.DB`; the UI backend sees the same data through `env.storage` and
+`env.DB`. Keep the web and tool permissions separate: browser code has only
+local routes, never the tool bridge. Declared tools are available under normal tool policy,
+independent of the two optional backend permissions. All tool
+calls, including schedules, check access and existing manifest grants. Calls
+and web requests commit against the same version, rejecting stale updates.
+
+Upgrading preserves automation names and manifests. If an old interactive
+project has the same ID, it receives a fresh ID, keeps its history and data,
+and loses grants. `unum-pod-v1` documents remain importable.
+
+**Export source** saves an `unum-capsule-v1` JSON document with `title` and either
+`code` or `files`. **Import capsule** and duplication create fresh IDs without
+runtime data, history or grants. Neither runs the imported code. Review source
+for embedded private information before sharing and before opening a copy.
+Sharing a file is not public hosting or a shared database.
+
+Read the built-in `capsule-development` skill for a short platform checklist.
+Use `skill_read` with its `references/storage.md` for first-run SQL, or read
+only the relevant frontend, backend, debugging, personal data or example file.
+The host ignores redundant classic `app.js` and `app.css` entry references;
+no need to include them in your body fragment. Frontend modules use classic
+scripts, not `type="module"` or import/export.
+
+`capsule_save` and `capsule_preview` accept either a single `code` string (see the
+[expense tracker](examples/pods/expenses.js)) or `files`, a path-to-text map
+with `server.js` at its root. The [ledger](examples/pods/ledger) imports relative
+`.js` modules outside `public/`. Assets under `public/` may be `.html`, `.css`,
+`.js`, `.json` or `.txt`. `env.ASSETS.fetch(request)` reads only these assets
+via GET; `/` maps to `/index.html`. The native client renders a subset of HTML
+forms, not CSS or browser JavaScript. The optional web viewer requires
+separate owner consent. Saving files alone grants no browser access,
+network access, public URL or general host tool access.
+
+For larger projects use `capsule_read` with `{"capsule":"book","list":true}` for byte
+sizes, then `path`, optional `revision`, `offset` and `limit` for a file slice
+(Unicode characters; follow `next_offset`). Use `capsule_save` with `capsule`, `title`,
+`revision` and `changes` instead of `files` to replace or add only the named
+files. A null entry deletes that file. Unmentioned files are preserved; the
+validated result is saved atomically with one approval and one history entry.
+
+For smaller changes, pass `capsule`, `revision` and `edits` instead (title optional):
+`[{"path":"public/app.css","oldText":"gap: 12px;","newText":"gap: 16px;"}]`.
+Each of up to 32 literal replacements must match exactly once, in order.
+No partial saves. Single-code Capsules use `view.js`. Do not combine `edits` and `changes`.
+
+The ledger uses `export default { async fetch(request, env) { ... } }`. GET `/`
+opens the form. POST `/` supplies string fields through `await request.json()`.
+GET `/api/expenses` returns the total and ten most recent entries; POST to the
+same path adds an entry and returns the updated summary. The handler has private
+SQLite (`env.DB`), KV (`env.storage`) and optionally `env.UNUM.call()`.
+
+`capsule_preview` starts with empty storage and no grants. Use `steps` for native
+forms (initial HTML followed by HTML per submission) or `requests` **without**
+`steps` for ordered `responses`. For example, alongside the ledger's `files`:
+
+```json
+{
+  "requests": [
+    {"method":"POST","path":"/api/expenses","body":"{\"item\":\"점심\",\"amount\":8500}","content_type":"application/json"},
+    {"method":"GET","path":"/api/expenses"}
+  ]
+}
+```
+
+For a saved Capsule, authenticated `POST /api/capsules/{id}/http` takes JSON
+`{revision,generation,request:{method,path,body?,content_type?}}` and returns
+`{revision,generation,response:{status,body,content_type}}`. As in preview,
+`method` is `GET` or `POST`, `path` is local (e.g. `/api/expenses`), `body` is
+a string and `content_type` is `application/json` or `text/plain`. This is a
+JSON envelope, not HTTP hosting. The virtual handler uses a text-only Fetch
+subset, not a full browser runtime: no arbitrary request headers,
+streaming, or external URL dispatch. Only successful POST responses (2xx) commit.
+Non-success responses discard local changes. Before the first potentially mutating
+personal tool call (including another capsule or a remote service), Unum atomically
+consumes the submitted generation. A concurrent submission of that generation
+cannot dispatch the same write. This reservation survives failures and cancellation;
+external effects cannot be rolled back. Use the returned generation rather than
+incrementing it locally. After a conflict, inspect the current state before resubmitting.
+
+Each request uses a new disposable runtime child with an in-memory SQLite database
+loaded only from that Capsule's persisted image. GET is read-only. On POST,
+the host atomically commits the resulting image and KV state only if
+both code revision and data generation still match. A failed SQL operation aborts
+the whole proposal even if JavaScript catches it. Images are bounded (256 KiB)
+and kept alongside KV state in the server's SQLite or PostgreSQL database; there
+is no per-Capsule filesystem or direct SQL access to the server database. This is
+for small datasets, not a general SQL server or OS-level sandbox.
+
+### Debugging Capsule layouts
+
+`capsule_capture` prefers the configured private Chromium service. When the
+desktop app hosts its own server without CDP, the built-in WebView is available
+without a settings switch. Each batch still requires owner approval. Manually
+connecting to a loopback URL does not count as hosting.
+
+On a **remote** connection, opt in via **Settings → This device → Capsule
+screenshots** on a supported desktop (WebView2, WKWebView or WebKitGTK).
+This option defaults to off and resets on restart, sign-out or server change.
+Only a temporary offscreen capsule view is captured, never the desktop.
+
+The server prefers the initiating desktop, otherwise a single eligible online
+desktop. Ambiguous choices are not offered. Approval names the selected device;
+a disconnect, cancellation or opt-out stops the capture, never reroutes it.
+Only public frontend files, test actions and sandbox API replies go to the
+desktop, not the backend source or installed data. The feature is not a generic
+`device_*` tool. Without a renderer, use `capsule_preview` for backend checks.
+
+`capsule_capture` accepts unsaved `files`, or `capsule` and
+exact `revision` with optional `changes` or `edits`. Optional `actions` run
+in order in each disposable view. For example, to test a ledger submission:
+
+```json
+{"capsule":"book","revision":3,"theme":"dark","viewports":["mobile","tablet","desktop"],
+ "actions":[{"click":"#add"},{"fill":"#item","value":"Lunch"},{"fill":"#amount","value":"8500"},
+            {"click":"#save"},{"expectText":"#list","value":"Lunch"}]}
+```
+
+Use at most 12 steps. `select` accepts a CSS selector and an option `value`.
+`expectText` matches a visible substring. The capture helper dispatches synthetic
+DOM events, not physical pointer gestures. A missing, ambiguous or unsupported
+target stops the sequence and reports the failing step alongside the screenshot.
+Inspect `actionsOk`, `actions` and API status; a click alone does not prove success.
+
+A batch requires one explicit approval even in Auto, never runs in scheduled,
+delegated or nested code and never saves source. Each viewport renders in a
+new browser-hub context or disposable desktop WebView (390×844, 768×1024 or 1440×900 CSS pixels; light mobile
+by default), not a physical device. Up to six synthetic `requests` seed an
+empty temporary DB/KV copied per view. Only local `/api/` GET/POST reaches the
+disposable backend, up to eight calls per view. No live grants, browser state,
+CDN dependencies or Vault. Offline browser controls and network filtering are defense in
+depth, not a guarantee of zero egress; use synthetic inputs and trusted code.
+
+The model receives untrusted diagnostics and, when supported, the same ordered
+JPEGs attached to chat. Unlike temporary execution state, these files persist
+in the chat. Geometry, console errors, warnings, visible text and HTTP status
+are bounded samples after a short settle interval, not a complete interaction
+test. When Chromium is unavailable, use `capsule_preview` for backend checks.
+
+### Capsule frontend — open explicitly on web and native clients
+
+Use the [ledger](examples/pods/ledger) as a working example. Add all three files:
+`public/app.html` (body fragment), `public/app.css` and `public/app.js` (classic
+script). Save, import, duplicate and restore confirmations cover JavaScript
+execution for that exact source. They never open the capsule. Select the card in **Capsules** or use the matching chat shortcut. Older
+unapproved sources prompt once on first open. Old clients that approved only
+saving cannot implicitly grant execution. Changes to other permissions do not
+alter execution consent. The same sources run in an Android WebView (AndroidX WebKit
+message listener required), Windows WebView2 (recent Evergreen runtime),
+macOS WKWebView or a Linux build with WebKitGTK 4.1 >= 2.38. Linux without
+the optional development package and unsupported platforms keep the native
+form renderer. A missing or failed browser engine must not launch a URL in the
+system browser. No public
+URL, package bundler or general browser API proxy.
+
+Native clients bundle the same trusted `pod_host.js` as Flutter Web. They
+load an in-memory shell, not the Unum server page. The top frame alone relays
+bounded text messages to Flutter. Desktop child windows follow the viewport
+below the trusted header. Native URL, permission and download policies are
+defense in depth, not guaranteed network isolation.
+
+The dedicated sandboxed frame has an opaque origin, no `allow-same-origin`,
+no parent DOM or session token, and no general Unum host API. The bootstrap
+receives the three entry files, additional public JS/CSS and a private message port.
+Split frontend code with `<script src="./lib/expenses.js"></script>` and
+`<link rel="stylesheet" href="./lib/theme.css">` in `public/app.html`. Local
+paths resolve under `public/` without Internet. Classic scripts share a scope
+and run in document order before `app.js`; no frontend ES module imports. Local
+`fetch('/api/path', {method:'POST', headers:{'Content-Type':'application/json'},
+body: JSON.stringify(value)})` and GET requests use a bounded queue. The host
+selects the Capsule, revision and generation. Each call is independently authenticated
+and checked by the server. Only text or JSON bodies cross the bridge; no cookies,
+headers from Unum or direct capsule binding. External GETs use the restricted transport below. Close, frame
+reload or bridge failure tears down the channel. While open, the viewer polls
+for revocation every 15 seconds. Already displayed data cannot be reclaimed.
+
+**Only run trusted frontends.** CSP restricts common resource and connection
+paths, but does not guarantee isolation from all network egress, including frame
+navigation. Scripts may transmit Capsule contents, including earlier private copies,
+spoof interfaces or stall the tab. Execution consent covers this risk even with Internet off.
+There is no OS isolation or guaranteed per-frame CPU quota. Do not put secrets
+in source, user input or stored data. The fallback form renderer never executes scripts.
+
+### Capsule permissions
+
+Capsules → ⋯ → Permissions shows only applicable permissions. No manifest is needed for a view alone:
+
+* **Internet** lets `server.js` use `await (await fetch(url)).json()` for public
+  HTTPS GETs under Auto policy. Only JSON responses up to 32 KiB on port 443;
+  no custom headers, cookies, proxy, redirects or retries. The host pins a
+  validated public IPv4 address. URLs can transmit previously saved data.
+  For browser views, the same toggle also enables public HTTPS
+  GET in `app.js` and static classic scripts and stylesheet links in `app.html`:
+  `<script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.13/dayjs.min.js"></script>`.
+  Use exact versions and direct URLs. Standalone UTF-8 JS/CSS, text and JSON
+  up to 1 MiB each load through the authenticated host, not a direct browser
+  connection. Dependencies execute in order before `app.js` in the isolated
+  frame. No module graph, SRI, external images, fonts or CSS imports. When
+  offline, dependency tags are skipped; handle missing globals. Remote code
+  can change and call the same local endpoints as the Capsule UI. Existing
+  backend-only Internet consent is reset on upgrade.
+* **Personal data access** lets the backend use `env.UNUM.search({query:'notes'})`
+  and `env.UNUM.call('notes_search',{query:'travel'})`. Search returns up to
+  100 matching names in `matches`. Only authenticated owner requests run Capsules.
+  Never allow public execution with this permission. No permanent lock or
+  access history: disabling it does not undo changes or erase copies.
+
+The two optional grants start off for interactive capsules, can coexist and reset on source replacement. A frontend
+gets only the responses implemented by its backend, not credentials, a tool
+bridge or `env`. Never forward arbitrary tool names from the client. Return
+only necessary fields. A trusted backend can still disclose data or send it
+through connected services. Browser scripts may also initiate POSTs on load.
+
+Personal operations require Auto policy and enabled features. Supported reads:
+notes, project list, conversation/archive summaries and message text, shared
+text files, enabled skills, schedule metadata/history and offline capsule
+functions. POST also allows creating/updating/deleting notes, renaming projects,
+committing capsule storage, and calling authorized remote MCP tools (including
+writes). No shell, local environment MCP, credential API, agent turn, management
+or arbitrary nested calls. No interactive approval fallback. A failure aborts
+the run, but earlier external effects are not rolled back; never retry blindly.
+Preview has no live access. Each run permits four host calls at most.
+Old feed files are retained as inert source only, with no grants or snapshots.
+
 ## File previews
 
 Open a chat attachment, screenshot or shared file to view it without changing
 it. Wide chats keep the conversation beside a resizable preview. Close the
 preview before leaving a narrow chat. Saving or opening a copy in another app
 does not write it back. Web clients download instead of launching a native app.
-Linux desktop builds need libmpv-dev and libepoxy-dev; install libmpv and
-libepoxy on the target machine when using the AppImage.
+Linux desktop builds need `libmpv-dev` and `libepoxy-dev`. Install
+`libwebkit2gtk-4.1-dev` (>= 2.38) before building to include the Capsule viewer.
+Release builds require WebKitGTK. The AppImage uses host libraries: on Ubuntu
+install `libmpv2 libepoxy0 libwebkit2gtk-4.1-0` (including the WebKit helper
+processes and sandbox dependencies). Only builds compiled without WebKitGTK
+can fall back when that shared library is missing.
 
 The Flutter client resolves a file source to a bounded snapshot. The renderer
 never receives a bearer URL. Only authenticated CoreApi requests fetch data;

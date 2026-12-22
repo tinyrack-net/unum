@@ -126,7 +126,9 @@ mod tests {
         let chats = Conversations::load(db.clone()).await?;
         let id = chats.create("cold", Some(project)).await?.id;
         let scheduled = chats.create_run("task", Some(project), true).await?.id;
-        sqlx::query("UPDATE conversations SET history='not-json',items='not-json'").execute(&db.pool).await?;
+        sqlx::query("UPDATE conversations SET history_count=1,item_count=1").execute(&db.pool).await?;
+        sqlx::query("INSERT INTO conversation_entries(conversation_id,stream,position,payload) SELECT id,s.stream,0,'not-json' FROM conversations, (SELECT 'history' AS stream UNION ALL SELECT 'items') s")
+            .execute(&db.pool).await?;
         let chats = Conversations::load(db).await?;
         assert_eq!(chats.list().await?.len(), 1);
         assert_eq!(chats.project_ids(project).await?, vec![id]);

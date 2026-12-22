@@ -4,6 +4,25 @@ use uuid::Uuid;
 
 #[cfg(test)]
 #[tokio::test]
+async fn metadata_preserves_legacy_automation_identity() -> Result<()> {
+    let db = crate::db::Db::connect("sqlite::memory:").await?;
+    let r = Resources { db, store: Arc::new(object_store::memory::InMemory::new()) };
+    let id = "기존 자동화.v1";
+    r.install_legacy(id, &serde_json::from_value(json!({"code":"return 42"}))?, &Default::default()).await?;
+    let digest = r.capsule_info(id).await?["source_id"].clone();
+    let change = serde_json::from_value(
+        json!({"op":"metadata","title":"Demo","description":"test","icon":"book","color":"blue","revision":1,"generation":0}),
+    )?;
+    let card = r.manage_pod(id, change, false).await?.unwrap();
+    assert_eq!(card.id, id);
+    assert_eq!(r.capsule_info(id).await?["source_id"], digest);
+    assert_eq!(r.pod_revision(id, 2).await?.icon.as_deref(), Some("book"));
+    assert_eq!(r.capsule_names().await?, [id]);
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
 async fn migrates_once_and_rejects_stale_writes() -> Result<()> {
     let db = crate::db::Db::connect("sqlite::memory:").await?;
     let r = Resources { db, store: Arc::new(object_store::memory::InMemory::new()) };
@@ -18,7 +37,7 @@ async fn migrates_once_and_rejects_stale_writes() -> Result<()> {
     assert_eq!(old.storage["counter"], 2);
     assert_eq!(old.legacy()?.code, "return 42");
     r.remove_capsule("old", true).await?;
-    assert!(r.commit_storage("old", &old.generation, &old.storage).await.is_err());
+    assert!(r.commit_capsule("old", &old.generation, &old.storage, None).await.is_err());
     r.remove_capsule("old", false).await?;
     r.import_capsules().await?;
     assert!(r.capsule_names().await?.is_empty());
@@ -98,12 +117,60 @@ async fn settings_sources_are_atomic_and_cannot_edit_grants() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn migration_preserves_both_sides_of_a_name_collision() -> Result<()> {
+    use sqlx::{Connection, Executor};
+    let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:").await?;
+    conn.execute("PRAGMA foreign_keys=ON").await?;
+    for sql in [
+        include_str!("../../migrations/sqlite/0013_capsules.sql"),
+        include_str!("../../migrations/sqlite/0020_pods.sql"),
+        include_str!("../../migrations/sqlite/0021_pod_db.sql"),
+        include_str!("../../migrations/sqlite/0022_pod_files.sql"),
+        include_str!("../../migrations/sqlite/0023_pod_browser.sql"),
+        include_str!("../../migrations/sqlite/0024_pod_history.sql"),
+        include_str!("../../migrations/sqlite/0025_pod_feeds.sql"),
+        include_str!("../../migrations/sqlite/0026_pod_grants.sql"),
+        include_str!("../../migrations/sqlite/0027_pod_personal_data.sql"),
+        include_str!("../../migrations/sqlite/0028_pod_client_internet.sql"),
+    ] {
+        sqlx::raw_sql(sql).execute(&mut conn).await?;
+    }
+    sqlx::raw_sql(r#"INSERT INTO capsules(name,generation,storage) VALUES('x','stamp','{"old":1}');
+    INSERT INTO capsule_files VALUES('x','lib.js','한글');
+    INSERT INTO pod_ids VALUES('x');
+    INSERT INTO pods(id,title,code,revision,storage,db_image,browser) VALUES('x','view','code',2,'{"view":1}','base64',1);
+    INSERT INTO pod_history VALUES('x',1,'original','first','{}');"#).execute(&mut conn).await?;
+    sqlx::raw_sql(include_str!("../../migrations/sqlite/0030_unified_capsules.sql"))
+        .execute(&mut conn)
+        .await?;
+    sqlx::raw_sql(include_str!("../../migrations/sqlite/0031_capsule_tool_policy.sql"))
+        .execute(&mut conn)
+        .await?;
+    sqlx::raw_sql(include_str!("../../migrations/sqlite/0032_capsule_metadata.sql"))
+        .execute(&mut conn)
+        .await?;
+    let row = sqlx::query("SELECT * FROM capsule_projects WHERE id='x' AND has_view=0")
+        .fetch_one(&mut conn)
+        .await?;
+    assert_eq!(row.get::<String, _>("storage"), r#"{"old":1}"#);
+    assert!(row.try_get::<i64, _>("agent_tools").is_err());
+    assert_eq!(row.get::<String, _>("description"), "");
+    assert_eq!(serde_json::from_str::<Value>(&row.get::<String, _>("files"))?["lib.js"], "한글");
+    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM capsule_projects p JOIN capsule_history h ON p.id=h.id WHERE p.has_view=1 AND p.id<>'x' AND p.browser=0 AND p.db_image='base64' AND h.code='first' AND h.icon='' AND p.color=''").fetch_one(&mut conn).await?;
+    assert_eq!(count, 1);
+    Ok(())
+}
+
 type State = BTreeMap<String, Value>;
 pub(super) struct Snapshot {
     pub files: BTreeMap<String, String>,
     pub storage: State,
     pub generation: String,
     pub revision: i64,
+    pub db_image: String,
+    pub has_view: bool,
 }
 impl Snapshot {
     pub fn legacy(&self) -> Result<Script> {
@@ -137,74 +204,66 @@ impl Resources {
         key("capsules", name)?;
         let mut tx = self.db.pool.begin().await?;
         sqlx::query("INSERT INTO capsule_imports(name) VALUES($1)").bind(name).execute(&mut *tx).await?;
-        let inserted = sqlx::query(
-            "INSERT INTO capsules(name,generation,storage) VALUES($1,$2,$3) ON CONFLICT(name) DO NOTHING",
-        )
-        .bind(name)
-        .bind(generation())
-        .bind(serde_json::to_string(state)?)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if inserted == 1 {
-            sqlx::query("INSERT INTO capsule_files(capsule,path,content) VALUES($1,'script.json',$2) ON CONFLICT(capsule,path) DO UPDATE SET content=excluded.content").bind(name).bind(serde_json::to_string(script)?).execute(&mut *tx).await?;
-        }
+        sqlx::query("INSERT INTO capsule_projects(id,title,code,files,storage,epoch,has_view) VALUES($1,$1,'',$2,$3,$4,0) ON CONFLICT(id) DO NOTHING")
+        .bind(name).bind(json!({"script.json":serde_json::to_string(script)?}).to_string()).bind(serde_json::to_string(state)?).bind(generation()).execute(&mut *tx).await?;
         tx.commit().await?;
         self.db.changed("capsules");
         Ok(())
     }
     pub async fn capsule_names(&self) -> Result<Vec<String>> {
-        Ok(sqlx::query_scalar("SELECT name FROM capsules ORDER BY name").fetch_all(&self.db.pool).await?)
+        Ok(sqlx::query_scalar("SELECT id FROM capsule_projects ORDER BY id").fetch_all(&self.db.pool).await?)
+    }
+    pub(super) async fn check_capsule_stamp(&self, name: &str, stamp: &str) -> Result<()> {
+        let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM capsule_projects WHERE id=$1 AND (epoch || ':' || revision || ':' || generation)=$2").bind(name).bind(stamp).fetch_one(&self.db.pool).await?;
+        ensure!(active == 1, "capsule changed");
+        Ok(())
+    }
+    pub(crate) async fn schedulable_capsules(&self) -> Result<Vec<String>> {
+        // Include legacy automations, but never offer a view-only project as a task.
+        Ok(self.pods().await?.into_iter().filter(|p| !p.tools.is_empty()).map(|p| p.id).collect())
     }
     // A single statement gives both backends a consistent snapshot, without holding
     // a database connection while waiting for approval or executing JavaScript.
     pub(super) async fn snapshot(&self, name: &str) -> Result<Snapshot> {
-        let rows=sqlx::query("SELECT generation,revision,storage,NULL AS path,NULL AS content FROM capsules WHERE name=$1 UNION ALL SELECT NULL,NULL,NULL,path,content FROM capsule_files WHERE capsule=$1").bind(name).fetch_all(&self.db.pool).await?;
-        let header = rows
-            .iter()
-            .find(|r| r.get::<Option<String>, _>("path").is_none())
-            .context("capsule not found")?;
+        let row=sqlx::query("SELECT revision,storage,files,db_image,has_view,epoch || ':' || revision || ':' || generation AS stamp FROM capsule_projects WHERE id=$1").bind(name).fetch_optional(&self.db.pool).await?.context("capsule not found")?;
         Ok(Snapshot {
-            generation: header.try_get("generation")?,
-            revision: header.try_get("revision")?,
-            storage: serde_json::from_str(header.try_get("storage")?)?,
-            files: rows
-                .iter()
-                .filter_map(|r| Some((r.get::<Option<String>, _>("path")?, r.get("content"))))
-                .collect(),
+            generation: row.try_get("stamp")?,
+            revision: row.try_get("revision")?,
+            storage: serde_json::from_str(row.try_get("storage")?)?,
+            files: serde_json::from_str(row.try_get("files")?)?,
+            db_image: row.try_get("db_image")?,
+            has_view: row.try_get::<i64, _>("has_view")? == 1,
         })
     }
     pub async fn capsule_info(&self, name: &str) -> Result<Value> {
         let s = self.snapshot(name).await?;
         Ok(
-            json!({"name":name,"revision":s.revision,"source_id":script_digest(&json!(s.files)),"script":if s.files.contains_key("capsule.json"){None}else{s.legacy().ok()},"paths":s.files.keys().collect::<Vec<_>>(),"manifest":s.files.get("capsule.json").and_then(|src|serde_json::from_str::<Value>(src).ok()),"files":s.files,"stored_keys":s.storage.len()}),
+            json!({"name":name,"has_view":s.has_view,"revision":s.revision,"source_id":script_digest(&json!(s.files)),"script":if s.files.contains_key("capsule.json"){None}else{s.legacy().ok()},"paths":s.files.keys().collect::<Vec<_>>(),"manifest":s.files.get("capsule.json").and_then(|src|serde_json::from_str::<Value>(src).ok()),"files":s.files,"stored_keys":s.storage.len()}),
         )
     }
-    pub(super) async fn commit_storage(&self, name: &str, expected: &str, state: &State) -> Result<()> {
+    pub(super) async fn commit_capsule(
+        &self,
+        name: &str,
+        expected: &str,
+        state: &State,
+        image: Option<&str>,
+    ) -> Result<()> {
         let data = serde_json::to_string(state)?;
-        ensure!(data.len() <= 1024 * 1024, "storage too large");
-        let updated =
-            sqlx::query("UPDATE capsules SET storage=$1,generation=$2 WHERE name=$3 AND generation=$4")
-                .bind(data)
-                .bind(generation())
-                .bind(name)
-                .bind(expected)
-                .execute(&self.db.pool)
-                .await?;
-        ensure!(updated.rows_affected() == 1, "capsule changed during execution");
+        ensure!(data.len() <= 1024 * 1024 && image.is_none_or(|i| i.len() <= 349528), "storage too large");
+        let updated=sqlx::query("UPDATE capsule_projects SET storage=$1,db_image=COALESCE($2,db_image),generation=generation+1 WHERE id=$3 AND (epoch || ':' || revision || ':' || generation)=$4 AND (has_view=0 OR $5<=262144)")
+            .bind(&data).bind(image).bind(name).bind(expected).bind(data.len() as i64).execute(&self.db.pool).await?;
+        ensure!(updated.rows_affected() == 1, "capsule changed or storage limit exceeded");
         Ok(())
     }
     pub async fn remove_capsule(&self, name: &str, reset: bool) -> Result<()> {
-        let result = if reset {
-            sqlx::query("UPDATE capsules SET storage='{}',generation=$2 WHERE name=$1")
-                .bind(name)
-                .bind(generation())
-                .execute(&self.db.pool)
-                .await?
+        // Web projects use revision-guarded management, never the legacy shortcuts.
+        let stmt = if reset {
+            "UPDATE capsule_projects SET storage='{}',db_image='',generation=generation+1 WHERE id=$1 AND has_view=0"
         } else {
-            sqlx::query("DELETE FROM capsules WHERE name=$1").bind(name).execute(&self.db.pool).await?
+            "DELETE FROM capsule_projects WHERE id=$1 AND has_view=0"
         };
-        ensure!(result.rows_affected() == 1, "capsule not found");
+        let result = sqlx::query(stmt).bind(name).execute(&self.db.pool).await?;
+        ensure!(result.rows_affected() == 1, "automation not found");
         self.db.changed("capsules");
         Ok(())
     }

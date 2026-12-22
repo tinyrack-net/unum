@@ -105,6 +105,9 @@ impl Browsers {
         }
         this
     }
+    pub(crate) fn capture_service(&self) -> Result<&Services> {
+        self.services.as_deref().context("Pod capture needs Chromium")
+    }
     pub fn configured(&self) -> bool {
         self.services.is_some()
     }

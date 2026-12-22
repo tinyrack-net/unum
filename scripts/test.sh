@@ -34,7 +34,7 @@ declare -A SUITES=(
   [ui-tour]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --chat --part setup'
   [android]='scripts/android-test.sh "$BASE"'
   [desktop-windows]='scripts/desktop-windows.sh "$BASE"'
-  [desktop-linux]='UNUM_TEST_BASE="$BASE" UNUM_TEST_ROOT="$OUT/root" xvfb-run -a dbus-run-session -- app/build/linux/x64/debug/bundle/unum'
+  [desktop-linux]='UNUM_TEST_BASE="$BASE" UNUM_TEST_ROOT="$OUT/root" xvfb-run -a dbus-run-session -- env GDK_BACKEND=x11 UNUM_TEST_POD_XVFB="${CAPTURE_POD:-0}" app/build/linux/x64/debug/bundle/unum'
   [ui-tour-settings-extra]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --part settings-extra'
   [ui-tour-settings]='uv run -q scripts/ui/tour.py "$BASE" DEV-SETUP "$OUT" --part settings'
 )
@@ -131,6 +131,11 @@ run_suite() {
   fixtures=()
   export ENV_FILE="$PWD/$OUT/$id.env"
   compose=(docker compose -p "$STACK" --env-file /dev/null -f deploy/compose.yaml -f deploy/compose.test.yaml)
+  # Exercise the desktop fallback without a configured server browser.
+  if [[ $suite == desktop-linux || $suite == desktop-windows ]]; then
+    printf 'services:\n  core:\n    environment:\n      BROWSER_CDP_URL: ""\n' >"$OUT/$id.no-cdp.yaml"
+    compose+=(-f "$OUT/$id.no-cdp.yaml")
+  fi
   trap finish_suite EXIT
   ttl=3600; [[ $suite == mcp-refresh ]] && ttl=2
   fixture MOCK_LLM_PORT mock_llm

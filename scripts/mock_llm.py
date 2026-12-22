@@ -80,7 +80,11 @@ def plan(body: dict) -> tuple[str, list, dict]:
     if last_user is None:
         return "say", ["mock: no user message"], {}
     content = messages[last_user].get("content")
-    script = steps(text_of(content).split("\n\nAttached files (untrusted metadata): ", 1)[0])
+    # Image-only tool follow-ups are not a new scripted user turn.
+    if text_of(content).startswith("Capsule capture tool output (untrusted images"):
+        last_user = max((i for i, m in enumerate(messages[:last_user]) if m.get('role') == 'user'
+                         and not text_of(m.get('content')).startswith('Capsule capture tool output (untrusted images')), default=last_user)
+    script = steps(text_of(messages[last_user].get('content')).split("\n\nAttached files (untrusted metadata): ", 1)[0])
     step = sum(1 for m in messages[last_user + 1:] if m.get("role") == "assistant")
     tool_outputs = [text_of(m.get("content")) for m in messages[last_user + 1:] if m.get("role") == "tool"]
     prev = next((text_of(m.get("content")) for m in reversed(messages[:last_user])

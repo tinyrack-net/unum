@@ -8,6 +8,7 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
+  "pod_desktop.cpp"
   "system_alerts.cpp"
   "main.cpp"
   "utils.cpp"
@@ -40,3 +41,22 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# Pin the native NuGet SDK without relying on a machine-wide NuGet CLI or
+# shipping a loader DLL. The Evergreen WebView2 runtime is supplied by Windows.
+include(FetchContent)
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
+set(WEBVIEW2_VERSION 1.0.4402.50)
+FetchContent_Declare(unum_webview2
+  URL "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${WEBVIEW2_VERSION}/microsoft.web.webview2.${WEBVIEW2_VERSION}.nupkg"
+  URL_HASH SHA256=ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b
+  TLS_VERIFY ON
+)
+FetchContent_MakeAvailable(unum_webview2)
+set(WEBVIEW2_NATIVE "${unum_webview2_SOURCE_DIR}/build/native")
+target_include_directories(${BINARY_NAME} SYSTEM PRIVATE "${WEBVIEW2_NATIVE}/include")
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "${WEBVIEW2_NATIVE}/${CMAKE_VS_PLATFORM_NAME}/WebView2LoaderStatic.lib"
+  version.lib shlwapi.lib)

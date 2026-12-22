@@ -20,6 +20,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart' show TRNavigationPane, TRSwitch;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'resource_sync.dart';
+import 'pod_native.dart';
 
 import '../test/support/decision_layout.dart';
 
@@ -57,6 +58,7 @@ void main() {
       }),
     );
     final token = (jsonDecode(setup.body) as Map<String, dynamic>)['token'] as String;
+    await checkNativePod(t, base, token);
     SharedPreferences.setMockInitialValues({'core.url': base, 'core.token': token});
 
     final session = AppSession();

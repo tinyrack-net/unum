@@ -7,6 +7,7 @@ pub(crate) struct CodeHost<'a> {
     stack: Vec<String>,
     remaining: usize,
     bytes: usize,
+    pub(crate) capture_images: Vec<crate::llm::ImagePart>,
     pub(crate) pins: Option<std::collections::BTreeMap<String, String>>,
 }
 
@@ -24,7 +25,14 @@ impl Drop for Activity<'_> {
 
 impl<'a> CodeHost<'a> {
     pub(super) fn new(runner: &'a Runner<'a>) -> Self {
-        Self { runner, pins: None, stack: vec![], remaining: 32, bytes: 4 * 1024 * 1024 }
+        Self {
+            runner,
+            capture_images: vec![],
+            pins: None,
+            stack: vec![],
+            remaining: 32,
+            bytes: 4 * 1024 * 1024,
+        }
     }
     pub(crate) fn enter(&mut self, name: &str) -> Result<()> {
         ensure!(

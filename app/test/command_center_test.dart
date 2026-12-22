@@ -5,6 +5,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/main.dart';
 import 'package:unum_app/src/demo/demo_session.dart';
 import 'package:unum_app/src/demo/options.dart';
+import 'package:unum_app/src/pages/capsules_page.dart';
 
 import 'capture_scene.dart';
 
@@ -93,7 +94,62 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Ctrl+4 opens the capsule library below Notes', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1280, 800);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(scene('chat.new'));
+    await frames(t);
+    final sidebar = find.byType(TRAppShellSidebar);
+    final rows = t.widgetList<TRNavigationRow>(
+      find.descendant(of: sidebar, matching: find.byType(TRNavigationRow)),
+    );
+    final labels = rows.map((r) => r.label).whereType<Text>().map((w) => w.data).toList();
+    expect(labels, contains('Notes'));
+    expect(labels[labels.indexOf('Notes') + 1], 'Capsules');
+    await ctrl(t, LogicalKeyboardKey.digit4);
+    expect(t.widget<CapsulesSettings>(find.byType(CapsulesSettings)).name, isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final mobile in [true, false]) {
+    testWidgets('capsule search pushes an explicit launch and preserves Back (mobile: $mobile)', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = mobile ? const Size(390, 844) : const Size(1280, 800);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(scene('chat.new'));
+      await frames(t);
+      await ctrl(t, LogicalKeyboardKey.keyK);
+      final query = find.descendant(
+        of: find.byKey(const ValueKey('unified-search')),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(query, 'Dashboard 1');
+      await frames(t);
+      await t.tap(
+        find
+            .descendant(
+              of: find.byType(TRNavigationRow),
+              matching: find.text('Dashboard 1', findRichText: true),
+            )
+            .first,
+      );
+      await frames(t);
+      final page = t.widget<CapsulesSettings>(find.byType(CapsulesSettings));
+      expect(page.name, 'Dashboard 1');
+      expect(page.launch!.id, page.name);
+      expect(page.launch!.revision, isNull);
+      await t.binding.handlePopRoute();
+      await frames(t);
+      if (mobile) {
+        expect(t.widget<EditableText>(query).controller.text, 'Dashboard 1');
+      } else {
+        expect(find.byType(TRChatComposer), findsOneWidget);
+      }
+      await t.pumpWidget(const SizedBox.shrink());
+    });
     testWidgets('search across groups and open a matched message (mobile: $mobile)', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = mobile ? const Size(390, 844) : const Size(1280, 800);

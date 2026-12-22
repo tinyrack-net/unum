@@ -1,4 +1,5 @@
-//! Local-only launch settings. The hub can invoke advertised tools, never supply a command.
+//! Local MCP servers. Pairing an environment grants the server full shell access,
+//! so paired clients may also read and replace these launch settings (see `config`).
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, stream};
 use rmcp::{
@@ -9,6 +10,7 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::Arc;
 use std::{
     collections::BTreeMap,
     process::Stdio,
@@ -20,14 +22,8 @@ use unum_proto::envd::{LocalTool, OpResult, OpValue};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
-struct Config {
-    #[serde(rename = "mcpServers")]
-    servers: BTreeMap<String, Value>,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Server {
+pub(crate) struct Server {
     #[serde(rename = "type")]
     transport: Option<String>,
     command: Option<String>,
@@ -41,14 +37,78 @@ struct Server {
     _enabled: Option<bool>,
 }
 
+pub(crate) const MAX_SERVERS: usize = 64;
+pub(crate) const MAX_TOOLS: usize = 2048;
+pub(crate) const MAX_CATALOG_BYTES: usize = 4 << 20;
+const DISCOVERY: Duration = Duration::from_secs(15);
+
+pub(crate) fn enabled(raw: &Value) -> bool {
+    raw.get("enabled") != Some(&Value::Bool(false))
+}
+
+/// Check one `mcpServers` entry without starting it.
+pub(crate) fn parse(name: &str, raw: &Value, wsl: Option<Uuid>) -> Result<Server> {
+    ensure!(
+        !name.trim().is_empty() && name.len() <= 128 && !name.contains(char::is_control),
+        "Invalid server name"
+    );
+    let server: Server =
+        serde_json::from_value(raw.clone()).map_err(|e| anyhow::anyhow!("Invalid settings: {e}"))?;
+    match &server.url {
+        Some(_) => ensure!(wsl.is_none(), "WSL supports commands only, not URLs"),
+        None => ensure!(server.command.as_deref().is_some_and(|c| !c.trim().is_empty()), "Missing command"),
+    }
+    ensure!(!server.env.keys().any(|k| !variable(k)), "Invalid MCP environment variable");
+    for value in server.env.values() {
+        reference(value)?;
+    }
+    Ok(server)
+}
+
+pub(crate) fn transport(raw: &Value) -> &'static str {
+    if raw.get("url").is_some() { "http" } else { "stdio" }
+}
+
+/// A plain sentence for the settings screen. Never include environment values.
+fn explain(e: &anyhow::Error) -> String {
+    if e.is::<tokio::time::error::Elapsed>() {
+        return "No response within 15 seconds".into();
+    }
+    if let Some(io) = e.downcast_ref::<std::io::Error>() {
+        return match io.kind() {
+            std::io::ErrorKind::NotFound => "Command or folder not found".into(),
+            std::io::ErrorKind::PermissionDenied => "Permission denied".into(),
+            _ => format!("{io}"),
+        };
+    }
+    let text = format!("{e:#}");
+    text.chars().take(500).collect()
+}
+
+/// Start a server and list its tools.
+pub(crate) async fn probe(
+    name: &str,
+    server: &Server,
+    wsl: Option<Uuid>,
+) -> Result<(Client, Vec<LocalTool>), String> {
+    timeout(DISCOVERY, async {
+        let client = server.connect(wsl).await?;
+        let tools = discover(&client, name).await?;
+        anyhow::Ok((client, tools))
+    })
+    .await
+    .map_err(|e| explain(&e.into()))?
+    .map_err(|e| explain(&e))
+}
+
 #[cfg(all(test, unix))]
 #[path = "mcp_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 // An unsolicited change cannot silently replace a tool approved for a previous schema.
 // Drop the session and compare the full server catalog before the next invocation.
 #[derive(Default)]
-struct Handler {
+pub(crate) struct Handler {
     stale: AtomicBool,
 }
 impl rmcp::ClientHandler for Handler {
@@ -56,17 +116,30 @@ impl rmcp::ClientHandler for Handler {
         self.stale.store(true, Ordering::Release);
     }
 }
-type Client = RunningService<RoleClient, Handler>;
-struct Entry {
+pub(crate) type Client = RunningService<RoleClient, Handler>;
+pub(crate) struct Entry {
     config: Server,
-    client: Mutex<Option<Client>>,
+    pub(crate) client: Mutex<Option<Client>>,
+}
+
+impl Entry {
+    pub(crate) fn new(config: Server, client: Option<Client>) -> Arc<Self> {
+        Arc::new(Self { config, client: Mutex::new(client) })
+    }
+    pub(crate) async fn close(&self) {
+        if let Some(mut client) = self.client.lock().await.take() {
+            let _ = client.close_with_timeout(Duration::from_secs(2)).await;
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Manager {
-    entries: BTreeMap<String, Entry>,
+    pub(crate) entries: BTreeMap<String, Arc<Entry>>,
     pub tools: Vec<LocalTool>,
     pub failed: usize,
+    /// Discovery errors by server name.
+    pub errors: BTreeMap<String, String>,
     wsl: Option<Uuid>,
 }
 
@@ -79,7 +152,7 @@ fn variable(name: &str) -> bool {
             .enumerate()
             .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
 }
-fn reference(value: &str) -> Result<Option<&str>> {
+pub(crate) fn reference(value: &str) -> Result<Option<&str>> {
     let Some(rest) = value.strip_prefix("${env:") else { return Ok(None) };
     Ok(Some(rest.strip_suffix('}').filter(|n| variable(n)).context("Invalid environment reference")?))
 }
@@ -184,57 +257,56 @@ async fn discover(client: &Client, server: &str) -> Result<Vec<LocalTool>> {
 }
 
 impl Manager {
-    pub async fn load(json: &str, wsl: Option<Uuid>, cache: Option<Vec<LocalTool>>) -> Result<Self> {
-        let config: Config =
-            serde_json::from_str(json).map_err(|_| anyhow::anyhow!("Invalid local MCP configuration"))?;
-        ensure!(config.servers.len() <= 64, "Too many MCP servers");
+    /// Servers with cached tools start on first use. The others are discovered now.
+    pub(crate) async fn build(
+        servers: BTreeMap<String, Value>,
+        wsl: Option<Uuid>,
+        cached: impl Fn(&str, &Value) -> Option<Result<Vec<LocalTool>, String>>,
+    ) -> Result<Self> {
+        ensure!(servers.len() <= MAX_SERVERS, "Too many MCP servers");
         let mut manager = Self { wsl, ..Default::default() };
-        let cache = cache.as_deref();
-        let mut jobs = stream::iter(config.servers)
-            .filter(|(_, s)| std::future::ready(s.get("enabled") != Some(&Value::Bool(false))))
-            .map(|(name, raw)| async move {
-                let config: Server = serde_json::from_value(raw)?;
-                ensure!(
-                    !name.trim().is_empty() && name.len() <= 128 && !name.contains(char::is_control),
-                    "Invalid server name"
-                );
-                let (client, tools) = if let Some(cache) = cache {
-                    (None, cache.iter().filter(|t| t.server == name).cloned().collect())
-                } else {
-                    timeout(Duration::from_secs(15), async {
-                        let client = config.connect(wsl).await?;
-                        let tools = discover(&client, &name).await?;
-                        anyhow::Ok((Some(client), tools))
-                    })
-                    .await??
-                };
-                anyhow::Ok((name, Entry { config, client: Mutex::new(client) }, tools))
+        let mut jobs = stream::iter(servers.into_iter().filter(|(_, s)| enabled(s)))
+            .map(|(name, raw)| {
+                let cache = cached(&name, &raw);
+                async move {
+                    let config = match parse(&name, &raw, wsl) {
+                        Ok(config) => config,
+                        Err(e) => return (name, Err(explain(&e))),
+                    };
+                    let found = match cache {
+                        Some(Ok(tools)) => Ok((None, tools)),
+                        Some(Err(e)) => Err(e),
+                        None => probe(&name, &config, wsl).await.map(|(c, t)| (Some(c), t)),
+                    };
+                    (name, found.map(|(client, tools)| (Entry::new(config, client), tools)))
+                }
             })
             .buffered(4);
         let mut bytes = 2;
-        while let Some(result) = jobs.next().await {
-            if let Ok((name, entry, tools)) = result {
-                let size = serde_json::to_vec(&tools)?.len();
-                if manager.tools.len() + tools.len() <= 2048 && bytes + size <= 4 << 20 {
-                    bytes += size;
-                    manager.tools.extend(tools);
-                    manager.entries.insert(name, entry);
-                    continue;
+        while let Some((name, result)) = jobs.next().await {
+            let error = match result {
+                Ok((entry, tools)) => {
+                    let size = serde_json::to_vec(&tools)?.len();
+                    if manager.tools.len() + tools.len() <= MAX_TOOLS && bytes + size <= MAX_CATALOG_BYTES {
+                        bytes += size;
+                        manager.tools.extend(tools);
+                        manager.entries.insert(name, entry);
+                        continue;
+                    }
+                    entry.close().await;
+                    "Too many tools in total".to_owned()
                 }
-            }
+                Err(e) => e,
+            };
             manager.failed += 1;
+            manager.errors.insert(name, error);
             tracing::warn!("Skipping an unavailable or invalid local MCP server");
         }
         Ok(manager)
     }
 
     pub async fn disconnect(&self) {
-        futures::future::join_all(self.entries.values().map(|entry| async {
-            if let Some(mut client) = entry.client.lock().await.take() {
-                let _ = client.close_with_timeout(Duration::from_secs(2)).await;
-            }
-        }))
-        .await;
+        futures::future::join_all(self.entries.values().map(|entry| entry.close())).await;
     }
 
     async fn invoke(&self, server: &str, tool: &str, args: Value) -> Result<Value> {

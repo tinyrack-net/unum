@@ -1,25 +1,33 @@
-import '../live_resources.dart';
-import '../queries.dart';
-import '../settings_framework.dart';
-
-import 'package:unum_app/src/l10n/localization.dart';
-
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:go_router/go_router.dart';
-
-import '../router.dart';
-import 'settings_page.dart';
-import 'asset_documents.dart';
-
+import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' show parseFragment;
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
-import '../session.dart';
+import '../files/actions.dart';
+import '../files/source.dart';
+import '../l10n/localization.dart';
 import '../loading.dart';
+import '../live_resources.dart';
+import '../overlay_history_stub.dart' if (dart.library.js_interop) '../overlay_history_web.dart';
+import '../queries.dart';
+import '../router.dart';
+import '../session.dart';
+import '../settings_framework.dart';
 import '../widgets.dart';
+import 'asset_documents.dart';
+import 'pod_browser.dart';
+
+part 'capsule_grid.dart';
+part 'capsule_create.dart';
+part 'pods_page.dart';
+part 'pod_management.dart';
 
 Widget? _toolDescription(Object? tool, Object? name) {
   if (tool case {'description': final String description}) {
@@ -29,22 +37,29 @@ Widget? _toolDescription(Object? tool, Object? name) {
   return null;
 }
 
-class CapsulesSettings extends StatefulWidget {
-  const CapsulesSettings({required this.session, this.leading, this.name, super.key});
-  final String? name;
+class _ToolCapsuleDetails extends StatefulWidget {
+  const _ToolCapsuleDetails({
+    required this.session,
+    this.leading,
+    required this.name,
+    required this.title,
+    this.historyAction,
+  });
+  final VoidCallback? historyAction;
+  final String name, title;
   final AppSession session;
   final Widget? leading;
   @override
-  State<CapsulesSettings> createState() => _CapsulesState();
+  State<_ToolCapsuleDetails> createState() => _ToolCapsuleDetailsState();
 }
 
-class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadOnReturn, SettingsAsyncAction {
+class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
+    with LiveResources, ReloadOnReturn, SettingsAsyncAction {
   @override
   AppSession get actionSession => widget.session;
   @override
   void reload() => load(name: widget.name);
   CoreApi get api => widget.session.api;
-  List<String>? names;
   Query<Map<String, dynamic>> _details(String name) =>
       widget.session.queries.key(('capsules', name), (api) => api.capsuleInfo(name));
   String? opening;
@@ -53,12 +68,7 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
   @override
   void initState() {
     super.initState();
-    if (widget.name case final name?) {
-      selected = widget.session.queries.peek(_details(name));
-    } else {
-      names = widget.session.queries.peek(Queries.capsules);
-    }
-
+    selected = widget.session.queries.peek(_details(widget.name));
     reload();
     watchResources(widget.session, {'capsules'}, () async {
       if (busy || _editing) throw const RetryResource();
@@ -83,10 +93,10 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
     opening = null;
   }
 
-  Future<void> load({String? name, bool? reset}) => run(() async {
+  Future<void> load({required String name, bool? reset}) => run(() async {
     if (name != selected?['name']) opening = name;
     _mutationFailed = reset != null;
-    if (reset != null && name != null) {
+    if (reset != null) {
       if (reset) {
         await api.resetCapsule(name);
       } else {
@@ -99,17 +109,15 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
     await _read(name);
   });
 
-  Future<void> _read(String? name, {int? revision}) async {
+  Future<void> _read(String name, {int? revision}) async {
     final queries = widget.session.queries;
     Future<T> read<T>(Query<T> key) => revision == null ? queries.fetch(key) : queries.fresh(key);
-    final capsules = name == null ? await read(Queries.capsules) : null;
-    final details = name == null ? null : await read(_details(name));
+    final details = await read(_details(name));
     if (!mounted) return;
     if (revision != null && (busy || _editing || revision != _revision || widget.name != name)) {
       throw const RetryResource();
     }
     setState(() {
-      names = capsules;
       selected = details;
       if (!_mutationFailed) error = null;
     });
@@ -179,38 +187,12 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
       }
     }
     return SettingsPage(
-      pattern: widget.name == null ? const Collection() : const Detail(),
+      pattern: const Detail(),
       leading: widget.leading,
-      heading: widget.name == null
-          ? const SettingsHeading.category(SettingsCategory.capsules)
-          : SettingsHeading.secondary(widget.name!),
+      heading: SettingsHeading.secondary(widget.title),
       error: error,
       retry: reload,
       children: [
-        if (widget.name == null) ...[
-          ...settingsCollection(
-            items: names,
-            error: error,
-            skeleton: const LoadingRows(
-              settings: true,
-              leading: Icon(LucideIcons.blocks),
-              trailing: Icon(LucideIcons.chevronRight),
-            ),
-            empty: SettingsEmptyState(l.capsulesEmpty, description: l.capsulesCreateHint),
-            content: (capsules) => [
-              TRSettingsGroup(
-                children: [
-                  for (final capsule in capsules)
-                    TRNavigationRow(
-                      label: Text(capsule),
-                      leading: const Icon(LucideIcons.blocks),
-                      onPressed: () => context.go(Routes.detail(SettingsCategory.capsules, capsule)),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ],
         if (opening != null) ...[
           Section.list(
             title: l.capsuleTools,
@@ -249,10 +231,7 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
         ] else if (name != null) ...[
           if (script == null)
             if (tools is! Map || tools.isEmpty)
-              Section(
-                title: l.capsuleTools,
-                child: Text(tools is Map ? l.mcpToolCount('0') : l.capsuleInvalid),
-              )
+              Section(title: l.capsuleTools, child: Text(tools is Map ? l.mcpToolCount(0) : l.capsuleInvalid))
             else
               Section.list(
                 title: l.capsuleTools,
@@ -278,6 +257,16 @@ class _CapsulesState extends State<CapsulesSettings> with LiveResources, ReloadO
                     for (final grant in grants) TRText.selectable(grant),
                 ],
               ),
+            ),
+          if (widget.historyAction != null)
+            TRSettingsGroup(
+              children: [
+                TRNavigationRow(
+                  label: Text(l.capsuleHistory),
+                  leading: const Icon(LucideIcons.history),
+                  onPressed: widget.historyAction,
+                ),
+              ],
             ),
           if (sources.isNotEmpty)
             TRSettingsGroup(

@@ -10,6 +10,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/chat/model_picker.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
+import 'package:unum_app/src/pages/capsules_page.dart';
 import 'package:unum_app/src/pages/home_shell.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/router.dart';
@@ -98,6 +99,17 @@ class _Session extends AppSession {
             },
           ],
         },
+        '/api/capsules/-/library' => [
+          {'id': 'demo', 'title': 'demo', 'revision': 1, 'has_view': false},
+          {
+            'has_view': true,
+            'id': 'counter',
+            'title': 'Counter',
+            'description': 'Track increments',
+            'revision': 1,
+          },
+        ],
+        '/api/capsules/counter/run' => {'revision': 1, 'generation': 0, 'html': '<p>1</p>'},
         '/api/capsules' => ['demo'],
         '/api/capsules/demo' => {
           'name': 'demo',
@@ -476,7 +488,7 @@ void main() {
         }
         await back('/settings');
       }
-      for (final c in SettingsCategory.values) {
+      for (final c in SettingsCategory.destinations) {
         final url = Routes.settingsCategory(c);
         for (final header in [false, if (width < 600) true]) {
           router.go(url);
@@ -516,7 +528,6 @@ void main() {
         'skills/new',
         'notes/n',
         'notes/new',
-        'capsules/demo',
         'scheduled-tasks/new',
         'scheduled-tasks/t',
         'scheduled-tasks/t/edit',
@@ -529,9 +540,7 @@ void main() {
           router.go(url);
           await check(url);
           checkHeaderActions(url);
-          final expected = const {'skills/s', 'capsules/demo', 'scheduled-tasks/t'}.contains(suffix)
-              ? Detail
-              : Editing;
+          final expected = const {'skills/s', 'scheduled-tasks/t'}.contains(suffix) ? Detail : Editing;
           expect(
             t.widget<SettingsPage>(find.byType(SettingsPage)).pattern.runtimeType,
             expected,
@@ -575,6 +584,28 @@ void main() {
         await t.enterText(input, original);
         await back(url.substring(0, url.lastIndexOf('/')));
       }
+      router.go('/settings/capsules');
+      await check(Routes.capsules);
+      expect(find.byType(SettingsShell), findsNothing);
+      for (final path in ['/settings/capsules/counter', '/capsules/counter', '/capsules/counter/manage']) {
+        router.go('$path?launch=true');
+        await check(path.startsWith('/settings/') ? Routes.capsuleManage('counter') : path);
+        final page = t.widget<CapsulesSettings>(find.byType(CapsulesSettings));
+        expect(page.name, 'counter');
+        expect(page.launch, isNull);
+        await back(Routes.capsules, header: path.endsWith('/manage'));
+      }
+      await t.tap(find.byIcon(LucideIcons.search).last);
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(EditableText).last, 'increments');
+      await t.pumpAndSettle();
+      expect(find.text('demo'), findsNothing);
+      await t.tap(find.text('Counter'));
+      await check(Routes.capsule('counter'));
+      expect(find.text('1'), findsOneWidget);
+      expect(find.byType(TRSwitch), findsNothing);
+      await back(Routes.capsules, header: true);
+      expect(t.widget<EditableText>(find.byType(EditableText).last).controller.text, 'increments');
       for (final path in [Routes.notes, Routes.schedules, Routes.files]) {
         router.go('/settings$path/browse');
         await check(path);
@@ -628,7 +659,7 @@ void main() {
         ('capsules', 'demo', 'demo'),
         ('scheduled-tasks', 'Example task', 't'),
       ]) {
-        final list = slug == 'notes' || slug == 'scheduled-tasks' ? '/$slug' : '/settings/$slug';
+        final list = slug == 'skills' ? '/settings/$slug' : '/$slug';
         router.go(list);
         await check(list);
         if (slug == 'notes') {

@@ -10,6 +10,7 @@ FROM rust:1-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
+COPY app/web/pod_host.js app/web/pod_action.js app/web/pod_layout.js ./app/web/
 # Worktrees share this target cache, and a checkout's mtimes say nothing about
 # what the cache last compiled. Compare content with the inputs of the last
 # successful build: changed files become newer than every artifact, unchanged
@@ -17,10 +18,10 @@ COPY crates ./crates
 # (first or failed build) every input counts as changed.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
-    find Cargo.toml Cargo.lock crates -type f -print0 | sort -z | xargs -0 sha256sum >/tmp/inputs \
+    find Cargo.toml Cargo.lock crates app/web -type f -print0 | sort -z | xargs -0 sha256sum >/tmp/inputs \
  && if [ -f target/.unum-inputs ]; then grep -vxFf target/.unum-inputs /tmp/inputs || :; else cat /tmp/inputs; fi \
     | cut -c67- | tr '\n' '\0' >/tmp/changed \
- && find Cargo.toml Cargo.lock crates -type f -exec touch -d @1 {} + \
+ && find Cargo.toml Cargo.lock crates app/web -type f -exec touch -d @1 {} + \
  && xargs -0 -r touch </tmp/changed \
  && rm -f target/.unum-inputs \
  && cargo build --release --locked -p unum-core -p envd \

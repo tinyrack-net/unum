@@ -1,0 +1,79 @@
+<link rel="stylesheet" href="./lib/theme.css">
+<script src="./lib/expenses.js"></script>
+<main lang="ko">
+  <header>
+    <h1>
+      <svg viewBox="0 0 36 36" aria-hidden="true">
+        <rect width="36" height="36" rx="12" fill="#6545ed"/>
+        <path d="M8 24V13Q8 8 13 11L27 19V24Z" fill="#ccfc91"/>
+        <path d="M8 21 23 11Q28 8 28 14V24Q28 27 24 27H12Q8 27 8 21" fill="white"/>
+        <circle cx="23" cy="21" r="2" fill="#6545ed"/>
+      </svg>모아 <small>지출 노트</small>
+    </h1>
+    <button class="primary" id="add" disabled><span aria-hidden="true">＋</span> 지출 추가</button>
+  </header>
+  <div id="status" role="status">내역을 불러오는 중…</div>
+  <button id="retry" hidden>다시 불러오기</button>
+  <div id="dashboard" hidden>
+    <div class="overview">
+      <section class="total">
+        <svg viewBox="0 0 180 170" aria-hidden="true">
+          <g transform="rotate(13 115 90)">
+            <circle cx="119" cy="80" r="42" fill="#e99839"/>
+            <circle cx="113" cy="80" r="42" fill="#ffdf79" stroke="#fff1a8" stroke-width="3"/>
+            <circle cx="113" cy="80" r="33" fill="#ffc554" stroke="#eda542" stroke-width="2"/>
+            <path d="M92 66l10 29 11-27 11 27 10-29M89 79h48" stroke="#fff7cb" stroke-width="6"
+              fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+          </g>
+          <path fill="#e3ffae" d="M56 24q0 15 15 15-15 0-15 15 0-15-15-15 15 0 15-15
+            M143 113q0 20 20 20-20 0-20 20 0-20-20-20 20 0 20-20"/>
+          <circle cx="59" cy="109" r="4" fill="white"/>
+        </svg>
+        <h2>누적 지출</h2>
+        <strong id="total" aria-live="polite"></strong>
+        <div id="recent"></div>
+      </section>
+      <section class="card">
+        <h2>카테고리별 지출 <small class="scope"></small></h2>
+        <div id="chart">
+          <div class="ring" aria-hidden="true">
+            <svg id="donut" viewBox="0 0 100 100"></svg>
+            <div id="center"></div>
+          </div>
+          <ul id="legend"></ul>
+        </div>
+      </section>
+    </div>
+    <section class="card detail">
+      <nav aria-label="보기 선택">
+        <button id="history" aria-pressed="true">지출 내역</button>
+        <button id="summary" aria-pressed="false">소비 분석</button>
+      </nav>
+      <div id="records">
+        <h2>최근 지출 <small id="count"></small>
+          <select id="sort" aria-label="정렬 기준">
+            <option>최신순</option><option>높은 금액순</option><option>낮은 금액순</option>
+          </select>
+        </h2>
+        <div id="filters" role="group" aria-label="카테고리 필터"></div>
+        <ul id="list" aria-live="polite"></ul>
+      </div>
+      <div id="insights" hidden>
+        <h2>한눈에 보기 <small class="scope"></small></h2>
+        <div id="metrics"></div>
+        <h2>카테고리 상세</h2>
+        <ul id="breakdown"></ul>
+      </div>
+    </section>
+  </div>
+</main>
+<dialog lang="ko" aria-labelledby="title">
+  <form method="dialog">
+    <h2 id="title">지출 추가</h2>
+    <label>항목<input id="item" placeholder="어디에 쓰셨나요?" maxlength="80" required autofocus></label>
+    <label>금액 (원)<input id="amount" placeholder="0" inputmode="numeric" required
+      pattern="[1-9][0-9]{0,8}" maxlength="9" title="1~9자리 양의 정수"></label>
+    <div id="error" role="alert"></div>
+    <footer><button id="cancel" type="button">취소</button><button class="primary" id="save">저장</button></footer>
+  </form>
+</dialog>

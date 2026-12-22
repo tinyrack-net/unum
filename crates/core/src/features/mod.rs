@@ -1,6 +1,8 @@
 //! Built-ins contribute instructions only for routes advertised this turn.
+mod chat_tools;
 mod instruction_tools;
 mod note_tools;
+pub(crate) use note_tools::personal_note;
 pub mod notes;
 use crate::{agent::Turn, llm::ToolSpec, policy::Policy};
 use anyhow::{Result, bail, ensure};
@@ -63,7 +65,7 @@ macro_rules! registry {
         }
     };
 }
-registry!(note_tools, instruction_tools);
+registry!(note_tools, instruction_tools, chat_tools);
 
 #[cfg(test)]
 mod tests;
