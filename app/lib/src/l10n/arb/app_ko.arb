@@ -1204,6 +1204,7 @@
   "agentsProgress": "{total}개 중 {done}개 완료",
   "agentsIncomplete": "미완료 {count}개",
   "agentsCompleted": "완료 {count}개",
+  "agentsActive": "하위 에이전트 · {count}개 실행 중",
   "agentsSummary": "하위 에이전트 · {summary}",
   "agentsTokens": "{estimate}{count} 토큰",
   "agentsStopAll": "모든 에이전트 중지",

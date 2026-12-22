@@ -21,6 +21,10 @@ $serial = & $adb devices | Where-Object { $_ -match '^emulator-\d+\s+device' } |
   if ((& $adb -s $id emu avd name | Select-Object -First 1) -eq 'unum_test') { $id }
 }
 if ($serial) { $env:ANDROID_SERIAL = @($serial)[0] } else {
+  if (@(& "$sdk\emulator\emulator.exe" -list-avds) -cnotcontains 'unum_test') {
+    'FAIL dedicated Android AVD unum_test is not registered; no fallback device allowed'
+    exit 1
+  }
   Start-Process "$sdk\emulator\emulator.exe" -ArgumentList '-avd', 'unum_test', '-port', '5580', '-no-snapshot-save', '-no-boot-anim' -WindowStyle Minimized
   for ($i = 0; $i -lt 180 -and -not (Booted); $i++) { Start-Sleep 1 }
 }
@@ -48,10 +52,41 @@ Need 'apk build'
 & $adb install -r -g build\app\outputs\flutter-apk\app-play-debug.apk | Out-Null; Need 'install'
 & $adb logcat -c
 & $adb shell am force-stop net.tinyrack.unum | Out-Null
+# API 36 may present the full-screen Gboard handwriting tutorial in place
+# of the docked IME. Only the dedicated AVD is used; restore its preference.
+$handwriting = (& $adb shell settings get secure stylus_handwriting_enabled).Trim()
+if ($handwriting -notin 'null','0','1') { 'FAIL unknown AVD handwriting preference'; exit 1 }
+try {
+  & $adb shell settings put secure stylus_handwriting_enabled 0
+  Need 'select docked IME'
 & $adb shell am start -n net.tinyrack.unum/.MainActivity | Out-Null
 
 # The emulator's GNSS reports a fix only while it receives them.
-$feed = Start-Job { param($adb) while ($true) { & $adb emu geo fix 126.978 37.5665 | Out-Null; Start-Sleep -Milliseconds 500 } } -ArgumentList $adb
+$feed = Start-Job { param($adb,$serial) while ($true) { & $adb -s $serial emu geo fix 126.978 37.5665 | Out-Null; Start-Sleep -Milliseconds 500 } } -ArgumentList $adb,$env:ANDROID_SERIAL
+$screens = Join-Path (Split-Path $PSScriptRoot -Parent) ("android-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $screens -ErrorAction Stop | Out-Null
+function Save-Screen($name) {
+  if ((& $adb shell dumpsys window | Select-String 'mCurrentFocus=.*net.tinyrack.unum')) {
+    $capture = New-Object System.Diagnostics.Process
+    $capture.StartInfo.FileName = $adb
+    $capture.StartInfo.Arguments = "-s $env:ANDROID_SERIAL exec-out screencap -p"
+    $capture.StartInfo.UseShellExecute = $false
+    $capture.StartInfo.RedirectStandardOutput = $true
+    if ($capture.Start()) {
+      $path = if ($name -eq 'pod-android') { "$PSScriptRoot\..\$name.png" } else { "$screens\$name.png" }
+      $image = [IO.File]::Create($path)
+      try { $capture.StandardOutput.BaseStream.CopyTo($image) } finally { $image.Dispose() }
+      $capture.WaitForExit()
+      if ($capture.ExitCode -eq 0 -and (Get-Item $path).Length -gt 0) { "android screenshot: $path" }
+    }
+    $capture.Dispose()
+  }
+}
+$shots = @{'pod-android' = 'native pod round trip'}
+foreach ($state in 'foreground','queue','keyboard','stopped') {
+  $shots["pills-$state"] = "android pills: $state"
+}
+$captured = @{}
 $log = @()
 for ($i = 0; $i -lt 120; $i++) {
   # UIAutomator toggles accessibility while dumping the view hierarchy.
@@ -63,28 +98,28 @@ for ($i = 0; $i -lt 120; $i++) {
     if ($focused -match 'permissioncontroller|com.google.android.gms') { Accept-SystemPrompt }
   }
   $log = & $adb logcat -d -s flutter:I
-  if (!$captured -and ($log -match 'native pod round trip')) {
-    $captured = $true
-    if ((& $adb shell dumpsys window | Select-String 'mCurrentFocus=.*net.tinyrack.unum')) {
-      $capture = New-Object System.Diagnostics.Process
-      $capture.StartInfo.FileName = $adb
-      $capture.StartInfo.Arguments = "-s $env:ANDROID_SERIAL exec-out screencap -p"
-      $capture.StartInfo.UseShellExecute = $false
-      $capture.StartInfo.RedirectStandardOutput = $true
-      if ($capture.Start()) {
-        $image = [IO.File]::Create("$PSScriptRoot\..\pod-android.png")
-        try { $capture.StandardOutput.BaseStream.CopyTo($image) } finally { $image.Dispose() }
-        $capture.WaitForExit()
-      }
-      $capture.Dispose()
+  foreach ($name in $shots.Keys) {
+    if (!$captured[$name] -and ($log -match $shots[$name])) {
+      $captured[$name] = $true
+      Save-Screen $name
     }
   }
   if ($log -match 'All tests passed|Some tests failed') { break }
   Start-Sleep 1
 }
 Stop-Job $feed; Remove-Job $feed -Force
-$log | Select-String -Pattern 'All tests passed|Some tests failed|Expected|Actual|SemanticsHandle|reason|Exception|finder|native pod|Native Pod|resource sync|package:unum_app|integration_test.*dart' | % { $_.Line }
+$log | Select-String -Pattern 'All tests passed|Some tests failed|android pills|Expected|Actual|SemanticsHandle|reason|Exception|finder|native pod|Native Pod|resource sync|package:unum_app|integration_test.*dart' | % { $_.Line }
 & $adb shell am force-stop net.tinyrack.unum | Out-Null
+} finally {
+  if ($handwriting -eq 'null') {
+    & $adb shell settings delete secure stylus_handwriting_enabled | Out-Null
+  } else {
+    & $adb shell settings put secure stylus_handwriting_enabled $handwriting
+  }
+  if ((& $adb shell settings get secure stylus_handwriting_enabled).Trim() -ne $handwriting) {
+    throw 'AVD handwriting preference was not restored'
+  }
+}
 if ($log -match 'All tests passed') { 'ok   android test'; exit 0 }
 if (-not ($log -match 'tests failed')) { 'FAIL android test: no result within 120 s' }
 'FAIL android test'

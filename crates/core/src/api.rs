@@ -645,7 +645,11 @@ async fn list_env_dir(
 // ---------------------------------------------------------------------------
 // Chat WebSocket
 
-async fn turn_deps(app: &AppState, conv: &Conversation, llm: LlmClient) -> anyhow::Result<chat::TurnDeps> {
+pub(crate) async fn turn_deps(
+    app: &AppState,
+    conv: &Conversation,
+    llm: LlmClient,
+) -> anyhow::Result<chat::TurnDeps> {
     turn_deps_with_instructions(app, conv, llm, app.store.instructions().await?).await
 }
 
@@ -916,7 +920,9 @@ impl CompactChat {
         for item in items {
             match item {
                 TranscriptItem::Subagent { run } => *run = run.compact(),
-                TranscriptItem::Tool { id, name, arguments, ok, output, .. } if name == "subagent_run" => {
+                TranscriptItem::Tool { id, name, arguments, ok, output, .. }
+                    if matches!(name.as_str(), "subagent_run" | "subagent_spawn") =>
+                {
                     *arguments = serde_json::json!({});
                     match ok {
                         None => {
@@ -937,7 +943,9 @@ impl CompactChat {
                 self.pending.clear();
                 self.compact_items(items);
             }
-            CoreToClient::ToolCall { id, name, arguments, .. } if name == "subagent_run" => {
+            CoreToClient::ToolCall { id, name, arguments, .. }
+                if matches!(name.as_str(), "subagent_run" | "subagent_spawn") =>
+            {
                 self.pending.insert(*id);
                 *arguments = serde_json::json!({});
             }

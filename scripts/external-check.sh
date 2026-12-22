@@ -16,24 +16,28 @@ export VAULT_KEY_PATH="$tmp/key"
 compose=(docker compose --env-file /dev/null -f deploy/compose.yaml -f deploy/compose.test.yaml -f deploy/compose.external.yaml -f "$tmp/test.yaml" --profile postgres)
 cleanup() {
   "${compose[@]}" down -t 1 -v >/dev/null 2>&1 || true
-  kill "$server" 2>/dev/null || true
+  kill "$server" ${mock_pid:+"$mock_pid"} 2>/dev/null || true
   rm -rf "$tmp"
 }
 # Bind a random port. Moto is test-only and contains no production data.
 uv venv -q "$tmp/venv"
-uv pip install -q --python "$tmp/venv/bin/python" 'moto[server]==5.2.7'
+uv pip install -q --python "$tmp/venv/bin/python" 'moto[server]==5.2.7' 'websockets>=14' 'httpx>=0.27'
 S3_IGNORE_SUBDOMAIN_BUCKETNAME=true "$tmp/venv/bin/python" -u -c 'from moto.server import create_backend_app
 from werkzeug.serving import make_server
 s=make_server("0.0.0.0",0,create_backend_app("s3"),threaded=True)
 print(s.server_port,flush=True)
 s.serve_forever()' >"$tmp/port" 2>"$tmp/moto.log" & server=$!
 trap cleanup EXIT
+python3 scripts/mock_llm.py --port 0 >"$tmp/mock.port" 2>"$tmp/mock.log" & mock_pid=$!
+for _ in {1..100}; do test -s "$tmp/mock.port" && break; sleep .03; done
+mock_port=$(head -1 "$tmp/mock.port")
+[[ $mock_port =~ ^[0-9]+$ ]] || exit 1
 for _ in {1..50}; do test -s "$tmp/port" && break; sleep .1; done
 test -s "$tmp/port" || { tail "$tmp/moto.log"; exit 1; }
 port=$(head -1 "$tmp/port")
 export AWS_ENDPOINT="http://host.docker.internal:$port"
 curl --max-time 3 -fsS -X PUT "http://127.0.0.1:$port/test" >/dev/null
-printf 'services:\n  core:\n    environment:\n      CORE_SETUP_CODE: TEST-ONLY\n' >"$tmp/test.yaml"
+printf 'services:\n  core:\n    restart: "no"\n    environment:\n      CORE_SETUP_CODE: TEST-ONLY\n' >"$tmp/test.yaml"
 openssl rand 32 >"$VAULT_KEY_PATH"
 chmod 444 "$VAULT_KEY_PATH"
 "${compose[@]}" up -d --wait postgres sandbox
@@ -52,7 +56,7 @@ assert not any(m["Type"] == "volume" for m in c["Mounts"])'
   done
 }
 start
-token=$(curl -fsS --json '{"setup_code":"TEST-ONLY","password":"00000000","device_name":"test","provider":{"name":"Test","preset":"custom","base_url":"https://invalid.example/v1","model":"test"}}' "$core/api/setup" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+token=$(curl -fsS --json '{"setup_code":"TEST-ONLY","password":"00000000","device_name":"test","provider":{"name":"Test","preset":"custom","base_url":"http://host.docker.internal:'"$mock_port"'/v1","model":"test"}}' "$core/api/setup" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
 user=(-H "Authorization: Bearer $token")
 curl -fsS "${user[@]}" --json '{"name":"desktop","provider":"node"}' "$core/api/envs" >/dev/null
 curl -fsS "${user[@]}" -X DELETE "$core/api/envs/sandbox-1"
@@ -71,13 +75,35 @@ copy=$(curl -fsS "${user[@]}" --json '{"op":"duplicate","revision":3,"generation
 curl -fsS "${user[@]}" --json '{"op":"delete","revision":1,"generation":0}' "$core/api/capsules/$copy/manage"
 pg "INSERT INTO conversations(id,title,created_at,updated_at,running) VALUES ('00000000-0000-4000-8000-000000000000','test',1,1,1)"
 # Restore the three databases into new databases; retain the external bucket and key.
-"${compose[@]}" stop -t 1 core
+recovery() {
+  printf '%s' "$token" | "$tmp/venv/bin/python" scripts/background_recovery.py "$core" "$1" "$tmp/runs.json"
+}
+recovery before
+victim=$("${compose[@]}" ps -q core)
+"${compose[@]}" kill -s SIGKILL core
+test "$(docker wait "$victim")" = 137
+# Inspect the stopped server's durable state, not just the last WebSocket frame.
+# Exactly one detached-only conversation, one live approval and one held report.
+pg "SELECT (SELECT count(*) FROM conversations WHERE running=2),
+           (SELECT count(*) FROM conversation_entries WHERE stream='items'
+              AND payload::jsonb#>>'{state,state}'='pending'),
+           (SELECT string_agg(report->>'title', ',') FROM conversations,
+              jsonb_array_elements(background_reports::jsonb) report)" | grep -Fxq '1|1|RecoveryKeep'
 for db in unum hub vault; do
   pg "CREATE DATABASE restored_$db"
   "${compose[@]}" exec -T postgres pg_dump -U unum "$db" | "${compose[@]}" exec -T postgres psql -U unum -v ON_ERROR_STOP=1 -d "restored_$db" >/dev/null
 done
 export DATABASE_URL=postgres://unum:unum@postgres/restored_unum HUB_DATABASE_URL=postgres://unum:unum@postgres/restored_hub VAULT_DATABASE_URL=postgres://unum:unum@postgres/restored_vault
 start
+test "$("${compose[@]}" ps -q core)" != "$victim"
+recovery after
+# Counting replies alone wouldn't detect a duplicate in the same report batch.
+"${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "
+  SELECT payload::jsonb->>'content' FROM conversation_entries
+    WHERE stream='history' AND payload::jsonb->>'role'='subagent_report'" |
+  python3 -c 'import json,sys
+reports=[r for line in sys.stdin for r in json.loads(line[line.index("["):])]
+assert sorted((r["title"],r["status"]) for r in reports)==[("RecoveryFail","failed"),("RecoveryKeep","completed")],reports'
 "${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT output_limit FROM model_catalog WHERE key='test-output'" | grep -Fxq 53123
 curl -fsS "${user[@]}" "$core/api/envs" | python3 -c 'import json,sys; names={e["name"] for e in json.load(sys.stdin)}; assert "desktop" in names and "sandbox-1" not in names'
 curl -fsS "${user[@]}" --json '{"revision":3,"fields":{}}' "$core/api/capsules/counter/run" | python3 -c 'import json,sys;assert json.load(sys.stdin)["html"]=="13"'
@@ -94,5 +120,5 @@ curl -fsS "${user[@]}" "$core/api/capsules/counter/source?revision=2" | python3 
 "${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT id FROM capsule_ids WHERE id='$copy' EXCEPT SELECT id FROM capsule_projects EXCEPT SELECT id FROM capsule_history" | grep -Fxq "$copy"
 test -n "$("${compose[@]}" ps -q sandbox)"
 test "$(curl -fsS "${user[@]}" "$core/api/attachments/$probe")" = round-trip
-"${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT running,payload FROM conversations JOIN conversation_entries ON conversation_id=id WHERE stream='items'" | grep -q '^0|.*Server restarted'
+"${compose[@]}" exec -T postgres psql -U unum -d restored_unum -Atc "SELECT running,payload FROM conversations JOIN conversation_entries ON conversation_id=id WHERE stream='items' AND id='00000000-0000-4000-8000-000000000000'" | grep -q '^0|.*Server restarted'
 echo 'PostgreSQL restore, interrupted turn, S3 round trip and persistent unlink passed.'

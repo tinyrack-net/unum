@@ -6,6 +6,8 @@
 //! turn. Conversations live in the database; the running ones are also kept
 //! in memory with their live event channel.
 
+mod background;
+mod controls;
 mod entries;
 mod queue;
 mod repository;
@@ -13,7 +15,7 @@ mod runtime;
 pub(crate) mod search;
 mod sidebar;
 pub(crate) use repository::PageRequest;
-use repository::{ConversationRepository, activity_from};
+use repository::{ConversationRepository, Recovery, activity_from};
 use runtime::RuntimeManager;
 pub(crate) use sidebar::Sidebar;
 
@@ -67,6 +69,8 @@ const EVENT_BUFFER: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Stored {
+    #[serde(default)]
+    reports: Vec<serde_json::Value>,
     #[serde(default)]
     scheduled: bool,
     summary: ConversationSummary,
@@ -153,15 +157,15 @@ impl Stored {
     }
 
     // A turn lives in a single server process. Never replay side effects on restart.
-    fn interrupt(&mut self, progress: &mut entries::Progress) {
+    fn interrupt(&mut self, progress: &mut entries::Progress, recovery: Recovery) {
+        let foreground = recovery == Recovery::Foreground;
         for (index, item) in self.items.iter_mut().enumerate().rev() {
             match item {
-                TranscriptItem::User { .. } => break,
                 TranscriptItem::Request { state, .. } if matches!(state, RequestState::Pending) => {
                     progress.mark(index);
                     *state = RequestState::Cancelled
                 }
-                TranscriptItem::Tool { ok, output, .. } if ok.is_none() => {
+                TranscriptItem::Tool { ok, output, .. } if foreground && ok.is_none() => {
                     progress.mark(index);
                     *ok = Some(false);
                     *output = Some(INTERRUPTED.into());
@@ -169,7 +173,16 @@ impl Stored {
                 _ => {}
             }
         }
-        // Complete any unanswered model tool calls so the next request has valid history.
+        if !foreground {
+            return;
+        }
+        self.close_missing_calls();
+        self.items.push(TranscriptItem::Error { message: INTERRUPTED.into() });
+    }
+
+    // A failed save before dispatch (or between calls) must not leave invalid
+    // provider history or turn an uncertain write into a resumable operation.
+    fn close_missing_calls(&mut self) {
         if let Some(i) = self.history.iter().rposition(|m| m.role != "tool") {
             for call in self.history[i].tool_calls.clone() {
                 if !self.history[i + 1..].iter().any(|m| m.tool_call_id.as_ref() == Some(&call.id)) {
@@ -184,7 +197,6 @@ impl Stored {
                 }
             }
         }
-        self.items.push(TranscriptItem::Error { message: INTERRUPTED.into() });
     }
 }
 
@@ -231,6 +243,8 @@ struct SavedProjection {
 }
 
 struct State {
+    background: HashMap<Uuid, watch::Sender<bool>>,
+    hold_reports: bool,
     capsule_edits: HashMap<String, (u64, i64, String)>,
     queue: queue::Queue,
     // Ephemeral (message, socket) reservation, never a persisted pause.
@@ -400,11 +414,11 @@ impl Conversations {
             st.status = status;
             st.committed = Some(status);
             st.committed_summary = (!st.stored.scheduled).then(|| st.stored.summary.clone());
-            if interrupted {
+            if interrupted == Some(Recovery::Foreground) {
                 st.end(Some(TurnOutcome::Interrupted));
             }
         });
-        if interrupted {
+        if interrupted.is_some() {
             c.persist().await?;
         }
         Ok(Some(self.runtimes.install(c)))
@@ -430,6 +444,7 @@ impl Conversations {
         let mut draft = Conversation::new(
             self.db.clone(),
             Stored {
+                reports: vec![],
                 summary,
                 history: vec![],
                 items: vec![],
@@ -455,6 +470,7 @@ impl Conversations {
         let id = Uuid::new_v4();
         let now = now();
         let stored = Stored {
+            reports: vec![],
             scheduled,
             summary: ConversationSummary {
                 id,
@@ -482,12 +498,13 @@ impl Conversations {
         let mut prefix_items = source.prefix::<TranscriptItem>("items", item_base).await?;
         let mut prefix_history = source.prefix::<Message>("history", history_base).await?;
         let mut stored = source.with(|st| -> Result<Stored> {
-            if st.deleted || st.stored.scheduled || st.activity.is_some() {
+            if st.deleted || st.stored.scheduled || st.activity.is_some() || !st.background.is_empty() {
                 bail!("Conversation unavailable or busy");
             }
             prefix_items.extend_from_slice(&st.stored.items);
             prefix_history.extend_from_slice(&st.stored.history);
             let mut original = Stored {
+                reports: vec![],
                 items: prefix_items,
                 history: prefix_history,
                 summary: st.stored.summary.clone(),
@@ -624,18 +641,22 @@ impl Conversations {
         if !self.current(id).is_some_and(|live| Arc::ptr_eq(&live, &c)) {
             return Ok(false);
         }
-        let (delta, updated, usage, status) = c.with(|st| -> Result<_> {
-            anyhow::ensure!(!st.stored.scheduled && st.activity.is_none(), "Conversation scheduled or busy");
+        let (delta, updated, usage, status, reports) = c.with(|st| -> Result<_> {
+            anyhow::ensure!(
+                !st.stored.scheduled && st.activity.is_none() && st.background.is_empty(),
+                "Conversation scheduled or busy"
+            );
             Ok((
                 st.persisted.snapshot(&st.stored, &[])?,
                 st.stored.summary.updated_at,
                 st.projection(None, false)?,
                 st.sidebar_status(),
+                serde_json::to_string(&st.stored.reports)?,
             ))
         })?;
         let mut tx = self.db.pool.begin().await?;
         let result = sqlx::query(
-            "UPDATE conversations SET archived_at=$1, updated_at=$2, history_count=$3, item_count=$4, usage=$5, running=0, activity=$7 \
+            "UPDATE conversations SET archived_at=$1, updated_at=$2, history_count=$3, item_count=$4, usage=$5, running=0, activity=$7, background_reports=$8 \
              WHERE id=$6 AND archived_at IS NULL AND scheduled=0",
         )
         .bind(now() as i64)
@@ -645,6 +666,7 @@ impl Conversations {
         .bind(usage)
         .bind(id.to_string())
         .bind(serde_json::to_string(&status)?)
+        .bind(reports)
         .execute(&mut *tx).await?;
         if result.rows_affected() == 0 {
             return Ok(false);
@@ -836,6 +858,7 @@ fn stored_from(row: &sqlx::any::AnyRow) -> Result<Stored> {
         // Old rows sometimes mixed a measured input with estimated output.
         .filter(|u| !u.usage.measured);
     Ok(Stored {
+        reports: serde_json::from_str(&row.try_get::<String, _>("background_reports")?)?,
         scheduled: row.try_get::<i64, _>("scheduled")? != 0,
         summary: summary_from(row)?,
         history: Vec::new(),
@@ -870,6 +893,8 @@ impl Conversation {
             id: stored.summary.id,
             db,
             state: Mutex::new(State {
+                background: Default::default(),
+                hold_reports: true,
                 capsule_edits: Default::default(),
                 queue: Default::default(),
                 queue_edit: None,
@@ -906,6 +931,7 @@ impl Conversation {
         let mut child = Self::new(
             self.db.clone(),
             Stored {
+                reports: vec![],
                 summary,
                 history: vec![Message::user(task)],
                 items: vec![],
@@ -947,12 +973,19 @@ impl Conversation {
             if let Some(tx) = st.inspectors.get(&id) {
                 tx.send_replace(());
             }
-            if !run.status.active() {
-                st.inspectors.remove(&id);
+            // Linearize cancellation and terminal publication once. A late
+            // signal must not suppress the report of an already completed run.
+            if !run.status.active() && st.background.get(&id).is_some_and(|tx| *tx.borrow()) {
+                run.status = unum_proto::subagents::Status::Cancelled;
+                run.result = None;
             }
-            if !text_only {
-                let event = CoreToClient::Subagent { run: run.clone() };
-                self.emit_locked(st, event);
+            if !text_only || !run.status.active() {
+                let run = run.clone();
+                if !run.status.active() {
+                    st.inspectors.remove(&id);
+                    Self::finish_background(st, &run);
+                }
+                self.emit_locked(st, CoreToClient::Subagent { run });
             }
         });
     }
@@ -1035,7 +1068,11 @@ impl Conversation {
     /// lock with every emit, so no event falls between the two.
     fn snapshot(&self, paged: bool) -> Opened {
         let st = self.state.lock().unwrap();
-        let start = if paged { entries::start(&st.stored.items, entries::PAGE) } else { 0 };
+        let start = if paged && st.background.is_empty() {
+            entries::start(&st.stored.items, entries::PAGE)
+        } else {
+            0
+        };
         let mut items = st.stored.items[start..].to_vec();
         if let Some(p) = st.partial.as_ref().map(|s| &s[st.displayed..]).filter(|p| !p.is_empty()) {
             items.push(TranscriptItem::Assistant { text: p.to_owned() });
@@ -1056,7 +1093,13 @@ impl Conversation {
 
     /// Asks the running turn to stop. Text streamed so far is kept.
     pub fn stop(&self) {
-        self.stop.send_replace(true);
+        self.with(|st| {
+            self.stop.send_replace(true);
+            st.hold_reports = true;
+            for tx in st.background.values() {
+                tx.send_replace(true);
+            }
+        });
     }
 
     fn emit_locked(&self, _st: &State, ev: CoreToClient) {
@@ -1067,7 +1110,7 @@ impl Conversation {
         f(&mut self.state.lock().unwrap())
     }
 
-    async fn persist(&self) -> Result<()> {
+    pub(crate) async fn persist(&self) -> Result<()> {
         self.save_with(None, &[], None).await
     }
 
@@ -1085,11 +1128,23 @@ impl Conversation {
 
     async fn save_locked(
         &self,
+        guard: &tokio::sync::MutexGuard<'_, ()>,
+        checkpoint: Option<unum_proto::client::Checkpoint>,
+        files: &[unum_proto::client::Attachment],
+        after: Option<ContextUsage>,
+        promotion: Option<queue::Promotion>,
+    ) -> Result<()> {
+        self.save_staged(guard, checkpoint, files, after, promotion, None).await
+    }
+
+    async fn save_staged(
+        &self,
         _guard: &tokio::sync::MutexGuard<'_, ()>,
         checkpoint: Option<unum_proto::client::Checkpoint>,
         files: &[unum_proto::client::Attachment],
         after: Option<ContextUsage>,
         mut promotion: Option<queue::Promotion>,
+        delivery: Option<background::Delivery>,
     ) -> Result<()> {
         anyhow::ensure!(
             !self.ephemeral || files.is_empty(),
@@ -1108,36 +1163,59 @@ impl Conversation {
             .chain(files.iter().cloned().map(|file| TranscriptItem::AssistantAttachment { file }))
             .chain(promotion.iter().map(|p| p.item.clone()))
             .collect::<Vec<_>>();
-        let (summary, mut delta, scheduled, running, usage, status) = {
+        let (summary, mut delta, scheduled, running, usage, status, reports) = {
             let st = self.state.lock().unwrap();
             if st.deleted {
                 anyhow::ensure!(files.is_empty(), "conversation deleted");
                 return Ok(());
             }
+            let mut projected = None;
+            let mut delta = st.persisted.snapshot(&st.stored, &extra)?;
+            let inbox = &st.stored.reports;
+            if let Some(d) = &delivery {
+                if let background::Ack::Wait { tool, output, .. } = &d.ack {
+                    delta.stage_wait(&st, *tool, output)?;
+                }
+                projected = st.stored.usage.clone().map(|mut u| {
+                    u.history += d.cost;
+                    u
+                });
+            }
             (
                 st.stored.summary.clone(),
-                st.persisted.snapshot(&st.stored, &extra)?,
+                delta,
                 st.stored.scheduled,
-                i64::from(st.activity.is_some()),
-                if promotion.is_some() { None } else { st.projection(after.as_ref(), checkpoint.is_some())? },
+                // Bit 1 keeps detached work in the indexed restart scan, even between turns.
+                i64::from(st.activity.is_some()) | (i64::from(!st.background.is_empty()) << 1),
+                if promotion.is_some() {
+                    None
+                } else {
+                    st.projection(after.as_ref().or(projected.as_ref()), checkpoint.is_some())?
+                },
                 st.sidebar_status(),
+                match &delivery {
+                    Some(d) => d.ack.remaining(inbox)?,
+                    None => serde_json::to_string(inbox)?,
+                },
             )
         };
         let _publication = self.sidebar.publication.read().await;
         let mut tx = self.db.pool.begin().await?;
         if let Some(p) = &mut promotion {
-            delta.stage_user(&p.message)?;
+            delta.stage_message(&p.message)?;
             p.write(&mut tx, self.id).await?;
+        } else if let Some(d) = &delivery {
+            delta.stage_message(&d.message)?;
         }
         for file in files {
             crate::attachments::Attachments::publish(&mut tx, self.id, file.id).await?;
         }
         sqlx::query(
-            "INSERT INTO conversations (id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, unread) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+            "INSERT INTO conversations (id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, unread, background_reports) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
              ON CONFLICT (id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, \
              history_count=excluded.history_count, item_count=excluded.item_count, scheduled = excluded.scheduled, running = excluded.running, \
-             usage = excluded.usage, activity = excluded.activity, unread=excluded.unread",
+             usage = excluded.usage, activity = excluded.activity, unread=excluded.unread, background_reports=excluded.background_reports",
         )
         .bind(summary.id.to_string())
         .bind(&summary.title)
@@ -1151,6 +1229,7 @@ impl Conversation {
         .bind(usage)
         .bind(serde_json::to_string(&status)?)
         .bind(i64::from(status.result_seq>status.read_seq))
+        .bind(reports)
         .execute(&mut *tx)
         .await
         .context("save conversation")?;
@@ -1173,6 +1252,9 @@ impl Conversation {
             st.stored.items.extend(extra);
             if let Some(p) = promotion {
                 p.publish(self, st);
+            } else if let Some(d) = delivery {
+                d.ack.publish(self, st);
+                self.append(st, (d.message, d.cost));
             }
             for file in files {
                 self.emit_locked(st, CoreToClient::AssistantAttachment { file: file.clone() });
@@ -1326,7 +1408,16 @@ impl Conversation {
             return (message, 0);
         };
         tokio::task::spawn_blocking(move || {
+            let mut message = message;
+            // Price the provider projection, not the internal history marker.
+            let report = message.role == "subagent_report";
+            if report {
+                message.role = "user".into();
+            }
             let cost = crate::context::message_cost(crate::context::tokenizer_for(&model), &message);
+            if report {
+                message.role = "subagent_report".into();
+            }
             (message, cost)
         })
         .await
@@ -1565,21 +1656,25 @@ impl Conversation {
         output: String,
     ) {
         self.with(|st| {
-            for (index, item) in st.stored.items.iter_mut().enumerate().rev() {
-                if let TranscriptItem::Tool { id: tid, ok: o, output: out, .. } = item
-                    && *tid == id
-                {
-                    st.persisted.mark(index);
-                    *o = Some(ok);
-                    *out = Some(output.clone());
-                    break;
-                }
-            }
-            self.emit_locked(st, CoreToClient::ToolResult { id, ok, output });
+            self.publish_tool_result(st, id, ok, output);
             if let Some(priced) = priced {
                 self.append(st, priced);
             }
         });
+    }
+
+    fn publish_tool_result(&self, st: &mut State, id: Uuid, ok: bool, output: String) {
+        for (index, item) in st.stored.items.iter_mut().enumerate().rev() {
+            if let TranscriptItem::Tool { id: tid, ok: o, output: out, .. } = item
+                && *tid == id
+            {
+                st.persisted.mark(index);
+                *o = Some(ok);
+                *out = Some(output.clone());
+                break;
+            }
+        }
+        self.emit_locked(st, CoreToClient::ToolResult { id, ok, output });
     }
 
     fn set_request_state(st: &mut State, id: Uuid, new: RequestState) -> bool {
@@ -1598,19 +1693,6 @@ impl Conversation {
         false
     }
 
-    /// Marks every pending request cancelled (the turn ended without an
-    /// answer). The waiting agent loop is gone by then.
-    pub(crate) fn cancel_requests(&self) {
-        self.with(|st| {
-            let ids: Vec<Uuid> = st.waiting.drain().map(|(id, _)| id).collect();
-            for id in ids {
-                if Self::set_request_state(st, id, RequestState::Cancelled) {
-                    self.emit_locked(st, CoreToClient::RequestUpdated { id, state: RequestState::Cancelled });
-                }
-            }
-        });
-    }
-
     pub(crate) fn already_completed(&self, name: &str, args: &serde_json::Value) -> bool {
         self.with(|s| s.stored.already_completed(name, args))
     }
@@ -1622,6 +1704,9 @@ impl Conversation {
     }
     /// Shows a request to the user and waits for the answer or stop signal.
     pub(crate) async fn ask(&self, request: RequestKind) -> Option<Answer> {
+        self.ask_for(request, false).await
+    }
+    pub(crate) async fn ask_for(&self, request: RequestKind, detached: bool) -> Option<Answer> {
         if self.unattended() {
             self.with(|s| s.attention = true);
             self.stop();
@@ -1646,7 +1731,20 @@ impl Conversation {
             }
         }
         let _pending = Pending(self, id);
+        // A detached approval can race a staged queue promotion or admission.
+        let guard = self.save.lock().await;
+        if (!detached && *self.stop.borrow()) || self.with(|st| st.deleted) {
+            return None;
+        }
         self.with(|st| {
+            // Split the display only, never the model-facing assistant message.
+            if let Some(p) = &st.partial {
+                let tail = &p[st.displayed..];
+                if !tail.trim().is_empty() {
+                    st.stored.items.push(TranscriptItem::Assistant { text: tail.to_owned() });
+                }
+                st.displayed = p.len();
+            }
             st.waiting.insert(id, tx);
             st.stored.items.push(TranscriptItem::Request {
                 id,
@@ -1655,7 +1753,15 @@ impl Conversation {
             });
             self.emit_locked(st, CoreToClient::Request { id, request });
         });
-        self.persist_logged().await;
+        if let Err(e) = self.save_locked(&guard, None, &[], None, None).await {
+            warn!(id=%self.id,"saving approval failed: {e:#}");
+            return None;
+        }
+        drop(guard);
+        // The outer worker select drops Pending when this worker is cancelled.
+        if detached {
+            return rx.await.ok();
+        }
         let mut stop = self.stop_signal();
         tokio::select! {
             answer = rx => answer.ok(),
@@ -1771,22 +1877,38 @@ impl Conversation {
             (RequestKind::McpLink { .. }, RequestResponse::Done) => (RequestState::Answered, Answer::Done),
             _ => bail!("this answer does not fit the request"),
         };
-        let waiter = self.with(|st| {
-            if !Self::set_request_state(st, id, state.clone()) {
-                return None;
-            }
-            self.emit_locked(st, CoreToClient::RequestUpdated { id, state: state.clone() });
-            st.waiting.remove(&id)
-        });
-        self.persist_logged().await;
-        if let Some(tx) = waiter {
-            let _ = tx.send(answer);
+        let guard = self.save.lock().await;
+        let waiter = self
+            .with(|st| {
+                if st.deleted || !Self::set_request_state(st, id, state.clone()) {
+                    return None;
+                }
+                st.waiting.remove(&id)
+            })
+            .context("this request was already answered")?;
+        // Never release an approval to a worker if its decision could not be saved.
+        if let Err(e) = self.save_locked(&guard, None, &[], None, None).await {
+            self.with(|st| {
+                if let Some((index, TranscriptItem::Request { state, .. })) =
+                    st.stored.items.iter_mut().enumerate().rev().find(
+                        |(_, item)| matches!(item, TranscriptItem::Request { id: rid, .. } if *rid == id),
+                    )
+                {
+                    *state = RequestState::Cancelled;
+                    st.persisted.mark(index);
+                    self.emit_locked(st, CoreToClient::RequestUpdated { id, state: RequestState::Cancelled });
+                }
+            });
+            return Err(e);
         }
+        self.notify(CoreToClient::RequestUpdated { id, state });
+        let _ = waiter.send(answer);
         Ok(())
     }
 
     pub(crate) async fn error(&self, message: String) {
         self.with(|st| {
+            st.stored.close_missing_calls();
             st.stored.items.push(TranscriptItem::Error { message: message.clone() });
             self.emit_locked(st, CoreToClient::Error { message });
         });
@@ -1795,20 +1917,32 @@ impl Conversation {
 
     async fn finish(&self, outcome: Option<TurnOutcome>) -> Result<()> {
         let guard = self.save.lock().await;
-        self.cancel_requests();
+        // Each ask future owns its Pending guard. Other turns and background
+        // approvals may still be waiting after this foreground reply ends.
         let outcome = if *self.stop.borrow() && outcome != Some(TurnOutcome::Failed) {
             Some(TurnOutcome::Stopped)
         } else {
             outcome
         };
-        if matches!(outcome, Some(TurnOutcome::Failed | TurnOutcome::Stopped | TurnOutcome::Interrupted)) {
-            self.pause_locked().await?;
-        }
+        // A failed pause must not strand the foreground or let a queued wake
+        // start more work. Still finalize and publish the turn below.
+        let pause =
+            if matches!(outcome, Some(TurnOutcome::Failed | TurnOutcome::Stopped | TurnOutcome::Interrupted))
+            {
+                self.pause_locked().await
+            } else {
+                Ok(())
+            };
         let previous = self.with(|st| {
             let previous = st.status;
             self.end_reasoning(st);
             st.activity = None;
             st.end(outcome);
+            // A no-op command (e.g. compaction) must not undo a stop or
+            // reactivate reports loaded after a restart.
+            if let Some(result) = outcome {
+                st.hold_reports = result != TurnOutcome::Completed;
+            }
             st.partial = None;
             st.displayed = 0;
             st.stored.summary.updated_at = now();
@@ -1817,7 +1951,13 @@ impl Conversation {
         if let Err(error) = self.save_locked(&guard, None, &[], None, None).await {
             self.with(|st| {
                 st.status = previous;
+                st.end(None);
+                st.hold_reports = true;
                 self.emit_locked(st, CoreToClient::Error { message: "Could not save turn result".into() });
+                self.emit_locked(
+                    st,
+                    CoreToClient::TurnDone { result_seq: previous.result_seq, stopped: true },
+                );
             });
             self.pause_locked().await?;
             return Err(error);
@@ -1832,7 +1972,7 @@ impl Conversation {
                 },
             )
         });
-        Ok(())
+        pause
     }
 }
 
@@ -1988,19 +2128,36 @@ async fn prepare_locked(
     direct: Option<(Message, TranscriptItem)>,
     promotion: Option<queue::Promotion>,
 ) -> Result<()> {
-    let previous = conv.with(|st| {
+    let (previous, delivery) = conv.with(|st| {
         if st.deleted {
             bail!("Conversation deleted");
         }
         if st.activity.is_some() {
             bail!("a reply is still in progress");
         }
-        anyhow::ensure!(promotion.is_some() || st.queue.pending.is_empty(), "Messages are already queued");
+
         if matches!(command, Some(unum_proto::client::ChatCommand::Resume)) {
             anyhow::ensure!(st.stored.resumable(), NO_RESUME);
         }
         let time = now();
         let activity = Activity { phase: Phase::Preparing, tool: None, started_at: time, updated_at: time };
+        // An idle report wake has no user input. Consume the first envelope
+        // atomically with admission so a later queue add can never cause an
+        // empty generation or a replay of the previous user request.
+        let inbox = if direct.is_none() && promotion.is_none() && command.is_none() && !st.persisted.replacing
+        {
+            anyhow::ensure!(
+                !st.hold_reports && !*conv.stop.borrow() && !st.stored.reports.is_empty(),
+                "No report ready"
+            );
+            Some(background::Delivery::new(st))
+        } else {
+            None
+        };
+        anyhow::ensure!(
+            promotion.is_some() || st.queue.pending.is_empty() || (inbox.is_some() && st.queue.paused),
+            "Messages are already queued"
+        );
         let previous = (
             st.status,
             st.stored.summary.updated_at,
@@ -2028,9 +2185,9 @@ async fn prepare_locked(
             st.stored.items.push(item);
         }
         conv.stop.send_replace(false);
-        Ok(previous)
+        Ok((previous, inbox))
     })?;
-    if let Err(e) = conv.save_locked(guard, None, &[], None, promotion).await {
+    if let Err(e) = conv.save_staged(guard, None, &[], None, promotion, delivery).await {
         conv.with(|st| {
             st.activity = None;
             st.status = previous.0;
@@ -2101,7 +2258,14 @@ pub async fn execute_turn(
     let result = match &outcome {
         Ok(true) => Some(TurnOutcome::Stopped),
         // Manual compaction can be a no-op. It is not a new assistant reply.
-        Ok(false) if command.is_some() => None,
+        Ok(false)
+            if matches!(
+                command,
+                Some(unum_proto::client::ChatCommand::Compact { .. } | unum_proto::client::ChatCommand::Help)
+            ) =>
+        {
+            None
+        }
         Ok(false) => Some(TurnOutcome::Completed),
         Err(_) => Some(TurnOutcome::Failed),
     };

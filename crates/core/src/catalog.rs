@@ -22,24 +22,24 @@ struct Entry {
 }
 
 fn direct(name: &str) -> bool {
-    matches!(
-        name,
-        "ask_user"
-            | "request_credential"
-            | "device_list"
-            | "time_now"
-            | "env_list"
-            | "env_exec"
-            | "env_read_file"
-            | "env_write_file"
-            | "env_list_dir"
-            | "skill_list"
-            | "skill_read"
-            | "file_list"
-            | "file_read"
-            | "file_send"
-            | "subagent_run"
-    )
+    crate::subagents::is_tool(name)
+        || matches!(
+            name,
+            "ask_user"
+                | "request_credential"
+                | "device_list"
+                | "time_now"
+                | "env_list"
+                | "env_exec"
+                | "env_read_file"
+                | "env_write_file"
+                | "env_list_dir"
+                | "skill_list"
+                | "skill_read"
+                | "file_list"
+                | "file_read"
+                | "file_send"
+        )
 }
 
 fn classify(name: &str, mcp: &McpTurn) -> (String, String) {

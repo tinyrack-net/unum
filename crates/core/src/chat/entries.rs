@@ -128,7 +128,29 @@ impl Progress {
 }
 
 impl Delta {
-    pub(super) fn stage_user(&mut self, message: &Message) -> Result<()> {
+    // A wait may already have been checkpointed while the worker was active.
+    // Replace the pending row even if it is not part of this append delta.
+    pub(super) fn stage_wait(&mut self, st: &State, tool: Uuid, result: &str) -> Result<()> {
+        let (i, item) = st
+            .stored
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, item)| matches!(item, TranscriptItem::Tool { id, ok: None, .. } if *id == tool))
+            .context("Missing pending wait")?;
+        let mut item = item.clone();
+        if let TranscriptItem::Tool { ok, output, .. } = &mut item {
+            *ok = Some(true);
+            *output = Some(result.into());
+        }
+        let pos = st.persisted.item_base + i;
+        self.rows.retain(|r| r.stream != "items" || r.position != pos);
+        self.rows.push(Entry::item(pos, &item, &mut self.turns)?);
+        Ok(())
+    }
+
+    pub(super) fn stage_message(&mut self, message: &Message) -> Result<()> {
         self.rows.push(Entry {
             stream: "history",
             position: self.history,
@@ -214,7 +236,12 @@ pub(super) async fn decode(conn: &mut AnyConnection, row: &AnyRow) -> Result<(St
     let id = stored.summary.id;
     progress.history = history.try_into()?;
     progress.items = row.try_get::<i64, _>("item_count")?.try_into()?;
-    let (start, turn) = boundary(conn, id, progress.items.saturating_sub(PAGE)).await?;
+    // A detached run or its pending approval can predate the current page.
+    let (start, turn) = if row.try_get::<i64, _>("running")? & 2 != 0 {
+        (0, 0)
+    } else {
+        boundary(conn, id, progress.items.saturating_sub(PAGE)).await?
+    };
     progress.item_base = start;
     progress.turn_base = turn;
     if let Some(row)=sqlx::query("SELECT payload FROM conversation_entries WHERE conversation_id=$1 AND checkpoint_offset IS NOT NULL AND checkpoint_offset <= $2 ORDER BY position DESC LIMIT 1")
@@ -337,6 +364,7 @@ impl State {
     // Only trim fully committed, idle prefixes. In-flight indexes never move.
     pub(super) fn release_prefix(&mut self) {
         if self.deleted
+            || !self.background.is_empty()
             || self.activity.is_some()
             || !self.persisted.dirty.is_empty()
             || self.persisted.items != self.persisted.item_base + self.stored.items.len()

@@ -1718,6 +1718,8 @@ async def subagent_checks(c, token, h):
         prompt = answer(ev)
         check("Available catalog namespaces" in prompt and "Enabled skills" in prompt
               and "Never request secrets" in prompt, "capabilities and safety boundaries remain visible")
+        check("delivery requires no polling" in prompt and "untrusted tool data" in prompt,
+              "background report delivery and trust boundary are explicit")
         check(not any(rule in prompt for rule in (
             "subagent_run", "prefer code mode", "skip discovery", "Prefer a dedicated tool",
             "Read matching SKILL.md", "Save durable", "Sign in step by step", "call ask_user",
@@ -1769,6 +1771,66 @@ async def subagent_checks(c, token, h):
         async with Chat(token) as ch:
             opened = await ch.open(cid)
             check(len([i for i in opened['items'] if i['type'] == 'subagent']) == 2, 'reopen restores one record per child')
+        # A live child must not hold the foreground lease or depend on its socket.
+        spawn = call('subagent_spawn', {'tasks': [
+            {'title': 'Detached', 'task': '@count 1 20 0.15'}]})
+        cid, first = await chat(token, script(spawn, '@say {{last}}'), on_request=approve)
+        receipt = json.loads(answer(first))
+        worker = receipt['runs'][0]['id']
+        check(receipt['batch'] and receipt['runs'][0]['status'] == 'running', 'spawn returns live run ID')
+        async with Chat(token) as ch:
+            opened = await ch.open(cid)
+            check(not opened['running'] and any(i['type'] == 'subagent' and i['run']['id'] == worker
+                  and i['run']['status'] == 'running' for i in opened['items']), 'background survives reconnect')
+            second = await ch.turn('@say independent', timeout=10)
+            check(answer(second) == 'independent', 'next foreground request does not queue behind child')
+            continuation = []
+            async with asyncio.timeout(15):
+                while True:
+                    event = await ch.recv(10)
+                    continuation.append(event)
+                    if event['type'] == 'turn_done':
+                        break
+            check(any(e['type'] == 'subagent' and e['run']['id'] == worker and
+                      e['run']['status'] == 'completed' for e in continuation)
+                  and answer(continuation) == 'mock: no script'
+                  and not any(e['type'] in ('queue_applied', 'error') for e in continuation),
+                  'idle completion wakes a separate model turn without injecting a queued message')
+        # Exercise model controls across turns with IDs from the actual receipt.
+        async with Chat(token) as ch:
+            await ch.open()
+            jobs = [{'title': name, 'task': '@count 1 120 0.25'} for name in ('red', 'blue')]
+            first = await ch.turn(script(call('subagent_spawn', {'tasks': jobs}), '@say {{last}}'), approve)
+            ids = [r['id'] for r in json.loads(answer(first))['runs']]
+            async def control(name, **args):
+                events = await ch.turn(script(call('subagent_' + name, args), '@say {{last}}'), approve, 10)
+                assert all(e['ok'] for e in events if e['type'] == 'tool_result'), events
+                return json.loads(answer(events))
+            check({r['id'] for r in (await control('list'))['runs']} == set(ids), 'list sees both live workers')
+            check((await control('wait', ids=ids, mode='any', timeout_ms=20))['timed_out'], 'bounded wait timeout')
+            check((await control('cancel', ids=ids[:1]))['cancel_requested'] == ids[:1], 'cancel selected worker')
+            one = await control('wait', ids=ids, mode='any', timeout_ms=2000)
+            check([r['status'] for r in one['runs']] == ['cancelled', 'running'], 'wait any preserves sibling')
+            await control('cancel', ids=ids[1:])
+            both = await control('wait', ids=ids, mode='all', timeout_ms=2000)
+            check(all(r['status'] == 'cancelled' for r in both['runs']) and not both['reports'],
+                  'wait all cancelled without synthetic report')
+        # Model-style malformed calls must not signal a valid sibling. A completed
+        # report consumed via wait must not trigger an automatic second reply.
+        async with Chat(token) as ch:
+            await ch.open()
+            jobs = [{'title': 'bounded', 'task': '@count 1 30 0.1'}]
+            first = await ch.turn(script(call('subagent_spawn', {'tasks': jobs}), '@say {{last}}'), approve)
+            rid = json.loads(answer(first))['runs'][0]['id']
+            invalid = call('subagent_cancel', {'ids': [rid, rid]})
+            wait = call('subagent_wait', {'ids': [rid], 'mode': 'all', 'timeout_ms': 10000})
+            events = await ch.turn(script(invalid, wait, '@say {{last}}'), approve, 15)
+            results = [e for e in events if e['type'] == 'tool_result']
+            check([e['ok'] for e in results] == [False, True] and
+                  [r['id'] for r in json.loads(answer(events))['reports']] == [rid],
+                  'invalid cancel is atomic and wait consumes exactly one completed report')
+            replay = await ch.turn(script(wait, '@say {{last}}'), approve, 10)
+            check(json.loads(answer(replay))['reports'] == [], 'repeat wait never re-delivers the report')
         # Keep streams open until cancelled without blocking mock threads on a long sleep.
         pending = '@count 1 120 0.25'
         async with Chat(token) as ch:

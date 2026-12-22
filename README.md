@@ -706,7 +706,8 @@ run instead. Steering takes effect at a model boundary, after the whole tool
 batch (including any outstanding user response), not by cancelling a request
 or undoing an action. If the run has already ended the message stays in the queue.
 
-The queue above the composer is shared across devices. Expand it to see messages.
+The queue above the composer is shared across devices. Select the numbered
+list button to see messages, pause delivery or resume it.
 Tap a message to edit it in the composer area without replacing the current draft.
 A confirmed edit holds that message until save, cancel or socket close. It never
 clears a stop or failure pause. Drag a handle to reorder, use × to remove, or
@@ -716,6 +717,39 @@ Delivery is automatic. After a stop, a failed turn or a server restart, select
 or removal.
 Queued text is literal, not a slash command. The queue holds up to 100 messages
 and 1 MiB of text per conversation. Test with `scripts/test queue`.
+
+### Background subagents
+
+`subagent_run` waits for a batch. `subagent_spawn` uses the same tasks but
+returns batch and run IDs immediately. The conversation owns the workers:
+you can send a new request, switch chats or disconnect. The numbered agent
+button above the composer opens active runs for inspection or cancellation.
+Expand the original batch in the transcript to review completed runs.
+
+Completed reports have a separate inbox. Unum picks them up at a model
+boundary or starts a follow-up when idle. Steering and deliverable queued
+messages take precedence. Pausing the message queue does not pause workers.
+Stopping the foreground reply leaves detached workers running, but holds
+automatic replies until the next successful turn. A server restart marks
+unfinished runs interrupted instead of replaying their actions. Saved pending
+reports can be picked up on the next user turn.
+
+The foreground agent has three controls in this conversation only:
+
+* `subagent_list({})` returns `runs` with ID, batch, title, status and step
+  count for live runs and the 20 most recently started finished runs. It does
+  not consume reports or expose worker prompts, transcripts or tool outputs.
+* `subagent_wait({ids, mode, timeout_ms?})` waits for `any` or `all` selected
+  runs to finish. The default is 30,000 ms; the range is 0–120,000 ms.
+  It returns `runs`, `timed_out`, `interrupted` and any still-undelivered
+  `reports` for those IDs. A report returned here is not announced again.
+  Steering or stopping the reply ends the wait without cancelling workers.
+* `subagent_cancel({ids})` requests cancellation and returns `cancel_requested`
+  IDs. Every ID must identify a live background worker or none are signalled.
+  A request does not undo actions or guarantee immediate termination.
+
+Both ID lists accept 1–16 distinct run UUIDs. The controls inherit delegation
+permissions and cannot be called by workers, scheduled agents or JavaScript.
 
 ## Conversation context
 

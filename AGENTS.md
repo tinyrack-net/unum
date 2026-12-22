@@ -72,11 +72,13 @@ Read `README.md` for the architecture. Keep these invariants:
   Automated tests and CI must use scripts/mock_llm.py (@call,
   @say, @count, @slow, @fail). Keep suites independent and under a minute;
   prefer readiness signals over sleeps. Logs live in out/runs/<id>/.
-* Live LLM checks are allowed only as isolated, manual runs when the user
-  explicitly authorizes the specific provider and model for that check.
-  Use synthetic inputs only. Never send private conversations, project data
-  or real tool results. Never print, log or persist credentials. Keep live
-  calls out of automated suites and CI; do not fall back to other models.
+* For explicitly user-authorized, isolated manual live LLM checks, use only
+  Bifrost with model `opencode-go/deepseek-v4.1-flash`. The calling process
+  must read `BIFROST_DEV_API_KEY` directly from its environment. If unavailable,
+  stop; never substitute another credential, provider or model. Use synthetic
+  inputs only. Never send private conversations, project data or real tool
+  results. Never print, log, persist or put credentials in command arguments.
+  Keep live calls out of automated suites and CI.
 * Assume concurrent worktrees. Use the isolated runners; never stop another
   run, reset shared services, reuse mutable image tags or remove unrelated
   artifacts. Native Windows tests use local snapshots; no push required.

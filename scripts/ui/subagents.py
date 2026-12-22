@@ -14,8 +14,103 @@ from playwright.async_api import async_playwright, expect
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import e2e
+from queue_check import Socket, entry
 
 BASE, CODE, OUT = sys.argv[1:4]
+
+
+async def start_background(peer, token):
+    # Long history so scrolling back is meaningful even on a wide screen.
+    cid, _ = await e2e.chat(token, '@slow 0 history*900')
+    tasks = [{'title': title, 'task': '@slow 1 Checking*90'}
+             for title in ('Audit layout', 'Verify colors')]
+    await peer.open(cid)
+    await peer.snapshot([])
+    await peer.send('user_message', text=e2e.script(
+        e2e.call('subagent_spawn', {'tasks': tasks}), '@slow 0.8 Reviewing updates*100'))
+    # Subagent events can interleave with the parent stream and queue acks.
+    async with asyncio.timeout(12):
+        while True:
+            event = await peer.recv()
+            kind = event['type']
+            assert kind not in ('turn_done', 'error'), event
+            if kind == 'request':
+                await peer.send('respond', request=event['id'], response={'type': 'approve'})
+            if kind == 'assistant_delta' and 'Reviewing' in event['text']:
+                break
+        for text in ('Summarize findings', 'Compare revisions', 'Prepare report'):
+            item = entry(text)
+            await peer.send('queue_add', **item)
+            while True:
+                event = await peer.recv()
+                assert event['type'] not in ('turn_done', 'error', 'queue_error'), event
+                if event['type'] == 'queue_ack':
+                    assert event['id'] == item['id'] and not event.get('message'), event
+                    break
+    return cid
+
+
+async def check_background(page, host):
+    queue = host.get_by_role('button', name=re.compile(r'^(?:Queued|Message queue|Queue)\D*3\b', re.I))
+    agents = host.get_by_role('button', name='Subagents · 2 active')
+    latest = host.get_by_role('button', name='Scroll to latest')
+    tail = host.get_by_role('group', name='Running', exact=True).last
+    composer = host.get_by_role('textbox').last
+    stop = host.get_by_role('button', name='Stop', exact=True).last
+    for size, w, h in [('desktop', 1280, 800), ('mobile', 390, 844)]:
+        await page.set_viewport_size({'width': w, 'height': h})
+        for scheme in ('dark', 'light'):
+            await page.emulate_media(color_scheme=scheme)
+
+            async def shot(state):
+                await page.mouse.move(1, 1)
+                await page.wait_for_timeout(300)  # Flutter theme / disclosure animation
+                await page.screenshot(path=pathlib.Path(OUT) / f'background-{state}-{size}-{scheme}.png')
+
+            await queue.wait_for()
+            await agents.wait_for()
+            await tail.wait_for()
+            await page.mouse.move(w * .6, 360)
+            await page.mouse.wheel(0, -1200)
+            await latest.wait_for()
+            await latest.click()
+            await latest.wait_for(state='hidden')
+            await shot('collapsed')
+            await expect(tail).to_be_in_viewport(ratio=1)
+            # A streamed word may wrap between the screenshot and the next
+            # layout pass. Require clearance once follow-to-tail has settled.
+            async with asyncio.timeout(3):
+                while True:
+                    text = await tail.bounding_box()
+                    buttons = [await button.bounding_box() for button in (queue, agents)]
+                    if text and all(b and text['y'] + text['height'] <= b['y'] for b in buttons):
+                        break
+                    await page.evaluate('() => new Promise(requestAnimationFrame)')
+            field = await composer.bounding_box()
+            left, right = sorted(buttons, key=lambda b: b['x'])
+            print(size, scheme, 'last reply, buttons, composer:', text, left, right, field, flush=True)
+            assert left['x'] + left['width'] <= right['x'] and right['x'] + right['width'] <= w
+            action = await stop.bounding_box()
+            assert abs(right['x'] + right['width'] - (action['x'] + action['width'])) <= 48
+            assert abs(left['y'] - right['y']) <= 2
+            for box in (left, right):
+                assert box['x'] + box['width'] / 2 >= field['x'] + field['width'] / 2
+                assert box['width'] <= 112
+                assert text['y'] + text['height'] <= box['y']
+                assert 0 <= field['y'] - (box['y'] + box['height']) <= 100
+
+            for button, panel, labels in (
+                (queue, 'queue', ('Summarize findings', 'Compare revisions', 'Prepare report')),
+                (agents, 'agents', ('Audit layout Running', 'Verify colors Running')),
+            ):
+                rows = [host.get_by_role('button', name=re.compile('^' + label)) for label in labels]
+                await expect(rows[-1]).to_be_hidden()
+                await button.click()
+                for row in rows:
+                    await expect(row).to_be_in_viewport()
+                await shot(panel)
+                await button.click()
+                await expect(rows[-1]).to_be_hidden()
 
 
 async def main():
@@ -82,7 +177,7 @@ async def main():
                                              on_request=lambda _: {'type': 'approve'})
                 assert e2e.answer(events) == 'Reports ready'
                 await open_page('/c/' + cid)
-                await host.get_by_role('banner', name='Subagents · 2/2').first.wait_for()
+                await host.get_by_role('button', name='Subagents · 2/2').first.click()
                 await capture('chat')
                 for width, height in [(1280, 800), (390, 844)]:
                     await page.set_viewport_size({'width': width, 'height': height})
@@ -95,9 +190,19 @@ async def main():
                         await host.get_by_role('button', name='Split view').click()
                     await host.get_by_role('button', name='Back', exact=True).first.click()
                     await expect(host).not_to_contain_text('Found files')
+                async with Socket(token) as peer:
+                    cid = await start_background(peer, token)
+                # The seed client has no reader during the browser interactions.
+                # Disconnect rather than backpressuring the stream and losing pongs.
+                await open_page('/c/' + cid)
+                await check_background(page, host)
+                await host.get_by_role('button', name='Stop', exact=True).last.click()
+                await expect(host.get_by_role('button', name='Queue paused · 3')).to_be_visible()
+                await expect(host.get_by_role('button', name='Subagents · 2 active')).to_be_visible()
                 assert not errors, errors
             except Exception:
-                print((await host.aria_snapshot())[:3500], errors)
+                await page.screenshot(path=pathlib.Path(OUT) / 'failed.png')
+                print((await host.aria_snapshot())[-3500:], errors)
                 raise
             finally:
                 await browser.close()

@@ -66,15 +66,16 @@ impl<'a> CodeHost<'a> {
                 "TOOL_NOT_FOUND: unavailable or policy does not allow {name}"
             );
             ensure!(
-                !matches!(
-                    name,
-                    "tool_execute"
-                        | "tool_search"
-                        | "subagent_run"
-                        | "ask_user"
-                        | "request_credential"
-                        | "browser_request_help"
-                ) && (!crate::runtime::is_tool(name) || name.starts_with("capsule__")),
+                !crate::subagents::is_tool(name)
+                    && !matches!(
+                        name,
+                        "tool_execute"
+                            | "tool_search"
+                            | "ask_user"
+                            | "request_credential"
+                            | "browser_request_help"
+                    )
+                    && (!crate::runtime::is_tool(name) || name.starts_with("capsule__")),
                 "not callable from code: {name}"
             );
         }

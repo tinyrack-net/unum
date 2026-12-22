@@ -43,7 +43,7 @@ class SubagentList extends StatelessWidget {
           ),
         ],
       ),
-      child: TRSettingsGroup(
+      child: TRDividedRows(
         children: [
           for (final run in runs)
             TRNavigationRow(

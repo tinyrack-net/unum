@@ -1204,6 +1204,7 @@
   "agentsProgress": "{total}件中{done}件終了",
   "agentsIncomplete": "未完了 {count}件",
   "agentsCompleted": "完了 {count}件",
+  "agentsActive": "サブエージェント · {count} 件実行中",
   "agentsSummary": "サブエージェント · {summary}",
   "agentsTokens": "{estimate}{count} トークン",
   "agentsStopAll": "すべてのエージェントを停止",
