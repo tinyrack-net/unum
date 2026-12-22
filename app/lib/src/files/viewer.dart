@@ -348,7 +348,9 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
                     color: colors.textMuted,
                     size: TRControlMetrics.heightOf(TRUiSize.xl),
                   ),
-                  Text(preview.truncated ? l.viewerLarge : l.viewerUnsupported),
+                  Text(
+                    preview.unavailable == PreviewUnavailable.tooLarge ? l.viewerLarge : l.viewerUnsupported,
+                  ),
                   if (external)
                     TRButton(onPressed: busy ? null : () => save(true), child: Text(l.viewerOpen)),
                   TRButton(
