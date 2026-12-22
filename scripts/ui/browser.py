@@ -109,7 +109,7 @@ async def main():
             '@call browser_enter_code {"refs":[1]} @call browser_click {"ref":2} '
             '@call browser_screenshot {} @say {{out:9}}')
         await page.keyboard.press("Enter")
-        check(await wait(page, r"^Sign in to ", 180), "sign-in card shown")
+        check(await wait(page, r"Sign in to ", 180), "sign-in card shown")
         check(await wait(page, r"Stored safely in Vault", 2), "sign-in card has a short vault line")
         check(not await wait(page, r"can.t see your password|you.ll enter it next", 1), "sign-in card has no explanation")
         await sem(page).get_by_role('textbox').first.click(timeout=3000)
@@ -127,15 +127,15 @@ async def main():
         check(await boxes.count() in (2,3) and not await wait(page, r"TOTP", 1), "no seed field before verification")
         await sem(page).get_by_role("button", name=re.compile("^Save")).first.click()
         # The script itself contains the question, so wait for the card's option.
-        watch = sem(page).get_by_role("button", name="Approve on your Watch", exact=True)
+        watch = sem(page).get_by_role("radio", name="Approve on your Watch", exact=True)
         for _ in range(30):
             if await watch.count():
                 break
             await page.wait_for_timeout(500)
         check(await watch.count() == 1, "the options are the ones the agent read from the page")
         await shots(page, "01a-method")
-        await sem(page).get_by_role("button", name="Acme Guard app", exact=True).click()
-        assert await wait(page, r"^Verification code", 10), "code card missing"
+        await sem(page).get_by_role("radio", name="Acme Guard app", exact=True).click()
+        assert await wait(page, r"Verification code", 10), "code card missing"
         check(await wait(page, r"Used once, never saved", 2), "code card has a short reassurance")
 
         async def focus_code():

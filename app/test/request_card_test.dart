@@ -235,7 +235,8 @@ void main() {
   testWidgets('reviewing a command does not grant permission', (tester) async {
     const args = {'env': 'sandbox-1', 'cmd': 'echo test'};
     await tester.pumpWidget(approval('env_exec', args));
-    expect(find.text('Run command on sandbox-1?'), findsOneWidget);
+    expect(find.text('Run command?'), findsOneWidget);
+    expect(find.text('sandbox-1'), findsOneWidget);
     expect(tester.widget<TRCodeBlock>(find.byType(TRCodeBlock)).code, contains('echo test'));
     expect(responses.replies, isEmpty);
     await tester.tap(find.text('Deny'));
@@ -320,4 +321,146 @@ void main() {
     await tester.tap(find.text('Personal'));
     expect(chosen, [1]);
   });
+
+  group('several questions', () {
+    final request = AgentRequest.fromJson({
+      'kind': 'questions',
+      'questions': [
+        {
+          'question': 'Which emails?',
+          'options': ['Shopping', 'News'],
+          'multiple': true,
+          'other': true,
+        },
+        {
+          'question': 'Deliver how?',
+          'options': ['Chat', 'Email'],
+        },
+        {'question': 'Anything else?', 'other': true},
+      ],
+    }) as QuestionsRequest;
+
+    Future<_Answers> pump(WidgetTester tester, {RequestState state = const RequestPending()}) async {
+      final answers = _Answers();
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: RequestCard(id: 'q', request: request, state: state, responder: answers),
+            ),
+          ),
+        ),
+      );
+      return answers;
+    }
+
+    testWidgets('one at a time with tabs; answers are sent once, in order', (tester) async {
+      final answers = await pump(tester);
+      expect(find.text('Which emails?'), findsOneWidget);
+      expect(find.text('Deliver how?'), findsNothing);
+      expect(find.text('1 of 3'), findsOneWidget);
+      // Several options plus a typed answer; Next waits for an answer.
+      final next = find.widgetWithText(TRButton, 'Next');
+      expect(tester.widget<TRButton>(next).onPressed, isNull);
+      await tester.tap(find.text('News'));
+      await tester.tap(find.text('Shopping'));
+      await tester.enterText(find.byType(EditableText), 'Bills');
+      await tester.pump();
+      await tester.tap(next);
+      await tester.pump();
+      // A single choice moves on by itself.
+      expect(find.text('Deliver how?'), findsOneWidget);
+      await tester.tap(find.text('Email'));
+      await tester.pump();
+      expect(find.text('Anything else?'), findsOneWidget);
+      // Go back freely and change an earlier answer.
+      await tester.tap(find.bySemanticsLabel('Deliver how?'));
+      await tester.pump();
+      expect(find.text('Deliver how?'), findsOneWidget);
+      await tester.tap(find.text('Chat'));
+      await tester.pump();
+      expect(find.text('Anything else?'), findsOneWidget);
+      expect(answers.sent, isEmpty);
+      // Skipping the last open question sends everything.
+      await tester.tap(find.text('Skip'));
+      await tester.pump();
+      expect(answers.sent, hasLength(1));
+      final sent = answers.sent.single;
+      expect(
+        [for (final a in sent) a.toJson()],
+        [
+          {
+            'selected': [0, 1],
+            'other': 'Bills',
+          },
+          {
+            'selected': [0],
+          },
+          {'selected': <int>[]},
+        ],
+      );
+      expect(answers.dismissed, isEmpty);
+    });
+
+    testWidgets('answered, it reads as one line of answers', (tester) async {
+      await pump(
+        tester,
+        state: RequestState.fromJson({
+          'state': 'replied',
+          'answers': [
+            {
+              'selected': [1],
+              'other': 'Bills',
+            },
+            {'selected': <int>[]},
+            {'selected': <int>[], 'other': 'No ads'},
+          ],
+        }),
+      );
+      expect(find.text('3 questions · News, Bills · Skipped · No ads'), findsOneWidget);
+      expect(find.byType(TRButton), findsNothing);
+    });
+
+    testWidgets('a plain question still answers on the first tap', (tester) async {
+      final answers = _Answers();
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(
+            body: RequestCard(
+              id: 'c',
+              request: const ChoiceRequest(question: 'Tea?', options: ['Tea', 'Coffee']),
+              state: const RequestPending(),
+              responder: answers,
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(TRChatRequestSteps), findsNothing);
+      expect(find.widgetWithText(TRButton, 'Next'), findsNothing);
+      await tester.tap(find.text('Coffee'));
+      expect(answers.chosen, [1]);
+      await tester.pump();
+      await tester.tap(find.text('Tea'));
+      expect(answers.chosen, [1], reason: 'answers once');
+    });
+  });
+}
+
+class _Answers implements RequestResponder {
+  final sent = <List<QuestionAnswer>>[];
+  final chosen = <int>[];
+  final dismissed = <String>[];
+
+  @override
+  void answer(String request, List<QuestionAnswer> answers) => sent.add(answers);
+  @override
+  void choose(String request, int option) => chosen.add(option);
+  @override
+  void dismiss(String request) => dismissed.add(request);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('$invocation');
 }

@@ -9,6 +9,7 @@ import '../core_client.dart';
 import '../session.dart';
 import 'fixtures.dart';
 import 'options.dart';
+import 'requests.dart';
 
 const demoOrigin = 'https://demo.invalid';
 
@@ -226,6 +227,9 @@ class DemoBackend implements LocalBackend {
                 ),
                 RequestPending(),
               )
+            else if (demoRequests[scenario.replaceFirst('chat.request.', '')] case final request?
+                when scenario.startsWith('chat.request.'))
+              RequestItem('review', request, const RequestPending())
             else if (scenario == 'chat.error')
               const ErrorItem('429 · Too many requests')
             else if (scenario == 'chat.streaming' || scenario == 'chat.queue')
@@ -251,14 +255,16 @@ class DemoBackend implements LocalBackend {
         QueuedMessage('docs', 'Draft a short update for the team.'),
       ]),
   };
-  late bool running = const {
-    'chat.queue',
-    'chat.waiting',
-    'chat.running',
-    'chat.streaming',
-    'chat.approval',
-    'chat.agents',
-  }.contains(scenario);
+  late bool running =
+      const {
+        'chat.queue',
+        'chat.waiting',
+        'chat.running',
+        'chat.streaming',
+        'chat.approval',
+        'chat.agents',
+      }.contains(scenario) ||
+      scenario.startsWith('chat.request.');
   late final envs = <_Json>[
     for (var i = 1; i <= size(3); i++)
       {
@@ -970,6 +976,12 @@ class _DemoChat extends ChatConnection {
       _resolve(const RequestApproved());
   @override
   void deny(String request) => _resolve(const RequestDenied());
+  @override
+  void choose(String request, int option) => _resolve(RequestChosen(option));
+  @override
+  void answer(String request, List<QuestionAnswer> answers) => _resolve(RequestReplied(answers));
+  @override
+  void dismiss(String request) => _resolve(const RequestDismissed());
   @override
   void stop() {
     if (_queue.pending.isNotEmpty) _publish(_queue.pending, true);

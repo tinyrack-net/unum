@@ -12,6 +12,7 @@ import 'demo_session.dart';
 import 'controls.dart';
 import 'options.dart';
 import 'presets.dart';
+import 'requests.dart';
 
 class Scenario {
   const Scenario(this.id, this.route, this.label, [this.stage = AppStage.ready, this.flags = const {}]);
@@ -40,6 +41,7 @@ class Scenario {
   static Scenario? find(String? id) => all.where((s) => s.id == id).firstOrNull;
   static final all = [
     Scenario('chat.approval', '/c/demo', (l) => l.statusWaiting),
+    for (final kind in demoRequests.keys) Scenario('chat.request.$kind', '/c/demo', (l) => 'Request · $kind'),
     Scenario('chat.new', '/', (l) => l.chatNewConversation),
     Scenario('chat.activity', '/c/demo', (l) => l.homeActivityDemo),
     Scenario('chat.markdown', '/c/demo', (_) => 'Markdown'),
