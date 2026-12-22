@@ -44,7 +44,7 @@ pub fn decide(
         let inherited = decide(p, parent, None, false, false, args);
         return match (inherited, rule(p, name)) {
             (Deny, _) | (_, Some(Deny)) => Deny,
-            (Ask, _) | (_, Some(Ask)) => Ask,
+            (Ask, _) | (_, Some(Ask)) if p.mode != Mode::Auto => Ask,
             _ => Auto,
         };
     }
@@ -126,12 +126,18 @@ mod tests {
     fn controls_cannot_relax_delegation_policy() {
         for tool in crate::subagents::controls() {
             let name = tool.function.name;
-            for parent in ["subagent_run", "subagent_spawn"] {
-                let mut p = Policy::default();
-                p.rules.insert(name.clone(), Decision::Auto);
-                for rule in [Decision::Ask, Decision::Deny] {
-                    p.rules.insert(parent.into(), rule);
-                    assert_eq!(decide(&p, &name, None, false, false, &Value::Null), rule);
+            for mode in [Mode::Auto, Mode::Smart, Mode::Ask] {
+                for target in ["subagent_run", "subagent_spawn", name.as_str()] {
+                    let mut p = Policy { mode, ..Default::default() };
+                    for key in ["subagent_run", "subagent_spawn", name.as_str()] {
+                        p.rules.insert(key.into(), Decision::Auto);
+                    }
+                    for rule in [Decision::Ask, Decision::Deny] {
+                        p.rules.insert(target.into(), rule);
+                        let expected =
+                            if mode == Mode::Auto && rule == Decision::Ask { Decision::Auto } else { rule };
+                        assert_eq!(decide(&p, &name, None, false, false, &Value::Null), expected);
+                    }
                 }
             }
         }
