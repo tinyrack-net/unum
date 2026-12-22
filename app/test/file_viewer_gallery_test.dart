@@ -79,6 +79,24 @@ Future<void> open(
   await tester.pumpAndSettle();
 }
 
+final rail = find.byType(TRViewerToolbar);
+
+/// Runs a rail command, through the overflow menu on compact rails.
+Future<void> command(WidgetTester t, String label) async {
+  final button = find.descendant(
+    of: rail,
+    matching: find.byWidgetPredicate((w) => w is TRIconButton && w.label == label),
+  );
+  if (button.evaluate().isEmpty) {
+    await t.tap(find.descendant(of: rail, matching: find.byIcon(LucideIcons.ellipsis)));
+    await t.pumpAndSettle();
+    await t.tap(find.text(label).last);
+  } else {
+    await t.tap(button);
+  }
+  await t.pumpAndSettle();
+}
+
 void main() {
   for (final width in [390.0, 1800.0]) {
     testWidgets('chat info resolves by id on demand and opens the original conversation at $width', (
@@ -204,7 +222,8 @@ void main() {
     await doubleTap(t, point);
     final controller = transform(t);
     expect(controller.value.getMaxScaleOnAxis(), greaterThan(1));
-    expect((controller.toScene(point) - point).distance, lessThan(.01));
+    final local = point - t.getTopLeft(canvas);
+    expect((controller.toScene(local) - local).distance, lessThan(.01));
     final before = controller.value.getTranslation().x;
     await t.drag(canvas, const Offset(-145, 0));
     await t.pumpAndSettle();
@@ -216,10 +235,14 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('two.png'), findsOneWidget);
     expect(transform(t).value.isIdentity(), isTrue);
+    final shown = t.getRect(canvas);
     await t.tap(canvas);
     await t.pumpAndSettle(const Duration(milliseconds: 400));
-    expect(find.byType(TRToolbar), findsNothing);
-    expect(find.byType(TRPaneHeader), findsNothing);
+    // Hidden chrome keeps its space, so the picture does not move, and it
+    // takes no pointers or focus.
+    expect(rail.hitTestable(), findsNothing);
+    expect(find.byType(TRPaneHeader).hitTestable(), findsNothing);
+    expect(t.getRect(canvas), shown);
     await t.tap(canvas);
     await t.pumpAndSettle(const Duration(milliseconds: 400));
     expect(find.text('two.png'), findsOneWidget);
@@ -241,10 +264,9 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('one.png'), findsOneWidget);
     expect(transform(t).value.getMaxScaleOnAxis(), greaterThan(1));
-    await t.tap(find.byIcon(LucideIcons.rotateCw));
-    await t.pumpAndSettle();
+    await command(t, 'Rotate');
     expect(transform(t).value.isIdentity(), isTrue);
-    await t.tap(find.byIcon(LucideIcons.plus));
+    await command(t, 'Zoom in');
     await t.pumpAndSettle();
     expect(find.text('125%'), findsOneWidget);
     await t.tap(find.text('125%'));
@@ -274,12 +296,12 @@ void main() {
       final files = [photo('one.png'), photo('two.png'), photo('three.png')];
       await open(t, files[1], files, width: width);
       final rect = t.getRect(canvas);
-      final toolbar = t.getRect(find.byType(TRToolbar));
+      final toolbar = t.getRect(rail);
       final finger = await t.startGesture(rect.center);
       await finger.moveBy(const Offset(-100, 0));
       await t.pump();
       expect(t.getRect(canvas).left, closeTo(rect.left - 100, .01));
-      expect(t.getRect(find.byType(TRToolbar)), toolbar);
+      expect(t.getRect(rail), toolbar);
       await t.pump(const Duration(milliseconds: 450));
       expect(t.getRect(canvas).left, closeTo(rect.left - 100, .01));
       await finger.moveBy(const Offset(150, 0));
@@ -395,15 +417,16 @@ void main() {
   testWidgets('strip toggle preserves zoom; canvas tap hides and restores the strip', (t) async {
     final files = [photo('one.png'), photo('two.png')];
     await open(t, files.first, files, width: 320);
-    await t.tap(find.byIcon(LucideIcons.plus));
-    await t.pumpAndSettle();
+    await command(t, 'Zoom in');
     await t.tap(strip);
     await t.pumpAndSettle();
     expect(find.text('125%'), findsOneWidget);
     expect(thumbnail(files.first).hitTestable(), findsOneWidget);
+    final shown = t.getRect(canvas);
     await t.tap(canvas);
     await t.pumpAndSettle(const Duration(milliseconds: 400));
-    expect(find.byType(FileThumbnail), findsNothing);
+    expect(thumbnail(files.first).hitTestable(), findsNothing);
+    expect(t.getRect(canvas), shown);
     await t.tap(canvas);
     await t.pumpAndSettle(const Duration(milliseconds: 400));
     await t.tap(thumbnail(files.last));

@@ -105,13 +105,29 @@ async def main():
                 await page.wait_for_timeout(400)
                 await page.screenshot(path=OUT / f'{device}-gallery.png')
                 await report.click(timeout=4000)
-                await host.get_by_role('button', name='Source', exact=True).first.wait_for(timeout=4000)
+                tools = host.get_by_role('group', name='File tools')
+                await tools.wait_for(timeout=4000)
                 for scheme in ['dark', 'light']:
                     await page.emulate_media(color_scheme=scheme)
                     await page.wait_for_timeout(300)
                     await page.screenshot(path=OUT / f'{device}-{scheme}.png')
-                await host.get_by_role('button', name='Source', exact=True).first.click()
-                await host.get_by_role('button', name='Preview', exact=True).first.wait_for(timeout=3000)
+                # Narrow tool rails fold secondary commands into the overflow menu.
+                source = host.get_by_role('button', name='Source', exact=True)
+                if not await source.count():
+                    await tools.get_by_role('button', name='More', exact=True).click(timeout=3000)
+                    source = host.get_by_role('checkbox', name='Source', exact=True)
+                    await source.wait_for(timeout=3000)
+                    await page.wait_for_timeout(350)
+                before = await tools.bounding_box()
+                await source.first.click(timeout=3000)
+                await host.locator('[aria-label*="report.csv"]').get_by_role('table').wait_for(state='hidden', timeout=3000)
+                # The rail stays where it was when the body switches to source.
+                assert await tools.bounding_box() == before
+                # In a narrow desktop split the header also has an overflow menu.
+                download_button = host.get_by_role('button', name='Download', exact=True)
+                if not await download_button.count():
+                    viewer = host.locator('[aria-label*="report.csv"]').filter(has=page.get_by_role('button', name='Close', exact=True))
+                    await viewer.get_by_role('button', name='More', exact=True).first.click(timeout=3000)
                 async with page.expect_download(timeout=4000) as download:
                     await host.get_by_role('button', name='Download', exact=True).first.click()
                 assert (await (await download.value).path()).read_bytes() == payload

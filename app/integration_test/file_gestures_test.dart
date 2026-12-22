@@ -8,7 +8,7 @@ import 'package:unum_app/src/l10n/localization.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('image pinch, finger lift, reset and swipe on phone', (t) async {
+  testWidgets('image pinch, finger lift, reset and swipe', (t) async {
     final files = [
       for (final name in ['first.png', 'second.png']) FileSource.memory(name, previewBytes),
     ];
@@ -52,7 +52,8 @@ void main() {
     await t.tapAt(center);
     await t.pumpAndSettle();
     expect(controller.value.isIdentity(), isTrue);
-    await t.drag(canvas, const Offset(-126, 0));
+    // Cross the 30% swipe threshold on both phone and desktop viewports.
+    await t.drag(canvas, Offset(-t.getSize(canvas).width * .35, 0));
     await t.pumpAndSettle();
     expect(find.text('second.png'), findsOneWidget);
     expect(t.widget<InteractiveViewer>(canvas).transformationController!.value.isIdentity(), isTrue);

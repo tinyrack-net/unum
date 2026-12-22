@@ -478,6 +478,8 @@
   "viewerRestore": "분할 보기",
   "viewerOpenFailed": "파일을 열 수 있는 앱이 없어요. 저장 후 열어보세요.",
   "viewerRotate": "회전",
+  "editorTools": "편집 도구",
+  "viewerTools": "파일 도구",
   "viewerWrap": "줄바꿈",
   "viewerDeleted": "더 이상 사용할 수 없는 파일이에요.",
   "viewerDenied": "접근 권한이 없어요.",
