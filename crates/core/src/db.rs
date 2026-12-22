@@ -54,7 +54,7 @@ impl Db {
 
     #[cfg(test)]
     pub async fn migrate(&self) -> Result<()> {
-        Ok((if self.sqlite { &SQLITE } else { &POSTGRES }).run(&self.pool).await?)
+        migrate_pool(&self.pool, self.sqlite, None).await
     }
 
     async fn connect_to(url: &str, target: Option<i64>) -> Result<Self> {
@@ -84,15 +84,27 @@ impl Db {
             sqlx::query("PRAGMA journal_mode = WAL").execute(&pool).await?;
             sqlx::query("PRAGMA foreign_keys = ON").execute(&pool).await?;
         }
-        let migrator = if sqlite { &SQLITE } else { &POSTGRES };
-        match target {
-            None => migrator.run(&pool).await,
-            Some(version) => migrator.run_to(version, &pool).await,
-        }
-        .context("database migration failed")?;
+        migrate_pool(&pool, sqlite, target).await.context("database migration failed")?;
         info!(backend = if sqlite { "sqlite" } else { "postgres" }, "database ready");
         Ok(Self { pool, sqlite, sidebar: Default::default() })
     }
+}
+
+async fn migrate_pool(pool: &AnyPool, sqlite: bool, target: Option<i64>) -> Result<()> {
+    let migrator = if sqlite { &SQLITE } else { &POSTGRES };
+    let target = target.unwrap_or(i64::MAX);
+    if !sqlite && target >= 33 {
+        // Keep the published migration and its SQLx checksum intact. Only legacy
+        // arrays need this bridge; migration 33 drops the source columns.
+        POSTGRES.run_to(32, pool).await?;
+        let applied =
+            sqlx::query("SELECT 1 FROM _sqlx_migrations WHERE version=33").fetch_optional(pool).await?;
+        if applied.is_none() {
+            sqlx::query(include_str!("../compat/postgres_before_33.sql")).execute(pool).await?;
+        }
+    }
+    migrator.run_to(target, pool).await?;
+    Ok(())
 }
 
 /// Hides a password in a connection URL for logs and errors.
