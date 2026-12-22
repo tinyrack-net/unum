@@ -5,13 +5,19 @@ import 'source.dart';
 
 enum FileKind { image, pdf, audio, video, archive, text, code, markdown, json, table, html, svg, unknown }
 
+/// Why an [FileKind.unknown] preview cannot be shown. A format that has no
+/// renderer is unsupported regardless of its size; only a renderable format
+/// over the transfer limit is too large.
+enum PreviewUnavailable { unsupported, tooLarge }
+
 class Preview {
-  Preview(this.file, this.kind, this.data, {this.text, this.truncated = false});
+  Preview(this.file, this.kind, this.data, {this.text, this.truncated = false, this.unavailable});
   final FileSource file;
   final FileKind kind;
   final Uint8List data;
   final String? text;
   final bool truncated;
+  final PreviewUnavailable? unavailable;
   Uint8List? get original => truncated ? null : data;
 }
 
@@ -96,16 +102,24 @@ Future<Preview> loadPreview(FileSource file) async {
   final sample = await file.sample(2 * mib);
   var data = sample.data;
   final kind = identify(data, file.extension);
-  if (kind == FileKind.unknown) return Preview(file, kind, data, truncated: sample.truncated);
+  Preview unsupported() => Preview(
+    file,
+    FileKind.unknown,
+    data,
+    truncated: sample.truncated,
+    unavailable: PreviewUnavailable.unsupported,
+  );
+  if (kind == FileKind.unknown) return unsupported();
   if (const {FileKind.image, FileKind.pdf, FileKind.video, FileKind.audio, FileKind.archive}.contains(kind)) {
     if (sample.truncated) {
       final limit = (kind == FileKind.archive ? 8 : 32) * mib;
-      if ((file.size ?? 0) > limit) return Preview(file, FileKind.unknown, data, truncated: true);
+      Preview tooLarge() =>
+          Preview(file, FileKind.unknown, data, truncated: true, unavailable: PreviewUnavailable.tooLarge);
+      if ((file.size ?? 0) > limit) return tooLarge();
       final full = await file.sample(limit);
       data = full.data;
-      if (full.truncated || identify(data, file.extension) != kind) {
-        return Preview(file, FileKind.unknown, data, truncated: full.truncated);
-      }
+      if (full.truncated) return tooLarge();
+      if (identify(data, file.extension) != kind) return unsupported();
     }
     return Preview(file, kind, data);
   }
@@ -127,6 +141,6 @@ Future<Preview> loadPreview(FileSource file) async {
       truncated: sample.truncated,
     );
   } on FormatException {
-    return Preview(file, FileKind.unknown, data, truncated: sample.truncated);
+    return unsupported();
   }
 }
