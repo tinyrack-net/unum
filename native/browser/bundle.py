@@ -32,6 +32,8 @@ def required(target):
         yield cef / 'Chromium Embedded Framework'
         yield cef / 'Libraries/libcef_sandbox.dylib'
         yield cef / 'Resources/icudtl.dat'
+        for locale in ('en', 'en_GB', 'ja', 'ko'):
+            yield cef / 'Resources' / f'{locale}.lproj/locale.pak'
         for kind in ('', ' (Alerts)', ' (GPU)', ' (Plugin)', ' (Renderer)'):
             name = 'Unum Browser Helper' + kind
             yield frameworks / (name + '.app') / 'Contents/MacOS' / name
@@ -40,8 +42,10 @@ def required(target):
         notices = Path('browser')
         programs = (['bootstrap.exe', 'unum_browser.dll', 'libcef.dll', 'chrome_elf.dll']
                     if target.startswith('windows-') else ['unum-browser', 'libcef.so'])
-        for name in [*programs, 'resources.pak', 'icudtl.dat', 'v8_context_snapshot.bin', 'locales/en-US.pak']:
+        for name in [*programs, 'resources.pak', 'icudtl.dat', 'v8_context_snapshot.bin']:
             yield notices / name
+        for locale in ('en-US', 'en-GB', 'ja', 'ko'):
+            yield notices / f'locales/{locale}.pak'
     for name in ('LICENSE.txt', 'CREDITS.html'):
         yield notices / name
 

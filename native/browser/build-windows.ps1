@@ -50,6 +50,8 @@ try {
   if ($LASTEXITCODE) { throw 'Wrapper build failed' }
   & "$PSScriptRoot\build-win.cmd" $vs $arch
   if ($LASTEXITCODE) { throw 'Host build failed' }
+  python "$PSScriptRoot\pack-locales.py" Resources/locales
+  if ($LASTEXITCODE) { throw 'CEF locale selection failed' }
   New-Item -Type Directory -Path $output | Out-Null
   Copy-Item Release/* $output -Exclude *.lib,bootstrapc.exe
   Copy-Item Resources/* $output -Recurse

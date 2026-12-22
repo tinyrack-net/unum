@@ -33,9 +33,10 @@ ninja -C glue -j"${JOBS:-12}" libcef_dll_wrapper
 g++ -std=c++20 -DNDEBUG -DCEF_USE_SANDBOX -fno-rtti -fno-exceptions -Isdk \
   "$src/host.cc" glue/libcef_dll_wrapper/libcef_dll_wrapper.a \
   -Lsdk/Release -lcef -pthread -Wl,-rpath,'$ORIGIN' -o unum-browser
+python3 "$src/pack-locales.py" sdk/Resources/locales
 mkdir -p "$(dirname "$dest")"
 mkdir "$dest"
 cp -R sdk/Release/. sdk/Resources/. sdk/LICENSE.txt sdk/CREDITS.html "$dest/"
-# Remove debug sections from the packaged copy, never from the SDK cache.
-strip --strip-debug "$dest/libcef.so"
+# Remove debug and non-runtime symbols from the packaged copy, never from the SDK cache.
+strip --strip-unneeded "$dest/libcef.so"
 install -m755 unum-browser "$dest/unum-browser"
