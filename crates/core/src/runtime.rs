@@ -667,10 +667,7 @@ async fn run(
     ensure!(serde_json::to_vec(&req)?.len() <= 2 * 1024 * 1024, "snapshot too large");
     let out = tokio::time::timeout(std::time::Duration::from_secs(145), exchange(host, turn, req, s))
         .await
-        .map_err(|_| {
-            turn.conv.cancel_requests();
-            anyhow::anyhow!("live execution timed out")
-        })??;
+        .map_err(|_| anyhow::anyhow!("live execution timed out"))??;
     if let Some(error) = out.error {
         bail!("{error}")
     }

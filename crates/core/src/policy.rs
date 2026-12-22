@@ -38,6 +38,16 @@ pub fn decide(
     args: &Value,
 ) -> Decision {
     use Decision::*;
+    // Background delegation cannot sidestep existing delegation restrictions.
+    if (name == "subagent_spawn" || crate::subagents::is_control(name)) && service.is_none() {
+        let parent = if name == "subagent_spawn" { "subagent_run" } else { "subagent_spawn" };
+        let inherited = decide(p, parent, None, false, false, args);
+        return match (inherited, rule(p, name)) {
+            (Deny, _) | (_, Some(Deny)) => Deny,
+            (Ask, _) | (_, Some(Ask)) => Ask,
+            _ => Auto,
+        };
+    }
     // A remembered read stops applying if the service changes its annotations.
     if read_only
         && let Some(key) = service
@@ -111,6 +121,20 @@ pub fn decide(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn controls_cannot_relax_delegation_policy() {
+        for tool in crate::subagents::controls() {
+            let name = tool.function.name;
+            for parent in ["subagent_run", "subagent_spawn"] {
+                let mut p = Policy::default();
+                p.rules.insert(name.clone(), Decision::Auto);
+                for rule in [Decision::Ask, Decision::Deny] {
+                    p.rules.insert(parent.into(), rule);
+                    assert_eq!(decide(&p, &name, None, false, false, &Value::Null), rule);
+                }
+            }
+        }
+    }
     #[test]
     fn device_list_is_a_read_but_respects_overrides() {
         let mut p = Policy { mode: Mode::Ask, ..Default::default() };

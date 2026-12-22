@@ -341,7 +341,6 @@ pub async fn call(
             let code = match answer {
                 Ok(Some(Answer::Verification(code))) => code,
                 Err(_) => {
-                    conv.cancel_requests();
                     bail!("code request expired")
                 }
                 _ => return Ok("Code declined. Stop signing in.".into()),

@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/main.dart';
 import 'package:unum_app/src/chat/attachments.dart';
+import 'package:unum_app/src/chat/queue_panel.dart';
 import 'package:unum_app/src/chat/streaming_reply.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/demo/demo_panel.dart';
@@ -84,6 +85,9 @@ void main() {
 
     await settle();
     final row = find.byKey(const ValueKey('agent-2'));
+    expect(row, findsNothing);
+    await t.tap(find.byKey(const ValueKey('agent-history-release')));
+    await settle();
     final list = find.ancestor(of: row, matching: find.byType(Scrollable)).first;
     final position = t.state<ScrollableState>(list).position;
     position.jumpTo(position.pixels + t.getTopLeft(row).dy - 320);
@@ -108,6 +112,14 @@ void main() {
     await settle();
     expect(position.pixels, before);
     expect(opacity(), 0);
+    // The live dock offers the same inspector even far from the batch.
+    await t.tap(find.byKey(const ValueKey('agents-pill')));
+    await settle();
+    final live = find.descendant(of: find.byType(QueuePanel), matching: row);
+    await t.tap(live);
+    await settle();
+    expect(find.byType(TRSelect<String>), findsNothing);
+    expect(find.bySemanticsLabel('Stop agent'), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -147,6 +159,8 @@ void main() {
     await t.drag(find.byType(ListView), const Offset(0, -125));
     await t.pumpAndSettle();
     checkHeader();
+    await t.tap(find.byKey(const ValueKey('agent-history-batch')));
+    await t.pumpAndSettle();
     await t.tap(find.byKey(const ValueKey('agent')));
     await t.pumpAndSettle();
     checkHeader();

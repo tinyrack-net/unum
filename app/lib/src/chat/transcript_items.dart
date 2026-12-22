@@ -49,6 +49,7 @@ class _SummaryItem extends _Item {
 class _RunItem extends _Item {
   _RunItem(this.run);
   SubagentRun run;
+  bool open = false;
 }
 
 class _ToolItem extends _Item {

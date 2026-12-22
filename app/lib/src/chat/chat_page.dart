@@ -336,7 +336,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   bool _measuringComposer = false;
 
   // The scrollable extends to the bottom of the pane. Only its trailing
-  // scroll padding follows the actual editor, attachment strip and queue.
+  // scroll padding follows the actual editor, attachments, pills and open
+  // panel. The jump button sits above this box, outside the measurement,
+  // so showing it never shifts the tail or covers a trigger.
   void _measureComposer() {
     if (_measuringComposer) return;
     _measuringComposer = true;
@@ -1162,6 +1164,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final project = _project;
     final missingProject = _open == null && widget.projectId != null && project == null;
     final queue = _queue;
+    // Background runs can outlive their parent turn and span multiple batches.
+    final activeRuns = [
+      for (final item in _items.whereType<_RunItem>())
+        if (item.run.active) item.run,
+    ];
+    final conversation = _open;
+    void stopError(String message) {
+      if (mounted && _open == conversation) setState(() => _items.add(_ErrorItem(message)));
+    }
+
     final queueing = _queueing;
     final floating = !empty && !waiting && !_needsModel;
     final bottomInset = floating ? _composerHeight : 0.0;
@@ -1282,7 +1294,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           responder: this,
                           conversation: _open,
                           approval: _approvalNeeded,
-                          onStopError: (message) => setState(() => _items.add(_ErrorItem(message))),
+                          onStopError: stopError,
                           actions: _actions,
                         ),
                       ),
@@ -1345,16 +1357,28 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                                         onStop: _running && _synced && !_stopping ? _stop : null,
                                       )
                                     else ...[
-                                      if (queue.pending.isNotEmpty || queue.paused)
-                                        TRSurface(
-                                          child: QueuePanel(
-                                            key: ValueKey(_open),
-                                            running: _running,
-                                            queue: queue,
-                                            onChange: _synced && _requestingEdit == null && !secureEntry
-                                                ? (change) => _changeQueue(queue, change)
-                                                : null,
+                                      if (queue.pending.isNotEmpty || queue.paused || activeRuns.isNotEmpty)
+                                        QueuePanel(
+                                          key: ValueKey(_open),
+                                          running: _running,
+                                          queue: queue,
+                                          activeCount: activeRuns.length,
+                                          awaitingApproval: activeRuns.any(
+                                            (r) => r.status == 'waiting_for_approval',
                                           ),
+                                          agents: activeRuns.isEmpty
+                                              ? null
+                                              : _AgentTasks(
+                                                  session: widget.session,
+                                                  conversation: conversation,
+                                                  approval: _approvalNeeded,
+                                                  runs: activeRuns,
+                                                  live: true,
+                                                  onStopError: stopError,
+                                                ),
+                                          onChange: _synced && _requestingEdit == null && !secureEntry
+                                              ? (change) => _changeQueue(queue, change)
+                                              : null,
                                         ),
                                       TRInlineSuggestions<ChatCommand>(
                                         controller: _commands,

@@ -1818,6 +1818,14 @@
       }
     }
   },
+  "agentsActive": "Subagents · {count} active",
+  "@agentsActive": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
   "agentsSummary": "Subagents · {summary}",
   "@agentsSummary": {
     "placeholders": {

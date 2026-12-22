@@ -48,6 +48,12 @@ macro_rules! interrupted_ids {
     };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recovery {
+    Foreground,
+    DetachedOnly,
+}
+
 impl ConversationRepository {
     pub(super) async fn interrupted(&self) -> Result<Vec<String>> {
         Ok(sqlx::query_scalar(interrupted_ids!()).fetch_all(&self.0.pool).await?)
@@ -56,10 +62,10 @@ impl ConversationRepository {
     pub(super) async fn load(
         &self,
         id: Uuid,
-    ) -> Result<Option<(Stored, entries::Progress, ConversationActivity, bool)>> {
+    ) -> Result<Option<(Stored, entries::Progress, ConversationActivity, Option<Recovery>)>> {
         let mut tx = self.0.pool.begin().await?;
         let Some(row) = sqlx::query(
-            "SELECT id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity FROM conversations WHERE id=$1 AND archived_at IS NULL",
+            "SELECT id, title, created_at, updated_at, history_count, item_count, project_id, scheduled, running, usage, activity, background_reports FROM conversations WHERE id=$1 AND archived_at IS NULL",
         )
         .bind(id.to_string())
         .fetch_optional(&mut *tx)
@@ -68,10 +74,18 @@ impl ConversationRepository {
         tx.commit().await?;
         let status = activity_from(&row, id)?;
         // Old records can contain an unfinished delegation even without the running bit.
-        let mut interrupted = row.try_get::<i64, _>("running")? != 0;
+        let running = row.try_get::<i64, _>("running")?;
+        let mut interrupted = running != 0;
+        // A detached-only crash must not turn an already completed parent
+        // into an interrupted, resumable turn or increment its unread badge.
+        let recovery = if running == 2 { Recovery::DetachedOnly } else { Recovery::Foreground };
         for (index, item) in stored.items.iter_mut().enumerate() {
             match item {
-                TranscriptItem::Tool { name, ok: None, .. } if name == "subagent_run" => interrupted = true,
+                TranscriptItem::Tool { name, ok: None, .. }
+                    if matches!(name.as_str(), "subagent_run" | "subagent_spawn") =>
+                {
+                    interrupted = true
+                }
                 TranscriptItem::Subagent { run } if run.status.active() => {
                     run.status = unum_proto::subagents::Status::Interrupted;
                     run.finished_at = Some(now());
@@ -82,9 +96,9 @@ impl ConversationRepository {
             }
         }
         if interrupted {
-            stored.interrupt(&mut progress);
+            stored.interrupt(&mut progress, recovery);
         }
-        Ok(Some((stored, progress, status, interrupted)))
+        Ok(Some((stored, progress, status, interrupted.then_some(recovery))))
     }
 
     pub(super) async fn list(&self) -> Result<Vec<ConversationSummary>> {

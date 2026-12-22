@@ -185,50 +185,44 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     WidgetsBinding.instance.addPostFrameCallback(afterLayout);
   }
 
-  Widget _batchCard(List<_RunItem> children) => Builder(
-    builder: (host) {
-      final runs = children.map((child) => child.run).toList();
-      final conversation = widget.conversation;
-      final session = widget.session;
-      final approval = widget.approval;
-      return SubagentList(
-        key: ValueKey(runs.first.batch),
+  Widget _batchCard(List<_RunItem> children) {
+    final runs = children.map((child) => child.run).toList();
+    final active = runs.where((r) => r.active).length;
+    final status = active > 0
+        ? TRChatToolStatus.running
+        : runs.any((r) => r.status == 'failed')
+        ? TRChatToolStatus.failed
+        : runs.any((r) => r.status != 'completed')
+        ? TRChatToolStatus.denied
+        : TRChatToolStatus.succeeded;
+    final l = context.l10n;
+    return TRChatToolDisclosure(
+      key: ValueKey('agent-history-${runs.first.batch}'),
+      compact: true,
+      icon: LucideIcons.bot,
+      label: l.agentsSummary('${runs.length - active}/${runs.length}'),
+      status: status,
+      statusLabel: switch (status) {
+        TRChatToolStatus.running => l.chatRunning,
+        TRChatToolStatus.failed => l.chatFailed,
+        TRChatToolStatus.denied => l.chatCancelled,
+        TRChatToolStatus.succeeded => l.chatDone,
+      },
+      open: children.first.open,
+      onOpenChange: (open) {
+        _inspectActivity(open);
+        setState(() => children.first.open = open);
+      },
+      details: _AgentTasks(
+        session: widget.session,
+        conversation: widget.conversation,
+        approval: widget.approval,
         runs: runs,
-        onSelect: (run) {
-          if (conversation == null && widget.responder != null) return;
-          FocusScope.of(host).unfocus();
-          showWorkspacePanel(
-            host,
-            (close, toggle, expanded) => _Inspector(
-              key: ValueKey(run.id),
-              session: session,
-              conversation: conversation,
-              runs: runs,
-              initial: run,
-              approval: approval,
-              close: close,
-              toggle: toggle,
-              expanded: expanded,
-            ),
-          );
-        },
-        onStopAll: widget.responder == null
-            ? null
-            : () async {
-                try {
-                  await Future.wait([
-                    for (final r in runs)
-                      if (r.active) api.stopSubagent(r.id),
-                  ]);
-                } on ApiException catch (e) {
-                  if (mounted && widget.conversation == conversation) {
-                    widget.onStopError?.call(e.message);
-                  }
-                }
-              },
-      );
-    },
-  );
+        live: widget.responder != null,
+        onStopError: widget.onStopError,
+      ),
+    );
+  }
 
   Widget _selectable(Widget child) {
     Widget wrap(Widget content) => SelectionArea(

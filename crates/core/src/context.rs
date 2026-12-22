@@ -171,6 +171,11 @@ impl<'a> Manager<'a> {
         let tokenizer = self.tokenizer;
         let (offset, summary, mut messages, mut costs) = conv.cost_snapshot(tokenizer, prepare);
         for message in &mut messages {
+            // Keep a distinct persisted role for branching and resume. All providers
+            // accept untrusted input in the user channel, never as system text.
+            if message.role == "subagent_report" {
+                message.role = "user".into();
+            }
             if message.images.is_empty() {
                 continue;
             }

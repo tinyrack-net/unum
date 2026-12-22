@@ -139,11 +139,13 @@ impl State {
 
     pub(super) fn sidebar_status(&self) -> ConversationActivity {
         let mut status = self.status;
-        if self.activity.is_none() {
-            return status;
-        }
-        let state =
-            if self.waiting.is_empty() { ConversationState::Running } else { ConversationState::Waiting };
+        let state = if !self.waiting.is_empty() {
+            ConversationState::Waiting
+        } else if self.activity.is_some() || !self.background.is_empty() {
+            ConversationState::Running
+        } else {
+            ConversationState::Idle
+        };
         if state != status.state {
             status.state = state;
             status.revision += 1;
