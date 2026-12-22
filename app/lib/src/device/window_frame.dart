@@ -1,8 +1,14 @@
+import '../action_roles.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:flutter/foundation.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+
+import '../shell_layout.dart';
+import '../control_sizes.dart';
+
 import 'package:window_manager/window_manager.dart' as wm;
 
 /// Native macOS chrome shares the first pane header; other desktops use a separate row.
@@ -133,13 +139,13 @@ class UnumTitleBar extends StatelessWidget {
     Widget button(String label, IconData icon, VoidCallback action) => TRIconButton(
       label: label,
       icon: Icon(icon),
-      appearance: TRAppearance.ghost,
-      uiSize: TRUiSize.sm,
+      appearance: AppAction.auxiliary,
+      uiSize: UnumSize.desktopChrome,
       onPressed: action,
     );
     return TRWindowFrameTitleBar(
       child: Row(
-        spacing: TRSpacing.extraSmall,
+        spacing: TRLayoutGap.toolbar,
         children: [
           Expanded(
             child: wm.DragToMoveArea(
@@ -187,15 +193,10 @@ class WindowPane extends StatelessWidget {
   static bool integrated(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_MacFrame>()?.controls ?? false;
 
-  // AppKit's unified toolbar extends through x=79 pt on macOS 27.
-  // Align the following control to the same window coordinate, even when
-  // the shell switches from a compact sidebar header to a wide chat header.
   static Widget leading(Widget control, {required double paneWidth}) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      SizedBox(
-        width: TRSpacing.fourExtraLarge + TRSpacing.extraLarge - TRPaneHeader.inlineInsetFor(paneWidth),
-      ),
+      SizedBox(width: ShellLayout.macLeadingSpace(paneWidth)),
       control,
     ],
   );

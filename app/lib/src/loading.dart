@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'l10n/localization.dart';
+import 'text_roles.dart';
 
 /// One announcement per pending region, no focus targets or fake actions.
 class LoadingRegion extends StatelessWidget {
@@ -66,12 +67,9 @@ class LoadingField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final size = TRUiDensityScope.resolveSize(context, null);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      spacing: TRSpacing.small,
+    return TRFlowColumn.related(
       children: [
-        if (label != null) TRText(label!, variant: TRTextVariant.label),
+        if (label != null) AppText.label(label!),
         SizedBox(
           height: TRControlMetrics.multilineHeightOf(size, lines),
           child: const TRSkeleton(shape: TRSkeletonShape.rectangle),
@@ -101,16 +99,16 @@ class LoadingIdentities extends StatelessWidget {
     children: [
       for (var i = 0; i < count; i++)
         Row(
-          spacing: TRSpacing.medium,
+          spacing: TRLayoutGap.group,
           children: [
             icon,
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: TRSpacing.extraSmall,
+                spacing: TRLayoutGap.caption,
                 children: [
                   Row(
-                    spacing: TRSpacing.small,
+                    spacing: TRLayoutGap.inline,
                     children: [
                       Expanded(flex: 2, child: LoadingLine(i.isEven ? .65 : .85)),
                       const Expanded(child: LoadingLine(.8)),
@@ -170,7 +168,7 @@ class LoadingRows extends StatelessWidget {
           leading: leading,
           label: statusBadge
               ? Row(
-                  spacing: TRSpacing.small,
+                  spacing: TRLayoutGap.inline,
                   children: [
                     Flexible(child: LoadingLine(width)),
                     const LoadingSlot(TRBadge(child: Text(''))),

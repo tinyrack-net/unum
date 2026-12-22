@@ -1,3 +1,5 @@
+import '../command_lane.dart';
+import '../action_roles.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
@@ -13,6 +15,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import '../session.dart';
 import '../loading.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 
 class PermissionModePicker extends StatelessWidget {
@@ -42,10 +45,10 @@ class PermissionModePicker extends StatelessWidget {
             value: id,
             label: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: TRSpacing.extraSmall,
+              spacing: TRLayoutGap.caption,
               children: [
                 TRText(name, weight: TRTextWeight.medium),
-                TRText(help, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+                AppText.support(help),
               ],
             ),
           ),
@@ -66,7 +69,7 @@ class PolicySettings extends StatefulWidget {
 
 // Both settings screens save the same versioned document. Never optimistically
 // display a grant: a concurrent edit or failed write must leave the old value.
-mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
+mixin _PolicyEditor<T extends StatefulWidget> on State<T>, CommandLane<T>, LiveResources<T> {
   Map<String, List<(String, String)>> get _groups => {
     context.l10n.policyFilesWorkspaces: [
       ('env_exec', context.l10n.policyRunCommands),
@@ -126,13 +129,13 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
 
   AppSession get session;
   ToolPolicy? policy;
-  bool saving = false;
+  int _generation = 0;
   String? error;
   @override
   void initState() {
     super.initState();
     watchResources(session, {'policy'}, () async {
-      if (saving || _loading) throw const RetryResource();
+      if (commandBusy || _loading) throw const RetryResource();
       await loadPolicy();
       if (error != null) throw const RetryResource();
     });
@@ -141,36 +144,42 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
 
   bool _loading = false;
   Future<void> loadPolicy() async {
-    if (_loading) return;
+    if (_loading || commandBusy) return;
     _loading = true;
     policy ??= session.queries.peek(Queries.policy);
     if (error != null) setState(() => error = null);
+    final generation = _generation;
     try {
-      final previous = policy;
       final p = await session.queries.fetch(Queries.policy);
-      if (mounted && policy == previous) {
+      if (mounted && generation == _generation) {
         setState(() {
           policy = p;
           error = null;
         });
       }
     } on ApiException catch (e) {
+      if (!mounted || generation != _generation) return;
       if (e.unauthorized) {
         await session.unauthorized();
         return;
       }
-      if (mounted) setState(() => error = e.message);
+      setState(() => error = e.message);
     } finally {
       _loading = false;
     }
   }
 
-  Future<void> save(ToolPolicy next) async {
-    if (saving) return;
-    setState(() => saving = true);
+  Future<void> save(ToolPolicy next) => runCommand(() async {
+    final queries = session.queries;
     try {
       final saved = await session.api.savePolicy(next);
-      if (mounted) setState(() => policy = saved);
+      queries.invalidate([Queries.policy]);
+      if (mounted) {
+        setState(() {
+          policy = saved;
+          error = null;
+        });
+      }
     } on ApiException catch (e) {
       if (e.unauthorized) {
         await session.unauthorized();
@@ -181,10 +190,8 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
           variant: TRStatusVariant.danger,
         );
       }
-    } finally {
-      if (mounted) setState(() => saving = false);
     }
-  }
+  }, onStart: () => _generation++);
 
   Widget get loadError =>
       SettingsErrorState(error!, title: context.l10n.policyCouldNotLoadPermissions, retry: loadPolicy);
@@ -195,7 +202,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
     final value = p.rules[key] ?? (readOnly ? p.rules[remembered] : null) ?? 'inherit';
     return TRSelect<String>.controlled(
       presentation: TRSelectPresentation.adaptive(context),
-      enabled: !saving,
+      enabled: !commandBusy,
       label: label,
       items: [
         TRSelectItem(value: 'inherit', label: context.l10n.policyUseDefault),
@@ -203,7 +210,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
       ],
       value: value,
       onValueChange: (v) {
-        if (v == null || saving || v == value) return;
+        if (v == null || commandBusy || v == value) return;
         final rules = {...p.rules}
           ..remove(key)
           ..remove(remembered);
@@ -220,11 +227,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
     return _ruleLayout(
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          TRText(label),
-          if (description != null)
-            TRText(description, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-        ],
+        children: [TRText(label), if (description != null) AppText.support(description)],
       ),
       Semantics(label: label, child: select),
     );
@@ -233,14 +236,10 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
   Widget _ruleLayout(Widget text, Widget control) => LayoutBuilder(
     builder: (context, c) {
       if (c.maxWidth < TRMeasurements.inlinePanelWidth) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.small,
-          children: [text, control],
-        );
+        return TRFlowColumn.related(mainAxisSize: MainAxisSize.max, children: [text, control]);
       }
       return Row(
-        spacing: TRSpacing.medium,
+        spacing: TRLayoutGap.group,
         children: [
           Expanded(child: text),
           SizedBox(width: TRMeasurements.measureMd, child: control),
@@ -250,7 +249,7 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
   );
 }
 
-class _PolicySettingsState extends State<PolicySettings> with LiveResources, _PolicyEditor {
+class _PolicySettingsState extends State<PolicySettings> with CommandLane, LiveResources, _PolicyEditor {
   @override
   AppSession get session => widget.session;
 
@@ -286,7 +285,7 @@ class _PolicySettingsState extends State<PolicySettings> with LiveResources, _Po
             description: context.l10n.policyAppliesToAllChatsChangesSaveAutomatically,
             child: PermissionModePicker(
               value: p?.mode,
-              disabled: p == null || saving,
+              disabled: p == null || commandBusy,
               onChanged: (v) {
                 if (p != null && v != p.mode) save(p.change(mode: v));
               },
@@ -305,15 +304,10 @@ class _PolicySettingsState extends State<PolicySettings> with LiveResources, _Po
                         ? context.l10n.policyAdvancedPermissions
                         : context.l10n.policyExceptionCount(p.rules.length),
                   ),
-                  content: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: TRSpacing.large,
+                  content: TRFlowColumn.sections(
+                    mainAxisSize: MainAxisSize.max,
                     children: [
-                      TRText(
-                        context.l10n.policyExceptionsDescription,
-                        variant: TRTextVariant.bodySm,
-                        color: TRTextColor.muted,
-                      ),
+                      AppText.support(context.l10n.policyExceptionsDescription),
                       for (final group in _groups.entries)
                         Section(
                           title: group.key,
@@ -337,8 +331,8 @@ class _PolicySettingsState extends State<PolicySettings> with LiveResources, _Po
                       Align(
                         alignment: AlignmentDirectional.centerStart,
                         child: TRButton(
-                          appearance: TRAppearance.outline,
-                          onPressed: saving || (p.mode == 'auto' && p.rules.isEmpty) ? null : _reset,
+                          appearance: AppAction.alternative,
+                          onPressed: commandBusy || (p.mode == 'auto' && p.rules.isEmpty) ? null : _reset,
                           child: Text(context.l10n.policyResetAction),
                         ),
                       ),
@@ -361,7 +355,8 @@ class ServicePermissions extends StatefulWidget {
   State<ServicePermissions> createState() => _ServicePermissionsState();
 }
 
-class _ServicePermissionsState extends State<ServicePermissions> with LiveResources, _PolicyEditor {
+class _ServicePermissionsState extends State<ServicePermissions>
+    with CommandLane, LiveResources, _PolicyEditor {
   @override
   AppSession get session => widget.session;
 

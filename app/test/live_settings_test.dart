@@ -23,6 +23,13 @@ class _Session extends AppSession {
   @override
   final _Api api = _Api();
 
+  int disableCalls = 0;
+  @override
+  Future<void> setDeveloper(bool enabled) async {
+    disableCalls++;
+    throw const ApiException(503, 'Disable failed');
+  }
+
   void emit(int version) => activity.accept({
     'type': version == 0 ? 'snapshot' : 'resources_changed',
     'activities': [],
@@ -130,6 +137,23 @@ void main() {
     await t.pumpAndSettle();
     expect(t.widget<ChatMarkdown>(find.byType(ChatMarkdown)).data, 'preview 3');
     expect(find.byIcon(LucideIcons.refreshCw), findsNothing);
+  });
+
+  testWidgets('developer toggle failure does not replace the preview retry or replay the toggle', (t) async {
+    final s = await _mount(t, (s) => DeveloperPage(session: s));
+    final l = t.element(find.byType(DeveloperPage)).l10n;
+    await t.tap(find.text(l.developerHint));
+    await t.pumpAndSettle();
+    expect(find.text('Disable failed'), findsOneWidget);
+    expect(find.text('Unavailable'), findsOneWidget);
+    await t.ensureVisible(find.text('Retry'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Retry'));
+    await t.pumpAndSettle();
+    expect(s.api.previews, 2);
+    expect(s.disableCalls, 1);
+    expect(find.text('Disable failed'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
   });
 
   testWidgets('instructions refresh clean text but not a draft begun during a read', (t) async {

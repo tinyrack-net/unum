@@ -1,9 +1,13 @@
+import '../resource_actions.dart';
+import '../action_roles.dart';
+
 import 'package:go_router/go_router.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
+import '../command_lane.dart';
 import '../core_client.dart';
 import '../editor.dart';
 import '../live_resources.dart';
@@ -15,6 +19,7 @@ import '../router.dart';
 import '../session.dart';
 import '../demo/demo_session.dart';
 import '../settings_framework.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 import 'mcp_editor.dart';
 import 'policy_page.dart';
@@ -22,14 +27,10 @@ import 'settings_page.dart' show SettingsCategory, SettingsUp;
 
 /// Shared reads and writes for the list and the detail page. Internet services
 /// live on the server; commands live in the environment that runs them.
-mixin _McpData<T extends StatefulWidget> on State<T>, LiveResources<T> {
-  AppSession get session;
+mixin _McpData<T extends StatefulWidget> on State<T>, CommandLane<T>, ResourceActions<T>, LiveResources<T> {
   CoreApi get api => session.api;
   List<McpServerInfo>? servers;
   List<EnvInfo>? envs;
-  String? error;
-  final busy = <String>{};
-
   List<McpEntry>? get entries {
     final s = servers, e = envs;
     return s == null || e == null ? null : mcpEntries(s, e);
@@ -39,69 +40,31 @@ mixin _McpData<T extends StatefulWidget> on State<T>, LiveResources<T> {
     envs = session.queries.peek(Queries.envs);
     servers = session.queries.peek(Queries.mcpServers);
     watchResources(session, {'mcp', 'envs'}, () async {
-      if (busy.isNotEmpty || _loading) throw const RetryResource();
+      if (commandBusy || refreshing) throw const RetryResource();
       await load();
-      if (error != null) throw const RetryResource();
+      if (readFailed) throw const RetryResource();
     });
     load();
   }
 
-  Future<void> guard(Future<void> Function() f) async {
-    try {
-      await f();
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await session.unauthorized();
-        return;
-      }
-      if (mounted) setState(() => error = e.message);
-    }
-  }
-
-  int _readVersion = 0;
-  bool _loading = false;
-  Future<void> load() async {
-    if (error != null) setState(() => error = null);
-    final version = ++_readVersion;
-    _loading = true;
-    try {
-      await Future.wait([
-        guard(() async {
-          final rows = await session.queries.fetch(Queries.envs);
-          if (mounted && version == _readVersion) setState(() => envs = rows);
-        }),
-        guard(() async {
-          final rows = await session.queries.fetch(Queries.mcpServers);
-          if (mounted && version == _readVersion) setState(() => servers = rows);
-        }),
-        loadMore(version),
-      ]);
-    } finally {
-      if (version == _readVersion) _loading = false;
-    }
-    if (mounted && version == _readVersion) loaded();
-  }
-
+  Future<void> load() => refreshParts((version) async {
+    await Future.wait([
+      readPart(version, () => session.queries.fetch(Queries.envs), (value) => envs = value),
+      readPart(version, () => session.queries.fetch(Queries.mcpServers), (value) => servers = value),
+      loadMore(version),
+    ]);
+    if (current(version)) loaded();
+  });
   Future<void> loadMore(int version) async {}
-  bool current(int version) => mounted && version == _readVersion;
   void loaded() {}
+  Future<void> reload() => reconcile(load);
 
-  Future<void> run(String id, Future<void> Function() f) async {
-    if (!mounted || busy.contains(id)) return;
-    setState(() {
-      busy.add(id);
-      error = null;
-    });
-    try {
-      await guard(() async {
-        await f();
-        session.queries.invalidate([Queries.envs, Queries.mcpServers]);
-        if (mounted) await load();
-      });
-    } finally {
-      if (mounted) setState(() => busy.remove(id));
-    }
-  }
+  Future<bool> run(String id, Future<void> Function() f) => writeResource(id, () async {
+    await f();
+    if (!mounted) return;
+    session.queries.invalidate([Queries.envs, Queries.mcpServers]);
+    await load();
+  });
 
   Future<void> setEnabled(McpEntry e, bool on) => run(e.id, () async {
     if (e.server case final s?) {
@@ -129,16 +92,19 @@ mixin _McpData<T extends StatefulWidget> on State<T>, LiveResources<T> {
 
   Future<void> signIn(McpEntry e) => run(e.id, () async => signInMcp(api, e.server!.id));
 
-  Future<void> replaceToken(McpEntry e) async {
-    final ok = await showTREditor<bool>(
-      context: context,
-      builder: (_) => _TokenDialog(api: api, server: e.server!),
-    );
-    if (ok == true && mounted) {
+  Future<void> replaceToken(McpEntry e) => writeResource(
+    e.id,
+    () async {
       session.queries.invalidate([Queries.mcpServers]);
       await load();
-    }
-  }
+    },
+    confirm: () async =>
+        await showTREditor<bool>(
+          context: context,
+          builder: (_) => _TokenDialog(api: api, server: e.server!),
+        ) ==
+        true,
+  );
 }
 
 String mcpLocation(AppLocalizations l, McpEntry e) {
@@ -174,11 +140,14 @@ class McpSettings extends StatefulWidget {
   State<McpSettings> createState() => _McpSettingsState();
 }
 
-class _McpSettingsState extends State<McpSettings> with LiveResources, _McpData {
+class _McpSettingsState extends State<McpSettings>
+    with CommandLane, ResourceActions, LiveResources, _McpData {
   @override
   AppSession get session => widget.session;
   String? _access;
-  bool _changingAccess = false;
+  static final _accessKey = Object();
+  int _accessVersion = 0;
+  bool get _changingAccess => commandActive(_accessKey);
   final _search = TextEditingController();
   bool _searching = false;
   String _query = '';
@@ -199,25 +168,27 @@ class _McpSettingsState extends State<McpSettings> with LiveResources, _McpData 
 
   @override
   Future<void> loadMore(int version) {
-    final before = _access;
-    return guard(() async {
-      final access = await session.queries.fetch(Queries.mcpAccess);
-      if (current(version) && !_changingAccess && _access == before) setState(() => _access = access);
-    });
+    final before = _accessVersion;
+    bool valid() => !_changingAccess && _accessVersion == before;
+    return readPart(
+      version,
+      () => session.queries.fetch(Queries.mcpAccess),
+      (value) => _access = value,
+      valid: valid,
+    );
   }
 
   @override
   void loaded() => session.onScenario(context, 'mcp.filter', () => setState(() => _filter = 'attention'));
 
-  Future<void> _setAccess(String access) => guard(() async {
-    if (_changingAccess) return;
-    setState(() => _changingAccess = true);
-    try {
-      await api.setMcpAccess(access);
-      if (mounted) setState(() => _access = access);
-    } finally {
-      if (mounted) setState(() => _changingAccess = false);
-    }
+  Future<void> _setAccess(String access) => writeResource(_accessKey, () async {
+    await api.setMcpAccess(access);
+    if (!mounted) return;
+    session.queries.invalidate([Queries.mcpAccess]);
+    setState(() {
+      _accessVersion++;
+      _access = access;
+    });
   });
 
   void _add() => context.go(Routes.detail(SettingsCategory.mcp, 'new'));
@@ -254,8 +225,8 @@ class _McpSettingsState extends State<McpSettings> with LiveResources, _McpData 
       label: badge == null
           ? Text(e.title)
           : Wrap(
-              spacing: TRSpacing.small,
-              runSpacing: TRSpacing.extraSmall,
+              spacing: TRLayoutGap.inline,
+              runSpacing: TRLayoutGap.caption,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(e.title),
@@ -265,7 +236,7 @@ class _McpSettingsState extends State<McpSettings> with LiveResources, _McpData 
       description: Text(description, maxLines: 1, overflow: TextOverflow.ellipsis),
       disclosure: false,
       onPressed: () => context.go(Routes.detail(SettingsCategory.mcp, e.id)),
-      trailing: busy.contains(e.id)
+      trailing: commandActive(e.id)
           ? const TRSpinner()
           : TRSwitch(
               checked: e.enabled,
@@ -289,12 +260,13 @@ class _McpSettingsState extends State<McpSettings> with LiveResources, _McpData 
     };
     if (!filters.containsKey(_filter)) _filter = 'all';
     final shown = all?.where(_matches).toList();
+    final create = CollectionCreate(l.mcpAddServer, _add);
     return SettingsPage(
-      pattern: Collection(create: (label: l.mcpAddServer, invoke: _add)),
+      pattern: Collection(create: create),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.mcp),
       error: error,
-      retry: load,
+      retry: reload,
       tools: BrowseTools(
         controller: _search,
         placeholder: l.mcpSearch,
@@ -322,7 +294,7 @@ class _McpSettingsState extends State<McpSettings> with LiveResources, _McpData 
             trailing: loadingSwitch,
           ),
           empty: all == null || all.isEmpty
-              ? SettingsEmptyState.action(l.mcpAddServer, description: l.mcpNoServersYet, onPressed: _add)
+              ? create.empty(description: l.mcpNoServersYet)
               : SettingsEmptyState(l.mcpNoMatches),
           content: (rows) => [
             TRSettingsGroup(children: [for (final e in rows) _row(e)]),
@@ -374,7 +346,7 @@ class McpDetail extends StatefulWidget {
   State<McpDetail> createState() => _McpDetailState();
 }
 
-class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
+class _McpDetailState extends State<McpDetail> with CommandLane, ResourceActions, LiveResources, _McpData {
   @override
   AppSession get session => widget.session;
   LocalMcpConfig? _config;
@@ -393,6 +365,7 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
       final config = await api.envMcp(local.$1);
       if (current(version)) setState(() => _config = config);
     } on ApiException catch (e) {
+      if (!current(version)) return;
       // Offline or older environments still show their last known state.
       if (e.unauthorized) await session.unauthorized();
       if (current(version)) setState(() => _config = null);
@@ -402,24 +375,26 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
   McpEntry? get _entry => entries?.where((e) => e.id == widget.id).firstOrNull;
 
   Future<void> _remove(McpEntry e) async {
-    await run(e.id, () async {
+    final removed = await run(e.id, () async {
       if (e.server case final s?) {
         await api.deleteMcp(s.id);
       } else {
         await api.updateEnvMcp(e.env!.name, remove: [e.name]);
       }
     });
-    if (mounted && error == null) context.go(Routes.settingsCategory(SettingsCategory.mcp));
+    if (removed && mounted && widget.id == e.id && !readFailed) {
+      context.go(Routes.settingsCategory(SettingsCategory.mcp));
+    }
   }
 
   /// One sentence and at most one action for the current state.
   Widget? _status(McpEntry e) {
     final l = context.l10n;
-    final working = busy.contains(e.id);
+    final working = commandActive(e.id);
     TRButton action(String label, IconData icon, VoidCallback onPressed) => TRButton(
-      appearance: TRAppearance.outline,
+      appearance: AppAction.alternative,
       leading: Icon(icon),
-      loading: working,
+      loading: commandRunning(e.id),
       onPressed: working ? null : onPressed,
       child: Text(label),
     );
@@ -442,16 +417,13 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
         return TRAlert(
           variant: TRStatusVariant.danger,
           title: Text(l.mcpCouldNotConnect),
-          description: Column(
+          description: TRFlowColumn.related(
+            mainAxisSize: MainAxisSize.max,
             crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: TRSpacing.small,
             children: [
               Text(sentence),
               if (raw.isNotEmpty)
-                TRDisclosureButton(
-                  label: Text(l.mcpShowDetails),
-                  content: TRText.selectable(raw, variant: TRTextVariant.code),
-                ),
+                TRDisclosureButton(label: Text(l.mcpShowDetails), content: AppText.selectableCode(raw)),
             ],
           ),
           actions: [if (e.manageable) action(l.mcpTryAgain, LucideIcons.refreshCw, () => retry(e))],
@@ -472,10 +444,8 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
 
   List<Widget> _connection(McpEntry e) {
     final l = context.l10n;
-    Widget info(String label, String value) => TRNavigationRow.staticContent(
-      label: Text(label),
-      description: TRText.selectable(value, variant: TRTextVariant.bodySm),
-    );
+    Widget info(String label, String value) =>
+        TRNavigationRow.staticContent(label: Text(label), description: AppText.selectableDetail(value));
     if (e.server case final s?) {
       return [
         info(l.mcpWhere, l.mcpInternet),
@@ -552,7 +522,7 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
         leading: widget.leading,
         heading: SettingsHeading.secondary(McpEntry.parseId(widget.id)?.$2 ?? l.settingsMcp),
         error: error,
-        retry: load,
+        retry: reload,
         children: [
           if (loading)
             const LoadingRegion(
@@ -575,7 +545,7 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
       leading: widget.leading,
       heading: SettingsHeading.secondary(e.title),
       error: error,
-      retry: load,
+      retry: reload,
       children: [
         ?status,
         TRSettingsGroup(
@@ -584,7 +554,7 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
               label: Text(l.mcpUseService),
               description: Text(l.mcpUseServiceHint),
               checked: e.enabled,
-              onChanged: !e.manageable || busy.contains(e.id) ? null : (v) => setEnabled(e, v),
+              onChanged: !e.manageable || commandActive(e.id) ? null : (v) => setEnabled(e, v),
             ),
           ],
         ),
@@ -603,7 +573,7 @@ class _McpDetailState extends State<McpDetail> with LiveResources, _McpData {
         Section.list(title: l.mcpConnection, children: _connection(e)),
         if (e.manageable && (_config?.writable ?? true))
           SettingsDangerZone(
-            busy: busy.contains(e.id),
+            busy: commandActive(e.id),
             actions: [
               (
                 label: l.commonRemove,
@@ -630,10 +600,8 @@ class _TokenDialog extends StatefulWidget {
   State<_TokenDialog> createState() => _TokenDialogState();
 }
 
-class _TokenDialogState extends State<_TokenDialog> {
+class _TokenDialogState extends State<_TokenDialog> with CommandLane, EditorSubmission {
   final _token = TextEditingController();
-  String? _error;
-  bool _busy = false;
 
   @override
   void dispose() {
@@ -642,24 +610,17 @@ class _TokenDialogState extends State<_TokenDialog> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final s = await widget.api.setMcpToken(widget.server.id, _token.text.trim());
-      if (!mounted) return;
-      _token.clear();
-      if (s.status != 'connected') {
-        throw ApiException(0, s.lastError ?? currentMessages.requestTheTokenWasNotAccepted);
-      }
-      if (mounted) Navigator.pop(context, true);
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
+  @override
+  String? validateSubmission() =>
+      _token.text.trim().isEmpty ? context.l10n.requestRequiredField(context.l10n.mcpToken) : null;
+
+  @override
+  Future<void> writeSubmission() async {
+    final server = await widget.api.setMcpToken(widget.server.id, _token.text.trim());
+    if (!mounted) return;
+    _token.clear();
+    if (server.status != 'connected') {
+      throw ApiException(0, server.lastError ?? currentMessages.requestTheTokenWasNotAccepted);
     }
   }
 
@@ -676,18 +637,13 @@ class _TokenDialogState extends State<_TokenDialog> {
           autofocus: true,
           helperText: context.l10n.mcpSavedInTheVaultItIsNever,
           onEditingComplete: _token.clearComposing,
-          onSubmitted: (_) => _submit(),
+          onSubmitted: (_) => submit(),
         ),
-        if (_error != null) ErrorAlert(_error!),
+        if (submissionError case final message?) ErrorAlert(message),
       ],
     ),
-    busy: _busy,
+    busy: submitting,
     fields: {_token: ''},
-    primaryAction: TRButton(
-      intent: TRIntent.primary,
-      loading: _busy,
-      onPressed: _busy ? null : _submit,
-      child: Text(context.l10n.commonSave),
-    ),
+    primaryAction: submitAction(context.l10n.commonSave),
   );
 }

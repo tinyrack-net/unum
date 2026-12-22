@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -23,7 +25,7 @@ class UpdatePrompt extends StatelessWidget {
       }),
       actions: [
         TRButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           onPressed: () => Navigator.pop(context, false),
           child: Text(l.updateLater),
         ),

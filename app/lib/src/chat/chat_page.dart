@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+import '../control_sizes.dart';
 import '../queries.dart';
 import '../device/window_frame.dart';
 
@@ -26,7 +28,6 @@ import '../pages/settings_page.dart' show SettingsCategory;
 import '../session.dart';
 import '../demo/demo_files.dart';
 import '../demo/demo_session.dart';
-import '../widgets.dart' show secondaryActionSize;
 import '../loading.dart';
 import 'activity.dart';
 import 'subagent_list.dart';
@@ -35,6 +36,7 @@ import 'attachments.dart';
 import 'drafts.dart';
 import 'edit_message.dart';
 import '../files/viewer.dart';
+import '../text_roles.dart';
 import 'context_meter.dart';
 import 'context_state.dart';
 
@@ -45,6 +47,7 @@ import 'package:flutter/services.dart' show HardwareKeyboard;
 
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, KeyEvent;
 
+import 'chat_layout.dart';
 import 'chat_markdown.dart';
 import 'streaming_reply.dart';
 import 'frame_buffer.dart';
@@ -1209,7 +1212,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           ),
           !widget.fromSearch && TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
               ? TRIconButton(
-                  appearance: TRAppearance.ghost,
+                  appearance: AppAction.auxiliary,
                   label: context.l10n.commonSearch,
                   icon: const Icon(LucideIcons.search),
                   onPressed: () => HomeShell.search(context),
@@ -1249,11 +1252,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                         ? Center(
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
-                              spacing: TRSpacing.medium,
+                              spacing: TRLayoutGap.group,
                               children: [
                                 TRText(context.l10n.setupChatHint),
                                 TRButton(
-                                  intent: TRIntent.primary,
+                                  intent: AppAction.commit,
                                   onPressed: () =>
                                       context.go(Routes.settingsCategory(SettingsCategory.model)),
                                   child: Text(context.l10n.setupModel),
@@ -1529,7 +1532,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           description: Text(context.l10n.chatRepeatWarning),
           actions: [
             TRButton(
-              appearance: TRAppearance.ghost,
+              appearance: AppAction.cancel,
               onPressed: () => Navigator.pop(context, false),
               child: Text(context.l10n.commonCancel),
             ),
@@ -1576,14 +1579,14 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   // Reserve only the height. The message determines which edge the actions hug.
   Widget _messageActions(List<Widget> actions) => actions.isEmpty
-      ? SizedBox(height: TRControlMetrics.heightOf(secondaryActionSize(context)))
-      : Row(spacing: TRSpacing.extraSmall, mainAxisSize: MainAxisSize.min, children: actions);
+      ? SizedBox(height: TRControlMetrics.heightOf(UnumSize.secondary(context)))
+      : Row(spacing: TRLayoutGap.toolbar, mainAxisSize: MainAxisSize.min, children: actions);
 
   Widget _messageAction({required String label, required Icon icon, required VoidCallback onPressed}) {
     return TRIconButton(
       label: label,
-      appearance: TRAppearance.ghost,
-      uiSize: secondaryActionSize(context),
+      appearance: AppAction.auxiliary,
+      uiSize: UnumSize.secondary(context),
       icon: icon,
       onPressed: onPressed,
     );
@@ -1697,7 +1700,7 @@ class _ChatViewport extends StatelessWidget {
                 clipBehavior: Clip.none,
                 children: [
                   Positioned.fill(
-                    top: -TRSpacing.threeExtraLarge,
+                    top: -ChatLayout.composerFadeExtent,
                     child: IgnorePointer(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
@@ -1759,14 +1762,14 @@ class ChatBootLoading extends StatelessWidget {
             TRIconButton(
               label: context.l10n.modelChat,
               icon: const Icon(LucideIcons.cpu),
-              appearance: TRAppearance.ghost,
+              appearance: AppAction.auxiliary,
               onPressed: null,
             ),
             TRAppShellBreakpoint.sm.isMobile(MediaQuery.sizeOf(context).width)
                 ? TRIconButton(
                     label: context.l10n.commonSearch,
                     icon: const Icon(LucideIcons.search),
-                    appearance: TRAppearance.ghost,
+                    appearance: AppAction.auxiliary,
                     onPressed: null,
                   )
                 : null,
@@ -1783,10 +1786,10 @@ class ChatBootLoading extends StatelessWidget {
         _centered(
           Padding(
             padding: const EdgeInsets.fromLTRB(
-              TRSpacing.large,
-              TRSpacing.small,
-              TRSpacing.large,
-              TRSpacing.large,
+              TRLayoutGap.pageInset,
+              TRLayoutGap.inline,
+              TRLayoutGap.pageInset,
+              TRLayoutGap.pageInset,
             ),
             child: const LoadingField(),
           ),
@@ -1839,7 +1842,7 @@ class TranscriptLoading extends StatelessWidget {
     child: ListView(
       primary: false,
       physics: const NeverScrollableScrollPhysics(),
-      padding: EdgeInsets.only(top: TRSpacing.extraLarge, bottom: TRSpacing.extraLarge + bottomInset),
+      padding: ChatLayout.transcriptInsets(bottom: bottomInset),
       children: [
         for (final width in const [.65, .42]) ...[
           _centered(
@@ -1852,21 +1855,18 @@ class TranscriptLoading extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: TRSpacing.small),
+          const SizedBox(height: ChatLayout.withinTurnGap),
           _centered(
             _hPad(Column(children: [const LoadingLine(.94), const LoadingLine(.86), LoadingLine(width)])),
           ),
-          const SizedBox(height: TRSpacing.twoExtraLarge),
+          const SizedBox(height: ChatLayout.betweenTurnsGap),
         ],
       ],
     ),
   );
 }
 
-Widget _hPad(Widget child) => Padding(
-  padding: const EdgeInsets.symmetric(horizontal: TRSpacing.extraLarge),
-  child: child,
-);
+Widget _hPad(Widget child) => Padding(padding: ChatLayout.messageInsets, child: child);
 
 enum _LocationAction { general, add }
 
@@ -1917,7 +1917,7 @@ class _ChatLocation extends StatelessWidget {
     final l = context.l10n;
     final value = projectId ?? _LocationAction.general;
     return TRSelect<Object>.controlled(
-      uiSize: TRUiDensityScope.resolveSize(context, null) == TRUiSize.xl ? TRUiSize.lg : TRUiSize.md,
+      uiSize: UnumSize.composer(context),
       value: value,
       enabled: enabled,
       appearance: TRFieldAppearance.ghost,
@@ -1983,40 +1983,37 @@ class _EmptyState extends StatelessWidget {
     final suggestions = project == null ? _suggestions(context.l10n) : _projectSuggestions(context.l10n);
     return LayoutBuilder(
       builder: (context, constraints) => SingleChildScrollView(
-        padding: const EdgeInsets.all(TRSpacing.large),
+        padding: const EdgeInsets.all(TRLayoutGap.pageInset),
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            minHeight: constraints.maxHeight - const EdgeInsets.all(TRSpacing.large).vertical,
+            minHeight: constraints.maxHeight - const EdgeInsets.all(TRLayoutGap.pageInset).vertical,
           ),
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: TRMeasurements.readingWidth),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                spacing: TRSpacing.large,
+                spacing: TRLayoutGap.section,
                 children: [
-                  Icon(LucideIcons.sparkles, color: colors.primaryForeground, size: TRSpacing.extraLarge),
-                  TRText(
-                    context.l10n.chatHowCanIHelp,
-                    variant: TRTextVariant.headingLg,
-                    align: TRTextAlign.center,
+                  Icon(
+                    LucideIcons.sparkles,
+                    color: colors.primaryForeground,
+                    size: ChatLayout.welcomeIconSize,
                   ),
+                  AppText.pageTitle(context.l10n.chatHowCanIHelp, align: TRTextAlign.center),
                   if (project != null)
-                    TRText(
+                    AppText.secondary(
                       context.l10n.chatProjectScope(project.name.toString()),
-                      color: TRTextColor.muted,
                       align: TRTextAlign.center,
                     ),
-                  Wrap(
+                  TRActionGroup(
                     alignment: WrapAlignment.center,
-                    spacing: TRSpacing.small,
-                    runSpacing: TRSpacing.small,
                     children: [
                       for (final (icon, label, prompt) in suggestions)
                         if (loading)
                           LoadingSlot(
                             TRButton(
-                              appearance: TRAppearance.outline,
+                              appearance: AppAction.suggestion,
                               multiline: true,
                               leading: Icon(icon),
                               onPressed: null,
@@ -2025,7 +2022,7 @@ class _EmptyState extends StatelessWidget {
                           )
                         else
                           TRButton(
-                            appearance: TRAppearance.outline,
+                            appearance: AppAction.suggestion,
                             multiline: true,
                             leading: Icon(icon),
                             onPressed: () => onPick(prompt),

@@ -1,3 +1,6 @@
+import 'command_lane.dart';
+import 'action_roles.dart';
+
 import 'package:go_router/go_router.dart';
 
 import 'pages/settings_page.dart' show SettingsCategory;
@@ -9,10 +12,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import 'core_client.dart';
-import 'editor.dart' show confirmDiscard;
+import 'editor.dart' show confirmDiscard, confirmDanger;
+import 'control_sizes.dart';
 import 'l10n/localization.dart';
 import 'session.dart';
 import 'loading.dart';
+import 'text_roles.dart';
 import 'widgets.dart';
 
 /// App-level policies. The design system owns all measurements and surfaces.
@@ -31,9 +36,24 @@ final class Information extends SettingsPattern {
   const Information();
 }
 
+/// One command owns availability and dispatch for both entry points.
+final class CollectionCreate {
+  const CollectionCreate(this.label, this.invoke);
+  final String label;
+  final VoidCallback? invoke;
+
+  SettingsEmptyState empty({String? title, String? description, Widget? leading}) =>
+      SettingsEmptyState._action(
+        title ?? label,
+        description: description,
+        leading: leading,
+        onPressed: invoke,
+      );
+}
+
 final class Collection extends SettingsPattern {
   const Collection({this.create, this.secondary = const []});
-  final ({String label, VoidCallback? invoke})? create;
+  final CollectionCreate? create;
   final List<TRPaneAction> secondary;
   @override
   List<TRPaneAction> get actions => [
@@ -43,7 +63,7 @@ final class Collection extends SettingsPattern {
         label: add.label,
         iconOnly: true,
         icon: LucideIcons.plus,
-        intent: TRIntent.primary,
+        intent: AppAction.commit,
         onPressed: add.invoke,
       ),
   ];
@@ -70,7 +90,7 @@ final class Editing extends SettingsPattern {
   @override
   List<TRPaneAction> get actions => [
     ?remove,
-    TRPaneAction(label: label, intent: TRIntent.primary, onPressed: busy ? null : save, loading: busy),
+    TRPaneAction(label: label, intent: AppAction.commit, onPressed: busy ? null : save, loading: busy),
   ];
 }
 
@@ -130,7 +150,7 @@ class BrowseTools {
       title: TRPaneTitle.text(title),
       trailing: TRPaneTrailing.icons(
         TRIconButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           label: context.l10n.commonSearch,
           icon: const Icon(LucideIcons.search),
           onPressed: toggle,
@@ -141,7 +161,7 @@ class BrowseTools {
             : TRIconButton(
                 label: create.label,
                 icon: const Icon(LucideIcons.plus),
-                appearance: TRAppearance.ghost,
+                appearance: AppAction.auxiliary,
                 onPressed: create.invoke,
               ),
       ),
@@ -242,18 +262,17 @@ class SettingsPage extends StatelessWidget {
         TRAdaptiveWidthClass.compact;
     if (viewport case final content?) {
       final pane = pagePane(header: header, body: content, keepTitle: true);
-      return compact ? pane : TRUiDensityScope(controlSize: TRUiSize.lg, child: pane);
+      return compact ? pane : TRUiDensityScope(controlSize: UnumSize.desktopForm, child: pane);
     }
     final body = document
         ? Column(
             children: [
-              if (compact) header else TRUiDensityScope(controlSize: TRUiSize.lg, child: header),
+              if (compact) header else TRUiDensityScope(controlSize: UnumSize.desktopForm, child: header),
               Expanded(
                 child: TRDocumentLayout(
                   page: true,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: TRSpacing.small,
+                  child: TRFlowColumn.related(
+                    mainAxisSize: MainAxisSize.max,
                     children: [
                       if (error case final message?)
                         Flexible(
@@ -271,12 +290,7 @@ class SettingsPage extends StatelessWidget {
             keepTitle: tools != null || pattern is Editing || pattern is Workspace || pattern is Detail,
             header: header,
             children: [
-              if (category != null)
-                TRText(
-                  category.description(context.l10n),
-                  variant: TRTextVariant.bodySm,
-                  color: TRTextColor.muted,
-                ),
+              if (category != null) AppText.support(category.description(context.l10n)),
               if (error case final message?) SettingsErrorState(message, retry: retry),
               ...children,
             ],
@@ -300,9 +314,8 @@ class SettingsErrorState extends StatelessWidget {
   final String? title;
   final VoidCallback? retry;
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    spacing: TRSpacing.medium,
+  Widget build(BuildContext context) => TRFlowColumn.group(
+    mainAxisSize: MainAxisSize.max,
     children: [
       ErrorAlert(message, title: title),
       if (retry != null) TRButton(onPressed: retry, child: Text(context.l10n.routerRetry)),
@@ -321,7 +334,7 @@ class SettingsDangerZone extends StatelessWidget {
     children: [
       for (final action in actions)
         TRNavigationRow(
-          label: TRText(action.label, color: TRTextColor.danger),
+          label: AppText.destructive(action.label),
           disclosure: false,
           onPressed: busy
               ? null
@@ -365,13 +378,14 @@ class SettingsEmptyState extends StatelessWidget {
   const SettingsEmptyState(this.title, {this.description, this.leading, super.key})
     : actionable = false,
       onPressed = null;
-  const SettingsEmptyState.action(
-    this.title, {
-    required this.onPressed,
-    this.description,
-    this.leading,
-    super.key,
-  }) : actionable = true;
+  factory SettingsEmptyState.clearFilters(
+    String title, {
+    required String description,
+    required VoidCallback clear,
+  }) => SettingsEmptyState._action(title, description: description, onPressed: clear);
+
+  const SettingsEmptyState._action(this.title, {required this.onPressed, this.description, this.leading})
+    : actionable = true;
   final String title;
   final String? description;
   final Widget? leading;
@@ -411,30 +425,71 @@ Widget viewerLink(BuildContext context, String label, SettingsCategory category,
 
 /// Single-flight for pages with one write lane. Resource-scoped mutations
 /// (e.g. independent MCP servers) keep their own per-id concurrency guards.
-mixin SettingsAsyncAction<T extends StatefulWidget> on State<T> {
+mixin SettingsAsyncAction<T extends StatefulWidget> on State<T>, CommandLane<T> {
   AppSession get actionSession;
-  bool busy = false;
+  bool get busy => commandBusy;
   String? error;
   void settled() {}
-  Future<void> run(Future<void> Function() task, {bool silent = false}) async {
-    if (!mounted || busy) return;
-    final session = actionSession;
-    busy = true;
-    if (!silent) setState(() => error = null);
-    try {
-      await task();
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await session.unauthorized();
-      } else {
-        error = e.message;
-      }
-    } on Exception catch (e) {
-      error = e.toString();
-    } finally {
-      busy = false;
-      if (mounted) setState(settled);
-    }
+  // Only a failed read may register a retry. Never retain a mutation closure.
+  VoidCallback? _retryRead;
+  bool get canRetryRead => true;
+  VoidCallback? get retryRead {
+    final retry = _retryRead;
+    if (error == null || busy || retry == null) return null;
+    // An old callback must not start a new operation after a refresh, write,
+    // second failure or route replacement. Recheck on invocation, not build.
+    return () {
+      if (mounted && !busy && error != null && identical(_retryRead, retry) && canRetryRead) retry();
+    };
+  }
+
+  void readFailed(String message, VoidCallback retry) {
+    error = message;
+    _retryRead = () => retry();
+  }
+
+  VoidCallback _readCallback(Future<void> Function() read) =>
+      () => runRead(read);
+
+  Future<void> runRead(Future<void> Function() read) => _execute(read: read);
+
+  /// Hold the same lane through reconciliation, but store only the read as a
+  /// retry. A failed or uncertain write never advances to the read stage.
+  Future<void> runThenRead(Future<void> Function() write, Future<void> Function() read) =>
+      _execute(write: write, read: read);
+
+  Future<void> run(Future<void> Function() task) => _execute(write: task);
+
+  Future<void> _execute({Future<void> Function()? write, Future<void> Function()? read}) async {
+    var reading = false;
+    await runCommand(
+      () async {
+        final session = actionSession;
+        try {
+          if (write != null) await write();
+          if (mounted && read != null) {
+            reading = true;
+            await read();
+          }
+        } on ApiException catch (e) {
+          if (e.unauthorized) {
+            await session.unauthorized();
+          } else {
+            error = e.message;
+          }
+        } on Exception catch (e) {
+          error = e.toString();
+        }
+      },
+      onStart: () {
+        _retryRead = null;
+        error = null;
+      },
+      onFinish: () {
+        if (error != null && reading && read != null) _retryRead = _readCallback(read);
+        settled();
+      },
+    );
   }
 }
 
@@ -475,23 +530,7 @@ Future<bool> confirmSettingsDanger(
   required String title,
   required String action,
   String? description,
-}) async =>
-    await showTRAlertDialog<bool>(
-      context: context,
-      builder: (c) => TRAlertDialog(
-        title: Text(title),
-        description: description == null ? null : Text(description),
-        actions: [
-          TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: () => Navigator.pop(c, false),
-            child: Text(c.l10n.commonCancel),
-          ),
-          TRButton(intent: TRIntent.danger, onPressed: () => Navigator.pop(c, true), child: Text(action)),
-        ],
-      ),
-    ) ??
-    false;
+}) => confirmDanger(context, title: title, action: action, description: description);
 
 class SaveBindings extends StatelessWidget {
   const SaveBindings({required this.save, required this.child, super.key});

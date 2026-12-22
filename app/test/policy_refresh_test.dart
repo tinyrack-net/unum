@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -23,18 +25,22 @@ class _Session implements AppSession {
 
 class _Api implements CoreApi {
   ToolPolicy current = ToolPolicy(mode: 'ask', rules: {}, revision: 7);
+  Completer<ToolPolicy>? read;
+  Completer<void>? write;
   bool offline = false;
   final writes = <ToolPolicy>[];
 
   @override
   Future<ToolPolicy> policy() async {
     if (offline) throw const ApiException(503, 'Policy unavailable');
+    if (read case final pending?) return pending.future;
     return current;
   }
 
   @override
   Future<ToolPolicy> savePolicy(ToolPolicy next) async {
     writes.add(next);
+    await write?.future;
     return current = next;
   }
 
@@ -50,6 +56,41 @@ Widget _app(Widget body) => MaterialApp(
 );
 
 void main() {
+  for (final fails in [false, true]) {
+    testWidgets(
+      'Policy save blocks duplicate writes and supersedes late refresh ${fails ? 'failure' : 'success'}',
+      (tester) async {
+        final session = _Session();
+        final original = await session.queries.fetch(Queries.policy);
+        final read = session.api.read = Completer<ToolPolicy>();
+        final write = session.api.write = Completer<void>();
+        await tester.pumpWidget(_app(PolicySettings(session: session)));
+        PermissionModePicker picker() =>
+            tester.widget<PermissionModePicker>(find.byType(PermissionModePicker));
+        final change = picker().onChanged;
+        change('smart');
+        change('auto');
+        expect(session.api.writes.single.mode, 'smart');
+        await tester.pump();
+        expect(picker().disabled, isTrue);
+        expect(picker().value, 'ask');
+        write.complete();
+        await tester.pumpAndSettle();
+        expect(picker().value, 'smart');
+        expect(picker().disabled, isFalse);
+        if (fails) {
+          read.completeError(const ApiException(503, 'Stale failure'));
+        } else {
+          read.complete(original);
+        }
+        await tester.pumpAndSettle();
+        expect(picker().value, 'smart');
+        expect(find.byType(SettingsErrorState), findsNothing);
+        expect(session.queries.peek(Queries.policy), isNot(same(original)));
+      },
+    );
+  }
+
   for (final service in [false, true]) {
     testWidgets(
       '${service ? 'Service' : 'Global'} permissions show refresh errors alongside cached values and retry reads',

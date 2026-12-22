@@ -11,6 +11,21 @@ class Plan(unittest.TestCase):
         for path in ("app/lib/src/pages/mcp_page.dart", "app/lib/src/settings_framework.dart"):
             tasks = select([path])
             self.assertIn("flutter:settings_architecture", tasks)
+            self.assertIn("flutter:ui_contracts", tasks)
+            self.assertIn("flutter:control_size_policy", tasks)
+            self.assertIn("flutter:layout_policy", tasks)
+
+    def test_command_contracts(self):
+        for owner in ("command_lane", "resource_actions", "settings_framework"):
+            tasks = select([f"app/lib/src/{owner}.dart"])
+            for suite in ("command_lane", "resource_actions", "mcp_command", "policy_refresh"):
+                self.assertIn("flutter:" + suite, tasks)
+        editor = select(["app/lib/src/editor.dart"])
+        self.assertIn("flutter:mcp_token_submission", editor)
+        self.assertIn("flutter:vault_replace_submission", editor)
+        settings = select(["app/lib/src/settings_framework.dart"])
+        self.assertIn("flutter:live_notes_capsules_schedules", settings)
+        self.assertIn("flutter:schedule_history_retry", settings)
 
     def test_ui(self):
         tasks = select(["app/lib/src/chat/streaming_reply.dart"])

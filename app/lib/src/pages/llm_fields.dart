@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +8,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import 'provider_headers.dart';
 import '../loading.dart';
+import '../text_roles.dart';
 
 /// Draft provider for first-run setup and model discovery.
 class LlmFieldsController extends ChangeNotifier {
@@ -159,17 +162,15 @@ class _LlmFieldsState extends State<LlmFields> {
     // The saved model stays selectable even when the provider no longer
     // lists it (or the list could not be loaded).
     final models = [if (current.isNotEmpty && !c.models.contains(current)) current, ...c.models];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.large,
+    return TRFlowColumn.fields(
+      mainAxisSize: MainAxisSize.max,
       children: [
         TRCollapsible(
           key: ValueKey(c.preset?.id),
           defaultOpen: c.baseUrl.text.isEmpty || c.preset?.id == 'custom',
           trigger: Text(c.preset == null ? context.l10n.modelUrl : context.l10n.setupAdvanced),
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.medium,
+          content: TRFlowColumn.group(
+            mainAxisSize: MainAxisSize.max,
             children: [
               TRTextField(
                 label: context.l10n.modelUrl,
@@ -198,7 +199,7 @@ class _LlmFieldsState extends State<LlmFields> {
 
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
-          spacing: TRSpacing.small,
+          spacing: TRLayoutGap.inline,
           children: [
             Expanded(
               child: c.manual
@@ -233,12 +234,12 @@ class _LlmFieldsState extends State<LlmFields> {
             if (!c.manual || c.models.isNotEmpty)
               TRIconButton(
                 label: c.manual ? context.l10n.modelChooseList : context.l10n.modelEnterId,
-                appearance: TRAppearance.ghost,
+                appearance: AppAction.auxiliary,
                 icon: Icon(c.manual ? LucideIcons.list : LucideIcons.pencil),
                 onPressed: () => setState(() => c.manual = !c.manual),
               ),
             TRIconButton(
-              appearance: TRAppearance.outline,
+              appearance: AppAction.alternative,
               label: c.models.isEmpty ? context.l10n.modelLoad : context.l10n.modelReload,
               loading: c.loading,
               icon: const Icon(LucideIcons.refreshCw),
@@ -246,8 +247,7 @@ class _LlmFieldsState extends State<LlmFields> {
             ),
           ],
         ),
-        if (c.error == null && c.manual)
-          TRText(context.l10n.setupModelHint, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+        if (c.error == null && c.manual) AppText.support(context.l10n.setupModelHint),
         if (c.error != null)
           TRAlert(
             variant: TRStatusVariant.warning,

@@ -786,7 +786,7 @@ void main() {
     expect(tester.getBottomRight(last).dy, lessThanOrEqualTo(bar.bottom + 1));
     expect(
       bar.height,
-      lessThanOrEqualTo(TRControlMetrics.heightOf(TRUiSize.sm) + QueuePanel.gap + TRMeasurements.measureSm),
+      lessThanOrEqualTo(TRControlMetrics.heightOf(TRUiSize.md) + QueuePanel.gap + TRMeasurements.measureSm),
     );
     expect(anchor.top - bar.bottom, QueuePanel.gap);
     await tester.tap(find.text('Queued · 30'));

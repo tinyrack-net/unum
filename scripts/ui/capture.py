@@ -20,9 +20,6 @@ import uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from PIL import Image, ImageChops
-from playwright.async_api import async_playwright
-
 APP = Path("app").resolve()
 WEB = APP / "build/capture"
 DEVICES = {"desktop": (1280, 800), "mobile": (390, 844)}
@@ -84,7 +81,7 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
 
-async def render(browser, url, spec):
+async def render(browser, url, spec, clock_ms=None):
     page = await browser.new_page(
         viewport={k: spec[k] for k in ["width", "height"]},
         color_scheme=spec["theme"],
@@ -124,6 +121,8 @@ async def render(browser, url, spec):
         "addEventListener('flutter-first-frame',()=>window.ready=true)"
     )
     try:
+        if clock_ms is not None:
+            await page.clock.set_fixed_time(clock_ms)
         await page.goto(url + "/?scene=" + spec["scene"], timeout=30000)
         await page.wait_for_function("window.ready", timeout=30000)
         await page.wait_for_timeout(400)  # demo route transitions
@@ -135,6 +134,8 @@ async def render(browser, url, spec):
 
 
 def sheet(rows, path):
+    from PIL import Image
+
     canvas = Image.new(
         "RGB",
         (
@@ -151,6 +152,28 @@ def sheet(rows, path):
             x += img.width
         y += max(i.height for i in row)
     canvas.save(path)
+
+
+def validate_baseline(before, specs, clock_ms):
+    path = before / "manifest.json"
+    try:
+        baseline = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Cannot read baseline {path}: {exc}") from exc
+    # Older profile manifests only recorded the build cache result.
+    legacy_mode = "web" if baseline.get("cache") in ("hit", "miss") else None
+    if baseline.get("mode", legacy_mode) != "web":
+        raise SystemExit("Baseline mode mismatch: expected profile web")
+    if baseline.get("clock_ms") != clock_ms:
+        raise SystemExit("Baseline clock mismatch: use the same --clock-ms")
+    screens = {item["file"]: item for item in baseline["screens"]}
+    for spec in specs:
+        name = Path(spec["file"]).name
+        old = screens.get(name, {})
+        if any(old.get(k) != spec[k] for k in ("scene", "width", "height", "theme")):
+            raise SystemExit(f"Missing or incompatible baseline screen: {name}")
+        if not (before / name).is_file():
+            raise SystemExit(f"Missing baseline image: {name}")
 
 
 def capture(args, browser_url=None):
@@ -175,6 +198,8 @@ def capture(args, browser_url=None):
                         "file": str(file.resolve()),
                     }
                 )
+    if args.check_pixels:
+        validate_baseline(args.before, specs, args.clock_ms)
     if args.widget:
         cache = "widget"
         sp.run(
@@ -185,7 +210,7 @@ def capture(args, browser_url=None):
         )
     elif browser_url:
         cache = "resident"
-        asyncio.run(shoot(browser_url, specs))
+        asyncio.run(shoot(browser_url, specs, args.clock_ms))
     else:
         cache = build(args.rebuild)
         with ThreadingHTTPServer(
@@ -193,22 +218,34 @@ def capture(args, browser_url=None):
         ) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
-                asyncio.run(shoot(f"http://127.0.0.1:{server.server_port}", specs))
+                url = f"http://127.0.0.1:{server.server_port}"
+                asyncio.run(shoot(url, specs, args.clock_ms))
             finally:
                 server.shutdown()
+    write_results(args, specs, out, cache, start)
+
+
+def write_results(args, specs, out, cache, start):
+    from PIL import Image, ImageChops
+
+    blank = []
     rows = []
     for spec in specs:
         file = Path(spec["file"])
         spec["file"] = file.name
         img = Image.open(file).convert("RGB")
         if not img.getbbox() or img.getcolors(1):
-            raise RuntimeError("Blank capture: " + file.name)
+            if not args.check_pixels:
+                raise RuntimeError("Blank capture: " + file.name)
+            blank.append(file.name)
         if len(rows) == 0 or len(rows[-1]) == len(args.device):
             rows.append([])
         rows[-1].append(img)
         if args.before:
             old = Image.open(args.before / file.name).convert("RGB")
-            if old.size != img.size:
+            if old.size != img.size or (
+                args.check_pixels and img.size != (spec["width"], spec["height"])
+            ):
                 raise ValueError("Viewport mismatch")
             diff = ImageChops.difference(old, img)
             spec["changed_bounds"] = diff.getbbox()
@@ -216,20 +253,31 @@ def capture(args, browser_url=None):
     sheet(rows, out / "overview.png")
     manifest = {
         "cache": cache,
+        "mode": "widget" if args.widget else "watch" if args.watch else "web",
+        "clock_ms": args.clock_ms,
+        "check_pixels": args.check_pixels,
         "seconds": round(time.monotonic() - start, 2),
         "screens": specs,
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
     print(out / "overview.png", cache, manifest["seconds"], "s", flush=True)
+    if args.check_pixels:
+        changed = [s["file"] for s in specs if s["changed_bounds"] is not None]
+        if changed:
+            raise SystemExit("RGB pixel mismatch: " + ", ".join(changed))
+        if blank:
+            raise RuntimeError("Blank capture: " + ", ".join(blank))
 
 
-async def shoot(url, specs):
+async def shoot(url, specs, clock_ms=None):
+    from playwright.async_api import async_playwright
+
     async with async_playwright() as pw:
         browser = await pw.chromium.launch()
         try:
             for i in range(0, len(specs), 4):
                 await asyncio.gather(
-                    *(render(browser, url, s) for s in specs[i : i + 4])
+                    *(render(browser, url, s, clock_ms) for s in specs[i : i + 4])
                 )
         finally:
             await browser.close()
@@ -313,14 +361,16 @@ def watch(args):
                 proc.kill()
 
 
-def main():
-    # Avoid invalidating native build hooks with uv’s transient environment.
-    os.environ["PATH"] = os.environ.get("UNUM_CAPTURE_PATH", os.environ["PATH"])
+def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("scenes", nargs="+")
     p.add_argument("--device", default="desktop,mobile")
     p.add_argument("--theme", default="light,dark")
     p.add_argument("--before", type=Path)
+    p.add_argument("--check-pixels", action="store_true",
+                   help="Fail on any RGB difference from --before (profile web only)")
+    p.add_argument("--clock-ms", type=int,
+                   help="Fix browser time in Unix milliseconds (profile web only)")
     p.add_argument("--widget", action="store_true")
     p.add_argument("--rebuild", action="store_true")
     p.add_argument(
@@ -328,7 +378,13 @@ def main():
         action="store_true",
         help="Keep Flutter running; Enter to restart and capture again",
     )
-    args = p.parse_args()
+    args = p.parse_args(argv)
+    if args.watch and (args.widget or args.rebuild):
+        p.error("--watch is a separate web mode")
+    if (args.watch or args.widget) and (args.check_pixels or args.clock_ms is not None):
+        p.error("--check-pixels and --clock-ms are unsupported with --watch or --widget")
+    if args.check_pixels and not args.before:
+        p.error("--check-pixels requires --before")
     for name, choices in [("device", DEVICES), ("theme", {"light", "dark"})]:
         values = getattr(args, name).split(",")
         if set(values) - set(choices):
@@ -337,12 +393,17 @@ def main():
     if not all(re.fullmatch("[a-z][a-z0-9.-]*", s) for s in args.scenes):
         p.error("Use scenario IDs, e.g. chat.new")
     args.scenes = list(dict.fromkeys(args.scenes))
+    return args
+
+
+def main():
+    # Avoid invalidating native build hooks with uv’s transient environment.
+    os.environ["PATH"] = os.environ.get("UNUM_CAPTURE_PATH", os.environ["PATH"])
+    args = parse_args()
     (APP / "build").mkdir(exist_ok=True)
     with (APP / "build/capture.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.watch:
-            if args.widget or args.rebuild:
-                p.error("--watch is a separate web mode")
             watch(args)
         else:
             capture(args)

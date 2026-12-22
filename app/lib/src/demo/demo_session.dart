@@ -107,6 +107,7 @@ class DemoBackend implements LocalBackend {
   final String scenario;
   final Set<DemoFlag> flags;
   final gate = RequestGate();
+  bool _failedFeatures = false;
   Map<String, String> get parameters => {
     'demo': scenario,
     if (flags.isNotEmpty) 'flags': flags.map((f) => f.name).join(','),
@@ -142,6 +143,7 @@ class DemoBackend implements LocalBackend {
     'created_at': 1750000000,
     'updated_at': 1750000000,
   };
+  late final _folders = {'/', '/workspace', '/workspace/docs', '/workspace/unum', '/workspace/unum/app'};
   late final projects = <_Json>[
     if (scenario == 'chat.activity')
       {'id': 'workspace', 'name': 'Workspace', 'env': 'sandbox-1', 'path': '/workspace'},
@@ -283,6 +285,7 @@ class DemoBackend implements LocalBackend {
         'hostname': 'studio-$i',
         'os': 'linux',
         'home': '/workspace',
+        if (scenario == 'chat.new' && i == 1) 'create_dir': true,
         'display_name': scenario == 'env.many' || flags.contains(DemoFlag.longNames)
             ? 'Workspace $i ${'Release candidate ' * 6}'
             : 'Studio $i',
@@ -452,10 +455,11 @@ class DemoBackend implements LocalBackend {
     '/api/projects': projects,
     '/api/conversations': summaries,
     '/api/settings/providers': {
-      'default_id': 'demo',
+      if (scenario != 'settings.model.empty') 'default_id': 'demo',
       'presets': presets,
       'providers': [
-        {...preset, 'preset': 'demo', 'model': 'demo', 'key_source': 'server', 'header_names': []},
+        if (scenario != 'settings.model.empty')
+          {...preset, 'preset': 'demo', 'model': 'demo', 'key_source': 'server', 'header_names': []},
       ],
     },
     '/api/settings/features': <String, dynamic>{
@@ -620,6 +624,60 @@ class DemoBackend implements LocalBackend {
       if (flags.contains(DemoFlag.error)) return reply({'error': 'Demo · HTTP 503'}, 503);
     }
     _Json body() => jsonDecode(request.body) as _Json;
+    if (scenario == 'chat.new' &&
+        envs.any((e) => e['name'] == 'sandbox-1' && e['enabled'] == true && e['state'] == 'connected')) {
+      String prefix(String parent) => parent == '/' ? '/' : '$parent/';
+      final params = request.url.queryParameters;
+      if (method == 'GET' && path == '/api/envs/sandbox-1/dir') {
+        final parent = params['path']!;
+        if (!_folders.contains(parent)) return reply({'error': 'Unknown folder'}, 404);
+        final start = prefix(parent);
+        return reply([
+          for (final folder in _folders)
+            if (folder.startsWith(start) && folder != parent && folder.lastIndexOf('/') == start.length - 1)
+              {'name': folder.split('/').last, 'hidden': folder.startsWith('.', start.length)},
+        ]);
+      }
+      if (method == 'GET' && path == '/api/envs/sandbox-1/search-dirs') {
+        final query = params['query']!.toLowerCase();
+        return reply({
+          'paths': [
+            for (final folder in _folders)
+              if (folder != '/' &&
+                  (params['hidden'] == 'true' || !folder.contains('/.')) &&
+                  folder.split('/').last.toLowerCase().contains(query))
+                folder,
+          ],
+          'truncated': false,
+        });
+      }
+      if (method == 'POST' && path == '/api/projects') {
+        final input = body();
+        final name = (input['name'] as String).trim();
+        var folder = input['path'] as String;
+        if (input['env'] != 'sandbox-1' || !_folders.contains(folder)) {
+          return reply({'error': 'Unknown folder'}, 404);
+        }
+        if (name.isEmpty || name.runes.length > 80) return reply({'error': 'Invalid name'}, 400);
+        if (input['create_folder'] == true) {
+          if (name == '.' || name == '..' || name.contains(RegExp(r'[/\\\x00]'))) {
+            return reply({'error': 'Invalid folder name'}, 400);
+          }
+          folder = '${prefix(folder)}$name';
+          if (!_folders.add(folder)) return reply({'error': 'Folder already exists'}, 409);
+        } else if (projects.any((p) => p['path'] == folder)) {
+          return reply({'error': 'Folder already registered'}, 409);
+        }
+        final project = {
+          'id': 'project-${projects.length + 1}',
+          'name': name,
+          'env': 'sandbox-1',
+          'path': folder,
+        };
+        projects.add(project);
+        return reply(project);
+      }
+    }
     if (request.url.pathSegments case ['api', 'capsules', final name]
         when fixtures.capsules.contains(name) && method == 'GET') {
       return reply({
@@ -721,6 +779,10 @@ class DemoBackend implements LocalBackend {
       return http.Response.bytes(previewBytes, 200, request: request, headers: {'content-type': 'image/png'});
     }
     if (method == 'GET' && resources.containsKey(path)) {
+      if (path == '/api/settings/features' && scenario == 'settings.subagents.error' && !_failedFeatures) {
+        _failedFeatures = true;
+        return reply({'error': 'Demo · HTTP 503'}, 503);
+      }
       if (path == '/api/devices' && scenario == 'env.hosts-error') {
         return reply({'error': 'Demo · HTTP 503'}, 503);
       }
@@ -781,6 +843,13 @@ class DemoBackend implements LocalBackend {
       return reply({'ok': true});
     }
     final parts = request.url.pathSegments;
+    if (parts case ['api', 'schedules', final id] when method == 'GET') {
+      final row = fixtures.tasks.where((task) => task['id'] == id).firstOrNull;
+      if (row == null) return reply({'error': 'Unknown schedule'}, 404);
+      final offset = int.tryParse(request.url.queryParameters['offset'] ?? '0');
+      if (offset == null || offset < 0) return reply({'error': 'Invalid offset'}, 400);
+      return reply(fixtures.scheduleHistory(ScheduledTask.fromJson(row), offset));
+    }
     if (parts.length >= 3) {
       final rows = switch (parts[1]) {
         'skills' => fixtures.skills,

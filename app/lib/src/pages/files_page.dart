@@ -1,10 +1,15 @@
+import '../command_lane.dart';
+import '../action_roles.dart';
+
 import 'package:intl/intl.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../control_sizes.dart';
 import '../core_client.dart';
 import '../files/file_conversation.dart';
+import '../files/file_layout.dart';
 import '../files/thumbnail.dart';
 import '../files/viewer.dart';
 import '../l10n/localization.dart';
@@ -13,28 +18,16 @@ import '../loading.dart';
 import '../queries.dart';
 import '../session.dart';
 import '../settings_framework.dart';
+import '../text_roles.dart';
 import '../widgets.dart' show pageMaxWidth;
 import 'settings_page.dart' show SettingsCategory;
 
-enum _Density {
-  small,
-  medium,
-  large;
-
+extension on FileGridDensity {
   String label(AppLocalizations l) => switch (this) {
-    small => l.filesSmall,
-    medium => l.filesMedium,
-    large => l.filesLarge,
+    FileGridDensity.small => l.filesSmall,
+    FileGridDensity.medium => l.filesMedium,
+    FileGridDensity.large => l.filesLarge,
   };
-
-  int columns(double width) {
-    final normal = ((width + TRSpacing.medium) ~/ (TRMeasurements.measureSm + TRSpacing.medium)).clamp(1, 8);
-    return switch (this) {
-      small => normal + (normal + 1) ~/ 2,
-      medium => normal,
-      large => (normal * 2 ~/ 3).clamp(1, normal),
-    };
-  }
 }
 
 enum _Filter {
@@ -118,72 +111,51 @@ enum _Filter {
 bool _expiresSoon(FileTransfer t) =>
     t.expiresAt?.isBefore(DateTime.now().add(const Duration(days: 7))) ?? false;
 
-class _FilterPanel extends StatefulWidget {
-  const _FilterPanel(this.initial, this.apply);
-  final Set<_Filter> initial;
-  final ValueChanged<Set<_Filter>> apply;
-  @override
-  State<_FilterPanel> createState() => _FilterPanelState();
-}
+class _FilterPanel extends StatelessWidget {
+  const _FilterPanel(this.draft);
+  final ValueNotifier<Set<_Filter>> draft;
 
-class _FilterPanelState extends State<_FilterPanel> {
-  late final draft = {...widget.initial};
   @override
-  Widget build(BuildContext context) {
-    final l = context.l10n;
-    Widget group(String label, List<_Filter> options, {bool exclusive = false}) => Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: TRSpacing.small,
-      children: [
-        TRText(label, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-        Wrap(
-          spacing: TRSpacing.small,
-          runSpacing: TRSpacing.small,
-          children: [
-            for (final f in options)
-              TRToggle(
-                pressed: draft.contains(f),
-                onPressedChange: (on) => setState(() {
-                  if (exclusive) draft.removeAll(options);
-                  if (on) {
-                    draft.add(f);
-                  } else {
-                    draft.remove(f);
-                  }
-                }),
-                child: Text(f.label(l)),
-              ),
-          ],
-        ),
-      ],
-    );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.large,
-      children: [
-        group(l.filesDirection, [_Filter.received, _Filter.sent], exclusive: true),
-        group(l.filesType, _Filter.formats),
-        group(l.filesRetentionStatus, [_Filter.kept, _Filter.soon], exclusive: true),
-        group(l.filesStatus, [_Filter.deleted]),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: () => setState(draft.clear),
-              child: Text(l.instructionsReset),
-            ),
-            TRButton(
-              intent: TRIntent.primary,
-              onPressed: () => widget.apply({...draft}),
-              child: Text(l.commonApply),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: draft,
+    builder: (context, selected, _) {
+      final l = context.l10n;
+      Widget group(String label, List<_Filter> options, {bool exclusive = false}) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: TRLayoutGap.heading,
+        children: [
+          AppText.support(label),
+          TRActionGroup(
+            children: [
+              for (final f in options)
+                TRToggle(
+                  pressed: selected.contains(f),
+                  onPressedChange: (on) {
+                    final next = {...selected};
+                    if (exclusive) next.removeAll(options);
+                    if (on) {
+                      next.add(f);
+                    } else {
+                      next.remove(f);
+                    }
+                    draft.value = next;
+                  },
+                  child: Text(f.label(l)),
+                ),
+            ],
+          ),
+        ],
+      );
+      return TRFlowColumn.fields(
+        children: [
+          group(l.filesDirection, [_Filter.received, _Filter.sent], exclusive: true),
+          group(l.filesType, _Filter.formats),
+          group(l.filesRetentionStatus, [_Filter.kept, _Filter.soon], exclusive: true),
+          group(l.filesStatus, [_Filter.deleted]),
+        ],
+      );
+    },
+  );
 }
 
 String _bytes(int bytes) {
@@ -210,7 +182,7 @@ class FilesSettings extends StatefulWidget {
   State<FilesSettings> createState() => _FilesState();
 }
 
-class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveResources {
+class _FilesState extends State<FilesSettings> with CommandLane, SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   CoreApi get api => widget.session.api;
@@ -219,11 +191,19 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
   late bool searching = widget.autofocus;
   final search = TextEditingController();
   final popup = TRPopoverController();
+  final _filterDraft = ValueNotifier(<_Filter>{});
+  void _syncFilterDraft() {
+    // The trigger can open through its own controller or keyboard activation.
+    if (popup.isOpen) _filterDraft.value = {...filters};
+  }
+
   @override
   void dispose() {
     scroll.dispose();
     search.dispose();
+    popup.removeListener(_syncFilterDraft);
     popup.dispose();
+    _filterDraft.dispose();
     super.dispose();
   }
 
@@ -240,8 +220,21 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
 
   Widget filterButton() {
     final l = context.l10n;
+    // The surrounding surface owns alignment and spacing of the two commands.
+    Widget actions(VoidCallback apply) => Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      spacing: TRLayoutGap.action,
+      children: [
+        TRButton(
+          appearance: AppAction.auxiliary,
+          onPressed: () => _filterDraft.value = {},
+          child: Text(l.instructionsReset),
+        ),
+        TRButton(intent: AppAction.commit, onPressed: apply, child: Text(l.commonApply)),
+      ],
+    );
     Widget trigger(VoidCallback open) => TRIconButton(
-      appearance: filters.isEmpty ? TRAppearance.ghost : TRAppearance.solid,
+      appearance: AppAction.filter(filters.isNotEmpty),
       label: filters.isEmpty ? l.filesFilters : '${l.filesFilters} ${filters.length}',
       icon: const Icon(LucideIcons.listFilter),
       onPressed: open,
@@ -249,11 +242,13 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
     if (MediaQuery.sizeOf(context).width < TRBreakpoints.compact) {
       return trigger(() async {
         FocusScope.of(context).unfocus();
+        _filterDraft.value = {...filters};
         final result = await showTRDrawer<Set<_Filter>>(
           context: context,
           builder: (c) => TRDrawer(
             title: Text(l.filesFilters),
-            content: _FilterPanel(filters, (v) => Navigator.pop(c, v)),
+            content: _FilterPanel(_filterDraft),
+            actions: actions(() => Navigator.pop(c, _filterDraft.value)),
           ),
         );
         if (mounted && result != null) updateFilters(result);
@@ -264,9 +259,10 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
       placement: TRLayerPlacement.bottomEnd,
       title: Text(l.filesFilters),
       trigger: trigger(popup.toggle),
-      content: _FilterPanel(filters, (v) {
+      content: _FilterPanel(_filterDraft),
+      actions: actions(() {
         popup.close();
-        updateFilters(v);
+        updateFilters(_filterDraft.value);
       }),
     );
   }
@@ -304,7 +300,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
       return;
     }
     if (!mounted) return;
-    await run(() async {
+    await runThenRead(() async {
       // A shared file can appear in several chats. Snapshot unique IDs, submit
       // each once, and reconcile even uncertain outcomes with a single read.
       final failed = <String>[];
@@ -323,28 +319,40 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
       }
       if (!mounted) return;
       clearSelection();
-      final issues = <String>[];
+      reconcilingBulk = true;
       if (failed.isNotEmpty) {
         final names = failed.take(3).join(', ');
-        issues.add(l.filesBulkError(failed.length, failed.length > 3 ? '$names…' : names, targets.length));
+        partialFailure = l.filesBulkError(
+          failed.length,
+          failed.length > 3 ? '$names…' : names,
+          targets.length,
+        );
       }
-      try {
-        timeline = await widget.session.queries.fetch(Queries.fileTimeline);
-      } on Exception catch (e) {
-        if (e is ApiException && e.unauthorized) rethrow;
-        issues.add(e.toString());
-      }
-      if (issues.isNotEmpty) {
-        error = issues.join('\n');
-        if (mounted) resetPosition();
-      }
-    });
+    }, _read);
+  }
+
+  // A partial write is not a failed read. Combine the two reports only
+  // after the command lane has determined whether the read needs a retry.
+  String? partialFailure;
+  bool reconcilingBulk = false;
+
+  @override
+  void settled() {
+    if (!reconcilingBulk) return;
+    reconcilingBulk = false;
+    if (partialFailure case final report?) {
+      // An uncertain partial result can always be reconciled again, never
+      // by replaying the bulk command, even when the first read succeeded.
+      readFailed(error == null ? report : '$report\n$error', refresh);
+      partialFailure = null;
+    }
+    if (error != null) resetPosition();
   }
 
   final scroll = ScrollController(keepScrollOffset: false);
   final viewportKey = GlobalKey();
   bool pinched = false;
-  _Density density = _Density.medium;
+  FileGridDensity density = FileGridDensity.medium;
   FileTransfer? anchorFile;
   double anchor = 0;
   void resetPosition() {
@@ -353,7 +361,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
     if (scroll.hasClients) scroll.jumpTo(0);
   }
 
-  void resize(_Density next, [Offset? focal]) {
+  void resize(FileGridDensity next, [Offset? focal]) {
     if (next == density) return;
     final viewport = viewportKey.currentContext?.findRenderObject() as RenderBox?;
     FileTransfer? file;
@@ -375,7 +383,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
         if (distance < best) {
           best = distance;
           file = tile.transfer;
-          fraction = ((top.dy - TRSpacing.medium) / viewport.size.height).clamp(0.0, 1.0);
+          fraction = FileTimelineLayout.anchorFor(top.dy, viewport.size.height);
         }
       }
 
@@ -405,8 +413,8 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
       if (grid) ...[
         const TRMenuSeparator(),
         TRMenuGroupLabel(child: Text(l.filesDensity)),
-        for (final d in _Density.values)
-          TRMenuRadioItem<_Density>(
+        for (final d in FileGridDensity.values)
+          TRMenuRadioItem<FileGridDensity>(
             groupValue: density,
             value: d,
             closeOnActivate: true,
@@ -424,6 +432,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
   @override
   void initState() {
     super.initState();
+    popup.addListener(_syncFilterDraft);
     timeline = widget.session.queries.peek(Queries.fileTimeline);
     watchResources(widget.session, {'files'}, () async {
       if (busy) throw const RetryResource();
@@ -433,8 +442,9 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
     refresh();
   }
 
-  Future<void> refresh([Future<void> Function()? action]) => run(() async {
-    await action?.call();
+  Future<void> refresh() => runRead(_read);
+
+  Future<void> _read() async {
     if (!mounted) return;
     final next = await widget.session.queries.fetch(Queries.fileTimeline);
     if (!mounted) return;
@@ -456,7 +466,8 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
           .where((t) => t.file.id == old.file.id && t.sentAt == old.sentAt)
           .firstOrNull;
     }
-  });
+  }
+
   Future<bool> confirm(String title, String body, String action) =>
       confirmSettingsDanger(context, title: title, description: body, action: action);
 
@@ -464,7 +475,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
     if (days == null || days == timeline?.days) return;
     final l = context.l10n;
     if (days != 0 && !await confirm(l.filesRetention, l.filesRetentionWarning, l.commonApply)) return;
-    if (mounted) await refresh(() => api.setRetention(days));
+    if (mounted) await runThenRead(() => api.setRetention(days), _read);
   }
 
   Future<void> remove(ChatAttachment file) async {
@@ -475,7 +486,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
           l.commonDelete,
         ) &&
         mounted) {
-      await refresh(() => api.deleteFile(file.id));
+      await runThenRead(() => api.deleteFile(file.id), _read);
     }
   }
 
@@ -567,7 +578,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
           ),
         TRMenuItem(
           leadingIcon: const Icon(LucideIcons.pin),
-          onPressed: () => refresh(() => api.keepFile(f.id, !t.kept)),
+          onPressed: () => runThenRead(() => api.keepFile(f.id, !t.kept), _read),
           child: Text(t.kept ? l.filesUnkeep : l.filesKeep),
         ),
         TRMenuItem(
@@ -589,7 +600,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
         leading: widget.leading,
         heading: const SettingsHeading.category(SettingsCategory.files),
         error: error,
-        retry: refresh,
+        retry: retryRead,
         children: [
           TRSettingsForm(
             children: [
@@ -660,7 +671,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
                 TRPaneAction(
                   label: l.commonDelete,
                   icon: LucideIcons.trash2,
-                  intent: TRIntent.danger,
+                  intent: AppAction.destructive,
                   onPressed: busy || selected.isEmpty ? null : () => bulk(delete: true),
                 ),
                 TRPaneAction(
@@ -674,9 +685,13 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
       ),
       viewport: LayoutBuilder(
         builder: (context, box) {
-          final inset = TRPaneHeader.inlineInsetFor(box.maxWidth);
-          final width = (box.maxWidth - 2 * inset).clamp(0.0, pageMaxWidth);
-          final columns = grid ? density.columns(width) : 1;
+          final layout = FileTimelineLayout(
+            box.maxWidth,
+            grid: grid,
+            density: density,
+            overlay: searching && !selecting ? 0 : TRFloatingPane.topInsetOf(context),
+          );
+          final columns = layout.columns;
           // A single lazy delegate across dates: a sliver per day would eagerly
           // lay out the first thumbnail of every day, even far offscreen.
           final rows = <({String? heading, List<FileTransfer> group, int start})>[
@@ -707,14 +722,13 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
                 : selectable(row.group[row.start], gallery);
             final heading = row.heading;
             final firstHeading = index == 1 && filters.isEmpty && query.isEmpty && error == null;
-            final gap = heading != null
-                ? TRSpacing.large
-                : grid
-                ? TRSpacing.medium
-                : TRSpacing.extraSmall;
             return centered(
               Padding(
-                padding: firstHeading ? EdgeInsets.zero : EdgeInsets.only(top: gap),
+                padding: firstHeading
+                    ? EdgeInsets.zero
+                    : heading == null
+                    ? layout.rowInset
+                    : FileTimelineLayout.headingInset,
                 child: heading == null
                     ? content
                     : TRNavigationSection(
@@ -732,9 +746,6 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
               ? 0
               : 1 + rows.indexWhere((r) => r.group.skip(r.start).take(columns).contains(target));
           const center = ValueKey('files-center');
-          final top = searching && !selecting
-              ? TRSpacing.extraLarge
-              : TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge;
           final list = GestureDetector(
             key: viewportKey,
             onScaleStart: (_) => pinched = false,
@@ -748,7 +759,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
               if (step == 0) return;
               pinched = true;
               resize(
-                _Density.values[(density.index + step).clamp(0, _Density.values.length - 1)],
+                FileGridDensity.values[(density.index + step).clamp(0, FileGridDensity.values.length - 1)],
                 details.localFocalPoint,
               );
             },
@@ -760,7 +771,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
               slivers: [
                 if (split > 0)
                   SliverPadding(
-                    padding: EdgeInsets.only(left: inset, right: inset, top: top),
+                    padding: layout.beforeAnchor,
                     sliver: SliverList.builder(
                       itemCount: split,
                       itemBuilder: (_, i) => buildRow(split - i - 1),
@@ -768,11 +779,7 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
                   ),
                 SliverPadding(
                   key: center,
-                  padding: EdgeInsets.only(
-                    left: inset,
-                    right: inset,
-                    bottom: TRSpacing.extraLarge,
-                  ).add(split == 0 ? EdgeInsets.only(top: top) : EdgeInsets.zero),
+                  padding: split == 0 ? layout.padding : layout.afterAnchor,
                   sliver: SliverList.builder(
                     itemCount: rows.length + 1 - split,
                     itemBuilder: (_, i) => buildRow(split + i),
@@ -788,41 +795,37 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
   }
 
   Widget tiles(int columns, Widget Function(int) build) => Row(
-    spacing: TRSpacing.medium,
+    spacing: FileTimelineLayout.gutter,
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [for (var i = 0; i < columns; i++) Expanded(child: build(i))],
   );
 
   Widget controls(FileTimeline? data, int matches, int columns) {
     final l = context.l10n;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.large,
+    return TRFlowColumn.sections(
       children: [
-        if (error case final message?) SettingsErrorState(message, retry: refresh),
+        if (error case final message?) SettingsErrorState(message, retry: retryRead),
         if (filters.isNotEmpty)
-          Wrap(
-            spacing: TRSpacing.small,
-            runSpacing: TRSpacing.small,
+          TRActionGroup(
             children: [
               for (final f in filters)
                 TRButton(
-                  uiSize: TRUiSize.sm,
-                  appearance: TRAppearance.outline,
+                  uiSize: UnumSize.secondary(context),
+                  appearance: AppAction.alternative,
                   leading: const Icon(LucideIcons.x),
                   onPressed: () => updateFilters({...filters}..remove(f)),
                   child: Text(f.label(l)),
                 ),
               TRButton(
-                uiSize: TRUiSize.sm,
-                appearance: TRAppearance.ghost,
+                uiSize: UnumSize.secondary(context),
+                appearance: AppAction.auxiliary,
                 onPressed: () => updateFilters({}),
                 child: Text(l.instructionsReset),
               ),
             ],
           ),
         if (data != null && (filters.isNotEmpty || query.isNotEmpty))
-          TRText(l.filesResults(matches), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+          AppText.support(l.filesResults(matches)),
         if (data == null && busy)
           LoadingRegion(
             child: TRNavigationSection(
@@ -838,10 +841,10 @@ class _FilesState extends State<FilesSettings> with SettingsAsyncAction, LiveRes
           )
         else if (data != null && matches == 0)
           if (filters.isNotEmpty || query.isNotEmpty)
-            SettingsEmptyState.action(
+            SettingsEmptyState.clearFilters(
               l.filesNoMatch,
               description: l.instructionsReset,
-              onPressed: () {
+              clear: () {
                 search.clear();
                 updateQuery("");
                 updateFilters({});
@@ -896,9 +899,7 @@ class _Tile extends StatelessWidget {
                 child: TRPressTarget(
                   onTap: open,
                   child: ExcludeSemantics(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: TRSpacing.small,
+                    child: TRFlowColumn.related(
                       children: [
                         AspectRatio(
                           aspectRatio: 1,
@@ -921,27 +922,16 @@ class _Tile extends StatelessWidget {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
                                   if (name case final text?)
-                                    TRText(text, variant: TRTextVariant.label, truncate: true)
+                                    AppText.label(text, truncate: true)
                                   else
                                     const LoadingLine(.8),
                                   if (caption case final text?)
                                     Row(
-                                      spacing: TRSpacing.extraSmall,
+                                      spacing: TRLayoutGap.caption,
                                       children: [
                                         if (status case final icon?)
-                                          Icon(
-                                            icon,
-                                            size: TRControlMetrics.iconSizeOf(TRUiSize.sm),
-                                            color: colors.textMuted,
-                                          ),
-                                        Expanded(
-                                          child: TRText(
-                                            text,
-                                            variant: TRTextVariant.caption,
-                                            color: TRTextColor.muted,
-                                            truncate: true,
-                                          ),
-                                        ),
+                                          Icon(icon, size: TRVisualSize.sm.iconSize, color: colors.textMuted),
+                                        Expanded(child: AppText.caption(text, truncate: true)),
                                       ],
                                     )
                                   else

@@ -1,3 +1,7 @@
+import '../command_lane.dart';
+import '../action_roles.dart';
+import '../shell_layout.dart';
+import '../control_sizes.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../device/window_frame.dart';
@@ -20,6 +24,7 @@ import '../files/viewer.dart' show viewFile, FileSource;
 import '../overlay_history_stub.dart' if (dart.library.js_interop) '../overlay_history_web.dart';
 import '../router.dart';
 import '../loading.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
@@ -273,7 +278,7 @@ class _HomeShellState extends State<HomeShell> with LiveResources {
         child: KeyedSubtree(key: _mainKey, child: widget.child),
       ),
     );
-    final distance = mobile ? TRSpacing.fourExtraLarge : TRSpacing.threeExtraLarge;
+    final distance = ShellLayout.entryTravel(mobile: mobile);
     final travel = Tween<Offset>(
       begin: Offset(distance / MediaQuery.sizeOf(context).width, 0),
       end: Offset.zero,
@@ -372,7 +377,7 @@ class _Sidebar extends StatelessWidget {
 
         fields: {name: p.name},
         primaryAction: TRButton(
-          intent: TRIntent.primary,
+          intent: AppAction.commit,
           onPressed: () => Navigator.pop(context, true),
           child: Text(context.l10n.homeRename),
         ),
@@ -417,12 +422,12 @@ class _Sidebar extends StatelessWidget {
         ),
         actions: [
           TRButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.cancel,
             onPressed: () => Navigator.pop(context, false),
             child: Text(context.l10n.commonCancel),
           ),
           TRButton(
-            intent: TRIntent.danger,
+            intent: AppAction.destructive,
             onPressed: () => Navigator.pop(context, true),
             child: Text(context.l10n.commonDelete),
           ),
@@ -449,12 +454,12 @@ class _Sidebar extends StatelessWidget {
         description: Text(context.l10n.chatDeleteConsequences(c.title.toString())),
         actions: [
           TRButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.cancel,
             onPressed: () => Navigator.pop(context, false),
             child: Text(context.l10n.commonCancel),
           ),
           TRButton(
-            intent: TRIntent.danger,
+            intent: AppAction.destructive,
             onPressed: () => Navigator.pop(context, true),
             child: Text(context.l10n.commonDelete),
           ),
@@ -489,7 +494,6 @@ class _Sidebar extends StatelessWidget {
     // One inset for every block, so the brand, the rows, the section label
     // and the footer share a left edge. The brand bar stands at the pane
     // header height, so its rule and the header rules beside it line up.
-    const inset = TRSpacing.medium;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -508,7 +512,7 @@ class _Sidebar extends StatelessWidget {
                   : null,
               title: TRPaneTitle.custom(
                 Row(
-                  spacing: TRSpacing.medium,
+                  spacing: TRLayoutGap.group,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (!WindowPane.integrated(context)) const _Logo(),
@@ -523,13 +527,7 @@ class _Sidebar extends StatelessWidget {
                         ),
                       ),
                     if (!WindowPane.integrated(context))
-                      Flexible(
-                        child: TRText(
-                          session.status?.name ?? 'Unum',
-                          variant: TRTextVariant.headingSm,
-                          truncate: true,
-                        ),
-                      ),
+                      Flexible(child: AppText.paneTitle(session.status?.name ?? 'Unum', truncate: true)),
                   ],
                 ),
               ),
@@ -555,7 +553,7 @@ class _Sidebar extends StatelessWidget {
               builder: (context) => SingleChildScrollView(
                 key: const PageStorageKey('sidebar'),
                 controller: scrollController,
-                padding: EdgeInsets.fromLTRB(inset, TRFloatingPane.topInsetOf(context), inset, inset),
+                padding: ShellLayout.sidebarBody(context, hasFooter: true),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -578,8 +576,8 @@ class _Sidebar extends StatelessWidget {
                             : TRIconButton(
                                 icon: const Icon(LucideIcons.folderPlus),
                                 label: context.l10n.homeNewProject,
-                                appearance: TRAppearance.ghost,
-                                uiSize: mobile ? TRUiSize.xl : TRUiSize.sm,
+                                appearance: AppAction.auxiliary,
+                                uiSize: UnumSize.navigation(mobile: mobile),
                                 onPressed: () => _newProject(context),
                               ),
                       ),
@@ -588,7 +586,7 @@ class _Sidebar extends StatelessWidget {
                           if (!mobile && projects.isEmpty)
                             TRNavigationRow(
                               compact: true,
-                              uiSize: TRUiSize.md,
+                              uiSize: UnumSize.desktopChrome,
                               leading: const Icon(LucideIcons.folderPlus),
                               label: Text(context.l10n.homeNewProject),
                               disclosure: false,
@@ -615,12 +613,8 @@ class _Sidebar extends StatelessWidget {
                       TRNavigationSection.heading(label: Text(context.l10n.homeConversations)),
                       if (!conversations.any((c) => c.project == null) && !session.hasMoreConversations(null))
                         Padding(
-                          padding: EdgeInsets.symmetric(horizontal: TRSpacing.medium),
-                          child: TRText(
-                            context.l10n.homeNoConversationsYet,
-                            variant: TRTextVariant.bodySm,
-                            color: TRTextColor.muted,
-                          ),
+                          padding: EdgeInsets.symmetric(horizontal: TRLayoutGap.group),
+                          child: AppText.support(context.l10n.homeNoConversationsYet),
                         )
                       else
                         TRNavigationGroup(
@@ -646,7 +640,7 @@ class _Sidebar extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.all(inset),
+          padding: ShellLayout.sidebarFooter,
           child: TRNavigationGroup(
             children: [
               if (mobile)
@@ -656,13 +650,13 @@ class _Sidebar extends StatelessWidget {
                     TRIconButton(
                       icon: const Icon(LucideIcons.settings),
                       label: context.l10n.settingsTitle,
-                      uiSize: TRUiSize.xl,
+                      uiSize: UnumSize.touch,
                       onPressed: () => onGo(Routes.settings),
                     ),
                     TRIconButton(
-                      intent: TRIntent.primary,
-                      appearance: TRAppearance.solid,
-                      uiSize: TRUiSize.xl,
+                      intent: AppAction.commit,
+                      appearance: AppAction.submit,
+                      uiSize: UnumSize.touch,
                       icon: const Icon(LucideIcons.squarePen),
                       onPressed: newChat,
                       label: context.l10n.chatNewConversation,
@@ -675,11 +669,7 @@ class _Sidebar extends StatelessWidget {
                   label: Text(context.l10n.settingsTitle),
                   disclosure: false,
                   selected: inSettings,
-                  trailing: TRText(
-                    _settingsKey.label,
-                    variant: TRTextVariant.label,
-                    color: TRTextColor.muted,
-                  ),
+                  trailing: AppText.hintLabel(_settingsKey.label),
                   onPressed: () => onGo(Routes.settings),
                 ),
             ],
@@ -706,9 +696,7 @@ class _LibraryNavigation extends StatelessWidget {
           label: Text(l.commonSearch),
           disclosure: false,
           onPressed: onSearch,
-          trailing: _mobile(context)
-              ? null
-              : TRText(_paletteKey.label, variant: TRTextVariant.label, color: TRTextColor.muted),
+          trailing: _mobile(context) ? null : AppText.hintLabel(_paletteKey.label),
         ),
         for (final (path, icon, label) in [
           (Routes.notes, LucideIcons.notebook, l.notesTitle),
@@ -741,8 +729,7 @@ class SidebarLoading extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListView(
       primary: false,
-      padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium)
-          .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
+      padding: ShellLayout.sidebarBody(context, hasFooter: false),
       children: const [_LibraryNavigation(), _LoadingConversations()],
     );
   }
@@ -753,8 +740,8 @@ class _LoadingConversations extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mobile = _mobile(context);
-    final size = mobile ? TRUiSize.xl : TRUiSize.md;
-    const slot = TRSkeleton.iconAction(uiSize: TRUiSize.sm, animate: false);
+    final size = UnumSize.navigation(mobile: mobile);
+    const slot = TRSkeleton.iconAction(uiSize: UnumSize.desktopChrome, animate: false);
     Widget row(double width) => TRNavigationRow(
       compact: true,
       uiSize: size,
@@ -772,7 +759,7 @@ class _LoadingConversations extends StatelessWidget {
             children: [
               TRNavigationRow(
                 compact: true,
-                uiSize: mobile ? TRUiSize.xl : TRUiSize.lg,
+                uiSize: UnumSize.project(mobile: mobile),
                 leading: const Icon(LucideIcons.folder),
                 label: const LoadingLine(.58),
                 description: const LoadingLine(.32),
@@ -781,12 +768,12 @@ class _LoadingConversations extends StatelessWidget {
                     ? null
                     : const Row(
                         mainAxisSize: MainAxisSize.min,
-                        spacing: TRSpacing.extraSmall,
+                        spacing: TRLayoutGap.toolbar,
                         children: [slot, slot],
                       ),
               ),
               Padding(
-                padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
+                padding: ShellLayout.projectChildren,
                 child: TRNavigationGroup(children: [row(.75), row(.46)]),
               ),
             ],
@@ -933,7 +920,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
             child: TRNavigationRow(
               compact: true,
               revealActions: !mobile,
-              uiSize: mobile ? TRUiSize.xl : TRUiSize.lg,
+              uiSize: UnumSize.project(mobile: mobile),
               leading: Icon(_expanded ? LucideIcons.folderOpen : LucideIcons.folder),
               keepActionsVisible: _menuOpen,
               // The folder has two actions. Use only the end (menu) slot for activity.
@@ -944,7 +931,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
                   : Align(
                       alignment: AlignmentDirectional.centerEnd,
                       child: SizedBox.square(
-                        dimension: TRControlMetrics.heightOf(TRUiSize.sm),
+                        dimension: TRControlMetrics.heightOf(UnumSize.desktopChrome),
                         child: Center(child: _ActivityMarker(signal)),
                       ),
                     ),
@@ -956,20 +943,20 @@ class _ProjectGroupState extends State<_ProjectGroup> {
               trailing: mobile
                   ? null
                   : Row(
-                      spacing: TRSpacing.extraSmall,
+                      spacing: TRLayoutGap.toolbar,
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         TRIconButton(
                           label: l.projectNewChat(p.name),
-                          appearance: TRAppearance.ghost,
-                          uiSize: TRUiSize.sm,
+                          appearance: AppAction.auxiliary,
+                          uiSize: UnumSize.desktopChrome,
                           icon: const Icon(LucideIcons.plus),
                           onPressed: newChat,
                         ),
                         TRMenu.icon(
                           icon: const Icon(LucideIcons.ellipsis),
                           label: l.projectOptions(p.name),
-                          uiSize: TRUiSize.sm,
+                          uiSize: UnumSize.desktopChrome,
                           menuChildren: actions,
                           onOpen: () => _setMenuOpen(true),
                           onClose: () => _setMenuOpen(false),
@@ -983,7 +970,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
           TRDisclosureRegion(
             open: _expanded,
             child: Padding(
-              padding: const EdgeInsetsDirectional.only(start: TRSpacing.large),
+              padding: ShellLayout.projectChildren,
               child: TRNavigationGroup(
                 children: [
                   for (final c in widget.conversations)
@@ -1008,7 +995,7 @@ class _ProjectGroupState extends State<_ProjectGroup> {
 
 Widget _loadMore(BuildContext context, AppSession session, String? project) => TRNavigationRow(
   compact: true,
-  uiSize: TRUiSize.md,
+  uiSize: UnumSize.navigation(mobile: _mobile(context)),
   leading: const Icon(LucideIcons.listPlus),
   label: Text(context.l10n.commonLoadMore),
   disclosure: false,
@@ -1122,7 +1109,7 @@ class _ConversationRowState extends State<_ConversationRow> {
       child: TRNavigationRow(
         compact: true,
         revealActions: !mobile,
-        uiSize: mobile ? TRUiSize.xl : TRUiSize.md,
+        uiSize: UnumSize.navigation(mobile: mobile),
         keepActionsVisible: _menuOpen,
         // Keep the menu mounted when activity starts or finishes.
         actionPlaceholder: mobile
@@ -1139,7 +1126,7 @@ class _ConversationRowState extends State<_ConversationRow> {
             : TRMenu.icon(
                 icon: const Icon(LucideIcons.ellipsis),
                 label: label,
-                uiSize: TRUiSize.sm,
+                uiSize: UnumSize.desktopChrome,
                 menuChildren: actions,
                 onOpen: () => _setMenuOpen(true),
                 onClose: () => _setMenuOpen(false),
@@ -1186,21 +1173,25 @@ enum _Signal {
     final colors = context.tinyrackTheme;
     return ExcludeSemantics(
       child: SizedBox.square(
-        dimension: TRSpacing.large,
+        dimension: ShellLayout.activitySlot,
         child: Center(
           child: switch (this) {
             waiting => Transform.rotate(
               angle: pi / 4,
               child: ColoredBox(
                 color: colors.warningForeground,
-                child: const SizedBox.square(dimension: TRSpacing.small),
+                child: const SizedBox.square(dimension: ShellLayout.activityDot),
               ),
             ),
-            running => const TRSpinner(uiSize: TRUiSize.sm, variant: TRSpinnerVariant.primary),
-            error => Icon(LucideIcons.circleAlert, color: colors.dangerForeground, size: TRSpacing.large),
+            running => const TRSpinner(uiSize: TRVisualSize.sm, variant: TRSpinnerVariant.primary),
+            error => Icon(
+              LucideIcons.circleAlert,
+              color: colors.dangerForeground,
+              size: ShellLayout.activitySlot,
+            ),
             unread => DecoratedBox(
               decoration: BoxDecoration(shape: BoxShape.circle, color: colors.infoForeground),
-              child: const SizedBox.square(dimension: TRSpacing.small),
+              child: const SizedBox.square(dimension: ShellLayout.activityDot),
             ),
           },
         ),
@@ -1220,7 +1211,7 @@ class _ActivityTitle extends StatelessWidget {
     final status = signal;
     if (status == null) return text;
     return Row(
-      spacing: TRSpacing.extraSmall,
+      spacing: TRLayoutGap.caption,
       children: [
         Expanded(child: text),
         _ActivityMarker(status, phase: phase),
@@ -1261,14 +1252,10 @@ class _Logo extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.tinyrackTheme;
     return Container(
-      width: TRControlMetrics.heightOf(TRUiSize.md),
-      height: TRControlMetrics.heightOf(TRUiSize.md),
+      width: TRControlMetrics.heightOf(UnumSize.desktopChrome),
+      height: TRControlMetrics.heightOf(UnumSize.desktopChrome),
       decoration: BoxDecoration(color: colors.primary, borderRadius: const BorderRadius.all(TRRadii.large)),
-      child: Icon(
-        LucideIcons.sparkles,
-        size: TRControlMetrics.iconSizeOf(TRUiSize.md),
-        color: colors.onPrimary,
-      ),
+      child: Icon(LucideIcons.sparkles, size: TRVisualSize.md.iconSize, color: colors.onPrimary),
     );
   }
 }

@@ -18,7 +18,8 @@ class _Editor extends StatefulWidget {
   State<_Editor> createState() => _EditorState();
 }
 
-class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEditorController, LiveResources {
+class _EditorState extends State<_Editor>
+    with CommandLane, SettingsAsyncAction, SettingsEditorController, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   late final api = widget.session.api;
@@ -278,7 +279,7 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
       heading: SettingsHeading.secondary(updating ? context.l10n.scheduleEdit : context.l10n.scheduleNew),
       error: error,
       children: [
-        if (updating) TRText(context.l10n.scheduleRestart, color: TRTextColor.muted),
+        if (updating) AppText.secondary(context.l10n.scheduleRestart),
         _group(context.l10n.scheduleTask, context.l10n.scheduleSafety, [
           field('Name'),
           _select(context, context.l10n.scheduleAction, type, {
@@ -354,17 +355,19 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
           ),
           if (frequency == 'interval') field('Minutes', context.l10n.scheduleMinimum),
           if (frequency == 'weekly')
-            _buttons([
-              for (int i = 1; i <= 7; i++)
-                TRButton(
-                  appearance: weekdays.contains(i) ? TRAppearance.solid : TRAppearance.outline,
-                  intent: weekdays.contains(i) ? TRIntent.primary : TRIntent.neutral,
-                  onPressed: () => update(() {
-                    if (!weekdays.remove(i)) weekdays.add(i);
-                  }),
-                  child: Text(_week[i - 1]),
-                ),
-            ]),
+            TRActionGroup(
+              children: [
+                for (int i = 1; i <= 7; i++)
+                  TRButton(
+                    appearance: AppAction.choice(weekdays.contains(i)).appearance,
+                    intent: AppAction.choice(weekdays.contains(i)).intent,
+                    onPressed: () => update(() {
+                      if (!weekdays.remove(i)) weekdays.add(i);
+                    }),
+                    child: Text(_week[i - 1]),
+                  ),
+              ],
+            ),
           if (frequency == 'monthly')
             TRNavigationRow.toggle(
               label: Text(context.l10n.scheduleMonthEnd),
@@ -394,12 +397,18 @@ class _EditorState extends State<_Editor> with SettingsAsyncAction, SettingsEdit
               }, (v) => update(() => notify = v)),
               TRDisclosureRow(
                 label: Text(context.l10n.scheduleAdvanced),
-                content: _stack([
-                  if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),
-                  if (type != 'reminder') ...[field('Timeout', '0'), Text(context.l10n.scheduleTimeoutHint)],
-                  field('Grace period', context.l10n.scheduleGraceHint),
-                  Text(context.l10n.scheduleGraceHelp),
-                ]),
+                content: TRFlowColumn.group(
+                  mainAxisSize: MainAxisSize.max,
+                  children: [
+                    if (type == 'agent') field('Model ID', context.l10n.scheduleDefaultModel),
+                    if (type != 'reminder') ...[
+                      field('Timeout', '0'),
+                      Text(context.l10n.scheduleTimeoutHint),
+                    ],
+                    field('Grace period', context.l10n.scheduleGraceHint),
+                    Text(context.l10n.scheduleGraceHelp),
+                  ],
+                ),
               ),
             ],
           ),

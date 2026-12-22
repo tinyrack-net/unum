@@ -22,7 +22,7 @@ class CapsulesSettings extends StatefulWidget {
 }
 
 class _CapsulesSettingsState extends State<CapsulesSettings>
-    with LiveResources, SettingsAsyncAction<CapsulesSettings>, _PodManagement {
+    with LiveResources, CommandLane, SettingsAsyncAction<CapsulesSettings>, _PodManagement {
   @override
   AppSession get actionSession => widget.session;
   bool browserAvailable = false;
@@ -225,7 +225,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
               title: TRPaneTitle.text(item.title),
               trailing: TRPaneTrailing.icons(
                 TRIconButton(
-                  appearance: TRAppearance.ghost,
+                  appearance: AppAction.auxiliary,
                   icon: const Icon(LucideIcons.refreshCw),
                   label: l.capsuleRefresh,
                   onPressed: busy ? null : () => openCapsule(item),
@@ -246,9 +246,8 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
               child: browser
                   ? failed || paused
                         ? Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              spacing: TRSpacing.medium,
+                            child: TRFlowColumn.group(
+                              crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
                                 if (failed) TRText(l.capsuleBrowserStopped),
                                 TRButton(onPressed: () => openCapsule(item), child: Text(l.capsuleOpen)),
@@ -264,7 +263,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                             },
                           )
                   : SingleChildScrollView(
-                      padding: const EdgeInsets.all(TRSpacing.large),
+                      padding: const EdgeInsets.all(TRLayoutGap.pageInset),
                       child: Align(
                         alignment: Alignment.topCenter,
                         child: ConstrainedBox(
@@ -329,7 +328,10 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         : pods
               ?.where((item) => [item.title, item.description].any((s) => s.toLowerCase().contains(term)))
               .toList();
-    final VoidCallback? create = busy ? null : () => createCapsule(context, widget.session);
+    final create = CollectionCreate(
+      l.capsuleCreate,
+      busy ? null : () => createCapsule(context, widget.session),
+    );
     final upload = TRPaneAction(
       label: l.capsuleImport,
       icon: LucideIcons.upload,
@@ -353,16 +355,14 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
               filter: searching
                   ? null
                   : TRIconButton(
-                      appearance: TRAppearance.ghost,
+                      appearance: AppAction.auxiliary,
                       icon: Icon(upload.icon),
                       label: upload.label,
                       onPressed: upload.onPressed,
                     ),
             )
           : null,
-      pattern: list
-          ? Collection(create: (label: l.capsuleCreate, invoke: create), secondary: [upload])
-          : const Detail(),
+      pattern: list ? Collection(create: create, secondary: [upload]) : const Detail(),
       leading: widget.leading,
       heading: SettingsHeading.secondary(list ? l.settingsCapsules : pod?.title ?? l.settingsCapsules),
       error: error,
@@ -403,15 +403,11 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
             error: error,
             skeleton: grid(),
             empty: term.isEmpty
-                ? SettingsEmptyState.action(
-                    l.capsulesEmpty,
-                    description: l.capsulesCreateHint,
-                    onPressed: create,
-                  )
-                : SettingsEmptyState.action(
+                ? create.empty(title: l.capsulesEmpty, description: l.capsulesCreateHint)
+                : SettingsEmptyState.clearFilters(
                     l.capsuleNoResults,
                     description: l.filesClear,
-                    onPressed: () => setState(search.clear),
+                    clear: () => setState(search.clear),
                   ),
             content: (items) => [grid(items)],
           )
@@ -434,9 +430,8 @@ class _PodDocument extends StatelessWidget {
   final ValueChanged<Map<String, String>> submit;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    spacing: TRSpacing.large,
+  Widget build(BuildContext context) => TRFlowColumn.sections(
+    mainAxisSize: MainAxisSize.max,
     children: [
       for (final node in parseFragment(html).children)
         if (node.localName == 'form') _PodForm(node, submit) else ..._blocks(context, node),
@@ -462,11 +457,7 @@ Iterable<Widget> _blocks(BuildContext context, dom.Element node) sync* {
       yield* _blocks(context, item);
     }
   } else if (const {'h1', 'h2', 'p', 'li', 'strong'}.contains(tag)) {
-    final role = switch (tag) {
-      'h1' => TRTextVariant.headingLg,
-      'h2' => TRTextVariant.headingMd,
-      _ => TRTextVariant.body,
-    };
+    final role = AppText.htmlRole(tag);
     yield Text.rich(
       TextSpan(
         text: tag == 'li' ? '• ' : null,
@@ -515,10 +506,6 @@ class _PodFormState extends State<_PodForm> {
           children.addAll(_blocks(context, node));
       }
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.medium,
-      children: children,
-    );
+    return TRFlowColumn.group(mainAxisSize: MainAxisSize.max, children: children);
   }
 }

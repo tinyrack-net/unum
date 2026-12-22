@@ -132,6 +132,40 @@ void main() {
     expect(draft.manual, isTrue);
   });
 
+  testWidgets('local and remote server submission exclude each other before rebuild', (t) async {
+    int starts = 0, connects = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: ConnectPage(
+          initialUrl: 'https://example.test',
+          onLocal: () async {
+            starts++;
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          },
+          onConnect: (_, _) async {
+            connects++;
+          },
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(ConnectPage)).l10n;
+    VoidCallback action(String name) =>
+        t.widget<TRButton>(find.ancestor(of: find.text(name), matching: find.byType(TRButton))).onPressed!;
+    final local = action(l.desktopStart);
+    final remote = t.widgetList<TRButton>(find.byType(TRButton)).last.onPressed!;
+    local();
+    local();
+    remote();
+    await t.pump(const Duration(milliseconds: 130));
+    await t.pumpAndSettle();
+    expect((starts, connects), (1, 0));
+    remote();
+    await t.pumpAndSettle();
+    expect(connects, 1);
+  });
   testWidgets('failed server submission retains focus and input with keyboard open', (t) async {
     await t.binding.setSurfaceSize(const Size(390, 800));
     addTearDown(() => t.binding.setSurfaceSize(null));

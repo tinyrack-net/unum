@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'dart:async';
 
 import 'package:flutter/scheduler.dart';
@@ -13,6 +15,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
 import '../l10n/localization.dart';
+import '../text_roles.dart';
 import 'documents.dart';
 import 'picture_gestures.dart';
 import 'players.dart';
@@ -235,25 +238,19 @@ class _ArchiveState extends State<_Archive> {
       return ViewerScaffold(
         chrome: widget.chrome,
         preview: widget.preview,
-        leading: [
-          TRText(
-            items == null ? '' : context.l10n.viewerArchiveCount(items.length),
-            variant: TRTextVariant.label,
-            color: TRTextColor.muted,
-          ),
-        ],
+        leading: [AppText.hintLabel(items == null ? '' : context.l10n.viewerArchiveCount(items.length))],
         body: s.hasError
             ? Center(child: Text(context.l10n.viewerBad))
             : items == null
             ? const Center(child: TRSpinner())
             : items.isEmpty
-            ? Center(child: TRText(context.l10n.viewerEmpty, color: TRTextColor.muted))
+            ? Center(child: AppText.secondary(context.l10n.viewerEmpty))
             : Align(
                 alignment: Alignment.topCenter,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: pageMaxWidth),
                   child: ListView.builder(
-                    padding: const EdgeInsets.all(TRSpacing.large),
+                    padding: const EdgeInsets.all(TRLayoutGap.pageInset),
                     itemCount: items.length,
                     itemBuilder: (context, i) {
                       final item = items[i];
@@ -277,13 +274,7 @@ class _ArchiveState extends State<_Archive> {
                             folder ? LucideIcons.folder : LucideIcons.file,
                             color: folder ? context.tinyrackTheme.warning : context.tinyrackTheme.textMuted,
                           ),
-                          trailing: folder
-                              ? null
-                              : TRText(
-                                  byteLabel(item.size),
-                                  variant: TRTextVariant.bodySm,
-                                  color: TRTextColor.muted,
-                                ),
+                          trailing: folder ? null : AppText.support(byteLabel(item.size)),
                         ),
                       );
                     },
@@ -341,7 +332,7 @@ class _DocumentState extends State<_Document> {
     final body = rows.skip(1 + page * pageSize).take(pageSize);
     Widget cell(List<String> row, int i) => TRText.selectable(i >= row.length ? '' : row[i]);
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(TRSpacing.large),
+      padding: const EdgeInsets.all(TRLayoutGap.pageInset),
       child: Align(
         alignment: Alignment.topLeft,
         child: TRTable(
@@ -354,11 +345,7 @@ class _DocumentState extends State<_Document> {
             for (final (n, row) in body.indexed)
               TRTableRow(
                 cells: [
-                  TRText(
-                    '${page * pageSize + n + 1}',
-                    variant: TRTextVariant.bodySm,
-                    color: TRTextColor.muted,
-                  ),
+                  AppText.support('${page * pageSize + n + 1}'),
                   for (var i = 0; i < columns; i++) cell(row, i),
                 ],
               ),
@@ -373,13 +360,13 @@ class _DocumentState extends State<_Document> {
     if (!(original ? rawSimple : formattedBlocks.simple)) {
       final lines = original ? rawBlocks : formattedBlocks;
       return ListView.builder(
-        padding: const EdgeInsets.all(TRSpacing.large),
+        padding: const EdgeInsets.all(TRLayoutGap.pageInset),
         itemCount: lines.starts.length,
-        itemBuilder: (context, i) => TRText.selectable(lines.text(i), variant: TRTextVariant.code),
+        itemBuilder: (context, i) => AppText.selectableCode(lines.text(i)),
       );
     }
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(TRSpacing.large),
+      padding: const EdgeInsets.all(TRLayoutGap.pageInset),
       child: TRCodeBlock(
         code: text,
         wrap: wrap,
@@ -399,7 +386,7 @@ class _DocumentState extends State<_Document> {
     switch (p.kind) {
       case FileKind.markdown:
         return SingleChildScrollView(
-          padding: const EdgeInsets.all(TRSpacing.large),
+          padding: const EdgeInsets.all(TRLayoutGap.pageInset),
           child: TRCard(
             padding: TRCardPadding.lg,
             semanticContainer: false,
@@ -414,17 +401,17 @@ class _DocumentState extends State<_Document> {
         return Align(
           alignment: Alignment.topCenter,
           child: Padding(
-            padding: const EdgeInsets.all(TRSpacing.large),
+            padding: const EdgeInsets.all(TRLayoutGap.pageInset),
             child: TRCard(
               semanticContainer: false,
               padding: TRCardPadding.lg,
               child: ListView.separated(
                 shrinkWrap: true,
-                separatorBuilder: (_, _) => const SizedBox(height: TRSpacing.medium),
+                separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.group),
                 itemCount: blocks.length + 1,
                 itemBuilder: (context, i) {
                   if (i == 0) {
-                    return TRText(l.viewerStatic, variant: TRTextVariant.caption, color: TRTextColor.muted);
+                    return AppText.caption(l.viewerStatic);
                   }
                   final b = blocks[i - 1];
                   return TRText.selectable(
@@ -472,19 +459,15 @@ class _DocumentState extends State<_Document> {
     // page readout keeps its width.
     final leading = <Widget>[
       if (!switches)
-        TRText(
+        AppText.hintLabel(
           p.kind == FileKind.text && p.data.length > maxRichBytes || alternate
               ? l.viewerPlain
               : languages[p.file.extension]?.toUpperCase() ?? 'UTF-8',
-          color: TRTextColor.muted,
-          variant: TRTextVariant.label,
         ),
     ];
     final middle = p.kind == FileKind.table && hasPreview && !raw && finding == null
-        ? TRText(
+        ? AppText.hintLabel(
             l.viewerDimensions(rows.fold<int>(0, (v, r) => r.length > v ? r.length : v), rows.length - 1),
-            color: TRTextColor.muted,
-            variant: TRTextVariant.label,
             maxLines: 1,
           )
         : null;
@@ -492,7 +475,7 @@ class _DocumentState extends State<_Document> {
       if (pager) ...[
         if (!compact)
           TRIconButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             label: l.viewerPrevious,
             icon: const Icon(LucideIcons.chevronLeft),
             onPressed: page == 0 ? null : () => setState(() => page--),
@@ -500,7 +483,7 @@ class _DocumentState extends State<_Document> {
         TRViewerReadout('${page + 1} / $pages', reserve: '$pages / $pages'),
         if (!compact)
           TRIconButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             label: l.viewerNext,
             icon: const Icon(LucideIcons.chevronRight),
             onPressed: page + 1 >= pages ? null : () => setState(() => page++),
@@ -574,7 +557,12 @@ class _DocumentState extends State<_Document> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(TRSpacing.large, TRSpacing.large, TRSpacing.large, 0),
+              padding: const EdgeInsets.fromLTRB(
+                TRLayoutGap.pageInset,
+                TRLayoutGap.pageInset,
+                TRLayoutGap.pageInset,
+                0,
+              ),
               child: Text(l.viewerBad),
             ),
             Expanded(child: code(source)),

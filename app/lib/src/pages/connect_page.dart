@@ -1,3 +1,5 @@
+import '../command_lane.dart';
+import '../action_roles.dart';
 import '../l10n/localization.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -19,9 +21,8 @@ class ConnectPage extends StatefulWidget {
   State<ConnectPage> createState() => _ConnectPageState();
 }
 
-class _ConnectPageState extends State<ConnectPage> {
+class _ConnectPageState extends State<ConnectPage> with CommandLane {
   late final _url = TextEditingController(text: widget.initialUrl ?? '');
-  bool _busy = false;
 
   late String? _error = widget.error;
   int _revision = 0;
@@ -33,7 +34,7 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   Future<void> _submit() async {
-    if (_busy) return;
+    if (commandBusy) return;
     final url = _url.text.trim();
     final uri = Uri.tryParse(CoreConfig.normalize(url));
     if (url.isEmpty ||
@@ -49,17 +50,13 @@ class _ConnectPageState extends State<ConnectPage> {
     }
     final revision = _revision;
     bool current() => mounted && revision == _revision;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.onConnect(url, current);
-    } catch (_) {
-      if (current()) setState(() => _error = context.l10n.authRetryAddress);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    await runCommand(() async {
+      try {
+        await widget.onConnect(url, current);
+      } catch (_) {
+        if (current()) setState(() => _error = context.l10n.authRetryAddress);
+      }
+    }, onStart: () => _error = null);
   }
 
   @override
@@ -70,8 +67,8 @@ class _ConnectPageState extends State<ConnectPage> {
       fields: [
         if (widget.onLocal != null) ...[
           TRButton(
-            intent: TRIntent.primary,
-            onPressed: _busy ? null : widget.onLocal,
+            intent: AppAction.commit,
+            onPressed: commandBusy ? null : () => runCommand(widget.onLocal!),
             child: Text(context.l10n.desktopStart),
           ),
           const TRSeparator(),
@@ -93,9 +90,9 @@ class _ConnectPageState extends State<ConnectPage> {
       ],
       actions: [
         TRButton(
-          intent: TRIntent.primary,
-          loading: _busy,
-          onPressed: _busy ? null : _submit,
+          intent: AppAction.commit,
+          loading: commandBusy,
+          onPressed: commandBusy ? null : _submit,
           child: Text(widget.onLocal == null ? context.l10n.commonContinue : context.l10n.authConnect),
         ),
       ],

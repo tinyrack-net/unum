@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../settings_framework.dart';
@@ -48,7 +50,7 @@ class _LocalServerSettingsState extends State<LocalServerSettings> with Settings
       description: server.url,
       footer: [
         TRButton(
-          intent: TRIntent.primary,
+          intent: AppAction.commit,
           onPressed: valid && changed
               ? () {
                   releaseDraft();

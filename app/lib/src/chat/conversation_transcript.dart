@@ -238,7 +238,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
 
   Widget _transcript(BuildContext context, bool grouped) {
     final children = <Widget>[
-      if (widget.leading case final leading?) ...[leading, const SizedBox(height: TRSpacing.medium)],
+      if (widget.leading case final leading?) ...[leading, const SizedBox(height: TRLayoutGap.group)],
     ];
     final sources = <int, _Item>{};
     // Tools that only exist to ask the user are shown as their request card.
@@ -277,9 +277,9 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     final progress = live && items.lastOrNull is! _ToolItem
         ? _TurnProgress(widget.activity, responding: items.lastOrNull is _AssistantItem)
         : null;
-    final padding = EdgeInsets.only(
-      top: TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge,
-      bottom: widget.bottomInset + TRSpacing.extraLarge,
+    final padding = ChatLayout.transcriptInsets(
+      top: TRFloatingPane.topInsetOf(context),
+      bottom: widget.bottomInset,
     );
     int? anchorIndex;
     var split = 0;
@@ -381,7 +381,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       // result after both and outside the collapsible tool history.
       final followingItem = i + 1 < items.length ? items[i + 1] : null;
       if (savedPods.isNotEmpty && followingItem is! _RequestItem && followingItem is! _ToolItem) {
-        children.add(const SizedBox(height: TRSpacing.medium));
+        children.add(const SizedBox(height: TRLayoutGap.group));
         children.add(
           TRNavigationGroup(
             children: [
@@ -460,11 +460,10 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
             else if (sources[i] case final item?)
               _heights[item] ??= TranscriptExtent(_estimate(item, width, font))
             else
-              TranscriptExtent(
-                children[i] is SizedBox
-                    ? (children[i] as SizedBox).height ?? TRSpacing.twoExtraLarge
-                    : TRSpacing.twoExtraLarge,
-              ),
+              TranscriptExtent(switch (children[i]) {
+                SizedBox(height: final height?) => height,
+                _ => ChatLayout.estimatedRowOverhead,
+              }),
         ];
         widget.scroll.page = start == null ? null : (row: extents[start], available: available);
         if (widget.itemStart == 0 && widget.snapshotStart == null) {
@@ -478,10 +477,10 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         // Grow upward from the original snapshot. Its rows keep their scroll
         // coordinates even for unmeasured, variable-height pages and live deltas.
         const center = ValueKey('snapshot');
-        final size = secondaryActionSize(context);
+        final size = UnumSize.secondary(context);
         final inset = padding;
         final control = TRControlMetrics.heightOf(size);
-        final header = inset.top + control + TRSpacing.large;
+        final header = inset.top + control + ChatLayout.historyControlGap;
         _checkHistory();
         return CustomScrollView(
           controller: widget.scroll,
@@ -497,12 +496,12 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
                     child: widget.itemStart == 0
                         ? null
                         : Padding(
-                            padding: EdgeInsets.only(top: inset.top, bottom: TRSpacing.large),
+                            padding: EdgeInsets.only(top: inset.top, bottom: ChatLayout.historyControlGap),
                             child: Center(
                               child: widget.olderFailed
                                   ? TRButton(
                                       uiSize: size,
-                                      appearance: TRAppearance.ghost,
+                                      appearance: AppAction.auxiliary,
                                       onPressed: widget.online ? widget.loadOlder : null,
                                       child: Text(context.l10n.routerRetry),
                                     )
@@ -546,7 +545,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
 
   // Only used before first layout, never to constrain the actual row.
   double _estimate(_Item item, double width, double font) {
-    final available = (width - 2 * TRSpacing.extraLarge).clamp(1.0, width);
+    final available = (width - ChatLayout.messageInsets.horizontal).clamp(1.0, width);
     if (item is _ImageItem && item.ratio != null && item.ratio! > 0) {
       return available.clamp(1.0, TRMeasurements.inlinePanelWidth) / item.ratio!;
     }
@@ -554,25 +553,25 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       _AssistantItem(:final text) || _UserItem(:final text) || _TaskItem(:final text) => text,
       _ => null,
     };
-    if (text == null) return TRSpacing.twoExtraLarge;
+    if (text == null) return ChatLayout.estimatedRowOverhead;
     final columns = (available / (font * .55)).floor().clamp(1, 1000);
     var lines = 0;
     for (final line in text.split('\n')) {
       lines += line.isEmpty ? 1 : (line.length / columns).ceil();
     }
     return lines * font * TRChatTypography.body.height! +
-        TRSpacing.twoExtraLarge +
-        (item is _UserItem ? TRControlMetrics.heightOf(secondaryActionSize(context)) : 0) +
-        (item is _AssistantItem ? TRSpacing.extraSmall : 0);
+        ChatLayout.estimatedRowOverhead +
+        (item is _UserItem ? TRControlMetrics.heightOf(UnumSize.secondary(context)) : 0) +
+        (item is _AssistantItem ? ChatLayout.estimatedReplyExtra : 0);
   }
 
   double _gap(_Item previous, _Item? next) {
-    if (next is _TaskItem || previous is _TaskItem) return TRSpacing.large;
-    if (next is _UserItem) return TRSpacing.twoExtraLarge;
-    if (previous is _UserItem) return TRSpacing.small;
-    if (previous is _RequestItem || next is _RequestItem) return TRSpacing.large;
+    if (next is _TaskItem || previous is _TaskItem) return ChatLayout.taskOrRequestGap;
+    if (next is _UserItem) return ChatLayout.betweenTurnsGap;
+    if (previous is _UserItem) return ChatLayout.withinTurnGap;
+    if (previous is _RequestItem || next is _RequestItem) return ChatLayout.taskOrRequestGap;
     if (previous is _ToolItem && next is _ToolItem) return 0;
-    return TRSpacing.small;
+    return ChatLayout.withinTurnGap;
   }
 
   Widget _buildItem(
@@ -590,7 +589,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         if (files.isNotEmpty) AttachmentGrid(api, files, alignment: WrapAlignment.end),
-        if (files.isNotEmpty && text.isNotEmpty) const SizedBox(height: TRSpacing.small),
+        if (files.isNotEmpty && text.isNotEmpty) const SizedBox(height: TRLayoutGap.inline),
         if (text.isNotEmpty) _userBubble(Text(text)),
         if (userActions != null)
           userActions
@@ -759,12 +758,12 @@ class _TurnProgress extends StatelessWidget {
           ? l.activityWritingAReply
           : progressLabel(activity, now, messages: l);
       return Row(
-        spacing: TRSpacing.small,
+        spacing: TRLayoutGap.inline,
         children: [
           Expanded(
             child: TRChatStatusRow(label: label, status: TRChatToolStatus.running),
           ),
-          TRText(l.chatRunning, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+          AppText.support(l.chatRunning),
         ],
       );
     },
@@ -885,7 +884,7 @@ class _ToolCall extends StatelessWidget {
       details: SelectionArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.small,
+          spacing: TRLayoutGap.inline,
           children: [
             TRText(item.name),
             CodeBlock(

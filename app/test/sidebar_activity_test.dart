@@ -71,6 +71,8 @@ void main() {
         .widget<AnimatedOpacity>(find.ancestor(of: child, matching: find.byType(AnimatedOpacity)).first)
         .opacity;
     final bounds = t.getRect(title);
+    expect(t.getSize(menu), const Size.square(32));
+    expect(t.getSize(spinner), const Size.square(12));
     expect(t.getCenter(spinner), t.getCenter(menu));
     expect(opacity(menu), 0);
     final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);

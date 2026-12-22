@@ -49,8 +49,12 @@ Widget capsuleMark(BuildContext context, String icon, String color, String id, {
       borderRadius: BorderRadius.all(large ? TRRadii.extraLarge : TRRadii.large),
     ),
     child: SizedBox.square(
-      dimension: large ? TRSpacing.threeExtraLarge : TRSpacing.twoExtraLarge,
-      child: Icon(capsuleIcon(icon), color: tint, size: large ? TRSpacing.extraLarge : TRSpacing.large),
+      dimension: ProductLayout.capsuleMark(large: large),
+      child: Icon(
+        capsuleIcon(icon),
+        color: tint,
+        size: ProductLayout.capsuleGlyph(large: large),
+      ),
     ),
   );
 }
@@ -70,7 +74,7 @@ class _CapsuleGrid extends StatelessWidget {
           padding: TRCardPadding.md,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
-            spacing: TRSpacing.small,
+            spacing: TRLayoutGap.inline,
             children: [LoadingLine(.3), LoadingLine(.65), LoadingLine(.9)],
           ),
         );
@@ -102,14 +106,13 @@ class _CapsuleGrid extends StatelessWidget {
                         final small = box.maxHeight < TRMeasurements.measureSm;
                         return Column(
                           mainAxisAlignment: MainAxisAlignment.center,
-                          spacing: TRSpacing.small,
+                          spacing: TRLayoutGap.inline,
                           children: [
                             capsuleMark(context, item.icon, item.color, item.id, large: !small),
                             Flexible(
                               flex: 2,
-                              child: TRText(
+                              child: AppText.label(
                                 item.title,
-                                variant: TRTextVariant.label,
                                 weight: TRTextWeight.strong,
                                 align: TRTextAlign.center,
                                 maxLines: 2,
@@ -119,10 +122,8 @@ class _CapsuleGrid extends StatelessWidget {
                             if (item.description.isNotEmpty)
                               Flexible(
                                 flex: 2,
-                                child: TRText(
+                                child: AppText.support(
                                   item.description,
-                                  variant: TRTextVariant.bodySm,
-                                  color: TRTextColor.muted,
                                   align: TRTextAlign.center,
                                   maxLines: small ? 1 : 2,
                                   overflow: TextOverflow.ellipsis,
@@ -144,8 +145,8 @@ class _CapsuleGrid extends StatelessWidget {
                 child: Align(
                   alignment: AlignmentDirectional.topStart,
                   child: Padding(
-                    padding: const EdgeInsets.all(TRSpacing.small),
-                    child: TRBadge(uiSize: TRUiSize.sm, child: Text(context.l10n.capsuleAutomation)),
+                    padding: const EdgeInsets.all(ProductLayout.capsuleBadgeInset),
+                    child: TRBadge(uiSize: TRVisualSize.sm, child: Text(context.l10n.capsuleAutomation)),
                   ),
                 ),
               ),

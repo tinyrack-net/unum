@@ -1,5 +1,10 @@
+import '../resource_actions.dart';
+import '../action_roles.dart';
+import '../command_lane.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 
+import '../editor.dart';
 import '../live_resources.dart';
 import '../settings_framework.dart';
 import 'settings_page.dart' show SettingsCategory;
@@ -20,6 +25,7 @@ import '../queries.dart';
 import '../router.dart';
 import '../session.dart';
 import '../loading.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 
 bool _validSkillName(String name) =>
@@ -56,15 +62,18 @@ class SkillsSettings extends StatefulWidget {
   State<SkillsSettings> createState() => _SkillsSettingsState();
 }
 
-class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, LiveResources {
+class _SkillsSettingsState extends State<SkillsSettings>
+    with CommandLane, ResourceActions, ReloadOnReturn, LiveResources {
   @override
   void reload() => _load();
   late final CoreApi _api = widget.session.api;
   List<SkillSummary>? _skills;
   String? _access;
-  bool _changingAccess = false;
-  String? _error;
-  final _toggling = <String>{};
+  @override
+  AppSession get session => widget.session;
+  static final _accessKey = Object(), _importKey = Object();
+  int _accessVersion = 0;
+  bool get _changingAccess => commandActive(_accessKey);
 
   @override
   void initState() {
@@ -72,67 +81,49 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, Li
     _skills = widget.session.queries.peek(Queries.skills);
     _access = widget.session.queries.peek(Queries.skillAccess);
     watchResources(widget.session, {'skills'}, () async {
-      if (_toggling.isNotEmpty || _changingAccess || _loading) throw const RetryResource();
+      if (commandBusy || refreshing) throw const RetryResource();
       await _load();
-      if (_error != null) throw const RetryResource();
+      if (readFailed) throw const RetryResource();
     });
     _load();
   }
 
-  void _fail(String m) {
-    if (mounted) setState(() => _error = m);
-  }
+  Future<void> _load() => refreshParts((version) async {
+    final before = _accessVersion;
+    await Future.wait([
+      readPart(version, () => session.queries.fetch(Queries.skills), (value) => _skills = value),
+      readPart(
+        version,
+        () => session.queries.fetch(Queries.skillAccess),
+        (value) => _access = value,
+        valid: () => !_changingAccess && before == _accessVersion,
+      ),
+    ]);
+  });
 
-  int _readVersion = 0;
-  bool _loading = false;
-  Future<void> _load() async {
+  Future<void> _setAccess(String access) => writeResource(_accessKey, () async {
+    await _api.setSkillAccess(access);
     if (!mounted) return;
-    if (_error != null) setState(() => _error = null);
-    final version = ++_readVersion;
-    final accessBefore = _access;
-    _loading = true;
-    try {
-      await Future.wait([
-        _guard(context, widget.session, _fail, () async {
-          final rows = await widget.session.queries.fetch(Queries.skills);
-          if (mounted && version == _readVersion) setState(() => _skills = rows);
-        }),
-        _guard(context, widget.session, _fail, () async {
-          final access = await widget.session.queries.fetch(Queries.skillAccess);
-          if (mounted && version == _readVersion && !_changingAccess && _access == accessBefore) {
-            setState(() => _access = access);
-          }
-        }),
-      ]);
-    } finally {
-      if (version == _readVersion) _loading = false;
-    }
+    session.queries.invalidate([Queries.skillAccess]);
+    setState(() {
+      _accessVersion++;
+      _access = access;
+    });
+  });
+
+  Future<void> _toggle(SkillSummary s, bool enabled) => writeResource(s.id, () async {
+    await _api.setSkillEnabled(s.id, enabled);
+    await _reloadSkills();
+  });
+
+  Future<void> _reloadSkills() async {
+    if (!mounted) return;
+    session.queries.invalidate([Queries.skills]);
+    await _load();
   }
-
-  Future<void> _setAccess(String access) => _guard(context, widget.session, _fail, () async {
-    if (_changingAccess) return;
-    setState(() => _changingAccess = true);
-    try {
-      await _api.setSkillAccess(access);
-      if (mounted) setState(() => _access = access);
-    } finally {
-      if (mounted) setState(() => _changingAccess = false);
-    }
-  });
-
-  Future<void> _toggle(SkillSummary s, bool enabled) => _guard(context, widget.session, _fail, () async {
-    if (_toggling.contains(s.id)) return;
-    setState(() => _toggling.add(s.id));
-    try {
-      await _api.setSkillEnabled(s.id, enabled);
-      await _load();
-    } finally {
-      if (mounted) setState(() => _toggling.remove(s.id));
-    }
-  });
 
   Future<void> _import() async {
-    await _guard(context, widget.session, _fail, () async {
+    await writeResource(_importKey, () async {
       final file = await openFile(
         acceptedTypeGroups: [
           XTypeGroup(label: context.l10n.skillsSkillZip, extensions: ['zip'], mimeTypes: ['application/zip']),
@@ -142,7 +133,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, Li
       final bytes = await file.readAsBytes();
       if (!mounted) return;
       final s = await _api.importSkill(bytes);
-      await _load();
+      await _reloadSkills();
       if (mounted) {
         TRToast.show(
           context,
@@ -156,24 +147,25 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, Li
   @override
   Widget build(BuildContext context) {
     final skills = _skills;
+    final create = CollectionCreate(context.l10n.skillsNewSkill, () => context.go(Routes.skill('new')));
     return SettingsPage(
       pattern: Collection(
-        create: (label: context.l10n.skillsNewSkill, invoke: () => context.go(Routes.skill('new'))),
+        create: create,
         secondary: [
           TRPaneAction(
             label: context.l10n.skillsImport,
             icon: LucideIcons.upload,
             iconOnly: true,
-            onPressed: widget.session.isDemo ? null : _import,
+            onPressed: widget.session.isDemo || commandActive(_importKey) ? null : _import,
           ),
         ],
       ),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.skills),
-      error: _error,
-      retry: _load,
+      error: error,
+      retry: () => reconcile(_load),
       children: [
-        if (_access != null || _error == null)
+        if (_access != null || error == null)
           TRSettingsGroup(
             children: [
               if (_access == null)
@@ -193,18 +185,14 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, Li
           ),
         ...settingsCollection(
           items: skills,
-          error: _error,
+          error: error,
           skeleton: const LoadingRows(
             settings: true,
             widths: [.56, .42, .64],
             description: true,
             trailing: loadingSwitch,
           ),
-          empty: SettingsEmptyState.action(
-            context.l10n.skillsNewSkill,
-            description: context.l10n.skillsNoSkillsYetCreateOneOrImport,
-            onPressed: () => context.go(Routes.skill("new")),
-          ),
+          empty: create.empty(description: context.l10n.skillsNoSkillsYetCreateOneOrImport),
           content: (skills) => [
             TRSettingsGroup(
               children: [
@@ -213,7 +201,7 @@ class _SkillsSettingsState extends State<SkillsSettings> with ReloadOnReturn, Li
                     context,
                     s,
                     onOpen: () => context.go(Routes.skill(s.id)),
-                    onToggle: _toggling.contains(s.id) ? null : (v) => _toggle(s, v),
+                    onToggle: commandActive(s.id) ? null : (v) => _toggle(s, v),
                   ),
               ],
             ),
@@ -261,7 +249,7 @@ class SkillEditor extends StatefulWidget {
   State<SkillEditor> createState() => _SkillEditorState();
 }
 
-class _SkillEditorState extends State<SkillEditor> with SettingsEditorController, LiveResources {
+class _SkillEditorState extends State<SkillEditor> with CommandLane, SettingsEditorController, LiveResources {
   late final CoreApi _api = widget.session.api;
   final _name = TextEditingController();
   final _description = TextEditingController();
@@ -271,7 +259,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   final _body = TextEditingController();
   bool _filesOpen = false;
   @override
-  bool get saving => _saving;
+  bool get saving => commandBusy;
   @override
   bool get dirty =>
       _body.text != _draft.body || _draft.dirty || _initial != (_name.text, _description.text, _enabled);
@@ -279,7 +267,6 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   bool _system = false;
   bool _enabled = true;
   bool _loading = true, _loadFailed = false;
-  bool _saving = false;
   String? _error;
 
   Query<SkillDetail> get _detail {
@@ -336,7 +323,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       context,
       widget.session,
       (message) {
-        if (mounted && !_saving && revision == _revision && !dirty) _fail(message);
+        if (mounted && !commandBusy && revision == _revision && !dirty) _fail(message);
       },
       () async {
         final s = await widget.session.queries.fetch(_detail);
@@ -356,7 +343,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   }
 
   bool _revalidating = false;
-  bool get _editing => _loading || _saving || dirty || ModalRoute.of(context)?.isCurrent == false;
+  bool get _editing => _loading || commandBusy || dirty || ModalRoute.of(context)?.isCurrent == false;
 
   Future<void> _sync() async {
     if (_revalidating || _editing) throw const RetryResource();
@@ -410,66 +397,64 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
   }
 
   Future<void> _save() async {
-    if (_saving || _loading || _loadFailed || _system) return;
+    if (_loading || _loadFailed || _system) return;
     String? created;
-    final files = _draft.files..[''] = _body.text;
-    final directories = _draft.directories;
-    final info = (_name.text, _description.text, _enabled);
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    await _guard(context, widget.session, _fail, () async {
-      final saved = await _api.saveSkill(
-        revision: _revision,
-        directories: directories,
-        // Omit metadata so the server preserves imported front matter.
-        id: _isNew ? null : widget.id,
-        name: _name.text,
-        description: _description.text,
-        body: files['']!,
-        enabled: _enabled,
-        files: [
-          for (final f in files.entries)
-            if (f.key.isNotEmpty) SkillFileData(path: f.key, content: f.value),
-        ],
-      );
-      if (!mounted) return;
-      _draft.replaceBody(files['']!);
-      _draft.markSaved(files, directories: directories);
-      _initial = info;
-      _revision = saved.summary.revision;
-      TRToast.show(
-        context,
-        message: context.l10n.skillsSaved(saved.summary.name.toString()),
-        variant: TRStatusVariant.success,
-      );
-      if (_isNew) created = saved.summary.id;
-    });
-    if (!mounted) return;
-    setState(() {
-      _saving = false;
-      if (_error?.contains('skill changed') ?? false) _error = context.l10n.draftConflict;
-    });
-    if (created != null) context.go(Routes.skill(created!));
+    await runCommand(
+      () => _guard(context, widget.session, _fail, () async {
+        final files = _draft.files..[''] = _body.text;
+        final directories = _draft.directories;
+        final info = (_name.text, _description.text, _enabled);
+        final saved = await _api.saveSkill(
+          revision: _revision,
+          directories: directories,
+          // Omit metadata so the server preserves imported front matter.
+          id: _isNew ? null : widget.id,
+          name: _name.text,
+          description: _description.text,
+          body: files['']!,
+          enabled: _enabled,
+          files: [
+            for (final f in files.entries)
+              if (f.key.isNotEmpty) SkillFileData(path: f.key, content: f.value),
+          ],
+        );
+        if (!mounted) return;
+        _draft.replaceBody(files['']!);
+        _draft.markSaved(files, directories: directories);
+        _initial = info;
+        _revision = saved.summary.revision;
+        TRToast.show(
+          context,
+          message: context.l10n.skillsSaved(saved.summary.name.toString()),
+          variant: TRStatusVariant.success,
+        );
+        if (_isNew) created = saved.summary.id;
+      }),
+      onStart: () => _error = null,
+      onFinish: () {
+        if (_error?.contains('skill changed') ?? false) _error = context.l10n.draftConflict;
+      },
+    );
+    if (mounted && created != null) context.go(Routes.skill(created!));
   }
 
   Future<void> _delete() async {
-    final ok = await confirmSettingsDanger(
-      context,
-      title: context.l10n.commonDeletePrompt(_name.text.toString()),
-      action: context.l10n.commonDelete,
-      description: context.l10n.skillsTheSkillAndItsFilesAreDeleted,
+    await runCommand(
+      () async {
+        await _guard(context, widget.session, _fail, () async {
+          await _api.deleteSkill(widget.id);
+          if (!mounted) return;
+          releaseDraft();
+          if (ModalRoute.of(context)!.isCurrent) context.pop();
+        });
+      },
+      confirm: () => confirmSettingsDanger(
+        context,
+        title: context.l10n.commonDeletePrompt(_name.text.toString()),
+        action: context.l10n.commonDelete,
+        description: context.l10n.skillsTheSkillAndItsFilesAreDeleted,
+      ),
     );
-    if (ok != true || !mounted) return;
-    if (_saving) return;
-    setState(() => _saving = true);
-    await _guard(context, widget.session, _fail, () async {
-      await _api.deleteSkill(widget.id);
-      releaseDraft();
-      if (mounted && ModalRoute.of(context)!.isCurrent) context.pop();
-    });
-    if (mounted) setState(() => _saving = false);
   }
 
   void _downloadZip() {
@@ -490,7 +475,7 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
           children: [
             TRNavigationRow(label: Text(l.skillsExportZip), onPressed: () => Navigator.pop(c, _downloadZip)),
             TRNavigationRow(
-              label: TRText(l.requestDeleteSkill, color: TRTextColor.danger),
+              label: AppText.destructive(l.requestDeleteSkill),
               onPressed: () => Navigator.pop(c, _delete),
             ),
           ],
@@ -507,8 +492,10 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
       _fail(l.skillsLimit);
       return;
     }
-    var name = path ?? '';
-    var text = draft.files[path] ?? '';
+    final initialName = path ?? '';
+    final initialText = draft.files[path] ?? '';
+    var name = initialName;
+    var text = initialText;
     String? error;
     final result = await showTRDialog<String>(
       context: context,
@@ -526,38 +513,33 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
             }
           }
 
-          return TRDialog(
+          return AppEditor(
+            changed: name != initialName || text != initialText,
             title: Text(path == null ? l.skillsAddReference : l.skillsReferences),
             content: TRSettingsForm(
               children: [
                 TRTextField(
                   label: l.skillsPath,
                   placeholder: 'references/guide.md',
-                  initialValue: name,
+                  initialValue: initialName,
                   autofocus: path == null,
                   errorText: error,
-                  onChanged: (v) {
+                  onChanged: (v) => update(() {
                     name = v;
-                    if (error != null) update(() => error = null);
-                  },
+                    error = null;
+                  }),
                 ),
                 TRTextField(
                   label: l.draftContent,
-                  initialValue: text,
+                  initialValue: initialText,
                   minLines: 6,
                   maxLines: null,
-                  onChanged: (v) => text = v,
+                  onChanged: (v) => update(() => text = v),
                 ),
-              ],
-            ),
-            actions: Wrap(
-              alignment: WrapAlignment.end,
-              spacing: TRSpacing.small,
-              children: [
                 if (path != null)
                   TRButton(
-                    appearance: TRAppearance.ghost,
-                    intent: TRIntent.danger,
+                    appearance: AppAction.inlineRemoval,
+                    intent: AppAction.destructive,
                     onPressed: () async {
                       final yes = await confirmSettingsDanger(
                         c,
@@ -569,14 +551,9 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
                     },
                     child: Text(l.skillsRemoveFile),
                   ),
-                TRButton(
-                  appearance: TRAppearance.ghost,
-                  onPressed: () => Navigator.pop(c),
-                  child: Text(l.commonCancel),
-                ),
-                TRButton(intent: TRIntent.primary, onPressed: done, child: Text(l.chatDone)),
               ],
             ),
+            primaryAction: TRButton(intent: AppAction.commit, onPressed: done, child: Text(l.chatDone)),
           );
         },
       ),
@@ -597,29 +574,31 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
     });
   }
 
-  Widget _references() {
+  Iterable<Widget> _references() sync* {
     final l = context.l10n;
     final paths = _draft.docs.keys.where((p) => p.isNotEmpty).toList()..sort();
-    final add = Align(
+    if (paths.isNotEmpty) {
+      yield TRDisclosureButton(
+        open: _filesOpen,
+        onOpenChange: (open) => setState(() => _filesOpen = open),
+        label: Text('${l.skillsReferences} (${paths.length})'),
+        content: TRNavigationGroup(
+          children: [
+            for (final path in paths)
+              TRNavigationRow(compact: true, label: Text(path), onPressed: () => _file(path)),
+          ],
+        ),
+      );
+    }
+    // Keep the same action rail even when references are collapsed.
+    yield Align(
+      key: const ValueKey('reference-add'),
       alignment: AlignmentDirectional.centerStart,
       child: TRButton(
-        appearance: TRAppearance.ghost,
+        appearance: AppAction.auxiliary,
         leading: const Icon(LucideIcons.plus),
-        onPressed: () => _file(),
+        onPressed: _loading || commandBusy ? null : () => _file(),
         child: Text(l.skillsAddReference),
-      ),
-    );
-    if (paths.isEmpty) return add;
-    return TRDisclosureButton(
-      open: _filesOpen,
-      onOpenChange: (open) => setState(() => _filesOpen = open),
-      label: Text('${l.skillsReferences} (${paths.length})'),
-      content: TRNavigationGroup(
-        children: [
-          for (final path in paths)
-            TRNavigationRow(compact: true, label: Text(path), onPressed: () => _file(path)),
-          add,
-        ],
       ),
     );
   }
@@ -649,7 +628,6 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
           label: l.commonName,
           controller: _name,
           placeholder: 'pdf-report',
-          uiSize: TRUiSize.xl,
           autovalidateMode: AutovalidateMode.onUserInteraction,
           validator: (value) => value == null || value.isEmpty || _validSkillName(value.trim())
               ? null
@@ -668,32 +646,28 @@ class _SkillEditorState extends State<SkillEditor> with SettingsEditorController
           maxLines: null,
           placeholder: l.skillsSteps,
         ),
+        ..._references(),
       ],
     );
     return SettingsPage(
       pattern: Editing(
         label: l.commonSave,
-        busy: _saving,
-        save: _loading || _loadFailed ? null : _save,
+        busy: commandRunning(),
+        save: commandBusy || _loading || _loadFailed ? null : _save,
         remove: _isNew
             ? null
             : TRPaneAction(
                 iconOnly: true,
                 label: l.filesMore,
                 icon: LucideIcons.ellipsis,
-                onPressed: _loading || _loadFailed || _saving ? null : _options,
+                onPressed: _loading || _loadFailed || commandBusy ? null : _options,
               ),
       ),
       leading: widget.leading,
       heading: SettingsHeading.secondary(_isNew ? l.skillsNewSkill : l.skillsEditTitle),
       error: _error,
-      retry: _loadFailed || (!_isNew && !dirty && !_saving) ? _load : null,
-      children: [
-        if (!_loadFailed) ...[
-          if (_loading) LoadingRegion(child: form) else form,
-          if (!_loading) Semantics(container: true, explicitChildNodes: true, child: _references()),
-        ],
-      ],
+      retry: _loadFailed || (!_isNew && !dirty && !commandBusy) ? _load : null,
+      children: [if (!_loadFailed) _loading ? LoadingRegion(child: form) : form],
     );
   }
 }

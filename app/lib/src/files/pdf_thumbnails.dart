@@ -5,6 +5,8 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
+import '../text_roles.dart';
+import 'file_layout.dart';
 
 /// A lazy view of the viewer’s own document. PdfPageView cancels pending
 /// renders and releases its image when a tile leaves the list's cache.
@@ -55,9 +57,7 @@ class _PdfThumbnailsState extends State<PdfThumbnails> {
   @override
   Widget build(BuildContext context) {
     final vertical = widget.axis == Axis.vertical;
-    final extent = vertical
-        ? TRMeasurements.measureSm + TRSpacing.twoExtraLarge
-        : TRMeasurements.measureXs + TRSpacing.extraLarge;
+    final strip = vertical ? FileStripLayout.pdfVertical : FileStripLayout.pdfHorizontal;
     final count = widget.document.pages.length;
     return SizedBox(
       width: vertical ? TRMeasurements.measureSm : null,
@@ -65,9 +65,7 @@ class _PdfThumbnailsState extends State<PdfThumbnails> {
       child: LayoutBuilder(
         builder: (context, box) {
           final viewport = vertical ? box.maxHeight : box.maxWidth;
-          final offset = ((widget.page - .5) * extent - viewport / 2)
-              .clamp(0.0, math.max(0.0, count * extent - viewport))
-              .toDouble();
+          final offset = strip.centeredOffset(index: widget.page - 1, count: count, viewport: viewport);
           final controller = scroll ??= ScrollController(
             initialScrollOffset: offset,
             keepScrollOffset: false,
@@ -90,10 +88,10 @@ class _PdfThumbnailsState extends State<PdfThumbnails> {
               controller: controller,
               scrollDirection: widget.axis,
               padding: EdgeInsets.zero,
-              itemExtent: extent,
+              itemExtent: strip.extent,
               itemCount: count,
               addAutomaticKeepAlives: false,
-              scrollCacheExtent: ScrollCacheExtent.pixels(extent),
+              scrollCacheExtent: ScrollCacheExtent.pixels(strip.extent),
               itemBuilder: (context, index) => _tile(context, index + 1),
             ),
           );
@@ -106,7 +104,7 @@ class _PdfThumbnailsState extends State<PdfThumbnails> {
     final selected = number == widget.page;
     final colors = context.tinyrackTheme;
     return Padding(
-      padding: const EdgeInsets.all(TRSpacing.extraSmall),
+      padding: FileStripLayout.tilePadding,
       child: Semantics(
         button: true,
         selected: selected,
@@ -122,7 +120,7 @@ class _PdfThumbnailsState extends State<PdfThumbnails> {
               ),
             ),
             child: Padding(
-              padding: const EdgeInsets.all(TRSpacing.small),
+              padding: FileStripLayout.pagePadding,
               child: Column(
                 children: [
                   Expanded(
@@ -133,11 +131,8 @@ class _PdfThumbnailsState extends State<PdfThumbnails> {
                       decoration: BoxDecoration(color: colors.surface),
                     ),
                   ),
-                  const SizedBox(height: TRSpacing.extraSmall),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: TRText('$number', variant: TRTextVariant.label, maxLines: 1),
-                  ),
+                  const SizedBox(height: TRLayoutGap.caption),
+                  FittedBox(fit: BoxFit.scaleDown, child: AppText.label('$number', maxLines: 1)),
                 ],
               ),
             ),

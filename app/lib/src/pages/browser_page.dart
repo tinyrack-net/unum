@@ -1,3 +1,5 @@
+import '../command_lane.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
@@ -5,6 +7,7 @@ import '../demo/demo_session.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
 import '../settings_framework.dart';
+import '../text_roles.dart';
 import 'settings_page.dart' show SettingsCategory;
 
 class BrowserSettings extends StatefulWidget {
@@ -16,7 +19,7 @@ class BrowserSettings extends StatefulWidget {
   State<BrowserSettings> createState() => _BrowserSettingsState();
 }
 
-class _BrowserSettingsState extends State<BrowserSettings> with SettingsAsyncAction {
+class _BrowserSettingsState extends State<BrowserSettings> with CommandLane, SettingsAsyncAction {
   @override
   AppSession get actionSession => widget.session;
 
@@ -53,7 +56,7 @@ class _BrowserSettingsState extends State<BrowserSettings> with SettingsAsyncAct
       TRSettingsGroup(
         children: [
           TRNavigationRow(
-            label: TRText(context.l10n.browserResetAction, color: TRTextColor.danger),
+            label: AppText.destructive(context.l10n.browserResetAction),
             disclosure: false,
             onPressed: busy ? null : _reset,
           ),

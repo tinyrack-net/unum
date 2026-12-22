@@ -1869,14 +1869,15 @@ class ScheduledTask {
 
 class ScheduleRun {
   ScheduleRun.fromJson(ScheduleJson j)
-    : state = j['state'] as String,
+    : id = j['id'] as String,
+      state = j['state'] as String,
       result = j['result'] as String,
       at = j['scheduled_at'] as int,
       manual = j['manual'] as bool,
       conversation = j['conversation'] as String?,
       started = j['started_at'] as int?,
       finished = j['finished_at'] as int?;
-  final String state, result;
+  final String id, state, result;
   final int at;
   final bool manual;
   final String? conversation;

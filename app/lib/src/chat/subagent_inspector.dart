@@ -140,7 +140,7 @@ class _InspectorState extends State<_Inspector> {
         items: history().toList(),
         leading: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.small,
+          spacing: TRLayoutGap.inline,
           children: [
             if (widget.approval case final approval?)
               ValueListenableBuilder<bool>(
@@ -149,19 +149,16 @@ class _InspectorState extends State<_Inspector> {
                     ? TRButton(onPressed: widget.close, child: Text(l.statusWaiting))
                     : const SizedBox.shrink(),
               ),
-            TRText(
+            AppText.secondary(
               '${l.statusLabel(run.status)} · ${run.model} · ${l.agentsStepCount(run.steps)}',
-              color: TRTextColor.muted,
             ),
             if (run.inputTokens + run.outputTokens > 0)
-              TRText(
+              AppText.caption(
                 l.agentsTokenUsage(
                   run.estimated ? l.agentsEstimatedTokens : l.agentsTokenLabel,
                   '${run.inputTokens}',
                   '${run.outputTokens}',
                 ),
-                variant: TRTextVariant.caption,
-                color: TRTextColor.muted,
               ),
             if (failed) TRButton(onPressed: () => setState(() => select(run)), child: Text(l.routerRetry)),
             if (stopError != null) TRText(l.serverError(stopError!)),

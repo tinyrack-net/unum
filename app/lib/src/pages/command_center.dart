@@ -271,7 +271,7 @@ const _icons = {
   'mcp': LucideIcons.plug,
 };
 
-class _SearchCommandsState extends State<_SearchCommands> {
+class _SearchCommandsState extends State<_SearchCommands> with CommandLane {
   late final _query = TextEditingController(text: widget.args.prefix);
   final _focus = FocusNode();
   final _highlight = GlobalKey();
@@ -282,7 +282,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
   // During a desktop refresh, render the last completed query but never activate it.
   ({String term, String scope})? _previous;
   bool _showProgress = false;
-  bool _busy = false, _failed = false, _opening = false;
+  bool _searchPending = false, _failed = false;
   SearchPage _page = const SearchPage(items: [], more: []);
   bool get _home => _scope == 'all' && _term.isEmpty;
   AppSession get session => widget.session;
@@ -315,15 +315,15 @@ class _SearchCommandsState extends State<_SearchCommands> {
     _index = 0;
     _failed = false;
     _showProgress = false;
-    _busy = !_home && (_scope == 'all' || _icons.containsKey(_scope));
-    _previous = !widget.mobile && _busy ? previous : null;
+    _searchPending = !_home && (_scope == 'all' || _icons.containsKey(_scope));
+    _previous = !widget.mobile && _searchPending ? previous : null;
     if (_previous == null) _page = const SearchPage(items: [], more: []);
     if (_scroll.hasClients) _scroll.jumpTo(0);
     if (!widget.mobile && mounted) {
       final row = _highlight.currentContext;
       if (row != null) Scrollable.maybeOf(row)?.position.jumpTo(0);
     }
-    if (_busy) _timer = Timer(immediate ? Duration.zero : const Duration(milliseconds: 200), _fetch);
+    if (_searchPending) _timer = Timer(immediate ? Duration.zero : const Duration(milliseconds: 200), _fetch);
   }
 
   String _previousPrefix = '';
@@ -333,12 +333,12 @@ class _SearchCommandsState extends State<_SearchCommands> {
     // Debouncing and fast responses should not flash a spinner.
     _timer?.cancel();
     _timer = Timer(const Duration(milliseconds: 150), () {
-      if (_busy && version == _epoch) setState(() => _showProgress = true);
+      if (_searchPending && version == _epoch) setState(() => _showProgress = true);
     });
     final config = session.config;
     setState(() {
       _showProgress = false;
-      _busy = true;
+      _searchPending = true;
       _failed = false;
     });
     try {
@@ -349,7 +349,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
       );
       if (!mounted || version != _epoch || session.config != config) return;
       setState(() {
-        _busy = false;
+        _searchPending = false;
         _page = _previous != null
             ? page
             : SearchPage(items: [..._page.items, ...page.items], more: page.more);
@@ -358,7 +358,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
     } catch (_) {
       if (mounted && version == _epoch) {
         setState(() {
-          _busy = false;
+          _searchPending = false;
           if (_previous != null) _page = const SearchPage(items: [], more: []);
           _previous = null;
           _failed = true;
@@ -394,12 +394,10 @@ class _SearchCommandsState extends State<_SearchCommands> {
     _store.saveSearches([_term, ..._store.recentSearches.where((s) => s != _term)]);
   }
 
-  Future<void> _open(SearchHit hit) async {
-    if (_opening) return;
+  Future<void> _open(SearchHit hit) => runCommand(() async {
     _remember();
     _focus.unfocus();
     if (hit.kind == 'file') {
-      _opening = true;
       try {
         final files = await session.queries.fetch(Queries.fileTimeline);
         final t = files.transfers.firstWhere((t) => t.file.id == hit.id);
@@ -408,8 +406,6 @@ class _SearchCommandsState extends State<_SearchCommands> {
         if (mounted) {
           TRToast.show(context, message: context.l10n.searchFailure, variant: TRStatusVariant.danger);
         }
-      } finally {
-        _opening = false;
       }
       return;
     }
@@ -428,14 +424,9 @@ class _SearchCommandsState extends State<_SearchCommands> {
     final router = GoRouter.of(context);
     final launch = hit.kind == 'capsule' ? CapsuleLaunch(hit.id, null) : null;
     if (widget.mobile) {
-      _opening = true;
-      try {
-        // Stay on the search navigator: pushing the main shell here would
-        // mount its global navigation keys twice and lose the search state.
-        await context.push<void>('${Routes.search}$route', extra: launch);
-      } finally {
-        _opening = false;
-      }
+      // Stay on the search navigator: pushing the main shell here would
+      // mount its global navigation keys twice and lose the search state.
+      await context.push<void>('${Routes.search}$route', extra: launch);
     } else {
       _close(
         _Command(hit.title, _icons[hit.kind]!, () {
@@ -447,7 +438,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
         }),
       );
     }
-  }
+  });
 
   void _run(_Command entry) {
     if (entry.prefix case final prefix?) {
@@ -552,8 +543,8 @@ class _SearchCommandsState extends State<_SearchCommands> {
           action: action == null
               ? null
               : TRButton(
-                  appearance: TRAppearance.ghost,
-                  uiSize: TRUiSize.sm,
+                  appearance: AppAction.auxiliary,
+                  uiSize: UnumSize.secondary(context),
                   onPressed: onAction,
                   child: Text(action),
                 ),
@@ -590,7 +581,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
               LucideIcons.history,
               () => _setText(q),
               trailing: TRIconButton(
-                appearance: TRAppearance.ghost,
+                appearance: AppAction.auxiliary,
                 icon: const Icon(LucideIcons.x),
                 label: l.commonRemove,
                 onPressed: () => setState(() => _store.saveSearches(history.where((e) => e != q))),
@@ -651,31 +642,27 @@ class _SearchCommandsState extends State<_SearchCommands> {
       }
     }
     final standalone = sections.isEmpty;
-    if (_busy) {
+    if (_searchPending) {
       if (widget.mobile) {
         sections.add(Center(child: _showProgress ? const TRSpinner() : const SizedBox.shrink()));
       }
     } else if (_failed) {
       sections.add(
         TRButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           onPressed: _fetch,
           child: Text('${l.searchFailure} · ${l.routerRetry}'),
         ),
       );
     } else if (_page.more.contains(_scope)) {
       sections.add(
-        TRButton(appearance: TRAppearance.ghost, onPressed: _fetch, child: Text(l.commonLoadMore)),
+        TRButton(appearance: AppAction.auxiliary, onPressed: _fetch, child: Text(l.commonLoadMore)),
       );
     } else if (sections.isEmpty) {
-      sections.add(
-        Center(
-          child: TRText(l.commandNone, color: TRTextColor.muted, align: TRTextAlign.center),
-        ),
-      );
+      sections.add(Center(child: AppText.secondary(l.commandNone, align: TRTextAlign.center)));
     }
     void submit() {
-      if (!_busy && _index < activate.length) activate[_index]();
+      if (!_searchPending && _index < activate.length) activate[_index]();
     }
 
     final search = Focus(
@@ -701,7 +688,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
         controller: _query,
         focusNode: _focus,
         showIcon: !widget.mobile,
-        loading: !widget.mobile && _showProgress && _busy,
+        loading: !widget.mobile && _showProgress && _searchPending,
         placeholder: l.commandHint,
         onChanged: (_) => setState(() => _refresh()),
         onSubmitted: (_) => submit(),
@@ -711,9 +698,9 @@ class _SearchCommandsState extends State<_SearchCommands> {
     // Keep infrequent scopes reachable without scrolling through a long strip.
     // A selected secondary scope gets its own pill until the user switches.
     final primary = ['all', 'chat', 'note', 'file', if (!widget.mobile) 'project'];
-    final size = widget.mobile ? TRUiSize.lg : TRUiSize.md;
+    final size = UnumSize.searchTabs(mobile: widget.mobile);
     final tabs = Row(
-      spacing: TRSpacing.small,
+      spacing: TRLayoutGap.inline,
       children: [
         Expanded(
           child: TRTabs.pills(
@@ -770,7 +757,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     slivers: [
                       SliverPadding(
-                        padding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium),
+                        padding: const EdgeInsets.symmetric(horizontal: TRLayoutGap.group),
                         sliver: standalone
                             ? SliverFillRemaining(hasScrollBody: false, child: Center(child: sections.single))
                             : SliverToBoxAdapter(child: results),
@@ -786,16 +773,11 @@ class _SearchCommandsState extends State<_SearchCommands> {
     }
     final viewport = MediaQuery.sizeOf(context);
     final stale = _previous != null;
-    // Allow a standard dialog column plus a shortcut rail and its gap.
-    const preferred = Size(
-      TRMeasurements.overlayWidthMd + TRMeasurements.measureMd + TRSpacing.large,
-      TRMeasurements.readingWidth,
-    );
     final bounds = const FractionalOffset(.9, .75).alongSize(viewport);
     return TRDialog(
-      fixedSize: BoxConstraints.loose(Size(bounds.dx, bounds.dy)).constrain(preferred),
+      fixedSize: BoxConstraints.loose(Size(bounds.dx, bounds.dy)).constrain(ShellLayout.commandDialog),
       alignment: const Alignment(0, -.2),
-      title: Column(mainAxisSize: MainAxisSize.min, spacing: TRSpacing.medium, children: [search, tabs]),
+      title: TRFlowColumn.group(crossAxisAlignment: CrossAxisAlignment.center, children: [search, tabs]),
       content: ExcludeFocus(
         excluding: stale,
         child: IgnorePointer(
@@ -803,7 +785,7 @@ class _SearchCommandsState extends State<_SearchCommands> {
           child: standalone ? Center(child: sections.firstOrNull) : results,
         ),
       ),
-      actions: TRText(l.commandKeys, variant: TRTextVariant.label, color: TRTextColor.muted),
+      actions: AppText.hintLabel(l.commandKeys),
     );
   }
 }

@@ -113,6 +113,9 @@ async def setup(page: Page):
 
 
 async def desktop(page: Page):
+    # Capsules live in the main library, not the settings rail.
+    capsules = sem(page).get_by_role("button", name="Capsules", exact=True)
+    check(await capsules.count() == 1, "main navigation exposes Capsules once")
     # Settings: two-level navigation, history and deep links.
     await button(page, "Settings")
     check(path(page) == "/settings", f"settings opens /settings ({path(page)})")
@@ -120,7 +123,11 @@ async def desktop(page: Page):
     categories = await sem(page).aria_snapshot()
     check(await sem(page).get_by_role("button", name="New chat", exact=True).count() == 0,
           "settings replaces the main navigation")
-    check(all(label in categories for label in ("Unum", "Features", "Capsules", "Notes", "Vault", "Connections & workspace", "Privacy & security", "Permissions", "MCP services", "App")), "settings groups are visible")
+    labels = ("Unum", "Features", "Scheduled tasks", "Notes", "Vault", "Connections & workspace",
+              "Privacy & security", "Permissions", "MCP services", "App")
+    missing = [label for label in labels if label not in categories]
+    check(not missing, f"settings groups are visible (missing: {missing})")
+    check(await capsules.count() == 0, "settings does not duplicate the Capsules library")
     await button(page, "Account")
     check(path(page) == "/settings/account", f"category has its own address ({path(page)})")
     check(await wait_text(page, "Signed-in devices", 10, exact=False), "devices page content")

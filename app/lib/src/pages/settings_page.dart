@@ -1,3 +1,6 @@
+import '../command_lane.dart';
+import '../action_roles.dart';
+import '../control_sizes.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../device/window_frame.dart';
@@ -16,6 +19,7 @@ import '../router.dart';
 import '../session.dart';
 import '../demo/demo_session.dart';
 import '../loading.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 import 'environments_page.dart';
 import 'home_shell.dart';
@@ -155,7 +159,7 @@ class SettingsShell extends StatelessWidget {
       ),
       contentPane: TRUiDensityScope.of(context) == TRUiDensity.comfortable
           ? child
-          : TRUiDensityScope(controlSize: TRUiSize.md, child: child),
+          : TRUiDensityScope(controlSize: UnumSize.desktopChrome, child: child),
     );
   }
 }
@@ -287,7 +291,7 @@ class SettingsCategoryList extends StatelessWidget {
     builder: (context, _) {
       final groups = <Widget>[
         if (!SettingsCategory.destinations.any((c) => matches(c, context.l10n)))
-          TRText(context.l10n.settingsNoMatch, color: TRTextColor.muted),
+          AppText.secondary(context.l10n.settingsNoMatch),
         for (final group in _SettingsGroup.values)
           if (SettingsCategory.destinations.any((c) => c._group == group && matches(c, context.l10n)))
             TRNavigationSection(
@@ -312,11 +316,7 @@ class SettingsCategoryList extends StatelessWidget {
             ),
       ];
       if (query != null) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.large,
-          children: groups,
-        );
+        return TRFlowColumn.sections(mainAxisSize: MainAxisSize.max, children: groups);
       }
       return TRNavigationPane(topInset: TRFloatingPane.topInsetOf(context), children: groups);
     },
@@ -327,7 +327,7 @@ class _SettingsBack extends StatelessWidget {
   const _SettingsBack();
   @override
   Widget build(BuildContext context) => TRIconButton(
-    appearance: TRAppearance.ghost,
+    appearance: AppAction.auxiliary,
     label: context.l10n.commonBack,
     icon: const Icon(LucideIcons.arrowLeft),
     onPressed: () => HomeShell.leaveSettings(context),
@@ -357,7 +357,7 @@ class SettingsUp extends StatelessWidget {
   final String? label;
   @override
   Widget build(BuildContext context) => TRIconButton(
-    appearance: TRAppearance.ghost,
+    appearance: AppAction.auxiliary,
     label: label ?? context.l10n.commonBack,
     icon: const Icon(LucideIcons.arrowLeft),
     onPressed: () => Navigator.of(context).maybePop(),
@@ -428,12 +428,11 @@ class ModelSettings extends StatefulWidget {
   State<ModelSettings> createState() => _ModelSettingsState();
 }
 
-class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction, LiveResources {
+class _ModelSettingsState extends State<ModelSettings> with CommandLane, SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   late final CoreApi _api = widget.session.api;
   LlmProviders? _connections;
-  bool _lastActionWasRead = false;
 
   @override
   void initState() {
@@ -447,8 +446,7 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
     _load();
   }
 
-  Future<void> _load() => run(() async {
-    _lastActionWasRead = true;
+  Future<void> _load() => runRead(() async {
     final connections = await widget.session.queries.fetch(Queries.providers);
     if (!mounted) return;
     _connections = connections;
@@ -458,7 +456,6 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
     }
   });
   Future<void> _change(Future<LlmProviders> Function() update) => run(() async {
-    _lastActionWasRead = false;
     _connections = await update();
   });
 
@@ -527,21 +524,19 @@ class _ModelSettingsState extends State<ModelSettings> with SettingsAsyncAction,
   @override
   Widget build(BuildContext context) {
     final connections = _connections;
+    final create = CollectionCreate(
+      context.l10n.providerAdd,
+      connections == null || busy ? null : () => _edit(),
+    );
     return SettingsPage(
-      pattern: Collection(
-        create: (label: context.l10n.providerAdd, invoke: connections == null || busy ? null : () => _edit()),
-      ),
+      pattern: Collection(create: create),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.model),
       error: error,
-      retry: _lastActionWasRead ? _load : null,
+      retry: retryRead,
       children: [
         if (connections != null && connections.providers.isEmpty)
-          SettingsEmptyState.action(
-            context.l10n.providerAdd,
-            description: context.l10n.setupChatHint,
-            onPressed: busy ? null : () => _edit(),
-          ),
+          create.empty(description: context.l10n.setupChatHint),
         if (connections != null && connections.providers.isNotEmpty) ...[
           _defaultModel(connections),
           _providers(connections),
@@ -576,12 +571,12 @@ class AccountSettings extends StatefulWidget {
   State<AccountSettings> createState() => _AccountSettingsState();
 }
 
-class _AccountSettingsState extends State<AccountSettings> with LiveResources {
+class _AccountSettingsState extends State<AccountSettings> with CommandLane, LiveResources {
   late final CoreApi _api = widget.session.api;
   List<SessionInfo>? _sessions;
   String? _sessionError;
   String? _onlineError;
-  String? _actionError;
+  final _actionErrors = <String, ({String name, String message})>{};
 
   @override
   void initState() {
@@ -589,7 +584,7 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
     _sessions = widget.session.queries.peek(Queries.sessions);
     _showDevices(widget.session.queries.peek(Queries.devices) ?? []);
     watchResources(widget.session, {'sessions'}, () async {
-      if (_revoking.isNotEmpty || _loading) throw const RetryResource();
+      if (commandBusy || _loading) throw const RetryResource();
       await _load();
       if (_sessionError != null || _onlineError != null) throw const RetryResource();
     });
@@ -598,7 +593,6 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
 
   Map<String, List<OnlineDevice>> _online = {};
   bool _loading = false;
-  final _requesting = <String>{};
 
   void _showDevices(List<OnlineDevice> devices) {
     final online = <String, List<OnlineDevice>>{};
@@ -614,7 +608,6 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
       _loading = true;
       _sessionError = null;
       _onlineError = null;
-      _actionError = null;
     });
 
     try {
@@ -651,63 +644,65 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
     }
   }
 
-  Future<void> _requestUpdate(OnlineDevice device) async {
-    final l = context.l10n;
-    final approved = await confirmSettingsDanger(
-      context,
-      title: l.updateDeviceTitle(device.name),
-      description: l.updateDeviceHint,
-      action: l.updateInstall,
-    );
-    if (!mounted || !approved || _requesting.contains(device.id)) return;
-    setState(() => _requesting.add(device.id));
-    try {
-      await _guard(
+  Future<void> _sessionCommand(
+    SessionInfo session, {
+    required Future<bool> Function() confirm,
+    required Future<void> Function() action,
+  }) async {
+    final id = session.id;
+    await runCommand(
+      () => _guard(
         widget.session,
-        (e) {
-          if (mounted) setState(() => _actionError = e);
+        (message) {
+          if (mounted) setState(() => _actionErrors[id] = (name: session.name, message: message));
         },
         () async {
-          await _api.requestDeviceUpdate(device.id);
-          if (!mounted) return;
-          TRToast.show(context, message: l.updateQueued, variant: TRStatusVariant.success);
-          await _load();
+          await action();
+          if (mounted) await _load();
         },
-      );
-    } finally {
-      if (mounted) setState(() => _requesting.remove(device.id));
-    }
+      ),
+      key: id,
+      confirm: confirm,
+      onStart: () => _actionErrors.remove(id),
+    );
   }
 
-  final _revoking = <String>{};
-  Future<void> _revoke(SessionInfo s) async {
-    if (s.current || _revoking.contains(s.id)) return;
+  Future<void> _requestUpdate(SessionInfo s, OnlineDevice device) {
     final l = context.l10n;
-    final approved = await confirmSettingsDanger(
-      context,
-      title: l.settingsRevokeTitle(s.name),
-      action: l.settingsRevoke,
-      description: l.settingsRevokeHint,
+    return _sessionCommand(
+      s,
+      confirm: () => confirmSettingsDanger(
+        context,
+        title: l.updateDeviceTitle(device.name),
+        description: l.updateDeviceHint,
+        action: l.updateInstall,
+      ),
+      action: () async {
+        await _api.requestDeviceUpdate(device.id);
+        if (!mounted) return;
+        TRToast.show(context, message: l.updateQueued, variant: TRStatusVariant.success);
+      },
     );
-    if (!mounted || approved != true) return;
-    setState(() => _revoking.add(s.id));
-    try {
-      await _guard(
-        widget.session,
-        (e) {
-          if (mounted) setState(() => _actionError = e);
-        },
-        () async {
-          await _api.revokeSession(s.id);
-          if (!mounted) return;
-          setState(() => _sessions = _sessions?.where((item) => item.id != s.id).toList());
-          TRToast.show(context, message: l.settingsSignedOutDevice(s.name), variant: TRStatusVariant.success);
-          await _load();
-        },
-      );
-    } finally {
-      if (mounted) setState(() => _revoking.remove(s.id));
-    }
+  }
+
+  Future<void> _revoke(SessionInfo s) async {
+    if (s.current) return;
+    final l = context.l10n;
+    await _sessionCommand(
+      s,
+      confirm: () => confirmSettingsDanger(
+        context,
+        title: l.settingsRevokeTitle(s.name),
+        action: l.settingsRevoke,
+        description: l.settingsRevokeHint,
+      ),
+      action: () async {
+        await _api.revokeSession(s.id);
+        if (!mounted) return;
+        setState(() => _sessions = _sessions?.where((item) => item.id != s.id).toList());
+        TRToast.show(context, message: l.settingsSignedOutDevice(s.name), variant: TRStatusVariant.success);
+      },
+    );
   }
 
   Future<void> _changePassword(BuildContext context) async {
@@ -728,9 +723,10 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
       pattern: const Detail(),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.account),
-      error: _actionError ?? _sessionError ?? _onlineError,
+      error: _sessionError ?? _onlineError,
       retry: _load,
       children: [
+        for (final error in _actionErrors.values) SettingsErrorState(error.message, title: error.name),
         TRSettingsGroup(
           children: [
             if (widget.session.status?.oidcOnly != true)
@@ -741,7 +737,7 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
               ),
             TRNavigationRow(
               leading: const Icon(LucideIcons.logOut),
-              label: TRText.inherit(l.settingsSignOut, color: TRTextColor.danger),
+              label: AppText.dangerAction(l.settingsSignOut),
               disclosure: false,
               onPressed: widget.session.signOut,
             ),
@@ -774,7 +770,9 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
 
   TRNavigationRow _deviceRow(AppLocalizations l, SessionInfo s, List<OnlineDevice> online) {
     final targets = online.where((d) => d.updateState != null).toList();
-    final onRevoke = _loading || _revoking.contains(s.id) ? null : () => _revoke(s);
+    final locked = _loading || commandActive(s.id);
+    final running = commandRunning(s.id);
+    final onRevoke = locked ? null : () => _revoke(s);
     final lines = [
       l.settingsLastActivity(l.relativeTime(s.lastSeen)),
       for (final d in online)
@@ -795,14 +793,13 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
       trailing: targets.isNotEmpty
           ? TRMenu.icon(
               label: l.commonOptions(s.name),
-              icon: const Icon(LucideIcons.ellipsis),
+              enabled: !locked,
+              icon: running ? const TRSpinner(uiSize: TRVisualSize.sm) : const Icon(LucideIcons.ellipsis),
               menuChildren: [
                 for (final d in targets)
                   TRMenuItem(
                     leadingIcon: const Icon(LucideIcons.download),
-                    onPressed: _loading || _requesting.contains(d.id) || _revoking.contains(s.id)
-                        ? null
-                        : () => _requestUpdate(d),
+                    onPressed: locked ? null : () => _requestUpdate(s, d),
                     child: Text(online.length > 1 ? '${l.updateInstall} · ${d.name}' : l.updateInstall),
                   ),
                 if (!s.current)
@@ -816,8 +813,9 @@ class _AccountSettingsState extends State<AccountSettings> with LiveResources {
           : s.current
           ? null
           : TRButton(
-              appearance: TRAppearance.ghost,
-              intent: TRIntent.danger,
+              appearance: AppAction.inlineRemoval,
+              intent: AppAction.destructive,
+              loading: running,
               onPressed: onRevoke,
               child: Text(l.settingsRevoke),
             ),
@@ -873,11 +871,9 @@ class _PasswordDialog extends StatefulWidget {
   State<_PasswordDialog> createState() => _PasswordDialogState();
 }
 
-class _PasswordDialogState extends State<_PasswordDialog> {
+class _PasswordDialogState extends State<_PasswordDialog> with CommandLane, EditorSubmission {
   final _current = TextEditingController();
   final _next = TextEditingController();
-  String? _error;
-  bool _busy = false;
 
   @override
   void dispose() {
@@ -886,30 +882,14 @@ class _PasswordDialogState extends State<_PasswordDialog> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.api.changePassword(_current.text, _next.text);
-      if (mounted) Navigator.pop(context, true);
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  @override
+  Future<void> writeSubmission() => widget.api.changePassword(_current.text, _next.text);
 
   @override
   Widget build(BuildContext context) {
     return AppEditor(
       title: Text(context.l10n.settingsChangePassword),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.large,
+      content: TRFlowColumn.fields(
         children: [
           TRText(context.l10n.settingsOnePasswordProtectsThisServerEveryApp),
           TRSettingsForm(
@@ -927,22 +907,17 @@ class _PasswordDialogState extends State<_PasswordDialog> {
                 controller: _next,
                 obscureText: true,
                 onEditingComplete: _next.clearComposing,
-                onSubmitted: (_) => _submit(),
+                onSubmitted: (_) => submit(),
               ),
             ],
           ),
-          if (_error != null) ErrorAlert(_error!),
+          if (submissionError case final message?) ErrorAlert(message),
         ],
       ),
 
-      busy: _busy,
+      busy: submitting,
       fields: {_current: '', _next: ''},
-      primaryAction: TRButton(
-        intent: TRIntent.primary,
-        loading: _busy,
-        onPressed: _busy ? null : _submit,
-        child: Text(context.l10n.settingsChange),
-      ),
+      primaryAction: submitAction(context.l10n.settingsChange),
     );
   }
 }

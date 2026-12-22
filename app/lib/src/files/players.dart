@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -7,7 +9,9 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 
+import '../control_sizes.dart';
 import '../l10n/localization.dart';
+import '../text_roles.dart';
 import 'pdf_thumbnails.dart';
 import 'preview.dart';
 import 'viewer_controls.dart';
@@ -61,17 +65,13 @@ class _PdfBodyState extends State<PdfBody> {
       partial: !search.isSearchComplete,
       // Status replaces the count in place instead of adding a row.
       status: search.searchError != null
-          ? Center(
-              child: TRText(context.l10n.viewerBad, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
-            )
+          ? Center(child: AppText.error(context.l10n.viewerBad))
           : search.isSearching && search.matches.isEmpty
           ? const Center(child: TRSpinner())
           : search.pattern != null && search.matches.isEmpty
           ? Center(
-              child: TRText(
+              child: AppText.support(
                 context.l10n.viewerNoMatches,
-                variant: TRTextVariant.bodySm,
-                color: TRTextColor.muted,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -158,7 +158,7 @@ class _PdfBodyState extends State<PdfBody> {
       leading: [
         if (!foldPages)
           TRIconButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             label: l.viewerPrevious,
             icon: const Icon(LucideIcons.chevronLeft),
             onPressed: previous,
@@ -171,7 +171,7 @@ class _PdfBodyState extends State<PdfBody> {
         ),
         if (!foldPages)
           TRIconButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             label: l.viewerNext,
             icon: const Icon(LucideIcons.chevronRight),
             onPressed: next,
@@ -269,19 +269,18 @@ class _MediaBodyState extends State<MediaBody> {
         ? Video(controller: controller!, controls: null)
         : Center(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(TRSpacing.large),
+              padding: const EdgeInsets.all(TRLayoutGap.pageInset),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                spacing: TRSpacing.large,
+                spacing: TRLayoutGap.section,
                 children: [
                   Icon(
                     LucideIcons.audioLines,
-                    size: TRControlMetrics.heightOf(TRUiSize.xl),
+                    size: UnumSize.previewGlyph,
                     color: context.tinyrackTheme.info,
                   ),
-                  TRText(
+                  AppText.paneTitle(
                     widget.file.file.name,
-                    variant: TRTextVariant.headingSm,
                     maxLines: 2,
                     align: TRTextAlign.center,
                     overflow: TextOverflow.ellipsis,
@@ -338,7 +337,7 @@ class _Transport {
       builder: (context, s) {
         final playing = s.data ?? false;
         return TRIconButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           label: playing ? context.l10n.commonPause : context.l10n.viewerPlay,
           icon: Icon(playing ? LucideIcons.pause : LucideIcons.play),
           onPressed: player?.playOrPause,

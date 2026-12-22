@@ -1,9 +1,12 @@
+import '../action_roles.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../control_sizes.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
 import 'actions.dart';
@@ -327,7 +330,7 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
         Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            spacing: TRSpacing.large,
+            spacing: TRLayoutGap.section,
             children: [
               Icon(LucideIcons.fileWarning, color: colors.textMuted),
               Text(switch (error) {
@@ -350,17 +353,13 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
         Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            spacing: TRSpacing.medium,
+            spacing: TRLayoutGap.group,
             children: [
-              Icon(
-                LucideIcons.fileQuestion,
-                color: colors.textMuted,
-                size: TRControlMetrics.heightOf(TRUiSize.xl),
-              ),
+              Icon(LucideIcons.fileQuestion, color: colors.textMuted, size: UnumSize.previewGlyph),
               Text(preview.unavailable == PreviewUnavailable.tooLarge ? l.viewerLarge : l.viewerUnsupported),
               if (external) TRButton(onPressed: busy ? null : () => save(true), child: Text(l.viewerOpen)),
               TRButton(
-                intent: TRIntent.primary,
+                intent: AppAction.commit,
                 leading: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
                 onPressed: busy || !file.canExport ? null : () => save(),
                 child: Text(saveLabel),

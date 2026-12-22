@@ -41,6 +41,7 @@ class _Session extends AppSession {
 class _Api implements CoreApi {
   int scheduleReads = 0, unreadReads = 0, failures = 0;
   String title = 'Original';
+  final offsets = <int>[];
   final terms = <String>[];
   Completer<(List<Note>, bool)>? pending;
 
@@ -54,6 +55,7 @@ class _Api implements CoreApi {
       Note.fromJson({'id': id, 'title': title, 'content': 'Note body', 'revision': 1});
   @override
   Future<(List<Note>, bool)> searchNotes(String? project, String query, int offset) async {
+    offsets.add(offset);
     terms.add(query);
     final wait = pending;
     pending = null;
@@ -244,6 +246,30 @@ void main() {
     expect(session.api.terms, ['']);
     await t.pump(const Duration(milliseconds: 1));
     expect(session.api.terms, ['', '메모']);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('retry after load more requests the failed note offset and keeps the first page', (t) async {
+    final session = await _mount(t, (s) {
+      final first = Note.fromJson({'id': 'first', 'title': 'First page', 'content': 'Body', 'revision': 1});
+      s.api.pending = Completer<(List<Note>, bool)>()..complete(([first], true));
+      return NotesPage(session: s, viewer: true);
+    });
+    final l = t.element(find.byType(NotesPage)).l10n;
+    final next = session.api.pending = Completer<(List<Note>, bool)>();
+    await t.tap(find.text(l.commonLoadMore));
+    await t.pump();
+    expect(session.api.offsets, [0, 1]);
+    next.completeError(const ApiException(503, 'Unavailable'));
+    await t.pumpAndSettle();
+    expect(find.text('First page'), findsOneWidget);
+    session.api.title = 'Second page';
+    await t.tap(find.text(l.routerRetry));
+    await t.pumpAndSettle();
+    expect(session.api.offsets, [0, 1, 1]);
+    expect(find.text('First page'), findsOneWidget);
+    expect(find.text('Second page'), findsOneWidget);
+    expect(find.text(l.routerRetry), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
 

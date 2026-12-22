@@ -1,0 +1,31 @@
+import 'package:flutter/widgets.dart';
+import 'package:tinyrack_ui/tinyrack_ui.dart';
+
+/// Geometry specific to Unum's navigation, overlays and simulated OS chrome.
+abstract final class ShellLayout {
+  static double entryTravel({required bool mobile}) =>
+      mobile ? TRSpacing.fourExtraLarge : TRSpacing.threeExtraLarge;
+
+  // The standalone loading list has no footer to separate from its last row.
+  static const sidebarFooter = EdgeInsets.all(TRSpacing.medium);
+  static EdgeInsets sidebarBody(BuildContext context, {required bool hasFooter}) =>
+      sidebarFooter.copyWith(top: TRFloatingPane.topInsetOf(context), bottom: hasFooter ? null : 0);
+  static const projectChildren = EdgeInsetsDirectional.only(start: TRSpacing.large);
+  static const activitySlot = TRControlMetrics.compactIcon;
+  static const activityDot = TRSpacing.small;
+
+  // Allow a standard dialog column plus a shortcut rail and its gap.
+  static const commandDialog = Size(
+    TRMeasurements.overlayWidthMd + TRMeasurements.measureMd + TRSpacing.large,
+    TRMeasurements.readingWidth,
+  );
+  static const breadcrumbChevron = TRSpacing.medium;
+
+  // AppKit's unified toolbar extends through x=79 pt on macOS 27. Keep the
+  // first control at the same window coordinate across pane widths.
+  static double macLeadingSpace(double paneWidth) =>
+      TRSpacing.fourExtraLarge + TRSpacing.extraLarge - TRPaneHeader.inlineInsetFor(paneWidth);
+
+  static const previewStatusInset = TRSpacing.large;
+  static const previewGestureBottom = TRSpacing.small;
+}

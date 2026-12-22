@@ -9,6 +9,14 @@ import 'package:unum_app/src/pages/asset_documents.dart';
 import 'package:unum_app/src/pages/skills_page.dart';
 import 'package:unum_app/src/session.dart';
 
+Future<void> _cancelDiscard(WidgetTester tester) async {
+  await tester.tap(find.descendant(of: find.byType(TREditor), matching: find.text('Cancel')));
+  await tester.pumpAndSettle();
+  expect(find.text('Discard changes?'), findsOneWidget);
+  await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Cancel')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('asset header Back handles clean and dirty drafts on the first tap with IME open', (t) async {
     t.view.devicePixelRatio = 1;
@@ -104,6 +112,38 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('renaming protects edits but allows cancelling a restored path', (tester) async {
+    final draft = AssetDocuments({'a.txt': 'body'}, selected: 'a.txt');
+    addTearDown(draft.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(body: AssetContent(draft)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byType(TRDocumentToolbar), matching: find.byType(TRMenu)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename or move'));
+    await tester.pumpAndSettle();
+    final input = find.descendant(of: find.byType(TREditor), matching: find.byType(EditableText));
+    await tester.enterText(input, 'b.txt');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Discard changes?'), findsOneWidget);
+    await tester.tap(find.descendant(of: find.byType(TRAlertDialog), matching: find.text('Cancel')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<EditableText>(input).controller.text, 'b.txt');
+    await tester.enterText(input, 'a.txt');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TREditor), findsNothing);
+    expect(draft.files, {'a.txt': 'body'});
+  });
+
   testWidgets('empty folder dialog only asks for the folder name and uses compact rows', (tester) async {
     final draft = AssetDocuments({'': 'body', 'refs/a.md': 'a', 'refs/b.md': 'b'}, selected: '', fixed: {''});
     addTearDown(draft.dispose);
@@ -123,6 +163,11 @@ void main() {
     await tester.pumpAndSettle();
     final input = find.descendant(of: find.byType(TRDialog), matching: find.byType(EditableText));
     expect(input, findsOneWidget);
+    await tester.enterText(input, '..');
+    await tester.pumpAndSettle();
+    await _cancelDiscard(tester);
+    expect(tester.widget<EditableText>(input).controller.text, '..');
+    expect(draft.directories, isEmpty);
     await tester.enterText(input, 'empty');
     await tester.tap(find.text('Create'));
     await tester.pumpAndSettle();
@@ -225,20 +270,36 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getSize(fields.last).height, greaterThan(before.height));
     final add = find.text('Add reference file');
+    final target = find.widgetWithText(TRButton, 'Add reference file');
+    final glyph = find.descendant(of: target, matching: find.byType(Icon)).first;
+    final rail = tester.getTopLeft(find.text('Instructions')).dx;
+    expect(tester.getTopLeft(glyph).dx, closeTo(rail, .01));
+    expect(
+      tester.getTopLeft(target).dx - tester.getTopLeft(find.byType(TRSettingsForm)).dx,
+      greaterThan(TRControlMetrics.focusOffset + TRControlMetrics.focusWidth),
+    );
     await tester.ensureVisible(add);
     await tester.pumpAndSettle();
     await tester.tap(add);
     await tester.pumpAndSettle();
     final dialog = find.descendant(of: find.byType(TRDialog), matching: fields);
+    await tester.enterText(dialog.last, 'draft body');
+    await tester.pumpAndSettle();
+    await _cancelDiscard(tester);
+    expect(tester.widget<EditableText>(dialog.last).controller.text, 'draft body');
+    await tester.enterText(dialog.last, '');
     await tester.enterText(dialog.first, 'SKILL.md');
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(find.byType(TRDialog), findsOneWidget);
+    await _cancelDiscard(tester);
+    expect(tester.widget<EditableText>(dialog.first).controller.text, 'SKILL.md');
     await tester.enterText(dialog.first, 'examples/guide');
     await tester.enterText(dialog.last, '안녕');
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(find.text('examples/guide.md'), findsOneWidget);
+    expect(tester.getTopLeft(glyph).dx, closeTo(rail, .01));
     expect(find.text(body), findsOneWidget);
   });
 

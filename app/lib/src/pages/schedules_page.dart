@@ -1,3 +1,5 @@
+import '../command_lane.dart';
+import '../action_roles.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
@@ -19,6 +21,7 @@ import '../core_client.dart';
 import '../router.dart';
 import '../session.dart';
 import '../loading.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 
 part 'schedule_editor.dart';
@@ -57,10 +60,6 @@ String scheduleDescription(ScheduleJson t) {
   return '$when · ${t['time']} ${t['timezone']}';
 }
 
-Widget _stack(List<Widget> children) =>
-    Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: TRSpacing.medium, children: children);
-Widget _buttons(List<Widget> children) =>
-    Wrap(spacing: TRSpacing.small, runSpacing: TRSpacing.small, children: children);
 Widget _select(
   BuildContext context,
   String label,
@@ -81,7 +80,7 @@ Widget _select(
 
 enum ScheduleEditor { create, edit, duplicate }
 
-class SchedulesPage extends StatefulWidget {
+class SchedulesPage extends StatelessWidget {
   const SchedulesPage({
     required this.session,
     this.leading,
@@ -96,20 +95,45 @@ class SchedulesPage extends StatefulWidget {
   final AppSession session;
   final Widget? leading;
   @override
-  State<SchedulesPage> createState() => _SchedulesState();
+  Widget build(BuildContext context) =>
+      _SchedulesView(key: ValueKey((session, id, editor, viewer)), page: this);
 }
 
-class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnReturn, SettingsAsyncAction {
+// Scope in-flight requests and retry callbacks to a single selection.
+class _SchedulesView extends StatefulWidget {
+  const _SchedulesView({required this.page, required super.key});
+  final SchedulesPage page;
   @override
-  AppSession get actionSession => widget.session;
+  State<_SchedulesView> createState() => _SchedulesState();
+}
+
+class _RunHistory {
+  final rows = <String, ScheduleRun>{};
+  int offset = 0;
+  bool more = false;
+  void add(List<ScheduleRun> page) {
+    for (final run in page) {
+      rows[run.id] = run;
+    }
+    offset += page.length;
+    more = page.length == 30;
+  }
+}
+
+class _SchedulesState extends State<_SchedulesView>
+    with LiveResources, ReloadOnReturn, CommandLane, SettingsAsyncAction {
+  @override
+  AppSession get actionSession => widget.page.session;
   @override
   void reload() {
-    if (!editing) run(load);
+    if (!editing) _reloadRead();
   }
 
-  String? get selected => widget.id;
-  bool get editing => widget.editor != null;
-  late final api = widget.session.api;
+  Future<void> _reloadRead() => runRead(load);
+
+  String? get selected => widget.page.id;
+  bool get editing => widget.page.editor != null;
+  late final api = widget.page.session.api;
   ScheduleIndex? index;
   String filter = 'all';
   final search = TextEditingController();
@@ -120,12 +144,14 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
     super.dispose();
   }
 
-  List<ScheduleRun> runs = [];
+  // The server paginates by sequence offset. Insertions between requests
+  // can repeat IDs; the cursor counts raw rows, not distinct rendered rows.
+  final _expanded = <String>{};
+  _RunHistory _runs = _RunHistory();
   Query<List<ScheduleRun>> _history(String id) =>
-      widget.session.queries.key(('schedules', id), (api) => api.scheduleHistory(id, 0));
+      widget.page.session.queries.key(('schedules', id), (api) => api.scheduleHistory(id, 0));
   var _editor = GlobalKey<_EditorState>();
   bool get _protectDraft => _editor.currentState?.dirty == true || _editor.currentState?.saving == true;
-  bool more = false;
   ScheduledTask? get task => index?.tasks.where((t) => t.id == selected).firstOrNull;
   int _revision = 0;
   bool _changing = false;
@@ -133,19 +159,18 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
   @override
   void initState() {
     super.initState();
-    if (widget.editor == ScheduleEditor.create) return;
-    final queries = widget.session.queries;
+    if (widget.page.editor == ScheduleEditor.create) return;
+    final queries = widget.page.session.queries;
     index = queries.peek(Queries.schedules);
     if (!editing && selected != null) {
       final cached = queries.peek(_history(selected!));
       if (cached != null) {
         historyReady = true;
-        runs = [...cached];
-        more = runs.length == 30;
+        _runs.add(cached);
       }
     }
-    run(load);
-    watchResources(widget.session, {'schedules'}, () async {
+    _reloadRead();
+    watchResources(widget.page.session, {'schedules'}, () async {
       if (busy) throw const RetryResource();
       if (_protectDraft) throw const RetryResource();
       final revision = _revision;
@@ -153,7 +178,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
         await load(background: true);
       } on ApiException catch (e) {
         if (mounted && !busy && revision == _revision && error == null) {
-          setState(() => error = e.message);
+          setState(() => readFailed(e.message, _reloadRead));
         }
         rethrow;
       }
@@ -167,6 +192,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
   }
 
   Future<void> load({bool background = false}) async {
+    if (!mounted) return;
     final id = selected;
     final revision = _revision;
     void check() {
@@ -175,8 +201,8 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
 
     if (!background) _changing = false;
     final next = background
-        ? await widget.session.queries.fresh(Queries.schedules)
-        : await widget.session.queries.fetch(Queries.schedules);
+        ? await widget.page.session.queries.fresh(Queries.schedules)
+        : await widget.page.session.queries.fetch(Queries.schedules);
     if (!mounted) return;
     check();
     // Never rebase a draft (including its revision) on a concurrent read.
@@ -193,43 +219,49 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
       }
       return;
     }
-    final history = <ScheduleRun>[];
-    var hasMore = false;
+    final history = _RunHistory();
     if (!editing && id != null) {
       do {
-        final page = history.isNotEmpty
-            ? await api.scheduleHistory(id, history.length)
+        final page = history.offset != 0
+            ? await api.scheduleHistory(id, history.offset)
             : background
-            ? await widget.session.queries.fresh(_history(id))
-            : await widget.session.queries.fetch(_history(id));
+            ? await widget.page.session.queries.fresh(_history(id))
+            : await widget.page.session.queries.fetch(_history(id));
         if (!mounted) return;
         check();
-        history.addAll(page);
-        hasMore = page.length == 30;
-      } while (hasMore && history.length < runs.length);
+        history.add(page);
+      } while (history.more && history.offset < _runs.offset);
     }
     setState(() {
       if (editing && updated?.revision != task?.revision) _editor = GlobalKey<_EditorState>();
       index = next;
       if (!_changing) error = null;
       historyReady = true;
-      runs = history;
-      more = hasMore;
+      _runs = history;
+      _expanded.removeWhere((id) => !history.rows.containsKey(id));
     });
   }
+
+  Future<void> _loadMore(String id, _RunHistory snapshot, int offset) => runRead(() async {
+    if (selected != id || !identical(_runs, snapshot) || !_runs.more || _runs.offset != offset) return;
+    _changing = false;
+    appending = true;
+    final page = await api.scheduleHistory(id, offset);
+    if (!mounted || selected != id || !identical(_runs, snapshot) || _runs.offset != offset) return;
+    _runs.add(page);
+  });
 
   void edit({bool copy = false}) {
     final id = selected;
     context.go(id == null ? Routes.schedule('new') : '${Routes.schedule(id)}/${copy ? "duplicate" : "edit"}');
   }
 
-  Future<void> change(String op) async {
-    final t = task!;
-
+  Future<void> _change(Future<void> Function() write) => runThenRead(() async {
     _changing = true;
-    await api.changeSchedule(t, op);
-    await load();
-  }
+    await write();
+  }, load);
+
+  Future<void> change(String op) => _change(() => api.changeSchedule(task!, op));
 
   @override
   Widget build(BuildContext context) {
@@ -238,10 +270,10 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
     if (editing && (selected == null || t != null)) {
       return _Editor(
         key: _editor,
-        session: widget.session,
+        session: widget.page.session,
         task: t,
-        duplicate: widget.editor == ScheduleEditor.duplicate,
-        leading: widget.leading,
+        duplicate: widget.page.editor == ScheduleEditor.duplicate,
+        leading: widget.page.leading,
         onClose: (id) {
           if (!ModalRoute.of(context)!.isCurrent) return;
           if (id == null || id == selected) {
@@ -252,10 +284,10 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
         },
       );
     }
-    final policy = !widget.viewer && selected == null && !editing;
+    final policy = !widget.page.viewer && selected == null && !editing;
     final term = search.text.trim().toLowerCase();
-    final VoidCallback? create = data == null || busy ? null : () => edit();
-    final visible = widget.viewer
+    final create = CollectionCreate(context.l10n.scheduleNew, data == null || busy ? null : () => edit());
+    final visible = widget.page.viewer
         ? data?.tasks
                   .where((x) => (filter == 'all' || x.state == filter) && x.name.toLowerCase().contains(term))
                   .toList() ??
@@ -263,7 +295,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
         : const <ScheduledTask>[];
     return SettingsPage(
       key: ValueKey(selected),
-      tools: widget.viewer && selected == null
+      tools: widget.page.viewer && selected == null
           ? BrowseTools(
               controller: search,
               placeholder: context.l10n.commonSearch,
@@ -285,14 +317,14 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
       pattern: policy
           ? const Preferences()
           : selected == null
-          ? Collection(create: (label: context.l10n.scheduleNew, invoke: create))
+          ? Collection(create: create)
           : const Detail(),
-      leading: widget.leading,
+      leading: widget.page.leading,
       heading: policy
           ? const SettingsHeading.category(SettingsCategory.scheduledTasks)
           : SettingsHeading.secondary(context.l10n.schedulesTitle),
       error: error,
-      retry: () => run(load),
+      retry: retryRead,
       children: [
         if (policy && (data != null || busy)) ...[
           TRSettingsForm(
@@ -303,11 +335,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
                 checked: data?.enabled ?? false,
                 onChanged: data == null || busy
                     ? null
-                    : (v) => run(() async {
-                        _changing = true;
-                        await api.scheduleSettings(v, data.access);
-                        await load();
-                      }),
+                    : (v) => _change(() => api.scheduleSettings(v, data.access)),
               ),
               if (data == null)
                 TRNavigationRow.staticContent(
@@ -324,16 +352,12 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
                     'read': context.l10n.commonReadOnly,
                     'read_write': context.l10n.environmentsReadWrite,
                   },
-                  (v) => run(() async {
-                    _changing = true;
-                    await api.scheduleSettings(data.enabled, v);
-                    await load();
-                  }),
+                  (v) => _change(() => api.scheduleSettings(data.enabled, v)),
                   enabled: !busy,
                 ),
             ],
           ),
-        ] else if (widget.viewer && selected == null && (data != null || busy)) ...[
+        ] else if (widget.page.viewer && selected == null && (data != null || busy)) ...[
           if (filter != 'all') TRText(_state(filter)),
           if (data != null && !data.enabled) TRText(context.l10n.schedulesDisabled),
           ...settingsCollection<ScheduledTask>(
@@ -344,19 +368,15 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
               leading: Icon(LucideIcons.calendarClock),
               descriptionLines: 2,
             ),
-            empty: SettingsEmptyState.action(
-              context.l10n.schedulesEmpty,
-              description: term.isNotEmpty
-                  ? context.l10n.filesClear
-                  : filter == "all"
-                  ? context.l10n.scheduleNew
-                  : _state("all"),
-              onPressed: term.isNotEmpty
-                  ? () => setState(search.clear)
-                  : filter == 'all'
-                  ? create
-                  : () => setState(() => filter = 'all'),
-            ),
+            empty: term.isEmpty && filter == 'all'
+                ? create.empty(title: context.l10n.schedulesEmpty, description: create.label)
+                : SettingsEmptyState.clearFilters(
+                    context.l10n.schedulesEmpty,
+                    description: term.isNotEmpty ? context.l10n.filesClear : _state('all'),
+                    clear: term.isNotEmpty
+                        ? () => setState(search.clear)
+                        : () => setState(() => filter = 'all'),
+                  ),
             content: (rows) => [
               TRSettingsGroup(
                 children: [
@@ -381,49 +401,53 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
             description: '${_state(t.state)} · ${scheduleDescription(t.trigger)}',
             child: TRSettingsForm(
               children: [
-                _stack([
-                  if (t.state == 'active') Text(context.l10n.schedulesNextLocal((_local(t.next)).toString())),
-                  Text(
-                    t.action['prompt'] as String? ??
-                        t.action['message'] as String? ??
-                        context.l10n.schedulesCapsule((t.action['name']).toString()),
-                  ),
-                  Text(
-                    context.l10n.scheduleScopeValue(
-                      (t.definition['project_id'] == null
-                              ? context.l10n.notesGlobal
-                              : widget.session.projects
-                                        ?.where((p) => p.id == t.definition['project_id'])
-                                        .firstOrNull
-                                        ?.name ??
-                                    context.l10n.scheduleMissingProject)
-                          .toString(),
+                TRFlowColumn.group(
+                  mainAxisSize: MainAxisSize.max,
+                  children: [
+                    if (t.state == 'active')
+                      Text(context.l10n.schedulesNextLocal((_local(t.next)).toString())),
+                    Text(
+                      t.action['prompt'] as String? ??
+                          t.action['message'] as String? ??
+                          context.l10n.schedulesCapsule((t.action['name']).toString()),
                     ),
-                  ),
-                ]),
-                _buttons([
-                  if (['running', 'queued'].contains(t.last))
-                    TRButton(
-                      onPressed: busy ? null : () => run(() => change('stop')),
-                      child: Text(context.l10n.chatStop),
-                    )
-                  else ...[
-                    TRButton(
-                      intent: TRIntent.primary,
-                      onPressed: busy || data?.enabled != true ? null : () => run(() => change('run')),
-                      child: Text(context.l10n.schedulesRun),
-                    ),
-                    if (t.state == 'active' || t.state == 'paused')
-                      TRButton(
-                        onPressed: busy
-                            ? null
-                            : () => run(() => change(t.state == 'active' ? 'pause' : 'resume')),
-                        child: Text(
-                          t.state == 'active' ? context.l10n.commonPause : context.l10n.commonResume,
-                        ),
+                    Text(
+                      context.l10n.scheduleScopeValue(
+                        (t.definition['project_id'] == null
+                                ? context.l10n.notesGlobal
+                                : widget.page.session.projects
+                                          ?.where((p) => p.id == t.definition['project_id'])
+                                          .firstOrNull
+                                          ?.name ??
+                                      context.l10n.scheduleMissingProject)
+                            .toString(),
                       ),
+                    ),
                   ],
-                ]),
+                ),
+                TRActionGroup(
+                  children: [
+                    if (['running', 'queued'].contains(t.last))
+                      TRButton(
+                        onPressed: busy ? null : () => change('stop'),
+                        child: Text(context.l10n.chatStop),
+                      )
+                    else ...[
+                      TRButton(
+                        intent: AppAction.commit,
+                        onPressed: busy || data?.enabled != true ? null : () => change('run'),
+                        child: Text(context.l10n.schedulesRun),
+                      ),
+                      if (t.state == 'active' || t.state == 'paused')
+                        TRButton(
+                          onPressed: busy ? null : () => change(t.state == 'active' ? 'pause' : 'resume'),
+                          child: Text(
+                            t.state == 'active' ? context.l10n.commonPause : context.l10n.commonResume,
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
               ],
             ),
           ),
@@ -449,7 +473,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
                   label: context.l10n.commonDelete,
                   title: context.l10n.commonDeletePrompt(t.name),
                   description: context.l10n.scheduleDeleteHint,
-                  confirmed: () => run(() => change('delete')),
+                  confirmed: () => change('delete'),
                 ),
               ],
             ),
@@ -460,7 +484,7 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
               children: [
                 if (t.unread > 0)
                   TRButton(
-                    onPressed: busy ? null : () => run(() => change('read')),
+                    onPressed: busy ? null : () => change('read'),
                     child: Text(context.l10n.schedulesMarkRead((t.unread).toString())),
                   ),
                 if (!historyReady && error == null)
@@ -469,23 +493,34 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
                       label: LoadingRegion(child: LoadingLine(width)),
                       description: const LoadingLine(.32),
                     )
-                else if (historyReady && runs.isEmpty)
+                else if (historyReady && _runs.rows.isEmpty)
                   Text(context.l10n.capsulesNoRuns),
-                for (final r in runs)
+                for (final r in _runs.rows.values)
                   TRDisclosureRow(
-                    key: ObjectKey(r),
+                    key: ValueKey(r.id),
+                    open: _expanded.contains(r.id),
+                    onOpenChange: (open) => setState(() {
+                      if (open) {
+                        _expanded.add(r.id);
+                      } else {
+                        _expanded.remove(r.id);
+                      }
+                    }),
                     label: Text(_local(r.at)),
                     description: Text('${_state(r.state)}${r.manual ? context.l10n.schedulesManual : ''}'),
-                    content: _stack([
-                      if (r.started != null && r.finished != null)
-                        Text(context.l10n.schedulesDuration((r.finished! - r.started!).toString())),
-                      if (r.result.isNotEmpty) TRText.selectable(r.result),
-                      if (r.conversation != null)
-                        TRButton(
-                          onPressed: () => context.go(Routes.conversation(r.conversation!)),
-                          child: Text(context.l10n.schedulesOpenChat),
-                        ),
-                    ]),
+                    content: TRFlowColumn.group(
+                      mainAxisSize: MainAxisSize.max,
+                      children: [
+                        if (r.started != null && r.finished != null)
+                          Text(context.l10n.schedulesDuration((r.finished! - r.started!).toString())),
+                        if (r.result.isNotEmpty) TRText.selectable(r.result),
+                        if (r.conversation != null)
+                          TRButton(
+                            onPressed: () => context.go(Routes.conversation(r.conversation!)),
+                            child: Text(context.l10n.schedulesOpenChat),
+                          ),
+                      ],
+                    ),
                   ),
                 if (appending)
                   for (final width in [.66, .56])
@@ -493,19 +528,9 @@ class _SchedulesState extends State<SchedulesPage> with LiveResources, ReloadOnR
                       label: LoadingRegion(child: LoadingLine(width)),
                       description: const LoadingLine(.32),
                     )
-                else if (more)
+                else if (_runs.more)
                   TRButton(
-                    onPressed: busy
-                        ? null
-                        : () => run(() async {
-                            _changing = false;
-                            appending = true;
-                            final page = await api.scheduleHistory(t.id, runs.length);
-                            if (selected == t.id) {
-                              runs.addAll(page);
-                              more = page.length == 30;
-                            }
-                          }),
+                    onPressed: busy ? null : () => _loadMore(t.id, _runs, _runs.offset),
                     child: Text(context.l10n.commonLoadMore),
                   ),
               ],

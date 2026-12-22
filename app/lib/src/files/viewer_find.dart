@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
@@ -6,6 +8,8 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
 import '../widgets.dart' show pageMaxWidth;
+import '../text_roles.dart';
+import 'file_layout.dart';
 import 'text_blocks.dart';
 
 /// The widest match count a find bar reserves, so the field keeps its width
@@ -48,7 +52,7 @@ class ViewerFindBar extends StatelessWidget {
         const SingleActivator(LogicalKeyboardKey.enter, shift: true): () => move(-1),
       },
       child: Row(
-        spacing: TRSpacing.extraSmall,
+        spacing: TRLayoutGap.toolbar,
         children: [
           Expanded(
             child: TRTextField(
@@ -72,19 +76,19 @@ class ViewerFindBar extends StatelessWidget {
                 ),
           ),
           TRIconButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             label: l.viewerPreviousMatch,
             icon: const Icon(LucideIcons.chevronUp),
             onPressed: count == 0 ? null : () => move(-1),
           ),
           TRIconButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             label: l.viewerNextMatch,
             icon: const Icon(LucideIcons.chevronDown),
             onPressed: count == 0 ? null : () => move(1),
           ),
           TRIconButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.cancel,
             label: l.commonCancel,
             icon: const Icon(LucideIcons.x),
             onPressed: close,
@@ -233,15 +237,15 @@ class _DocumentMatchesState extends State<DocumentMatches> {
     if (pos < end) spans.add(TextSpan(text: source.substring(pos, end)));
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: TRSpacing.medium,
+      spacing: TRLayoutGap.group,
       children: [
-        TRText('${search.blocks.lines[i]}', color: TRTextColor.muted, variant: TRTextVariant.code),
+        AppText.lineNumber('${search.blocks.lines[i]}'),
         Expanded(
           child: RichText(
             key: i == search.line ? active : null,
             text: TextSpan(
               children: spans,
-              style: TRTypography.resolve(context, TRTextVariant.code).copyWith(color: colors.text),
+              style: AppText.codeStyle(context).copyWith(color: colors.text),
             ),
             textScaler: MediaQuery.textScalerOf(context),
             selectionRegistrar: SelectionContainer.maybeOf(context),
@@ -262,14 +266,14 @@ class _DocumentMatchesState extends State<DocumentMatches> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: pageMaxWidth),
         child: search.length != 0 && search.matches.isEmpty
-            ? Center(child: TRText(context.l10n.viewerNoMatch, color: TRTextColor.muted))
+            ? Center(child: AppText.secondary(context.l10n.viewerNoMatch))
             : SelectionArea(
                 child: CustomScrollView(
                   controller: scroll,
                   center: center,
                   slivers: [
                     SliverPadding(
-                      padding: const EdgeInsets.symmetric(horizontal: TRSpacing.large),
+                      padding: FileDocumentLayout.lineInsets,
                       sliver: SliverList.builder(
                         itemCount: line,
                         itemBuilder: (context, i) => row(context, line - i - 1),
@@ -277,7 +281,7 @@ class _DocumentMatchesState extends State<DocumentMatches> {
                     ),
                     SliverPadding(
                       key: center,
-                      padding: EdgeInsets.fromLTRB(TRSpacing.large, top, TRSpacing.large, TRSpacing.large),
+                      padding: FileDocumentLayout.activeLineInsets(top),
                       sliver: SliverList.builder(
                         itemCount: search.starts.length - line,
                         itemBuilder: (context, i) => row(context, line + i),
@@ -310,7 +314,7 @@ class _ViewerPageFieldState extends State<ViewerPageField> {
     return CallbackShortcuts(
       bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.close},
       child: Row(
-        spacing: TRSpacing.extraSmall,
+        spacing: TRLayoutGap.toolbar,
         children: [
           Expanded(
             child: TRTextField(
@@ -331,13 +335,13 @@ class _ViewerPageFieldState extends State<ViewerPageField> {
             ),
           ),
           TRIconButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             label: l.viewerGoToPage,
             icon: const Icon(LucideIcons.arrowRight),
             onPressed: invalid || page == null ? null : () => widget.go(page!),
           ),
           TRIconButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.cancel,
             label: l.commonCancel,
             icon: const Icon(LucideIcons.x),
             onPressed: widget.close,

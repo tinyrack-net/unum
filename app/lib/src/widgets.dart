@@ -1,7 +1,10 @@
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
 
+import 'product_layout.dart';
+import 'control_sizes.dart';
 import 'l10n/localization.dart';
 import 'loading.dart';
+import 'text_roles.dart';
 
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,15 +21,11 @@ class AppDensity extends StatelessWidget {
     final phone = width == TRAdaptiveWidthClass.compact;
     return TRUiDensityScope(
       density: phone ? TRUiDensity.comfortable : TRUiDensity.standard,
-      controlSize: phone ? null : TRUiSize.lg,
+      controlSize: phone ? null : UnumSize.desktopForm,
       child: TRAdaptiveActions(child: child),
     );
   }
 }
-
-/// Keep secondary actions small on desktop without shrinking phone tap targets.
-TRUiSize secondaryActionSize(BuildContext context) =>
-    TRUiDensityScope.of(context) == TRUiDensity.comfortable ? TRUiSize.xl : TRUiSize.sm;
 
 /// Nested routes keep their parent mounted. Refresh its data, not its form,
 /// filters or scroll position, when the user returns from a child.
@@ -80,8 +79,8 @@ class AuthScaffold extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) => SingleChildScrollView(
             padding: const EdgeInsets.symmetric(
-              horizontal: TRSpacing.large,
-              vertical: TRSpacing.twoExtraLarge,
+              horizontal: TRLayoutGap.pageInset,
+              vertical: ProductLayout.authInset,
             ),
             child: Align(
               alignment: Alignment.topCenter,
@@ -94,8 +93,8 @@ class AuthScaffold extends StatelessWidget {
                     const Wrap(
                       alignment: WrapAlignment.spaceBetween,
                       crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: TRSpacing.small,
-                      runSpacing: TRSpacing.small,
+                      spacing: TRLayoutGap.inline,
+                      runSpacing: TRLayoutGap.inline,
                       children: [
                         Brand(),
                         SizedBox(
@@ -104,49 +103,31 @@ class AuthScaffold extends StatelessWidget {
                         ),
                       ],
                     ),
-                    const SizedBox(height: TRSpacing.twoExtraLarge),
+                    const SizedBox(height: ProductLayout.authInset),
                     if (step != null) ...[
                       Row(
-                        spacing: TRSpacing.medium,
+                        spacing: TRLayoutGap.group,
                         children: [
                           ExcludeSemantics(
-                            child: TRText(
-                              context.l10n.setupStep(step.$1 + 1, step.$2),
-                              variant: TRTextVariant.bodySm,
-                              color: TRTextColor.muted,
-                            ),
+                            child: AppText.support(context.l10n.setupStep(step.$1 + 1, step.$2)),
                           ),
                           Expanded(
                             child: StepDots(current: step.$1, total: step.$2),
                           ),
                         ],
                       ),
-                      const SizedBox(height: TRSpacing.large),
+                      const SizedBox(height: TRLayoutGap.section),
                     ],
-                    if (loading) const LoadingLine(.42) else TRText(title, variant: TRTextVariant.headingLg),
-                    const SizedBox(height: TRSpacing.small),
-                    if (loading) const LoadingLine(.78) else TRText(description, color: TRTextColor.muted),
-                    const SizedBox(height: TRSpacing.extraLarge),
-                    ...[
-                      for (final (i, f) in fields.indexed) ...[
-                        if (i > 0) const SizedBox(height: TRSpacing.large),
-                        f,
-                      ],
-                    ],
-                    const SizedBox(height: TRSpacing.extraLarge),
+                    if (loading) const LoadingLine(.42) else AppText.pageTitle(title),
+                    const SizedBox(height: TRLayoutGap.heading),
+                    if (loading) const LoadingLine(.78) else AppText.secondary(description),
+                    const SizedBox(height: TRLayoutGap.feature),
+                    TRFlowColumn.fields(children: fields),
+                    const SizedBox(height: TRLayoutGap.feature),
                     TextFieldTapRegion(
                       child: constraints.maxWidth < TRBreakpoints.compact
-                          ? Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              spacing: TRSpacing.small,
-                              children: actions.reversed.toList(),
-                            )
-                          : Wrap(
-                              alignment: WrapAlignment.end,
-                              runSpacing: TRSpacing.small,
-                              spacing: TRSpacing.small,
-                              children: actions,
-                            ),
+                          ? TRFlowColumn.related(children: actions.reversed.toList())
+                          : TRActionGroup(alignment: WrapAlignment.end, children: actions),
                     ),
                   ],
                 ),
@@ -167,18 +148,18 @@ class Brand extends StatelessWidget {
     final colors = context.tinyrackTheme;
     return Row(
       mainAxisSize: MainAxisSize.min,
-      spacing: TRSpacing.small,
+      spacing: TRLayoutGap.inline,
       children: [
         Container(
-          width: TRSpacing.twoExtraLarge,
-          height: TRSpacing.twoExtraLarge,
+          width: ProductLayout.brandSize,
+          height: ProductLayout.brandSize,
           decoration: BoxDecoration(
             color: colors.primary,
             borderRadius: const BorderRadius.all(TRRadii.large),
           ),
           child: Icon(LucideIcons.sparkles, size: TRControlMetrics.inlineIcon, color: colors.onPrimary),
         ),
-        const TRText('Unum', variant: TRTextVariant.headingMd),
+        AppText.brand('Unum'),
       ],
     );
   }
@@ -199,13 +180,13 @@ class StepDots extends StatelessWidget {
       label: context.l10n.setupStep(current + 1, total),
       excludeSemantics: true,
       child: Row(
-        spacing: TRSpacing.extraSmall,
+        spacing: ProductLayout.stepIndicator,
         children: [
           for (var i = 0; i < total; i++)
             Expanded(
               child: AnimatedContainer(
                 duration: TRMotion.normal,
-                height: TRSpacing.extraSmall,
+                height: ProductLayout.stepIndicator,
                 decoration: BoxDecoration(
                   color: i <= current ? colors.primary : colors.surfaceMuted,
                   borderRadius: const BorderRadius.all(TRRadii.full),
@@ -267,7 +248,7 @@ class SearchInput extends StatelessWidget {
       onSubmitted: onSubmitted,
       leadingIcon: showIcon ? LucideIcons.search : null,
       onChanged: onChanged,
-      suffix: loading ? const TRSpinner(uiSize: TRUiSize.sm) : null,
+      suffix: loading ? const TRSpinner(uiSize: TRVisualSize.sm) : null,
       trailingAction: loading || value.text.isEmpty
           ? null
           : TRFieldAction(
@@ -371,29 +352,21 @@ class PageBody extends StatelessWidget {
             );
             final insets = EdgeInsets.only(
               top: header is SearchHeader
-                  ? TRSpacing.extraLarge
-                  : TRFloatingPane.topInsetOf(context) + TRSpacing.extraLarge,
-              left: TRSpacing.large,
-              right: TRSpacing.large,
+                  ? TRLayoutGap.pageBlock
+                  : TRFloatingPane.topInsetOf(context) + TRLayoutGap.pageBlock,
+              left: TRLayoutGap.pageInset,
+              right: TRLayoutGap.pageInset,
             );
             return ListView(
-              padding: insets.copyWith(bottom: TRSpacing.extraLarge),
-              children: [
-                content(
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: TRSpacing.large,
-                    children: children,
-                  ),
-                ),
-              ],
+              padding: insets.copyWith(bottom: TRLayoutGap.pageBlock),
+              children: [content(TRFlowColumn.sections(mainAxisSize: MainAxisSize.max, children: children))],
             );
           },
         ),
       ),
     );
     // Match the split navigation header on the first frame, including skeletons.
-    return compact ? pane : TRUiDensityScope(controlSize: TRUiSize.lg, child: pane);
+    return compact ? pane : TRUiDensityScope(controlSize: UnumSize.desktopForm, child: pane);
   }
 }
 
@@ -413,20 +386,13 @@ class Section extends StatelessWidget {
   final Widget? child, trailing;
   final List<Widget>? footer;
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    spacing: TRSpacing.medium,
+  Widget build(BuildContext context) => TRFlowColumn.group(
+    mainAxisSize: MainAxisSize.max,
     children: [
       TRSectionHeader(title: title, description: description, trailing: trailing),
       if (rows case final items?) TRSettingsForm(children: items),
       ?child,
-      if (footer case final actions?)
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: TRSpacing.small,
-          runSpacing: TRSpacing.small,
-          children: actions,
-        ),
+      if (footer case final actions?) TRActionGroup(alignment: WrapAlignment.end, children: actions),
     ],
   );
 }

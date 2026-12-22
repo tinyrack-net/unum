@@ -145,6 +145,8 @@ extension _SkillFiles on _AssetContentState {
         n++;
       } while (draft.docs.containsKey('$location$file'));
     }
+    final initialLocation = location;
+    final initialFile = file;
     String? error;
     final title = folder
         ? l.projectNewFolder
@@ -188,7 +190,8 @@ extension _SkillFiles on _AssetContentState {
             }
           }
 
-          return TRDialog(
+          return AppEditor(
+            changed: location != initialLocation || file != initialFile,
             title: Text(title),
             content: TRSettingsForm(
               children: [
@@ -211,7 +214,7 @@ extension _SkillFiles on _AssetContentState {
                 ),
                 TRTextField(
                   label: folder ? l.projectFolderName : l.skillsFileName,
-                  initialValue: file,
+                  initialValue: initialFile,
                   autofocus: true,
                   placeholder: folder ? 'references' : 'guide.md',
                   helperText: folder
@@ -220,38 +223,26 @@ extension _SkillFiles on _AssetContentState {
                       ? l.skillsLinksHint
                       : l.skillsExtHint,
                   errorText: error,
-                  onChanged: (v) {
+                  onChanged: (v) => update(() {
                     file = v;
-                    if (error != null) update(() => error = null);
-                  },
+                    error = null;
+                  }),
                   onSubmitted: (_) => submit(),
                 ),
               ],
             ),
-            actions: Wrap(
-              alignment: WrapAlignment.end,
-              spacing: TRSpacing.small,
-              runSpacing: TRSpacing.small,
-              children: [
-                TRButton(
-                  appearance: TRAppearance.ghost,
-                  onPressed: () => Navigator.pop(c),
-                  child: Text(l.commonCancel),
-                ),
-                TRButton(
-                  intent: TRIntent.primary,
-                  onPressed: submit,
-                  child: Text(
-                    folder
-                        ? l.skillsCreateFolder
-                        : rename
-                        ? l.commonSave
-                        : duplicate
-                        ? l.commonDuplicate
-                        : l.skillsAddFile,
-                  ),
-                ),
-              ],
+            primaryAction: TRButton(
+              intent: AppAction.commit,
+              onPressed: submit,
+              child: Text(
+                folder
+                    ? l.skillsCreateFolder
+                    : rename
+                    ? l.commonSave
+                    : duplicate
+                    ? l.commonDuplicate
+                    : l.skillsAddFile,
+              ),
             ),
           );
         },

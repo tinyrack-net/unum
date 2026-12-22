@@ -8,7 +8,8 @@ Future<void> createCapsule(BuildContext context, AppSession session) async {
   final request = await showTRDialog<String>(
     context: context,
     builder: (c) => StatefulBuilder(
-      builder: (c, update) => TRDialog(
+      builder: (c, update) => AppEditor(
+        changed: input.isNotEmpty,
         title: Text(l.capsuleCreate),
         content: TRSettingsForm(
           children: [
@@ -17,18 +18,14 @@ Future<void> createCapsule(BuildContext context, AppSession session) async {
               autofocus: true,
               minLines: 4,
               placeholder: l.capsuleCreateHint,
-              onChanged: (value) => update(() => input = value.trim()),
+              onChanged: (value) => update(() => input = value),
             ),
           ],
         ),
-        actions: _actions(
-          c,
-          l.commonCancel,
-          TRButton(
-            intent: TRIntent.primary,
-            onPressed: input.isEmpty ? null : () => Navigator.pop(c, input),
-            child: Text(l.capsuleStartChat),
-          ),
+        primaryAction: TRButton(
+          intent: AppAction.commit,
+          onPressed: input.trim().isEmpty ? null : () => Navigator.pop(c, input.trim()),
+          child: Text(l.capsuleStartChat),
         ),
       ),
     ),

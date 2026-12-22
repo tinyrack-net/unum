@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:convert';
@@ -12,6 +14,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import '../core_client.dart';
 import 'activity.dart' show describeAction, detailArguments;
 import '../mcp_connect.dart';
+import '../text_roles.dart';
 
 import 'package:url_launcher/url_launcher.dart';
 
@@ -99,7 +102,7 @@ class RequestCard extends StatelessWidget {
         ),
         secondaryActions: [
           TRButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             onPressed: () => responder.dismiss(id),
             child: Text(context.l10n.requestNotNow),
           ),
@@ -117,14 +120,14 @@ class RequestCard extends StatelessWidget {
             : context.l10n.chatCancelled,
         secondaryActions: [
           TRButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.cancel,
             onPressed: () => responder.dismiss(id),
             child: Text(context.l10n.commonCancel),
           ),
         ],
         actions: [
           TRButton(
-            intent: TRIntent.primary,
+            intent: AppAction.commit,
             onPressed: () => showTRViewer<void>(
               context: context,
               builder: (_) => BrowserViewer(request: r, id: id, api: responder.api),
@@ -157,20 +160,20 @@ class RequestCard extends StatelessWidget {
         resolvedLabel: pending ? null : _resolved(context.l10n, state),
         secondaryActions: [
           TRButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             onPressed: () => responder.dismiss(id),
             child: Text(context.l10n.requestDecline),
           ),
         ],
         actions: [
           TRButton(
-            appearance: TRAppearance.outline,
+            appearance: AppAction.alternative,
             leading: const Icon(LucideIcons.externalLink),
             onPressed: () => launchUrl(Uri.parse(r.url), webOnlyWindowName: '_blank'),
             child: Text(context.l10n.requestOpenPage),
           ),
           TRButton(
-            intent: TRIntent.primary,
+            intent: AppAction.commit,
             onPressed: () => responder.linkDone(id),
             child: Text(context.l10n.requestIMDone),
           ),
@@ -182,7 +185,7 @@ class RequestCard extends StatelessWidget {
         resolvedLabel: pending ? null : _resolved(context.l10n, state),
         secondaryActions: [
           TRButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             onPressed: () => responder.dismiss(id),
             child: Text(context.l10n.requestDismiss),
           ),
@@ -296,7 +299,7 @@ class _ApprovalCard extends StatelessWidget {
     }
     return TRChatRequestCard(
       icon: schedule ? LucideIcons.calendarClock : LucideIcons.shieldQuestionMark,
-      intent: destructive ? TRIntent.danger : TRIntent.warning,
+      intent: AppAction.request(destructive: destructive, sensitive: true),
       // The environment, or the raw tool for actions without one, so a
       // translated title never hides what actually runs.
       eyebrow: env ?? request.tool,
@@ -344,14 +347,14 @@ class _ApprovalCard extends StatelessWidget {
       body: body,
       secondaryActions: [
         TRButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           onPressed: () => responder.deny(id),
           child: Text(context.l10n.requestDeny),
         ),
       ],
       actions: [
         TRButton(
-          intent: destructive ? TRIntent.danger : TRIntent.primary,
+          intent: AppAction.approval(destructive: destructive),
           onPressed: () => responder.approve(id),
           child: Text(
             request.tool == 'schedule_create'
@@ -514,7 +517,7 @@ class _VerificationCardState extends State<_VerificationCard> {
         onDisposeAction: AutofillContextAction.cancel,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.small,
+          spacing: TRLayoutGap.inline,
           children: [
             TRTextField(
               label: context.l10n.requestOneTimeCode,
@@ -537,7 +540,7 @@ class _VerificationCardState extends State<_VerificationCard> {
       ),
       secondaryActions: [
         TRButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           onPressed: _sent
               ? null
               : () {
@@ -549,7 +552,7 @@ class _VerificationCardState extends State<_VerificationCard> {
       ],
       actions: [
         TRButton(
-          intent: TRIntent.primary,
+          intent: AppAction.commit,
           loading: _sent,
           onPressed: _sent ? null : _submit,
           child: Text(context.l10n.requestVerify),
@@ -650,7 +653,7 @@ class _CredentialCardState extends State<_CredentialCard> {
       body: AutofillGroup(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.medium,
+          spacing: TRLayoutGap.group,
           children: [
             for (final (i, f) in r.fields.indexed)
               TRTextField(
@@ -670,20 +673,20 @@ class _CredentialCardState extends State<_CredentialCard> {
                 onEditingComplete: i == r.fields.length - 1 ? _fields[f.name]?.clearComposing : null,
                 onSubmitted: i == r.fields.length - 1 ? (_) => _submit() : null,
               ),
-            if (_error != null) TRText(_error!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
+            if (_error != null) AppText.error(_error!),
           ],
         ),
       ),
       secondaryActions: [
         TRButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           onPressed: _sent ? null : () => widget.responder.dismiss(widget.id),
           child: Text(context.l10n.requestNotNow),
         ),
       ],
       actions: [
         TRButton(
-          intent: TRIntent.primary,
+          intent: AppAction.commit,
           loading: _sent,
           onPressed: _sent ? null : _submit,
           leading: const Icon(LucideIcons.lockKeyhole),
@@ -780,14 +783,14 @@ class _McpConnectCardState extends State<_McpConnectCard> {
           : null,
       secondaryActions: [
         TRButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           onPressed: _busy ? null : () => widget.responder.dismiss(widget.id),
           child: Text(context.l10n.requestNotNow),
         ),
       ],
       actions: [
         TRButton(
-          intent: TRIntent.primary,
+          intent: AppAction.commit,
           loading: _busy,
           onPressed: _busy ? null : _connect,
           leading: Icon(r.auth == 'oauth' ? LucideIcons.externalLink : LucideIcons.plug),
@@ -871,7 +874,7 @@ class _McpFormCardState extends State<_McpFormCard> {
     switch (f.kind) {
       case 'boolean':
         return Row(
-          spacing: TRSpacing.medium,
+          spacing: TRLayoutGap.group,
           children: [
             TRSwitch(
               checked: _values[f.name] == true,
@@ -895,9 +898,9 @@ class _McpFormCardState extends State<_McpFormCard> {
         final selected = ((_values[f.name] as List?) ?? const []).cast<String>().toSet();
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: TRSpacing.small,
+          spacing: TRLayoutGap.heading,
           children: [
-            TRText(label, variant: TRTextVariant.label),
+            AppText.label(label),
             TRChatRequestOptions(
               multiple: true,
               enabled: !_sent,
@@ -938,27 +941,23 @@ class _McpFormCardState extends State<_McpFormCard> {
       resolvedLabel: pending ? null : _resolved(context.l10n, widget.state),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.medium,
+        spacing: TRLayoutGap.group,
         children: [
           for (final f in r.fields) _field(f),
-          TRText(
-            context.l10n.requestYourAnswerGoesToThisServiceOnly,
-            variant: TRTextVariant.caption,
-            color: TRTextColor.muted,
-          ),
-          if (_error != null) TRText(_error!, variant: TRTextVariant.bodySm, color: TRTextColor.danger),
+          AppText.caption(context.l10n.requestYourAnswerGoesToThisServiceOnly),
+          if (_error != null) AppText.error(_error!),
         ],
       ),
       secondaryActions: [
         TRButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           onPressed: _sent ? null : () => widget.responder.dismiss(widget.id),
           child: Text(context.l10n.requestDecline),
         ),
       ],
       actions: [
         TRButton(
-          intent: TRIntent.primary,
+          intent: AppAction.commit,
           loading: _sent,
           onPressed: _sent ? null : _submit,
           child: Text(context.l10n.requestSend),
@@ -1155,14 +1154,14 @@ class _QuestionsCardState extends State<_QuestionsCard> {
         onOtherSubmitted: other == null ? null : (_) => _answered(_current) ? _advance() : null,
       ),
       secondaryActions: [
-        TRButton(appearance: TRAppearance.ghost, onPressed: _sent ? null : _skip, child: Text(l.requestSkip)),
+        TRButton(appearance: AppAction.cancel, onPressed: _sent ? null : _skip, child: Text(l.requestSkip)),
       ],
       actions: [
         // A single choice answers on tap; the button is for typed or
         // multiple answers.
         if (!widget.legacy && (q.multiple || q.other || steps))
           TRButton(
-            intent: TRIntent.primary,
+            intent: AppAction.commit,
             loading: _sent,
             onPressed: _sent || !_answered(_current) ? null : _advance,
             child: Text(last ? l.requestSend : l.requestNext),

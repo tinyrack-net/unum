@@ -1,3 +1,6 @@
+import '../action_roles.dart';
+import '../command_lane.dart';
+
 import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
@@ -13,11 +16,15 @@ import 'package:re_highlight/languages/python.dart';
 import 'package:re_highlight/languages/yaml.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../control_sizes.dart';
 import '../chat/chat_markdown.dart';
+import '../editor.dart';
 import '../files/actions.dart';
 import '../files/source.dart';
+import '../product_layout.dart';
 import '../settings_framework.dart';
 import '../l10n/localization.dart';
+import '../text_roles.dart';
 import 'document_commands.dart';
 
 part 'document_toolbar.dart';
@@ -261,7 +268,8 @@ class _AssetContentState extends State<AssetContent> {
       return skillDialog(path: draft.selected, rename: rename, duplicate: duplicate);
     }
     final initial = duplicate ? draft._current.text : '';
-    var value = rename || duplicate ? draft.selected : '';
+    final initialPath = rename || duplicate ? draft.selected : '';
+    var value = initialPath;
     var invalid = false;
     final result = await showTRDialog<String>(
       context: context,
@@ -275,7 +283,8 @@ class _AssetContentState extends State<AssetContent> {
             Navigator.pop(c, value.trim());
           }
 
-          return TRDialog(
+          return AppEditor(
+            changed: value != initialPath,
             title: Text(
               duplicate
                   ? l.commonDuplicate
@@ -288,39 +297,27 @@ class _AssetContentState extends State<AssetContent> {
                 TRTextField(
                   label: l.skillsPath,
                   autofocus: true,
-                  initialValue: value,
+                  initialValue: initialPath,
                   placeholder: 'references/guide.md',
                   errorText: invalid ? l.draftPathError : null,
-                  onChanged: (v) {
+                  onChanged: (v) => update(() {
                     value = v;
-                    if (invalid) update(() => invalid = false);
-                  },
+                    invalid = false;
+                  }),
                   onSubmitted: (_) => submit(),
                 ),
               ],
             ),
-            actions: Wrap(
-              alignment: WrapAlignment.end,
-              runSpacing: TRSpacing.small,
-              spacing: TRSpacing.small,
-              children: [
-                TRButton(
-                  appearance: TRAppearance.ghost,
-                  onPressed: () => Navigator.pop(c),
-                  child: Text(l.commonCancel),
-                ),
-                TRButton(
-                  intent: TRIntent.primary,
-                  onPressed: submit,
-                  child: Text(
-                    duplicate
-                        ? l.commonDuplicate
-                        : rename
-                        ? l.homeRename
-                        : l.skillsAddFile,
-                  ),
-                ),
-              ],
+            primaryAction: TRButton(
+              intent: AppAction.commit,
+              onPressed: submit,
+              child: Text(
+                duplicate
+                    ? l.commonDuplicate
+                    : rename
+                    ? l.homeRename
+                    : l.skillsAddFile,
+              ),
             ),
           );
         },
@@ -408,12 +405,10 @@ class _AssetContentState extends State<AssetContent> {
           builder: (_, _) => tree((p) => Navigator.pop(c, (path: p))),
         ),
         actions: draft.isSkill && draft.allowFiles
-            ? Wrap(
-                spacing: TRSpacing.small,
-                runSpacing: TRSpacing.small,
+            ? TRActionGroup(
                 children: [
                   TRButton(
-                    appearance: TRAppearance.ghost,
+                    appearance: AppAction.auxiliary,
                     leading: const Icon(LucideIcons.folderPlus),
                     onPressed: () => skillDialog(folder: true),
                     child: Text(c.l10n.projectNewFolder),
@@ -452,12 +447,12 @@ class _AssetContentState extends State<AssetContent> {
         TRPaneAction action(String title, IconData icon, VoidCallback press) =>
             TRPaneAction(label: title, icon: icon, iconOnly: true, onPressed: press);
         Widget button(String title, IconData icon, VoidCallback press) =>
-            TRIconButton(appearance: TRAppearance.ghost, label: title, icon: Icon(icon), onPressed: press);
+            TRIconButton(appearance: AppAction.auxiliary, label: title, icon: Icon(icon), onPressed: press);
         final canSplit =
             draft.isSkill &&
             markdown &&
             split &&
-            box.maxWidth * (1 - draft.ratio) >= TRMeasurements.splitPaneMinExtent * 2 + TRSpacing.large;
+            box.maxWidth * (1 - draft.ratio) >= ProductLayout.documentSplitMinWidth;
         final alongside = canSplit && draft._sideBySide;
         final toolbar = _DocumentHeader(
           extra: draft.isSkill ? skillActions(path) : const [],
@@ -557,7 +552,7 @@ class _AssetContentState extends State<AssetContent> {
           insetDivider: true,
           first: TRDocumentLayout(
             toolbar: TRDocumentToolbar(
-              title: TRText(l.settingsFiles, color: TRTextColor.muted),
+              title: AppText.secondary(l.settingsFiles),
               actions: [
                 if (draft.isSkill)
                   action(l.projectNewFolder, LucideIcons.folderPlus, () => skillDialog(folder: true)),
@@ -665,45 +660,36 @@ class _AssetPage extends StatefulWidget {
   State<_AssetPage> createState() => _AssetPageState();
 }
 
-class _AssetPageState extends State<_AssetPage> with SettingsEditorController {
+class _AssetPageState extends State<_AssetPage> with CommandLane, SettingsEditorController {
   @override
   bool get dirty => widget.confirmExit && widget.draft.dirty;
   @override
-  bool get saving => busy;
-  bool busy = false;
+  bool get saving => commandBusy;
   String? error;
   Future<void> save() async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      await widget.save();
-      if (mounted) Navigator.pop(context);
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          busy = false;
-          error = e.toString();
-        });
+    await runCommand(() async {
+      try {
+        await widget.save();
+        if (mounted) Navigator.pop(context);
+      } catch (e) {
+        if (mounted) setState(() => error = e.toString());
       }
-    }
+    }, onStart: () => error = null);
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.draft,
     builder: (context, _) => PopScope<void>(
-      canPop: !busy && !dirty,
+      canPop: !commandBusy && !dirty,
       onPopInvokedWithResult: (popped, _) async {
-        if (popped || busy) return;
+        if (popped || commandBusy) return;
         if (await confirmExit() && context.mounted) Navigator.pop(context);
       },
       child: TRSurface.page(
         child: SafeArea(
           child: SaveBindings(
-            save: busy ? null : save,
+            save: commandBusy ? null : save,
             child: Column(
               children: [
                 TRPaneHeader.standard(
@@ -717,9 +703,9 @@ class _AssetPageState extends State<_AssetPage> with SettingsEditorController {
                   paneActions: [
                     TRPaneAction(
                       label: context.l10n.commonSave,
-                      loading: busy,
-                      onPressed: busy ? null : save,
-                      intent: TRIntent.primary,
+                      loading: commandBusy,
+                      onPressed: commandBusy ? null : save,
+                      intent: AppAction.commit,
                     ),
                   ],
                 ),
@@ -732,9 +718,9 @@ class _AssetPageState extends State<_AssetPage> with SettingsEditorController {
                 Expanded(
                   flex: 4,
                   child: AbsorbPointer(
-                    absorbing: busy,
+                    absorbing: commandBusy,
                     child: ExcludeFocus(
-                      excluding: busy,
+                      excluding: commandBusy,
                       child: TRDocumentLayout(page: true, child: AssetContent(widget.draft)),
                     ),
                   ),

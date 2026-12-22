@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 
 import 'dart:async';
@@ -10,6 +12,7 @@ import 'package:pinenacl/x25519.dart' as nacl;
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../text_roles.dart';
 
 /// A single page, not a remote desktop. Leaving this view never hands back control.
 class BrowserViewer extends StatefulWidget {
@@ -127,13 +130,13 @@ class _BrowserViewerState extends State<BrowserViewer> {
     return TRSurface.page(
       child: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(TRSpacing.medium),
+          padding: const EdgeInsets.all(TRLayoutGap.group),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.small,
+            spacing: TRLayoutGap.inline,
             children: [
               Row(
-                spacing: TRSpacing.small,
+                spacing: TRLayoutGap.inline,
                 children: [
                   TRIconButton(
                     label: context.l10n.browserCloseViewerAndStayPaused,
@@ -142,21 +145,21 @@ class _BrowserViewerState extends State<BrowserViewer> {
                   ),
                   Expanded(child: TRText(_origin, maxLines: 1, overflow: TextOverflow.ellipsis)),
                   TRButton(
-                    intent: TRIntent.primary,
+                    intent: AppAction.commit,
                     loading: _returning,
                     onPressed: ready ? () => _send('return') : null,
                     child: Text(context.l10n.browserReturnControl),
                   ),
                 ],
               ),
-              TRText(context.l10n.browserYouReInControlFinishPrivateSteps, variant: TRTextVariant.bodySm),
+              AppText.detail(context.l10n.browserYouReInControlFinishPrivateSteps),
               Expanded(
                 child: switch ((_error, _jpeg)) {
                   (final String error, _) => Center(
                     child: SingleChildScrollView(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
-                        spacing: TRSpacing.small,
+                        spacing: TRLayoutGap.inline,
                         children: [
                           TRText(error),
                           TRButton(
@@ -195,7 +198,7 @@ class _BrowserViewerState extends State<BrowserViewer> {
                 },
               ),
               Row(
-                spacing: TRSpacing.small,
+                spacing: TRLayoutGap.inline,
                 children: [
                   Expanded(
                     child: TRTextField(
@@ -212,8 +215,8 @@ class _BrowserViewerState extends State<BrowserViewer> {
                 ],
               ),
               Wrap(
-                spacing: TRSpacing.extraSmall,
-                runSpacing: TRSpacing.extraSmall,
+                spacing: TRLayoutGap.toolbar,
+                runSpacing: TRLayoutGap.toolbar,
                 alignment: WrapAlignment.center,
                 children: [
                   control(

@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/l10n/localization.dart';
@@ -35,7 +37,7 @@ Future<({String text, List<String> keepAttachments})?> editMessage(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: TRSpacing.small,
+              spacing: TRLayoutGap.inline,
               children: [
                 Text(l.chatEditWarning),
                 TRTextField(
@@ -52,7 +54,7 @@ Future<({String text, List<String> keepAttachments})?> editMessage(
                     children: [
                       for (final file in available)
                         Row(
-                          spacing: TRSpacing.small,
+                          spacing: TRLayoutGap.inline,
                           children: [
                             TRCheckbox(
                               semanticLabel: file.name,
@@ -73,18 +75,16 @@ Future<({String text, List<String> keepAttachments})?> editMessage(
               ],
             ),
           ),
-          actions: Wrap(
+          actions: TRActionGroup(
             alignment: WrapAlignment.end,
-            spacing: TRSpacing.small,
-            runSpacing: TRSpacing.small,
             children: [
               TRButton(
-                appearance: TRAppearance.ghost,
+                appearance: AppAction.cancel,
                 onPressed: () => Navigator.pop(context),
                 child: Text(l.commonCancel),
               ),
               TRButton(
-                intent: TRIntent.primary,
+                intent: AppAction.commit,
                 onPressed: draft.trim().isEmpty && keep.isEmpty ? null : submit,
                 child: Text(l.chatEditSend),
               ),

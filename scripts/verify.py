@@ -89,6 +89,11 @@ def select(files):
             continue  # Built and tested by CI on Apple runners only.
         if f.startswith("app/"):
             tasks.add("dart")
+            if f.startswith("app/lib/") and f.endswith(".dart"):
+                tasks.add("flutter:control_size_policy")
+                tasks.update(["flutter:layout_policy", "flutter:settings_surfaces"])
+                if p.name in {"action_roles.dart", "text_roles.dart"}:
+                    tasks.add("flutter:product_roles")
             if f.startswith("app/test/capture_"):
                 tasks.update(["flutter:demo", "capture:chat.new"])
                 continue
@@ -114,7 +119,19 @@ def select(files):
                 tasks.add("flutter:" + p.stem.removesuffix("_test"))
                 continue
             if f.startswith("app/lib/src/pages/") or f == "app/lib/src/settings_framework.dart":
-                tasks.add("flutter:settings_architecture")
+                tasks.update(["flutter:settings_architecture", "flutter:ui_contracts"])
+            if p.name in {"command_lane.dart", "resource_actions.dart", "settings_framework.dart"}:
+                tasks.update(["flutter:command_lane", "flutter:resource_actions", "flutter:mcp_command",
+                              "flutter:policy_refresh", "flutter:provider_submission", "flutter:settings_architecture"])
+            if p.name in {"schedules_page.dart", "schedule_editor.dart"}:
+                tasks.update("capture:settings.scheduled-tasks." + mode
+                             for mode in ("detail", "edit", "duplicate"))
+            if p.name in {"mcp_page.dart", "skills_page.dart"}:
+                tasks.update(["flutter:mcp_command", "flutter:resource_actions"])
+            if p.name in {"editor.dart", "mcp_page.dart", "vault_page.dart", "settings_page.dart"}:
+                tasks.update(["flutter:mcp_token_submission", "flutter:vault_replace_submission"])
+            if p.name in {"settings_framework.dart", "notes_page.dart", "schedules_page.dart"}:
+                tasks.update(["flutter:live_notes_capsules_schedules", "flutter:schedule_history_retry"])
             if "/l10n/" in f:
                 tasks.update(["l10n", "flutter:localization"])
                 continue

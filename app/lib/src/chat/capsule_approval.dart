@@ -98,7 +98,7 @@ extension on _ApprovalCard {
         : LucideIcons.box;
     if (!pending) {
       return Row(
-        spacing: TRSpacing.small,
+        spacing: TRLayoutGap.inline,
         children: [
           Expanded(
             child: TRChatRequestCard(
@@ -182,38 +182,29 @@ extension on _ApprovalCard {
       if (args['path'] != null && !remove) args['path'],
     ].join(' · ');
     final body = <Widget>[
-      if (deleted.isNotEmpty)
-        TRText(
-          '${l.reviewDeleted} · ${deleted.join(', ')}',
-          color: TRTextColor.danger,
-          variant: TRTextVariant.bodySm,
-        ),
-      for (final grant in grants.toSet()) TRText(grant, variant: TRTextVariant.bodySm),
+      if (deleted.isNotEmpty) AppText.error('${l.reviewDeleted} · ${deleted.join(', ')}'),
+      for (final grant in grants.toSet()) AppText.detail(grant),
       if (hasFiles)
         Wrap(
-          spacing: TRSpacing.small,
-          runSpacing: TRSpacing.small,
+          spacing: TRLayoutGap.inline,
+          runSpacing: TRLayoutGap.inline,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            TRText(
+            AppText.support(
               comparison ? l.reviewChangedCount(changed.length) : l.reviewFileCount(after.length),
-              variant: TRTextVariant.bodySm,
-              color: TRTextColor.muted,
             ),
             TRLink(onTap: open, underline: TRLinkUnderline.always, child: Text(inspect)),
           ],
         ),
       if ((!hasFiles && (run || capture || edit || remove)) || (save && !create && !comparison))
-        TRText(l.reviewNoSnapshot, variant: TRTextVariant.bodySm, color: TRTextColor.warning),
+        AppText.warning(l.reviewNoSnapshot),
       if (details.isNotEmpty &&
           (capture || run || tool == 'dry_run' || tool == 'capsule_preview' || review.isEmpty && edit))
         TRDisclosureButton(
           label: Text(capture ? l.reviewSteps : l.reviewInputs),
           content: ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: TRMeasurements.measureLg),
-            child: SingleChildScrollView(
-              child: TRText.selectable(details.join('\n'), variant: TRTextVariant.bodySm),
-            ),
+            child: SingleChildScrollView(child: AppText.selectableDetail(details.join('\n'))),
           ),
         ),
     ];
@@ -221,30 +212,26 @@ extension on _ApprovalCard {
       icon: icon,
       eyebrow: label,
       title: question,
-      intent: destructive
-          ? TRIntent.danger
-          : capture || sensitive
-          ? TRIntent.warning
-          : TRIntent.primary,
+      intent: AppAction.request(destructive: destructive, sensitive: capture || sensitive),
       description: text.isEmpty ? null : text.join('\n'),
       body: body.isEmpty
           ? null
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
-              spacing: TRSpacing.small,
+              spacing: TRLayoutGap.inline,
               children: body,
             ),
       secondaryActions: [
         TRButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.cancel,
           onPressed: () => responder.deny(id),
           child: Text(l.commonCancel),
         ),
       ],
       actions: [
         TRButton(
-          intent: destructive ? TRIntent.danger : TRIntent.primary,
+          intent: AppAction.approval(destructive: destructive),
           onPressed: () => responder.approve(id),
           child: Text(verb),
         ),

@@ -1,9 +1,14 @@
+import '../action_roles.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../control_sizes.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
+import '../text_roles.dart';
+import 'chat_layout.dart';
 
 /// A batch in submission order. Selection opens the inspector outside the list.
 class SubagentList extends StatelessWidget {
@@ -34,8 +39,8 @@ class SubagentList extends StatelessWidget {
             maintainSize: true,
             visible: active && onStopAll != null,
             child: TRIconButton(
-              uiSize: TRUiSize.sm,
-              appearance: TRAppearance.ghost,
+              uiSize: UnumSize.secondary(context),
+              appearance: AppAction.auxiliary,
               icon: const Icon(LucideIcons.square),
               label: l.agentsStopAll,
               onPressed: active ? onStopAll : null,
@@ -67,7 +72,7 @@ class SubagentList extends StatelessWidget {
                 excludeSemantics: true,
                 child: TRText.inherit(run.title, truncate: true),
               ),
-              trailing: SizedBox(width: TRSpacing.fourExtraLarge, child: _Elapsed(run)),
+              trailing: SizedBox(width: ChatLayout.elapsedColumnWidth, child: _Elapsed(run)),
             ),
         ],
       ),
@@ -91,10 +96,8 @@ class _Elapsed extends StatelessWidget {
   Widget _time(int? end) {
     final seconds = end == null ? null : end - run.startedAt;
     String two(int value) => value.toString().padLeft(2, '0');
-    return TRText(
+    return AppText.caption(
       seconds == null || seconds < 0 ? '—' : '${two(seconds ~/ 60)}:${two(seconds % 60)}',
-      variant: TRTextVariant.caption,
-      color: TRTextColor.muted,
       align: TRTextAlign.end,
       truncate: true,
     );

@@ -1,3 +1,4 @@
+import 'package:unum_app/src/control_sizes.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -30,7 +31,7 @@ void main() {
         expect(field.style.fontSize, phone ? 16 : 14);
         expect(tester.getSize(find.byType(TRButton)).height, phone ? 48 : 40);
         final context = tester.element(find.byType(TRButton));
-        expect(secondaryActionSize(context), phone ? TRUiSize.xl : TRUiSize.sm);
+        expect(UnumSize.secondary(context), phone ? TRUiSize.xl : TRUiSize.md);
         expect(tester.takeException(), isNull);
       }
     });

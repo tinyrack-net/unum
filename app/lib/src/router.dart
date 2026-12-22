@@ -1,3 +1,6 @@
+import 'action_roles.dart';
+import 'text_roles.dart';
+
 import 'dart:ui' show FlutterView;
 
 import 'package:flutter/services.dart';
@@ -22,6 +25,7 @@ import 'pages/settings_page.dart';
 import 'pages/setup_page.dart';
 import 'session.dart';
 import 'settings_framework.dart';
+import 'shell_layout.dart';
 import 'widgets.dart';
 import 'loading.dart';
 import 'overlay_history_stub.dart' if (dart.library.js_interop) 'overlay_history_web.dart';
@@ -169,7 +173,7 @@ class _BootLoading extends StatelessWidget {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.all(TRSpacing.medium),
+                padding: ShellLayout.sidebarFooter,
                 child: TRNavigationRow(
                   leading: const Icon(LucideIcons.settings),
                   label: Text(context.l10n.settingsTitle),
@@ -817,11 +821,15 @@ class _UnreachableState extends State<_Unreachable> {
             fields: [TRText(address)],
             actions: [
               TRButton(
-                appearance: TRAppearance.ghost,
+                appearance: AppAction.cancel,
                 onPressed: () => setState(() => confirming = false),
                 child: Text(l.commonCancel),
               ),
-              TRButton(intent: TRIntent.danger, onPressed: session.signOut, child: Text(l.settingsSignOut)),
+              TRButton(
+                intent: AppAction.destructive,
+                onPressed: session.signOut,
+                child: Text(l.settingsSignOut),
+              ),
             ],
           );
         }
@@ -837,28 +845,27 @@ class _UnreachableState extends State<_Unreachable> {
             if (session.error case final message?)
               TRCollapsible(trigger: Text(l.outageDetails), content: TRText(message)),
             if (recovery.active || session.isDemo)
-              TRText(
+              AppText.secondary(
                 recovery.busy
                     ? l.chatOfflineReconnecting
                     : l.outageRetry(recovery.active ? recovery.seconds : 3),
-                color: TRTextColor.muted,
               ),
           ],
           actions: [
             if (saved)
               TRButton(
-                appearance: TRAppearance.ghost,
+                appearance: AppAction.auxiliary,
                 onPressed: () => setState(() => confirming = true),
                 child: Text(l.settingsSignOut),
               )
             else if (session.canChangeServer)
               TRButton(
-                appearance: TRAppearance.ghost,
+                appearance: AppAction.auxiliary,
                 onPressed: session.changeServer,
                 child: Text(l.authChangeServer),
               ),
             TRButton(
-              intent: TRIntent.primary,
+              intent: AppAction.commit,
               loading: recovery.busy,
               onPressed: recovery.busy
                   ? null

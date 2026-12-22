@@ -66,16 +66,16 @@ class _DocumentHeader extends StatelessWidget {
         );
         return TRDocumentToolbar(
           title: Row(
-            spacing: TRSpacing.extraSmall,
+            spacing: TRLayoutGap.toolbar,
             children: [
               Expanded(
                 child: Row(
-                  spacing: TRSpacing.small,
+                  spacing: TRLayoutGap.inline,
                   children: [
                     if (picker)
                       Flexible(
                         child: TRButton(
-                          appearance: TRAppearance.ghost,
+                          appearance: AppAction.auxiliary,
                           leading: Icon(locked ? LucideIcons.lockKeyhole : LucideIcons.folderTree),
                           onPressed: choose,
                           child: Text(name, overflow: TextOverflow.ellipsis, maxLines: 1),
@@ -90,14 +90,12 @@ class _DocumentHeader extends StatelessWidget {
                             : path.endsWith('.js')
                             ? LucideIcons.fileCode
                             : LucideIcons.fileText,
-                        size: TRControlMetrics.iconSizeOf(TRUiSize.md),
+                        size: TRVisualSize.md.iconSize,
                       ),
                       if (wide && path.contains('/'))
                         Flexible(
-                          child: TRText.inherit(
+                          child: AppText.breadcrumb(
                             '${path.substring(0, path.lastIndexOf('/')).split('/').join('  ›  ')}  ›',
-                            color: TRTextColor.muted,
-                            truncate: true,
                           ),
                         ),
                       Flexible(
@@ -106,15 +104,7 @@ class _DocumentHeader extends StatelessWidget {
                       ),
                     ],
                     if (changed) Text('●', semanticsLabel: l.draftChanged),
-                    if (wide && locked)
-                      Flexible(
-                        child: TRText(
-                          l.draftReadOnly,
-                          variant: TRTextVariant.caption,
-                          color: TRTextColor.muted,
-                          truncate: true,
-                        ),
-                      ),
+                    if (wide && locked) Flexible(child: AppText.caption(l.draftReadOnly, truncate: true)),
                   ],
                 ),
               ),
@@ -146,7 +136,7 @@ class _DocumentHeader extends StatelessWidget {
                   )
                 else
                   TRIconButton(
-                    appearance: TRAppearance.ghost,
+                    appearance: AppAction.auxiliary,
                     label: preview ? l.commonEdit : l.commonPreview,
                     icon: Icon(preview ? LucideIcons.pencil : LucideIcons.eye),
                     onPressed: toggle,
@@ -192,10 +182,7 @@ class _DocumentSource extends StatelessWidget {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, update) => TRDialog(
           title: Text(ctx.l10n.editorReference),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.small,
+          content: TRFlowColumn.related(
             children: [
               TRTextField(
                 placeholder: ctx.l10n.commonSearch,
@@ -209,7 +196,7 @@ class _DocumentSource extends StatelessWidget {
                     children: [
                       for (final p in paths.where((p) => p.toLowerCase().contains(query)))
                         TRButton(
-                          appearance: TRAppearance.ghost,
+                          appearance: AppAction.auxiliary,
                           leading: const Icon(LucideIcons.fileText),
                           onPressed: () => Navigator.pop(ctx, p),
                           child: Text(p, overflow: TextOverflow.ellipsis),
@@ -272,7 +259,7 @@ class _DocumentSource extends StatelessWidget {
       if (touch) {
         return TRIconButton(
           label: label,
-          appearance: active ? TRAppearance.outline : TRAppearance.ghost,
+          appearance: AppAction.tool(active),
           icon: Icon(icon),
           onPressed: press,
         );
@@ -282,7 +269,7 @@ class _DocumentSource extends StatelessWidget {
         tooltip: shortcut == null ? label : '$label ($mod$shortcut)',
         selected: active,
         onPressed: press,
-        child: Icon(icon, semanticLabel: label, size: TRControlMetrics.iconSizeOf(TRUiSize.md)),
+        child: Icon(icon, semanticLabel: label, size: TRVisualSize.md.iconSize),
       );
     }
 
@@ -310,7 +297,7 @@ class _DocumentSource extends StatelessWidget {
                     children: [
                       TRMenu.icon(
                         icon: const Icon(LucideIcons.heading),
-                        uiSize: touch ? TRUiSize.xl : TRUiSize.md,
+                        uiSize: UnumSize.secondary(context),
                         label: l.editorHeading,
                         onOpen: () {
                           d.headingSelection = c.selection;
@@ -377,7 +364,7 @@ class _DocumentSource extends StatelessWidget {
                       if (js && touch)
                         for (final s in ['{', '}', '[', ']', '(', ')', ';', '=', '/', '`'])
                           TRButton(
-                            appearance: TRAppearance.ghost,
+                            appearance: AppAction.auxiliary,
                             onPressed: () => run(() => c.replaceSelection(s)),
                             child: Text(s),
                           ),
@@ -392,9 +379,9 @@ class _DocumentSource extends StatelessWidget {
 
     Widget status(BuildContext context) => Row(
       mainAxisSize: MainAxisSize.min,
-      spacing: TRSpacing.medium,
+      spacing: TRLayoutGap.group,
       children: [
-        TRText(language, variant: TRTextVariant.caption, color: TRTextColor.muted),
+        AppText.caption(language),
         TRViewerReadout(
           l.editorCursor(c.selection.extentIndex + 1, c.selection.extentOffset + 1),
           reserve: l.editorCursor(88888, 888),

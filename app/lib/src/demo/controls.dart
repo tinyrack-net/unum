@@ -43,8 +43,9 @@ class _DemoControlsState extends State<DemoControls> {
     };
     return ListView(
       children: [
-        Column(
-          spacing: TRSpacing.medium,
+        TRFlowColumn.group(
+          mainAxisSize: MainAxisSize.max,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             ListenableBuilder(
               listenable: gate,

@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -7,10 +9,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
+import '../shell_layout.dart';
+import '../command_lane.dart';
 import '../core_client.dart';
 import '../editor.dart';
 import '../loading.dart';
 import '../session.dart';
+import '../text_roles.dart';
 
 class NewProjectDialog extends StatefulWidget {
   const NewProjectDialog({required this.session, super.key});
@@ -20,7 +25,7 @@ class NewProjectDialog extends StatefulWidget {
   State<NewProjectDialog> createState() => _NewProjectDialogState();
 }
 
-class _NewProjectDialogState extends State<NewProjectDialog> {
+class _NewProjectDialogState extends State<NewProjectDialog> with CommandLane {
   final _search = TextEditingController();
   final _results = <String>[];
   final _scroll = ScrollController();
@@ -44,7 +49,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   String? _error;
   bool _new = false;
   bool _hidden = false;
-  bool _busy = false;
+  bool _closing = false;
+  bool get _busy => _closing || commandBusy;
   int _request = 0;
 
   String get _key => 'picker.${widget.session.api.config.baseUrl}';
@@ -297,35 +303,29 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   }
 
   Future<void> _open() async {
-    if (_busy) return;
-    final env = _env!.name;
-    final name = _new ? _folder : String.fromCharCodes(_base(_path).runes.take(80));
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final existing = _new ? null : _registered(_path);
-      final project =
-          existing ??
-          await widget.session.createProject(name: name, env: env, path: _path, createFolder: _new);
-      if (!mounted) return;
-      final recent = {project.path, ..._recent}.take(5).toList();
-      _prefs?.setString(_key, env);
-      _prefs?.setStringList(_recentKey, recent);
-      Navigator.pop(context, project);
-    } on ApiException catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = e.message;
-          _busy = false;
-        });
+    if (_closing) return;
+    await runCommand(() async {
+      final env = _env!.name;
+      final name = _new ? _folder : String.fromCharCodes(_base(_path).runes.take(80));
+      try {
+        final existing = _new ? null : _registered(_path);
+        final project =
+            existing ??
+            await widget.session.createProject(name: name, env: env, path: _path, createFolder: _new);
+        if (!mounted) return;
+        final recent = {project.path, ..._recent}.take(5).toList();
+        _prefs?.setString(_key, env);
+        _prefs?.setStringList(_recentKey, recent);
+        _closing = true;
+        Navigator.pop(context, project);
+      } on ApiException catch (e) {
+        if (mounted) setState(() => _error = e.message);
       }
-    }
+    }, onStart: () => _error = null);
   }
 
   Widget _icon(IconData icon, String label, VoidCallback? action) =>
-      TRIconButton(icon: Icon(icon), label: label, appearance: TRAppearance.ghost, onPressed: action);
+      TRIconButton(icon: Icon(icon), label: label, appearance: AppAction.auxiliary, onPressed: action);
 
   Widget _environment() {
     final l = context.l10n;
@@ -392,18 +392,13 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
         _icon(LucideIcons.house, l.projectHome, canBrowse ? () => _browse(_home) : null),
         Expanded(
           child: _searching
-              ? TRText(
-                  phone ? l.projectHome : l.projectSearchHome,
-                  variant: TRTextVariant.bodySm,
-                  truncate: true,
-                  color: TRTextColor.muted,
-                )
+              ? AppText.support(phone ? l.projectHome : l.projectSearchHome, truncate: true)
               : LayoutBuilder(
                   builder: (context, box) {
                     final fold =
                         crumbs.length > 1 && (crumbs.length > 2 || box.maxWidth < TRMeasurements.measureMd);
                     final visible = fold ? [crumbs.last] : crumbs;
-                    const arrow = Icon(LucideIcons.chevronRight, size: TRSpacing.medium);
+                    const arrow = Icon(LucideIcons.chevronRight, size: ShellLayout.breadcrumbChevron);
                     return Row(
                       children: [
                         if (fold &&
@@ -431,7 +426,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         arrow,
-                                        SizedBox(width: TRSpacing.small),
+                                        SizedBox(width: TRLayoutGap.inline),
                                       ],
                                     ),
                                   TRBreadcrumbs(
@@ -531,8 +526,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
         (_dirs == null && _error != null)) {
       return Center(
         child: SingleChildScrollView(
-          child: Column(
-            spacing: TRSpacing.medium,
+          child: TRFlowColumn.group(
+            mainAxisSize: MainAxisSize.max,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               TRText(
                 _error ?? (_env == null ? l.projectNoEnvironmentIsConnectedAddASandbox : l.projectOffline),
@@ -581,23 +577,21 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
         ? _results
         : _dirs!.where((d) => _hidden || (!d.startsWith('.') && !_hiddenNames.contains(d))).toList();
     if (matches.isEmpty && recent.isEmpty) {
-      return Center(
-        child: TRText(_query.isEmpty ? l.projectNoFoldersHere : l.projectNoMatch, color: TRTextColor.muted),
-      );
+      return Center(child: AppText.secondary(_query.isEmpty ? l.projectNoFoldersHere : l.projectNoMatch));
     }
     final prefix = recent.isEmpty ? 0 : recent.length + 2;
     return ListView.separated(
-      separatorBuilder: (_, _) => const SizedBox(height: TRSpacing.extraSmall),
+      separatorBuilder: (_, _) => const SizedBox(height: TRLayoutGap.caption),
       controller: _searching ? _scroll : null,
       key: ValueKey((_env!.name, _path, _query)),
       padding: EdgeInsets.zero,
       itemCount: prefix + matches.length,
       itemBuilder: (context, i) {
         if (i == 0 && prefix > 0) {
-          return TRText(l.projectRecent, variant: TRTextVariant.label, color: TRTextColor.muted);
+          return AppText.hintLabel(l.projectRecent);
         }
         if (i == prefix - 1) {
-          return TRText(l.projectFolder, variant: TRTextVariant.label, color: TRTextColor.muted);
+          return AppText.hintLabel(l.projectFolder);
         }
         final last = i < prefix;
         final path = last
@@ -640,7 +634,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
         ? l.projectGo
         : l.projectOpen;
     final action = TRButton(
-      intent: TRIntent.primary,
+      intent: AppAction.commit,
       loading: _busy,
       onPressed: ready && !_busy ? _open : null,
       child: Text(label),
@@ -649,28 +643,20 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     final status = _searching
         ? _searchError ?? (_limited ? l.projectLimited : _home)
         : issue ?? (target.isEmpty ? l.projectFolder : target);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.medium,
+    return TRFlowColumn.group(
+      mainAxisSize: MainAxisSize.max,
       children: [
         Row(
-          spacing: TRSpacing.small,
+          spacing: TRLayoutGap.inline,
           children: [
             if (phone)
               TRIconButton(
                 icon: const BackButtonIcon(),
                 label: l.commonBack,
-                appearance: TRAppearance.ghost,
+                appearance: AppAction.auxiliary,
                 onPressed: () => Navigator.maybePop(context),
               ),
-            Expanded(
-              child: TRText(
-                l.homeNewProject,
-                color: TRTextColor.defaultColor,
-                variant: TRTextVariant.headingMd,
-                truncate: true,
-              ),
-            ),
+            Expanded(child: AppText.dialogTitle(l.homeNewProject, truncate: true)),
             if (!phone) Expanded(child: _environment()),
             if (!phone) _icon(LucideIcons.x, l.commonCancel, () => Navigator.maybePop(context)),
           ],
@@ -684,9 +670,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                   (phone ? TRMeasurements.measureXl : TRMeasurements.overlayWidthSm) *
                   MediaQuery.textScalerOf(context).scale(TRTypography.labelSize) /
                   TRTypography.labelSize;
-              final content = Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: TRSpacing.small,
+              final content = TRFlowColumn.related(
+                mainAxisSize: MainAxisSize.max,
                 children: [
                   if (phone) _environment(),
                   TRTextField(
@@ -752,10 +737,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
             ),
             label: TRTooltip(
               message: status,
-              child: TRText(
+              child: AppText.status(
                 status,
-                variant: TRTextVariant.bodySm,
-                color: (_searching ? _searchError : issue) == null ? TRTextColor.muted : TRTextColor.danger,
+                failed: (_searching ? _searchError : issue) != null,
                 truncate: true,
               ),
             ),
@@ -766,10 +750,10 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
         else
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
-            spacing: TRSpacing.medium,
+            spacing: TRLayoutGap.group,
             children: [
               TRButton(
-                appearance: TRAppearance.ghost,
+                appearance: AppAction.cancel,
                 onPressed: () => Navigator.maybePop(context),
                 child: Text(l.commonCancel),
               ),
@@ -804,11 +788,14 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                 absorbing: _busy,
                 child: phone
                     ? TRSurface(
-                        child: Padding(padding: const EdgeInsets.all(TRSpacing.large), child: _body(true)),
+                        child: Padding(
+                          padding: const EdgeInsets.all(TRLayoutGap.pageInset),
+                          child: _body(true),
+                        ),
                       )
                     : Center(
                         child: Padding(
-                          padding: const EdgeInsets.all(TRSpacing.large),
+                          padding: const EdgeInsets.all(TRLayoutGap.pageInset),
                           child: SizedBox(
                             width: TRMeasurements.overlayWidthLg,
                             height: TRMeasurements.overlayWidthLg,

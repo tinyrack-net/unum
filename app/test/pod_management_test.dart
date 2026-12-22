@@ -1,7 +1,7 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -388,6 +388,74 @@ void main() {
     await _tap(t, 'Delete');
     expect(api.writes, [('delete', null, null)]);
   });
+  testWidgets('metadata guards invalid drafts on outside click, Escape and Cancel', (t) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsuleEditInfo);
+    final draft = 'a' * 121;
+    await t.enterText(find.byType(EditableText).last, draft);
+    await t.pumpAndSettle();
+    expect(t.widget<TRButton>(find.widgetWithText(TRButton, _l.commonSave)).onPressed, isNull);
+
+    await t.tapAt(const Offset(4, 4));
+    await t.pumpAndSettle();
+    expect(find.text(_l.discardChanges), findsOneWidget);
+    await _tap(t, _l.commonCancel);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.text(_l.discardChanges), findsOneWidget);
+    await _tap(t, _l.commonCancel);
+    expect(t.widget<EditableText>(find.byType(EditableText).last).controller.text, draft);
+
+    await _tap(t, _l.commonCancel);
+    expect(find.text(_l.discardChanges), findsOneWidget);
+    await _tap(t, _l.commonDiscard);
+    expect(find.byType(TREditor), findsNothing);
+    expect(api.metadata, isEmpty);
+  });
+  testWidgets('metadata guards appearance changes and closes directly after reverting', (t) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsuleEditInfo);
+    final icon = find.byType(TRSelect<String>).first;
+    t.widget<TRSelect<String>>(icon).onValueChange!('timer');
+    await t.pumpAndSettle();
+    await _tap(t, _l.commonCancel);
+    expect(find.text(_l.discardChanges), findsOneWidget);
+    await _tap(t, _l.commonCancel);
+    t.widget<TRSelect<String>>(icon).onValueChange!('');
+    await t.pumpAndSettle();
+    await _tap(t, _l.commonCancel);
+    expect(find.text(_l.discardChanges), findsNothing);
+    expect(find.byType(TREditor), findsNothing);
+    expect(api.metadata, isEmpty);
+  });
+  testWidgets('duplicate protects raw and invalid names but allows the original name', (t) async {
+    final api = await _show(t);
+    await _menu(t, _l.capsuleDuplicate);
+    await _tap(t, _l.commonCancel);
+    expect(find.byType(TREditor), findsNothing);
+
+    await _menu(t, _l.capsuleDuplicate);
+    final field = find.byType(EditableText);
+    await t.enterText(field, ' Counter ');
+    await t.pumpAndSettle();
+    await _tap(t, _l.commonCancel);
+    expect(find.text(_l.discardChanges), findsOneWidget);
+    await _tap(t, _l.commonCancel);
+    await t.enterText(field, '  ');
+    await t.pumpAndSettle();
+    expect(t.widget<TRButton>(find.widgetWithText(TRButton, _l.commonDuplicate)).onPressed, isNull);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.text(_l.discardChanges), findsOneWidget);
+    await _tap(t, _l.commonDiscard);
+    expect(api.writes, isEmpty);
+
+    await _menu(t, _l.capsuleDuplicate);
+    await t.showKeyboard(field);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    expect(api.writes, [('duplicate', 'Counter', null)]);
+  });
   testWidgets('metadata and source-only duplicate use the selected summary; deletion requires confirmation', (
     t,
   ) async {
@@ -406,7 +474,7 @@ void main() {
     await _tap(t, _l.commonSave);
     expect(api.metadata, [('counter', 'Renamed', 'Daily count', 'timer', 'teal')]);
     await _menu(t, 'Duplicate source only');
-    await t.enterText(find.byType(EditableText), 'Copy');
+    await t.enterText(find.byType(EditableText), ' Copy ');
     await t.pumpAndSettle();
     await _tap(t, 'Duplicate');
     await _menu(t, 'Delete');

@@ -28,9 +28,8 @@ class _MarkdownDraftState extends State<MarkdownDraft> {
   late bool preview = widget.initiallyPreview;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    spacing: TRSpacing.medium,
+  Widget build(BuildContext context) => TRFlowColumn.group(
+    mainAxisSize: MainAxisSize.max,
     children: [
       Align(
         alignment: AlignmentDirectional.centerStart,

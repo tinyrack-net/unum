@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -7,8 +9,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../control_sizes.dart';
+import '../text_roles.dart';
+import 'chat_layout.dart';
 import 'reply_fade.dart';
-import '../widgets.dart' show secondaryActionSize;
 
 /// Markdown for assistant messages, styled entirely from Tinyrack tokens.
 ///
@@ -78,22 +82,18 @@ class ChatMarkdown extends StatelessWidget {
       h4: strong,
       h5: strong,
       h6: strong,
-      h1Padding: const EdgeInsets.only(top: TRSpacing.small),
-      h2Padding: const EdgeInsets.only(top: TRSpacing.small),
-      h3Padding: const EdgeInsets.only(top: TRSpacing.extraSmall),
+      h1Padding: const EdgeInsets.only(top: TRLayoutGap.heading),
+      h2Padding: const EdgeInsets.only(top: TRLayoutGap.heading),
+      h3Padding: const EdgeInsets.only(top: TRLayoutGap.caption),
       em: body.copyWith(fontStyle: FontStyle.italic),
       strong: strong,
       del: body.copyWith(decoration: TextDecoration.lineThrough),
       code: role(TRTextVariant.code, TRChatTypography.code).copyWith(backgroundColor: colors.surfaceMuted),
       listBullet: body,
-      listIndent: transcript
-          ? TRChatTypography.listIndent
-          : compact
-          ? TRSpacing.large
-          : TRSpacing.extraLarge,
-      blockSpacing: transcript ? TRChatTypography.blockSpacing : TRSpacing.small,
+      listIndent: transcript ? TRChatTypography.listIndent : ChatLayout.listIndent(compact: compact),
+      blockSpacing: transcript ? TRChatTypography.blockSpacing : TRLayoutGap.inline,
       blockquote: body.copyWith(color: colors.textMuted),
-      blockquotePadding: const EdgeInsets.symmetric(horizontal: TRSpacing.medium, vertical: TRSpacing.small),
+      blockquotePadding: ChatLayout.quoteInsets,
       blockquoteDecoration: BoxDecoration(
         border: Border(
           left: BorderSide(color: colors.borderStrong, width: TRControlMetrics.accentWidth),
@@ -102,10 +102,7 @@ class ChatMarkdown extends StatelessWidget {
       tableHead: strong,
       tableBody: body,
       tableBorder: TableBorder.all(color: colors.border),
-      tableCellsPadding: EdgeInsets.symmetric(
-        horizontal: compact ? TRSpacing.small : TRSpacing.medium,
-        vertical: TRSpacing.small,
-      ),
+      tableCellsPadding: ChatLayout.tableCellInsets(compact: compact),
       tableHeadCellsDecoration: BoxDecoration(color: colors.surfaceMuted),
       // Columns share the message width and cell text wraps, so a table never
       // overflows the column or hides a column behind a scrollbar.
@@ -257,8 +254,8 @@ class CodeBlock extends StatelessWidget {
               child: Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: TRButton(
-                  appearance: TRAppearance.ghost,
-                  uiSize: secondaryActionSize(context),
+                  appearance: AppAction.auxiliary,
+                  uiSize: UnumSize.secondary(context),
                   onPressed: () => showTRViewer<void>(context: context, builder: (_) => _FullText(text)),
                   child: Text(
                     capped == text
@@ -302,7 +299,7 @@ class _FullText extends StatelessWidget {
             padding: EdgeInsets.all(TRPaneHeader.inlineInsetFor(MediaQuery.sizeOf(context).width))
                 .add(EdgeInsets.only(top: TRFloatingPane.topInsetOf(context))),
             itemCount: lines.length,
-            itemBuilder: (context, index) => TRText(lines[index], variant: TRTextVariant.code),
+            itemBuilder: (context, index) => AppText.code(lines[index]),
           ),
         ),
       ),
@@ -319,7 +316,7 @@ class CopyIconButton extends StatefulWidget implements TRGhostIconSlot {
   final String? label;
 
   @override
-  TRUiSize? ghostIconSize(BuildContext context) => inHeader ? null : secondaryActionSize(context);
+  TRUiSize? ghostIconSize(BuildContext context) => inHeader ? null : UnumSize.secondary(context);
 
   @override
   State<CopyIconButton> createState() => _CopyIconButtonState();
@@ -339,7 +336,7 @@ class _CopyIconButtonState extends State<CopyIconButton> {
   @override
   Widget build(BuildContext context) {
     return TRIconButton(
-      appearance: TRAppearance.ghost,
+      appearance: AppAction.auxiliary,
       uiSize: widget.ghostIconSize(context),
       label: _copied ? context.l10n.chatCopied : widget.label ?? context.l10n.commonCopy,
       icon: Icon(_copied ? LucideIcons.check : LucideIcons.copy),

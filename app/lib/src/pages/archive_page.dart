@@ -1,3 +1,5 @@
+import '../command_lane.dart';
+
 import 'package:intl/intl.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -30,7 +32,8 @@ class ArchiveSettings extends StatefulWidget {
   State<ArchiveSettings> createState() => _ArchiveSettingsState();
 }
 
-class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAction, LiveResources {
+class _ArchiveSettingsState extends State<ArchiveSettings>
+    with CommandLane, SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   static final _archive = Query((api) => api.archiveList());
@@ -60,16 +63,19 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
     super.dispose();
   }
 
-  Future<void> refresh([Future<void> Function()? action]) => run(() async {
-    if (action != null) {
-      await action();
-      // Retain the snapshot but prevent stale actions if the reload fails.
-      pendingReload = true;
-    }
+  Future<void> refresh() => runRead(_read);
+
+  Future<void> _write(Future<void> Function() action) => runThenRead(() async {
+    await action();
+    // Retain the snapshot but prevent stale actions if the reload fails.
+    pendingReload = true;
+  }, _read);
+
+  Future<void> _read() async {
     if (!mounted) return;
     archive = await widget.session.queries.fetch(_archive);
     pendingReload = false;
-  });
+  }
 
   String period(int days) {
     final l = context.l10n;
@@ -97,7 +103,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
         return;
       }
     }
-    if (mounted) await refresh(() => widget.session.api.setArchiveDays(days, count));
+    if (mounted) await _write(() => widget.session.api.setArchiveDays(days, count));
   }
 
   Future<void> remove(ConversationSummary chat) async {
@@ -109,7 +115,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
           action: l.archiveDelete,
         ) &&
         mounted) {
-      await refresh(() => widget.session.deleteConversation(chat.id));
+      await _write(() => widget.session.deleteConversation(chat.id));
     }
   }
 
@@ -143,7 +149,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
         menuChildren: [
           TRMenuItem(
             leadingIcon: const Icon(LucideIcons.archiveRestore),
-            onPressed: () => refresh(() => widget.session.restoreConversation(chat.id)),
+            onPressed: () => _write(() => widget.session.restoreConversation(chat.id)),
             child: Text(l.archiveRestore),
           ),
           TRMenuItem(
@@ -173,7 +179,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
         leading: widget.leading,
         heading: const SettingsHeading.category(SettingsCategory.archive),
         error: error,
-        retry: refresh,
+        retry: retryRead,
         children: [
           TRSettingsForm(
             children: [
@@ -209,7 +215,7 @@ class _ArchiveSettingsState extends State<ArchiveSettings> with SettingsAsyncAct
       leading: widget.leading,
       heading: SettingsHeading.secondary(l.manageArchive),
       error: error,
-      retry: refresh,
+      retry: retryRead,
       tools: BrowseTools(
         controller: search,
         searching: searching,
@@ -256,7 +262,7 @@ class ArchiveViewer extends StatefulWidget {
   State<ArchiveViewer> createState() => _ArchiveViewerState();
 }
 
-class _ArchiveViewerState extends State<ArchiveViewer> with SettingsAsyncAction, LiveResources {
+class _ArchiveViewerState extends State<ArchiveViewer> with CommandLane, SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   List<TranscriptItem>? items;
@@ -272,18 +278,18 @@ class _ArchiveViewerState extends State<ArchiveViewer> with SettingsAsyncAction,
     watchResources(widget.session, {'conversations'}, () async {
       if (busy) throw const RetryResource();
       await load();
-      if (_retryRead) throw const RetryResource();
+      if (_transientFailure) throw const RetryResource();
     });
     load();
   }
 
-  bool _retryRead = false;
-  Future<void> load() => run(() async {
-    _retryRead = false;
+  bool _transientFailure = false;
+  Future<void> load() => runRead(() async {
+    _transientFailure = false;
     try {
       items = await widget.session.queries.fetch(_transcript);
     } on ApiException catch (e) {
-      _retryRead = e.connectionFailure || e.status == 429;
+      _transientFailure = e.connectionFailure || e.status == 429;
       if (e.status == 404) items = null;
       rethrow;
     }
@@ -317,14 +323,14 @@ class _ArchiveViewerState extends State<ArchiveViewer> with SettingsAsyncAction,
                   key: ObjectKey(snapshot),
                   session: widget.session,
                   items: snapshot,
-                  leading: error == null ? null : SettingsErrorState(error!, retry: load),
+                  leading: error == null ? null : SettingsErrorState(error!, retry: retryRead),
                 );
               }
               return Padding(
                 padding: EdgeInsets.only(top: TRFloatingPane.topInsetOf(context)),
                 child: switch (items) {
                   null when error != null => Center(
-                    child: SingleChildScrollView(child: SettingsErrorState(error!, retry: load)),
+                    child: SingleChildScrollView(child: SettingsErrorState(error!, retry: retryRead)),
                   ),
                   null => const TranscriptLoading(),
                   _ => Center(child: Text(context.l10n.archiveEmptyTranscript)),

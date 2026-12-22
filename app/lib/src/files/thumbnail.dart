@@ -12,7 +12,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../text_roles.dart';
 import 'documents.dart';
+import 'file_layout.dart';
 import 'preview.dart';
 import 'source.dart';
 import 'thumbnail_media.dart';
@@ -215,7 +217,7 @@ class _MediaInfo extends StatelessWidget {
   Widget build(BuildContext context) {
     final label = FittedBox(
       fit: BoxFit.scaleDown,
-      child: TRText(media.details!, variant: TRTextVariant.label, align: TRTextAlign.center),
+      child: AppText.label(media.details!, align: TRTextAlign.center),
     );
     final peaks = media.peaks;
     if (peaks == null) return label;

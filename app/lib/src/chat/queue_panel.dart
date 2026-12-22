@@ -1,15 +1,19 @@
+import '../action_roles.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../control_sizes.dart';
 import '../core_client.dart';
 import '../l10n/localization.dart';
+import '../text_roles.dart';
 
 /// The composer dock grows upwards. No overlay, modal barrier or second preview.
 class QueuePanel extends StatefulWidget {
   const QueuePanel({required this.queue, required this.running, required this.onChange, super.key});
 
-  static const gap = TRSpacing.small;
+  static const gap = TRLayoutGap.inline;
   final QueueChanged queue;
   final bool running;
   final ValueChanged<QueueChange>? onChange;
@@ -29,11 +33,7 @@ class _QueuePanelState extends State<QueuePanel> {
     final onChange = widget.onChange;
     final items = queue.pending;
     // Keep the queue controls on the same scale as the adaptive composer actions.
-    final size = switch (TRUiDensityScope.resolveSize(context, null)) {
-      TRUiSize.xl => TRUiSize.lg,
-      TRUiSize.lg => TRUiSize.md,
-      TRUiSize.md || TRUiSize.sm => TRUiSize.sm,
-    };
+    final size = UnumSize.composer(context);
     final paused = queue.paused;
     final narrow = MediaQuery.sizeOf(context).width < TRBreakpoints.compact;
     final title = '${paused ? l.chatQueuePaused : l.chatQueue} · ${items.length}';
@@ -45,7 +45,7 @@ class _QueuePanelState extends State<QueuePanel> {
         onPressed: () => setState(() => _expanded = !_expanded),
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          spacing: TRSpacing.small,
+          spacing: TRLayoutGap.inline,
           children: [
             if (!paused) const Icon(LucideIcons.listOrdered),
             if (!paused && (_expanded || !narrow))
@@ -56,12 +56,7 @@ class _QueuePanelState extends State<QueuePanel> {
               Expanded(
                 child: _expanded || next == null
                     ? const SizedBox.shrink()
-                    : TRText(
-                        _label(next),
-                        variant: TRTextVariant.bodySm,
-                        color: TRTextColor.muted,
-                        truncate: true,
-                      ),
+                    : AppText.support(_label(next), truncate: true),
               ),
             TRDisclosureIndicator(open: _expanded, upward: true, uiSize: size),
           ],
@@ -159,7 +154,7 @@ class _QueuePanelState extends State<QueuePanel> {
             enabled: onChange != null,
             child: TRIconButton(
               label: l.chatQueueOptions,
-              appearance: TRAppearance.ghost,
+              appearance: AppAction.auxiliary,
               icon: const Icon(LucideIcons.gripVertical),
               onPressed: onChange == null ? null : () => menu.open(),
             ),
@@ -199,7 +194,7 @@ class _QueuePanelState extends State<QueuePanel> {
           ),
         ),
         TRIconButton(
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           label: l.commonDelete,
           icon: const Icon(LucideIcons.x),
           onPressed: onChange == null ? null : remove,
@@ -238,30 +233,24 @@ class QueueEditor extends StatelessWidget {
           children: [
             Row(
               children: [
-                Expanded(
-                  child: TRText(l.chatQueueEdit, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-                ),
+                Expanded(child: AppText.support(l.chatQueueEdit)),
                 if (onStop != null)
                   TRIconButton(
                     label: l.chatStop,
                     icon: const Icon(LucideIcons.square),
-                    appearance: TRAppearance.ghost,
+                    appearance: AppAction.cancel,
                     onPressed: onStop,
                   ),
                 TRIconButton(
                   label: l.commonCancel,
                   icon: const Icon(LucideIcons.x),
-                  appearance: TRAppearance.ghost,
+                  appearance: AppAction.auxiliary,
                   onPressed: enabled ? onCancel : null,
                 ),
               ],
             ),
             if (item.attachments.isNotEmpty)
-              TRText(
-                item.attachments.map((a) => a.name).join(', '),
-                variant: TRTextVariant.caption,
-                truncate: true,
-              ),
+              AppText.tag(item.attachments.map((a) => a.name).join(', '), truncate: true),
             ValueListenableBuilder(
               valueListenable: controller,
               builder: (context, value, _) => TRTextField(

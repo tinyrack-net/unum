@@ -98,6 +98,44 @@ Future<void> viewAction(WidgetTester t, IconData icon) async {
 }
 
 void main() {
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('filter reset shares the heading rail and only Apply commits at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 940);
+      addTearDown(t.view.reset);
+      await _showFiles(t, [transfer(0), transfer(1, received: false)], width: width);
+      Future<void> open() async {
+        await t.tap(find.byIcon(LucideIcons.listFilter));
+        await t.pumpAndSettle();
+      }
+
+      Future<void> press(String label) async {
+        await t.tap(find.text(label).last);
+        await t.pumpAndSettle();
+      }
+
+      await open();
+      final reset = find.widgetWithText(TRButton, 'Reset');
+      expect(t.getTopLeft(find.text('Reset')).dx, closeTo(t.getTopLeft(find.text('Direction')).dx, .1));
+      expect(t.getRect(reset).left, greaterThan(TRControlMetrics.focusOffset + TRControlMetrics.focusWidth));
+      await press('Received');
+      await press('Apply');
+      expect(find.text('Results: 1'), findsOneWidget);
+      await open();
+      expect(t.widget<TRToggle>(find.widgetWithText(TRToggle, 'Received')).pressed, isTrue);
+      await press('Reset');
+      expect(t.widget<TRToggle>(find.widgetWithText(TRToggle, 'Received')).pressed, isFalse);
+      // Dismissing an uncommitted reset must restore the applied filter.
+      await t.tapAt(const Offset(2, 2));
+      await t.pumpAndSettle();
+      expect(find.text('Results: 1'), findsOneWidget);
+      await open();
+      expect(t.widget<TRToggle>(find.widgetWithText(TRToggle, 'Received')).pressed, isTrue);
+      await press('Reset');
+      await press('Apply');
+      expect(find.text('Results: 1'), findsNothing);
+    });
+  }
   final thumbnails = find.byType(FileThumbnail);
   testWidgets('search pins the field outside the scrolling gallery and keeps filters', (t) async {
     await _showFiles(t, [for (var i = 0; i < 70; i++) transfer(i)], width: 390);
@@ -219,6 +257,7 @@ void main() {
     expect(find.text('1.txt'), findsNothing);
     await t.tap(find.text('Retry'));
     await t.pumpAndSettle();
+    expect(api.loads, 3);
     expect(api.writes, ['delete 1', 'delete 2', 'delete 3']);
   });
 

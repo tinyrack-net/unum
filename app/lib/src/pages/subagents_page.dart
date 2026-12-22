@@ -1,3 +1,4 @@
+import '../command_lane.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
@@ -19,7 +20,7 @@ class SubagentsPage extends StatefulWidget {
   State<SubagentsPage> createState() => _SubagentsPageState();
 }
 
-class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction, LiveResources {
+class _SubagentsPageState extends State<SubagentsPage> with CommandLane, SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   late final api = widget.session.api;
@@ -50,14 +51,14 @@ class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction,
       } on ApiException catch (e) {
         if (e.unauthorized) rethrow;
         if (!mounted) return;
-        if (!busy && generation == _generation) setState(() => error = e.message);
+        if (!busy && generation == _generation) setState(() => readFailed(e.message, load));
         throw const RetryResource();
       }
     });
     load();
   }
 
-  Future<void> load() => run(() async {
+  Future<void> load() => runRead(() async {
     settings = await widget.session.queries.fetch(Queries.subagentSettings);
   });
 
@@ -69,7 +70,7 @@ class _SubagentsPageState extends State<SubagentsPage> with SettingsAsyncAction,
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.subagents),
       error: error,
-      retry: s == null ? load : null,
+      retry: retryRead,
       children: [
         if (s != null || busy)
           TRSettingsGroup(

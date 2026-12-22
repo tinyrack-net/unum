@@ -1,3 +1,5 @@
+import '../command_lane.dart';
+import '../action_roles.dart';
 import '../l10n/localization.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -5,6 +7,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../settings.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 
 class LoginPage extends StatefulWidget {
@@ -33,7 +36,7 @@ class LoginPage extends StatefulWidget {
   State<LoginPage> createState() => _LoginPageState();
 }
 
-class _LoginPageState extends State<LoginPage> {
+class _LoginPageState extends State<LoginPage> with CommandLane {
   // `?password=...` pre-fills the password (local development only).
   late final _password = TextEditingController(
     text: widget.config.backend == null ? Uri.base.queryParameters['password'] ?? '' : '',
@@ -50,7 +53,6 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   String? _error;
-  bool _busy = false;
 
   @override
   void dispose() {
@@ -60,25 +62,21 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _submit() async {
-    if (_busy || _password.text.isEmpty) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    final password = _password.text;
-    try {
-      final token = await CoreApi(widget.config).login(
-        password: _password.text,
-        deviceName: _device.text.trim().isEmpty ? defaultDeviceName(context.l10n) : _device.text.trim(),
-      );
-      if (mounted) widget.onSignedIn(token);
-    } on ApiException catch (e) {
-      if (mounted && password == _password.text) {
-        setState(() => _error = e.unauthorized ? context.l10n.authWrongPassword : e.message);
+    if (commandBusy || _password.text.isEmpty) return;
+    await runCommand(() async {
+      final password = _password.text;
+      try {
+        final token = await CoreApi(widget.config).login(
+          password: _password.text,
+          deviceName: _device.text.trim().isEmpty ? defaultDeviceName(context.l10n) : _device.text.trim(),
+        );
+        if (mounted) widget.onSignedIn(token);
+      } on ApiException catch (e) {
+        if (mounted && password == _password.text) {
+          setState(() => _error = e.unauthorized ? context.l10n.authWrongPassword : e.message);
+        }
       }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    }, onStart: () => _error = null);
   }
 
   @override
@@ -95,20 +93,13 @@ class _LoginPageState extends State<LoginPage> {
           fields: [
             TRCard(
               padding: TRCardPadding.lg,
-              child: Column(
-                spacing: TRSpacing.medium,
+              child: TRFlowColumn.group(
+                mainAxisSize: MainAxisSize.max,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   FittedBox(
                     fit: BoxFit.scaleDown,
-                    child: Text(
-                      code,
-                      textDirection: TextDirection.ltr,
-                      style: TRTypography.resolve(context, TRTextVariant.display).copyWith(
-                        fontFamily: TRTypography.code.fontFamily,
-                        letterSpacing: TRSpacing.extraSmall,
-                        color: context.tinyrackTheme.text,
-                      ),
-                    ),
+                    child: Text(code, textDirection: TextDirection.ltr, style: AppText.loginCode(context)),
                   ),
                   TRBadge(variant: TRStatusVariant.info, child: Text(context.l10n.statusWaiting)),
                 ],
@@ -126,8 +117,8 @@ class _LoginPageState extends State<LoginPage> {
         if (widget.oidcError case final error?) ErrorAlert(error),
         if (widget.status.oidcName case final name?)
           TRButton(
-            intent: TRIntent.primary,
-            onPressed: _busy ? null : widget.onOidc,
+            intent: AppAction.commit,
+            onPressed: commandBusy ? null : widget.onOidc,
             child: Text(
               widget.oidcError == null ? context.l10n.authContinueWith(name) : context.l10n.authOtherAccount,
             ),
@@ -156,15 +147,15 @@ class _LoginPageState extends State<LoginPage> {
       actions: [
         if (widget.onChangeServer != null)
           TRButton(
-            appearance: TRAppearance.ghost,
-            onPressed: _busy ? null : widget.onChangeServer,
+            appearance: AppAction.auxiliary,
+            onPressed: commandBusy ? null : widget.onChangeServer,
             child: Text(context.l10n.authChangeServer),
           ),
         if (!widget.status.oidcOnly)
           TRButton(
-            intent: TRIntent.primary,
-            loading: _busy,
-            onPressed: _busy || _password.text.isEmpty ? null : _submit,
+            intent: AppAction.commit,
+            loading: commandBusy,
+            onPressed: commandBusy || _password.text.isEmpty ? null : _submit,
             child: Text(context.l10n.authSignIn),
           ),
       ],

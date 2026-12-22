@@ -1,3 +1,4 @@
+import '../command_lane.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
@@ -10,6 +11,7 @@ import '../core_client.dart';
 import '../l10n/localization.dart';
 import '../session.dart';
 import '../loading.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 
 class InstructionsPage extends StatefulWidget {
@@ -21,7 +23,7 @@ class InstructionsPage extends StatefulWidget {
 }
 
 class _InstructionsPageState extends State<InstructionsPage>
-    with SettingsAsyncAction, SettingsEditorController, LiveResources {
+    with CommandLane, SettingsAsyncAction, SettingsEditorController, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   final controller = TextEditingController();
@@ -168,9 +170,8 @@ class _InstructionsPageState extends State<InstructionsPage>
                         confirmed = false;
                       }),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: TRSpacing.small,
+              TRFlowColumn.related(
+                mainAxisSize: MainAxisSize.max,
                 children: [
                   TRTextarea(
                     controller: controller,
@@ -180,7 +181,7 @@ class _InstructionsPageState extends State<InstructionsPage>
                     minLines: 8,
                     onChanged: (_) => setState(() => confirmed = false),
                   ),
-                  TRText('$count / ${CustomInstructions.limit}', color: TRTextColor.muted),
+                  AppText.secondary('$count / ${CustomInstructions.limit}'),
                   if (invalid) ErrorAlert(l.instructionsLimit),
                 ],
               ),

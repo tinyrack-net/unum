@@ -1,5 +1,8 @@
 import 'dart:io';
 
+import 'package:analyzer/dart/analysis/utilities.dart';
+import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:unum_app/src/demo/demo_panel.dart';
@@ -9,14 +12,51 @@ import 'package:unum_app/src/router.dart';
 import 'package:unum_app/src/session.dart';
 
 // Check the actual route tree, not just the convenience URL builders.
-Iterable<String> _paths(List<RouteBase> routes, [String parent = '']) sync* {
+Iterable<(String, RouteBase)> _routes(List<RouteBase> routes, [String parent = '']) sync* {
   for (final route in routes) {
     var path = parent;
     if (route is GoRoute) {
       path = route.path.startsWith('/') ? route.path : '$parent/${route.path}';
-      if (path.startsWith('/settings/')) yield path;
     }
-    yield* _paths(route.routes, path);
+    yield (path, route);
+    yield* _routes(route.routes, path);
+  }
+}
+
+enum _Role { auth, shell, chat, search, collection, detail, editor, viewer, redirect }
+
+class _Overlays extends RecursiveAstVisitor<void> {
+  final kinds = <String>[];
+
+  void _record(String name, [String? member]) {
+    final kind = switch (name) {
+      'TRMenu' || 'TRSelect' || 'TRPopover' => name.substring(2),
+      'TRPaneTitle' when member == 'menu' => 'Menu',
+      'confirmSettingsDanger' => 'Danger',
+      'SettingsDangerZone' => 'Zone',
+      'showDialog' || 'showModalBottomSheet' || 'showMenu' || 'showGeneralDialog' => name,
+      _ when name.startsWith('showTR') => name.substring(6),
+      _ => null,
+    };
+    if (kind != null) kinds.add(kind);
+  }
+
+  // Unresolved named constructors may parse as static method calls.
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final name = node.methodName.name;
+    final target = node.target;
+    if (target is SimpleIdentifier) _record(target.name, name);
+    if (target is PrefixedIdentifier) _record(target.identifier.name, name);
+    _record(name);
+    super.visitMethodInvocation(node);
+  }
+
+  @override
+  void visitInstanceCreationExpression(InstanceCreationExpression node) {
+    final ctor = node.constructorName;
+    _record(ctor.type.name.lexeme, ctor.name?.name);
+    super.visitInstanceCreationExpression(node);
   }
 }
 
@@ -26,7 +66,10 @@ void main() {
     final router = buildRouter(session);
     addTearDown(router.dispose);
     expect(
-      _paths(router.configuration.routes),
+      [
+        for (final (path, route) in _routes(router.configuration.routes))
+          if (route is GoRoute && path.startsWith('/settings/')) path,
+      ],
       unorderedEquals([
         for (final c in SettingsCategory.values) Routes.settingsCategory(c),
         for (final suffix in [
@@ -51,6 +94,54 @@ void main() {
           '/settings/$suffix',
       ]),
     );
+  });
+
+  testWidgets('each non-settings route has exactly one surface role', (t) async {
+    final router = buildRouter(AppSession());
+    addTearDown(router.dispose);
+    final inventory = <_Role, List<String>>{
+      _Role.auth: ['/loading', '/connect', '/setup', '/login'],
+      _Role.shell: ['/settings'],
+      _Role.chat: ['/', '/p/:project', '/c/:id', '/search/c/:id', '/search/p/:project'],
+      _Role.search: ['/search', for (final c in SettingsCategory.destinations) '/search/settings/${c.slug}'],
+      _Role.collection: ['/notes', '/capsules', '/files', '/scheduled-tasks'],
+      _Role.detail: [
+        '/capsules/:id/manage',
+        '/scheduled-tasks/:task',
+        '/search/scheduled-tasks/:task',
+        '/search/settings/mcp/:id',
+      ],
+      _Role.editor: [
+        '/notes/:id',
+        '/search/notes/:id',
+        '/scheduled-tasks/new',
+        '/scheduled-tasks/:task/edit',
+        '/scheduled-tasks/:task/duplicate',
+        '/search/settings/mcp/:id/edit',
+        '/search/settings/skills/:id',
+      ],
+      _Role.viewer: ['/capsules/:id', '/search/capsules/:id'],
+      _Role.redirect: ['/search/settings/capsules', '/search/settings/capsules/:id'],
+    };
+    final roles = <String, _Role>{};
+    for (final entry in inventory.entries) {
+      for (final path in entry.value) {
+        expect(roles[path], isNull, reason: 'Duplicate registration: $path');
+        roles[path] = entry.key;
+      }
+    }
+    final paths = <String>[];
+    final shells = <RouteBase>[];
+    for (final (path, route) in _routes(router.configuration.routes)) {
+      if (route is! GoRoute) {
+        shells.add(route);
+      } else if (!path.startsWith('/settings/')) {
+        paths.add(path);
+        expect(route.redirectOnly, roles[path] == _Role.redirect, reason: path);
+      }
+    }
+    expect(shells, [isA<StatefulShellRoute>()]);
+    expect(paths, unorderedEquals(roles.keys));
   });
 
   test('each category and collection state is reachable in the offline demo', () {
@@ -112,26 +203,47 @@ void main() {
       'skills_page': 'Danger Dialog Dialog Danger',
       'vault_page': 'Danger Editor Menu',
       '../editor': 'AlertDialog',
-      '../settings_framework': 'Menu AlertDialog',
+      '../settings_framework': 'Menu Danger',
       '../device/updates': 'AlertDialog',
       '../files/viewer': 'Viewer',
       '../files/viewer_info': 'Drawer Dialog',
       '../chat/model_picker': 'Select',
       '../l10n/localization': 'Select',
     };
-    const pages = 'lib/src/pages';
-    final sources = {
-      for (final f in Directory(pages).listSync().whereType<File>())
-        if (f.path.endsWith('.dart')) f.uri.pathSegments.last.replaceFirst('.dart', ''),
-      ...expected.keys.where((k) => k.startsWith('../')),
-    }..removeAll(['home_shell', 'project_dialog', 'setup_page', 'connect_page', 'login_page']);
-    final entry = RegExp(
-      r'\b(?:showTR(\w+)|TR(Menu|Select|Popover|PaneTitle\.menu)|((?:showDialog|showModalBottomSheet|showMenu|showGeneralDialog))|(?:confirmSettings|SettingsDanger)(Danger|Zone))(?=\s*[<.(])',
-    );
+    // Keep excluded pages explicit even when they currently have no calls.
+    const excluded = {
+      'pages/home_shell': 'Editor Editor AlertDialog AlertDialog Menu Menu',
+      'pages/project_dialog': 'Select Menu',
+      'pages/setup_page': 'Select',
+      'pages/connect_page': '',
+      'pages/login_page': '',
+      'chat/attachments': 'Menu',
+      'chat/capsule_source_review': 'Dialog',
+      'chat/chat_markdown': 'Viewer',
+      'chat/chat_page': 'AlertDialog AlertDialog Editor Select',
+      'chat/context_meter': 'Drawer Popover',
+      'chat/edit_message': 'Dialog',
+      'chat/request_card': 'Viewer Menu Select',
+      'chat/subagent_inspector': 'Select',
+      'demo/controls': 'Select Select',
+      'notifications/settings_section': 'Select',
+    };
     final actual = <String, String>{};
-    for (final source in sources) {
-      final code = File('$pages/$source.dart').readAsStringSync().replaceAll(RegExp(r'//[^\n]*'), '');
-      if (!source.startsWith('../')) {
+    final other = <String, String>{};
+    for (final file in Directory('lib').listSync(recursive: true).whereType<File>()) {
+      if (!file.path.endsWith('.dart')) continue;
+      final path = file.uri.path.replaceFirst(RegExp(r'^lib/src/'), '').replaceFirst(RegExp(r'\.dart$'), '');
+      final page = path.startsWith('pages/');
+      final source = page ? path.substring(6) : '../$path';
+      final text = file.readAsStringSync();
+      final calls = _Overlays();
+      parseString(content: text, path: file.path).unit.accept(calls);
+      if (excluded.containsKey(path) || (!page && !expected.containsKey(source))) {
+        if (calls.kinds.isNotEmpty || excluded.containsKey(path)) other[path] = calls.kinds.join(' ');
+        continue;
+      }
+      if (page) {
+        final code = text.replaceAll(RegExp(r'//[^\n]*'), '');
         expect(
           code,
           isNot(matches(RegExp(r'\b(?:PageBody|TRListCard|showTRAlertDialog)\s*[<(]'))),
@@ -154,12 +266,9 @@ void main() {
           expect(code, contains('protect(widget.session,'), reason: source);
         }
       }
-      final kinds = entry
-          .allMatches(code)
-          .where((m) => source != '../settings_framework' || m[4] == null)
-          .map((m) => m[2] == 'PaneTitle.menu' ? 'Menu' : m[1] ?? m[2] ?? m[3] ?? m[4]!);
-      if (kinds.isNotEmpty) actual[source] = kinds.join(' ');
+      if (calls.kinds.isNotEmpty) actual[source] = calls.kinds.join(' ');
     }
     expect(actual, expected);
+    expect(other, excluded);
   });
 }

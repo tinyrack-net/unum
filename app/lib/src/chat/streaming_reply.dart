@@ -4,7 +4,8 @@ import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
-import '../widgets.dart' show secondaryActionSize;
+import '../control_sizes.dart';
+
 import 'chat_markdown.dart';
 import 'reply_fade.dart';
 import 'reply_selection.dart';
@@ -19,7 +20,7 @@ class ReplyActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final content = child ?? SizedBox(height: TRControlMetrics.heightOf(secondaryActionSize(context)));
+    final content = child ?? SizedBox(height: TRControlMetrics.heightOf(UnumSize.secondary(context)));
     if (MediaQuery.disableAnimationsOf(context)) return content;
     final target = child == null ? 0.0 : 1.0;
     return TweenAnimationBuilder<double>(

@@ -2,6 +2,7 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import 'file_layout.dart';
 import 'source.dart';
 import 'thumbnail.dart';
 import 'viewer_controls.dart';
@@ -16,7 +17,7 @@ class ViewerFilmstrip extends StatefulWidget {
 }
 
 class _ViewerFilmstripState extends State<ViewerFilmstrip> {
-  static const extent = TRSpacing.fourExtraLarge + TRSpacing.small;
+  static const strip = FileStripLayout.filmstrip;
   ScrollController? scroll;
   (int, double)? revealed;
 
@@ -31,9 +32,7 @@ class _ViewerFilmstripState extends State<ViewerFilmstrip> {
     builder: (context, box) {
       final gallery = widget.gallery;
       final width = box.maxWidth;
-      final total = extent * gallery.count;
-      final viewport = width.clamp(0.0, total);
-      final offset = ((gallery.index + .5) * extent - viewport / 2).clamp(0.0, total - viewport);
+      final offset = strip.centeredOffset(index: gallery.index, count: gallery.count, viewport: width);
       // Start at the selection even when deep in a long collection. Don't
       // paint (and therefore request) the first thumbnails on the way there.
       final controller = scroll ??= ScrollController(initialScrollOffset: offset, keepScrollOffset: false);
@@ -45,18 +44,18 @@ class _ViewerFilmstripState extends State<ViewerFilmstrip> {
       }
       final colors = context.tinyrackTheme;
       return SizedBox(
-        height: extent,
-        width: extent * gallery.count,
+        height: strip.extent,
+        width: strip.extent * gallery.count,
         child: ListView.builder(
           scrollDirection: Axis.horizontal,
           controller: controller,
-          itemExtent: extent,
+          itemExtent: strip.extent,
           itemCount: gallery.count,
           itemBuilder: (context, i) {
             final file = widget.files[i];
             final selected = i == gallery.index;
             return Padding(
-              padding: const EdgeInsets.all(TRSpacing.extraSmall),
+              padding: FileStripLayout.tilePadding,
               child: Semantics(
                 button: true,
                 selected: selected,

@@ -1,9 +1,13 @@
+import '../command_lane.dart';
+import '../action_roles.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../settings.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 import '../chat/chat_markdown.dart';
 import 'llm_fields.dart';
@@ -31,7 +35,7 @@ class SetupPage extends StatefulWidget {
   State<SetupPage> createState() => _SetupPageState();
 }
 
-class _SetupPageState extends State<SetupPage> {
+class _SetupPageState extends State<SetupPage> with CommandLane {
   late final int _first = widget.localCode == null ? 0 : 1;
   late int _step = _steps.first;
   late final _steps = [if (_first == 0) 0, if (!widget.status.oidcOnly) 1, 2];
@@ -54,7 +58,6 @@ class _SetupPageState extends State<SetupPage> {
     serverHasKey: widget.status.llmDefaults.hasKey,
   );
   String? _error;
-  bool _busy = false;
 
   late final CoreApi _api = CoreApi(widget.config, setupTicket: widget.setupTicket);
 
@@ -78,7 +81,7 @@ class _SetupPageState extends State<SetupPage> {
   }
 
   Future<void> _next() async {
-    if (_busy || _llm.loading) return;
+    if (commandBusy || _llm.loading) return;
     setState(() => _error = null);
     switch (_step) {
       case 0:
@@ -87,17 +90,16 @@ class _SetupPageState extends State<SetupPage> {
           return;
         }
         final code = _code.text;
-        setState(() => _busy = true);
-        try {
-          await _api.checkSetup(code);
-          if (mounted && code == _code.text) setState(() => _step = _steps[1]);
-        } on ApiException catch (e) {
-          if (mounted && code == _code.text) {
-            setState(() => _error = e.status == 403 ? context.l10n.setupBadCode : e.message);
+        await runCommand(() async {
+          try {
+            await _api.checkSetup(code);
+            if (mounted && code == _code.text) setState(() => _step = _steps[1]);
+          } on ApiException catch (e) {
+            if (mounted && code == _code.text) {
+              setState(() => _error = e.status == 403 ? context.l10n.setupBadCode : e.message);
+            }
           }
-        } finally {
-          if (mounted) setState(() => _busy = false);
-        }
+        });
       case 1:
         if (_password.text.length < 8) {
           setState(() => _error = context.l10n.setupShort);
@@ -122,31 +124,29 @@ class _SetupPageState extends State<SetupPage> {
   }
 
   Future<void> _finish({bool skip = false}) async {
-    if (_busy) return;
-    _error = null;
-    setState(() => _busy = true);
-    try {
-      final token = await _api.setup(
-        setupCode: _code.text,
-        password: widget.status.oidcOnly ? '' : _password.text,
-        useServerKey: !skip && _llm.useServerKey,
-        deviceName: defaultDeviceName(context.l10n),
-        provider: skip ? null : _llm.provider,
-      );
-      if (mounted) widget.onDone(token);
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    if (commandBusy) return;
+    await runCommand(() async {
+      try {
+        final token = await _api.setup(
+          setupCode: _code.text,
+          password: widget.status.oidcOnly ? '' : _password.text,
+          useServerKey: !skip && _llm.useServerKey,
+          deviceName: defaultDeviceName(context.l10n),
+          provider: skip ? null : _llm.provider,
+        );
+        if (mounted) widget.onDone(token);
+      } on ApiException catch (e) {
+        if (mounted) setState(() => _error = e.message);
+      }
+    }, onStart: () => _error = null);
   }
 
   @override
   Widget build(BuildContext context) {
     return PopScope<void>(
-      canPop: _step == _steps.first && !_busy,
+      canPop: _step == _steps.first && !commandBusy,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && !_busy && _step != _steps.first) _back();
+        if (!didPop && !commandBusy && _step != _steps.first) _back();
       },
       child: AuthScaffold(
         step: (_steps.indexOf(_step), _steps.length),
@@ -156,28 +156,28 @@ class _SetupPageState extends State<SetupPage> {
         actions: [
           if (_step == _steps.first && widget.onChangeServer != null)
             TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: _busy ? null : widget.onChangeServer,
+              appearance: AppAction.auxiliary,
+              onPressed: commandBusy ? null : widget.onChangeServer,
               child: Text(context.l10n.authChangeServer),
             ),
           if (_step != _steps.first)
             TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: _busy ? null : _back,
+              appearance: AppAction.auxiliary,
+              onPressed: commandBusy ? null : _back,
               child: Text(context.l10n.commonBack),
             ),
           if (_step == 2)
             TRButton(
-              appearance: TRAppearance.ghost,
-              onPressed: _busy ? null : () => _finish(skip: true),
+              appearance: AppAction.auxiliary,
+              onPressed: commandBusy ? null : () => _finish(skip: true),
               child: Text(context.l10n.setupLater),
             ),
           ListenableBuilder(
             listenable: _llm,
             builder: (context, _) => TRButton(
-              intent: TRIntent.primary,
-              loading: _busy,
-              onPressed: _busy || _llm.loading ? null : _next,
+              intent: AppAction.commit,
+              loading: commandBusy,
+              onPressed: commandBusy || _llm.loading ? null : _next,
               child: Text(
                 _step == _titles.length - 1 ? context.l10n.setupFinish : context.l10n.commonContinue,
               ),
@@ -213,11 +213,10 @@ class _SetupPageState extends State<SetupPage> {
         onSubmitted: (_) => _next(),
         help: TRDisclosureButton(
           label: Text(context.l10n.setupFindCode),
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.small,
+          content: TRFlowColumn.related(
+            mainAxisSize: MainAxisSize.max,
             children: [
-              TRText(context.l10n.setupFindHint, variant: TRTextVariant.bodySm),
+              AppText.detail(context.l10n.setupFindHint),
               CodeBlock(text: 'docker compose logs core', language: 'bash'),
             ],
           ),
@@ -272,8 +271,7 @@ class _SetupPageState extends State<SetupPage> {
             });
           },
         ),
-      if (_llm.preset?.id == 'opencode-go')
-        TRText(context.l10n.providerSessionHeader, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+      if (_llm.preset?.id == 'opencode-go') AppText.support(context.l10n.providerSessionHeader),
       LlmFields(controller: _llm, api: _api, setupCode: _code.text, onChanged: () => _clearError('')),
     ],
   };

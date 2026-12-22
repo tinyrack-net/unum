@@ -1,3 +1,5 @@
+import '../command_lane.dart';
+
 import 'dart:async';
 
 import 'settings_page.dart' show SettingsCategory;
@@ -19,6 +21,7 @@ import 'package:go_router/go_router.dart';
 import '../router.dart';
 import '../session.dart';
 import '../loading.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 
 class NotesPage extends StatefulWidget {
@@ -40,7 +43,7 @@ class NotesPage extends StatefulWidget {
 }
 
 class _NotesPageState extends State<NotesPage>
-    with LiveResources, ReloadOnReturn, SettingsAsyncAction, SettingsEditorController {
+    with LiveResources, ReloadOnReturn, CommandLane, SettingsAsyncAction, SettingsEditorController {
   @override
   AppSession get actionSession => widget.session;
   @override
@@ -163,7 +166,7 @@ class _NotesPageState extends State<NotesPage>
     if (!initialized) {
       initialize();
     } else {
-      run(load);
+      runRead(load);
     }
   }
 
@@ -203,7 +206,7 @@ class _NotesPageState extends State<NotesPage>
       if (mounted && !busy && revision == _revision && error == null) {
         setState(() {
           _syncFailed = true;
-          error = e.message;
+          readFailed(e.message, viewing ? _request : initialize);
         });
       }
       rethrow;
@@ -241,7 +244,7 @@ class _NotesPageState extends State<NotesPage>
     });
   }
 
-  Future<void> initialize() => run(() async {
+  Future<void> initialize() => runRead(() async {
     if (!editing && !viewing) {
       access = await widget.session.queries.fetch(Queries.noteAccess);
       initialized = true;
@@ -259,7 +262,9 @@ class _NotesPageState extends State<NotesPage>
       return;
     }
     initialized = true;
-    if (!_waiting && !_queued) await load();
+    // Once projects are ready, a failed search should retry only the list.
+    // Drain it as its own read, also respecting active IME composition.
+    _queued = true;
   });
 
   @override
@@ -277,6 +282,24 @@ class _NotesPageState extends State<NotesPage>
     _revision++;
     appending = false;
     if (_queued) scheduleMicrotask(_drain);
+  }
+
+  bool get _readBlocked => busy || _syncing || _queued || _waiting;
+
+  @override
+  bool get canRetryRead => !_readBlocked;
+
+  void _loadMore() {
+    if (!mounted || _readBlocked || !more || search.text.trim() != appliedSearch) return;
+    final scope = project;
+    final term = appliedSearch;
+    final offset = notes.length;
+    runRead(() async {
+      if (project != scope || search.text.trim() != term || appliedSearch != term || notes.length != offset) {
+        return;
+      }
+      await load(append: true);
+    });
   }
 
   Future<void> load({bool append = false}) async {
@@ -360,6 +383,7 @@ class _NotesPageState extends State<NotesPage>
       onValueChange: changeScope,
     );
     final hasScope = projects.isNotEmpty || project != null;
+    final create = CollectionCreate(l.notesNew, () => open(null));
     return SettingsPage(
       tools: viewing
           ? BrowseTools(
@@ -399,7 +423,7 @@ class _NotesPageState extends State<NotesPage>
                     ),
             )
           : viewing
-          ? Collection(create: (label: l.notesNew, invoke: () => open(null)))
+          ? Collection(create: create)
           : const Preferences(),
       leading: widget.leading,
       heading: editing
@@ -408,22 +432,17 @@ class _NotesPageState extends State<NotesPage>
           ? SettingsHeading.secondary(l.notesTitle)
           : const SettingsHeading.category(SettingsCategory.notes),
       error: error,
-      retry: viewing
-          ? _request
-          : editing && initialized
-          ? null
-          : initialize,
+      retry: retryRead,
       children: [
         if (editing && (initialized || busy)) ...[
-          TRText(
+          AppText.support(
             widget.id == 'new' && hasScope ? l.notesMarkdown : '${label(scope)} · ${l.notesMarkdown}',
-            color: TRTextColor.muted,
-            variant: TRTextVariant.bodySm,
           ),
           if (!initialized)
             LoadingRegion(
-              child: Column(
-                spacing: TRSpacing.large,
+              child: TRFlowColumn.sections(
+                mainAxisSize: MainAxisSize.max,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   TRSettingsForm(children: [LoadingField(label: context.l10n.notesName)]),
                   const LoadingLine(.36),
@@ -483,25 +502,22 @@ class _NotesPageState extends State<NotesPage>
           ],
         ] else if (viewing) ...[
           if (project != null) TRText('${l.scheduleScope}: ${label(project)}'),
-          if (notes.isEmpty && busy && (!_listReady || appliedSearch != search.text.trim()))
-            const LoadingRegion(child: _NoteGrid()),
-          if (notes.isEmpty &&
-              ((_listReady && appliedSearch == search.text.trim()) || !busy) &&
-              !_waiting &&
-              !_queued &&
-              error == null)
-            SettingsEmptyState.action(
-              appliedSearch.isEmpty ? l.notesNone : l.notesEmpty,
-              description: appliedSearch.isEmpty ? context.l10n.notesNew : context.l10n.filesClear,
-              onPressed: () {
-                if (appliedSearch.isEmpty) {
-                  open(null);
-                } else {
-                  search.clear();
-                }
-              },
+          if (notes.isNotEmpty || (!_waiting && !_queued && error == null))
+            ...settingsCollection<Note>(
+              items: notes.isEmpty && busy && (!_listReady || appliedSearch != search.text.trim())
+                  ? null
+                  : notes,
+              error: error,
+              skeleton: const _NoteGrid(),
+              empty: appliedSearch.isEmpty
+                  ? create.empty(title: l.notesNone, description: create.label)
+                  : SettingsEmptyState.clearFilters(
+                      l.notesEmpty,
+                      description: l.filesClear,
+                      clear: search.clear,
+                    ),
+              content: (rows) => [_NoteGrid(notes: rows, open: open)],
             ),
-          if (notes.isNotEmpty) _NoteGrid(notes: notes, open: open),
           if (appending)
             const LoadingRegion(child: _NoteGrid())
           else if (more)
@@ -510,11 +526,7 @@ class _NotesPageState extends State<NotesPage>
               builder: (context, value, _) => value.text.trim() != appliedSearch
                   ? const SizedBox.shrink()
                   : TRButton(
-                      onPressed: busy || _waiting
-                          ? null
-                          : () {
-                              if (!_syncing && !_queued && !_waiting) run(() => load(append: true));
-                            },
+                      onPressed: busy || _waiting ? null : _loadMore,
                       child: Text(context.l10n.commonLoadMore),
                     ),
             ),
@@ -568,25 +580,16 @@ class _NotePreview extends StatelessWidget {
               semanticContainer: false,
               padding: TRCardPadding.md,
               focused: Focus.of(context).hasFocus,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: TRSpacing.small,
+              child: TRFlowColumn.related(
+                mainAxisSize: MainAxisSize.max,
                 children: [
-                  TRText(
+                  AppText.label(
                     note.title,
-                    variant: TRTextVariant.label,
                     weight: TRTextWeight.strong,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  Expanded(
-                    child: TRText(
-                      preview,
-                      variant: TRTextVariant.bodySm,
-                      color: TRTextColor.muted,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
+                  Expanded(child: AppText.support(preview, overflow: TextOverflow.ellipsis)),
                 ],
               ),
             ),

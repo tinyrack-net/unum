@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'dart:typed_data';
 
 import 'package:highlight/highlight.dart' as syntax;
@@ -6,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
+import '../text_roles.dart';
 
 /// Read-only snapshots. No capsule renderer or execution permission is involved.
 Future<void> showCapsuleSourceReview(
@@ -48,7 +51,7 @@ class _ReviewState extends State<_Review> {
         : widget.before[path] == widget.after[path]
         ? (l.reviewSourceUnchanged, TRStatusVariant.neutral)
         : (l.reviewSourceModified, TRStatusVariant.info);
-    return TRBadge(variant: variant, uiSize: TRUiSize.sm, child: Text(name));
+    return TRBadge(variant: variant, uiSize: TRVisualSize.sm, child: Text(name));
   }
 
   List<TRTreeNavItem<String>> nodes(List<String> entries, [String prefix = '', int depth = 0]) {
@@ -87,7 +90,7 @@ class _ReviewState extends State<_Review> {
     final l = context.l10n;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.medium,
+      spacing: TRLayoutGap.group,
       children: [
         if (widget.comparison)
           SingleChildScrollView(
@@ -103,14 +106,11 @@ class _ReviewState extends State<_Review> {
             ),
           )
         else
-          TRText('${l.sourceFiles} · ${paths.length}', variant: TRTextVariant.headingSm),
+          AppText.paneTitle('${l.sourceFiles} · ${paths.length}'),
         Expanded(
           child: visible.isEmpty
               ? Center(
-                  child: TRText(
-                    onlyChanges ? l.reviewSourceNoChanges : l.reviewSourceNoFiles,
-                    color: TRTextColor.muted,
-                  ),
+                  child: AppText.secondary(onlyChanges ? l.reviewSourceNoChanges : l.reviewSourceNoFiles),
                 )
               : SingleChildScrollView(
                   primary: false,
@@ -139,13 +139,13 @@ class _ReviewState extends State<_Review> {
     final compare = widget.comparison && widget.before[path] != widget.after[path];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.small,
+      spacing: TRLayoutGap.inline,
       children: [
         if (!compact)
           Row(
-            spacing: TRSpacing.small,
+            spacing: TRLayoutGap.inline,
             children: [
-              Expanded(child: TRText.selectable(path, variant: TRTextVariant.code)),
+              Expanded(child: AppText.selectableCode(path)),
               if (widget.comparison) status(path),
             ],
           ),
@@ -172,7 +172,7 @@ class _ReviewState extends State<_Review> {
       final path = selected;
       final close = TRIconButton(
         label: l.windowClose,
-        appearance: TRAppearance.ghost,
+        appearance: AppAction.auxiliary,
         icon: const Icon(LucideIcons.x),
         onPressed: () => Navigator.pop(context),
       );
@@ -208,7 +208,7 @@ class _ReviewState extends State<_Review> {
                   ),
                   Expanded(
                     child: Padding(
-                      padding: const EdgeInsets.all(TRSpacing.medium),
+                      padding: const EdgeInsets.all(TRLayoutGap.group),
                       child: reading ? code(path, true) : files(true),
                     ),
                   ),
@@ -233,7 +233,7 @@ class _ReviewState extends State<_Review> {
               insetDivider: true,
               ratio: ratio,
               onRatioChanged: (value) => setState(() => ratio = value),
-              minFirstExtent: TRMeasurements.splitPaneMinExtent + TRSpacing.large * 2,
+              minFirstExtent: TRMeasurements.splitPaneMinExtent + TRLayoutGap.surface * 2,
               minSecondExtent: TRMeasurements.overlayWidthSm,
               separatorLabel: l.viewerResize,
               first: files(false),
@@ -406,7 +406,7 @@ class _CodeState extends State<_Code> {
         ? '-'
         : ' ';
     final gutter = widget.diff ? '${number(item.old)} ${number(item.current)} $marker' : number(item.current);
-    final style = TRTypography.resolve(context, TRTextVariant.code);
+    final style = AppText.codeStyle(context);
     final text = Text.rich(
       highlight(item.text, colors),
       style: style.copyWith(color: colors.text),
@@ -420,7 +420,7 @@ class _CodeState extends State<_Code> {
           : colors.surface,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: TRSpacing.medium,
+        spacing: TRLayoutGap.group,
         children: [
           SelectionContainer.disabled(
             child: Text(
@@ -450,13 +450,13 @@ class _CodeState extends State<_Code> {
     final length = matches?.length ?? count;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.small,
+      spacing: TRLayoutGap.inline,
       children: [
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: TRSpacing.small,
-          runSpacing: TRSpacing.small,
+          spacing: TRLayoutGap.action,
+          runSpacing: TRLayoutGap.action,
           children: [
             if (widget.compare) _choice(l.reviewSourceDiff, l.reviewSourceCode, widget.diff, widget.onDiff),
             Row(
@@ -479,7 +479,7 @@ class _CodeState extends State<_Code> {
                 ),
                 TRCopyButton(
                   value: source,
-                  appearance: TRAppearance.ghost,
+                  appearance: AppAction.auxiliary,
                   idleLabel: l.commonCopy,
                   copiedLabel: l.chatCopied,
                 ),
@@ -496,12 +496,7 @@ class _CodeState extends State<_Code> {
           ),
         Expanded(
           child: length == 0
-              ? Center(
-                  child: TRText(
-                    query.isEmpty ? l.reviewSourceEmpty : l.viewerNoMatch,
-                    color: TRTextColor.muted,
-                  ),
-                )
+              ? Center(child: AppText.secondary(query.isEmpty ? l.reviewSourceEmpty : l.viewerNoMatch))
               : SelectionArea(
                   child: ListView.builder(
                     key: ValueKey((widget.diff, query)),

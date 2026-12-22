@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -88,7 +90,7 @@ class ViewerScaffold extends StatelessWidget {
         leading: [
           if (gallery != null) ...[
             TRIconButton(
-              appearance: TRAppearance.ghost,
+              appearance: AppAction.auxiliary,
               label: l.viewerPreviousFile,
               icon: const Icon(LucideIcons.chevronLeft),
               onPressed: gallery.previous,
@@ -99,7 +101,7 @@ class ViewerScaffold extends StatelessWidget {
               liveRegion: true,
             ),
             TRIconButton(
-              appearance: TRAppearance.ghost,
+              appearance: AppAction.auxiliary,
               label: l.viewerNextFile,
               icon: const Icon(LucideIcons.chevronRight),
               onPressed: gallery.next,
@@ -108,7 +110,7 @@ class ViewerScaffold extends StatelessWidget {
               Semantics(
                 toggled: gallery.filmstripVisible,
                 child: TRIconButton(
-                  appearance: gallery.filmstripVisible ? TRAppearance.solid : TRAppearance.ghost,
+                  appearance: AppAction.filter(gallery.filmstripVisible),
                   label: l.viewerFilmstrip,
                   icon: const Icon(LucideIcons.galleryHorizontal),
                   onPressed: toggle,
@@ -151,14 +153,14 @@ class ViewerScaffold extends StatelessWidget {
   return (
     leading: [
       TRIconButton(
-        appearance: TRAppearance.ghost,
+        appearance: AppAction.auxiliary,
         label: l.viewerZoomOut,
         icon: const Icon(LucideIcons.minus),
         onPressed: out,
       ),
       ?readout,
       TRIconButton(
-        appearance: TRAppearance.ghost,
+        appearance: AppAction.auxiliary,
         label: l.viewerZoomIn,
         icon: const Icon(LucideIcons.plus),
         onPressed: zoomIn,

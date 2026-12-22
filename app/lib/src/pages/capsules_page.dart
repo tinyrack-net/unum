@@ -1,3 +1,6 @@
+import '../command_lane.dart';
+import '../action_roles.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -11,6 +14,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/capsule_source_review.dart';
 import '../core_client.dart';
+import '../editor.dart' show AppEditor;
 import '../files/actions.dart';
 import '../files/source.dart';
 import '../l10n/localization.dart';
@@ -20,7 +24,9 @@ import '../overlay_history_stub.dart' if (dart.library.js_interop) '../overlay_h
 import '../queries.dart';
 import '../router.dart';
 import '../session.dart';
+import '../product_layout.dart';
 import '../settings_framework.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 import 'asset_documents.dart';
 import 'pod_browser.dart';
@@ -55,7 +61,7 @@ class _ToolCapsuleDetails extends StatefulWidget {
 }
 
 class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
-    with LiveResources, ReloadOnReturn, SettingsAsyncAction {
+    with LiveResources, ReloadOnReturn, CommandLane, SettingsAsyncAction {
   @override
   AppSession get actionSession => widget.session;
   @override

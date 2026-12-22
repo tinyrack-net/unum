@@ -37,17 +37,27 @@ void main() {
     await t.pumpAndSettle();
     final l = t.element(find.text('+')).l10n;
     Future<void> tap(String label) async {
-      await t.tap(find.text(label));
+      await t.tap(find.text(label).last);
       await t.pumpAndSettle();
     }
 
+    await tap('+');
+    await tap(l.commonCancel);
+    expect(find.byType(TREditor), findsNothing);
     await tap('+');
     await t.enterText(find.byType(EditableText), '  ');
     await t.pump();
     final start = find.ancestor(of: find.text(l.capsuleStartChat), matching: find.byType(TRButton));
     expect(t.widget<TRButton>(start).onPressed, isNull);
-    await t.enterText(find.byType(EditableText), 'discard');
     await tap(l.commonCancel);
+    expect(find.text(l.discardChanges), findsOneWidget);
+    await tap(l.commonCancel);
+    expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, '  ');
+    await t.enterText(find.byType(EditableText), 'discard');
+    await t.pump();
+    await tap(l.commonCancel);
+    await tap(l.commonDiscard);
+    expect(find.byType(TREditor), findsNothing);
     expect(session.conversations, hasLength(count));
     await tap('+');
     const request = 'Track expenses\nGroup by month';

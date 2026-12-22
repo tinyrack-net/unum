@@ -1,3 +1,5 @@
+import '../command_lane.dart';
+
 import 'package:flutter/services.dart';
 
 import '../live_resources.dart';
@@ -23,10 +25,12 @@ class DeveloperPage extends StatefulWidget {
   State<DeveloperPage> createState() => _DeveloperPageState();
 }
 
-class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction, LiveResources {
+class _DeveloperPageState extends State<DeveloperPage> with CommandLane, SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   String? prompt;
+  String? _disableError;
+  bool _disabling = false;
   @override
   void initState() {
     super.initState();
@@ -45,7 +49,7 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction,
     load();
   }
 
-  Future<void> load() => run(() async {
+  Future<void> load() => runRead(() async {
     if (widget.session.canPreviewPrompt) prompt = await widget.session.previewPrompt();
   });
 
@@ -63,15 +67,21 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction,
   }
 
   Future<void> disable() async {
-    if (!widget.session.canPreviewPrompt) return;
+    if (_disabling || !widget.session.canPreviewPrompt) return;
+    setState(() {
+      _disabling = true;
+      _disableError = null;
+    });
     try {
       await widget.session.setDeveloper(false);
     } on ApiException catch (e) {
       if (e.unauthorized) {
         await widget.session.unauthorized();
       } else if (mounted) {
-        setState(() => error = e.message);
+        setState(() => _disableError = e.message);
       }
+    } finally {
+      if (mounted) setState(() => _disabling = false);
     }
   }
 
@@ -84,6 +94,7 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction,
       pattern: const Preferences(),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.developer),
+      error: _disableError,
       children: [
         ValueListenableBuilder(
           valueListenable: widget.session.mobilePreview,
@@ -93,7 +104,7 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction,
                 label: Text(l.developerOptions),
                 description: Text(l.developerHint),
                 checked: true,
-                onChanged: (_) => disable(),
+                onChanged: _disabling ? null : (_) => disable(),
               ),
               if (widget.session.toggleDemo != null)
                 TRNavigationRow.toggle(
@@ -123,7 +134,7 @@ class _DeveloperPageState extends State<DeveloperPage> with SettingsAsyncAction,
                 ),
           child: TRSettingsForm(
             children: [
-              if (error != null) SettingsErrorState(error!, retry: load),
+              if (error != null) SettingsErrorState(error!, retry: retryRead),
               if (busy && text == null) const Center(child: TRSpinner()),
               if (text != null) SelectionArea(child: ChatMarkdown(text)),
             ],

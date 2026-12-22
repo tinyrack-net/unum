@@ -55,7 +55,7 @@ class _ContextMeterState extends State<ContextMeter> {
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: TRSpacing.small,
+        spacing: TRLayoutGap.inline,
         children: [
           TRText(u.model),
           TRText(_totals(u, numbers)),

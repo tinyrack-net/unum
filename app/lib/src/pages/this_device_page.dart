@@ -1,3 +1,5 @@
+import '../command_lane.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 
 import '../settings_framework.dart';
@@ -32,8 +34,7 @@ class ThisDeviceSettings extends StatefulWidget {
   State<ThisDeviceSettings> createState() => _ThisDeviceSettingsState();
 }
 
-class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
-  final Set<String> _busy = {};
+class _ThisDeviceSettingsState extends State<ThisDeviceSettings> with CommandLane {
   String? _error;
 
   @override
@@ -42,21 +43,15 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
     widget.session.device.computer?.refreshWsl();
   }
 
-  Future<void> _toggle(PlatformFeature f, bool on) async {
-    setState(() {
-      _busy.add(f.id);
-      _error = null;
-    });
+  Future<void> _toggle(Future<void> Function() change) => runCommand(() async {
     try {
-      await widget.session.device.link.set(f, on);
+      await change();
     } on FeatureException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
-    } finally {
-      if (mounted) setState(() => _busy.remove(f.id));
     }
-  }
+  }, onStart: () => _error = null);
 
   @override
   Widget build(BuildContext context) {
@@ -103,9 +98,8 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
                     : context.l10n.thisNotConnectedToTheServer,
                 context.l10n.deviceCapabilities(_kind().toString()),
               ].join(' '),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: TRSpacing.medium,
+              child: TRFlowColumn.group(
+                mainAxisSize: MainAxisSize.max,
                 children: [
                   if (link.settingsFeatures.isNotEmpty)
                     TRSettingsGroup(
@@ -121,14 +115,19 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
                             ),
                             trailing: TRSwitch(
                               checked: link.enabled(f),
-                              disabled: !link.supported(f) || _busy.contains(f.id),
+                              disabled: !link.supported(f) || commandBusy,
                               semanticLabel: f.title,
-                              onCheckedChange: (v) => _toggle(f, v),
+                              onCheckedChange: (v) => _toggle(() => link.set(f, v)),
                             ),
                           ),
                       ],
                     ),
-                  if (device.computer case final computer?) _ComputerSwitch(computer: computer),
+                  if (device.computer case final computer?)
+                    _ComputerSwitch(
+                      computer: computer,
+                      busy: commandBusy,
+                      onChanged: (v) => _toggle(() => computer.setEnabled(v)),
+                    ),
                 ],
               ),
             ),
@@ -149,9 +148,8 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
               Section(
                 title: 'Windows Subsystem for Linux',
                 description: context.l10n.wslOnDemand,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: TRSpacing.medium,
+                child: TRFlowColumn.group(
+                  mainAxisSize: MainAxisSize.max,
                   children: [
                     TRSettingsGroup(
                       children: [
@@ -165,20 +163,8 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> {
                             trailing: TRSwitch(
                               semanticLabel: d.name,
                               checked: c.wslEnabled(d.id),
-                              disabled: _busy.contains(d.id),
-                              onCheckedChange: (on) async {
-                                setState(() {
-                                  _busy.add(d.id);
-                                  _error = null;
-                                });
-                                try {
-                                  await c.setWslEnabled(d, on);
-                                } catch (e) {
-                                  if (mounted) setState(() => _error = '$e');
-                                } finally {
-                                  if (mounted) setState(() => _busy.remove(d.id));
-                                }
-                              },
+                              disabled: commandBusy,
+                              onCheckedChange: (on) => _toggle(() => c.setWslEnabled(d, on)),
                             ),
                           ),
                       ],
@@ -217,35 +203,15 @@ abstract final class DeviceLinkPlatform {
   }
 }
 
-class _ComputerSwitch extends StatefulWidget {
-  const _ComputerSwitch({required this.computer});
+class _ComputerSwitch extends StatelessWidget {
+  const _ComputerSwitch({required this.computer, required this.busy, required this.onChanged});
   final ThisComputer computer;
-
-  @override
-  State<_ComputerSwitch> createState() => _ComputerSwitchState();
-}
-
-class _ComputerSwitchState extends State<_ComputerSwitch> {
-  bool _busy = false;
-  String? _error;
-
-  Future<void> _toggle(bool value) async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.computer.setEnabled(value);
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  final bool busy;
+  final ValueChanged<bool> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    final c = widget.computer;
+    final c = computer;
     final l = context.l10n;
     final status = switch (c.state) {
       EnvdState.running => l.requestConnected,
@@ -269,14 +235,14 @@ class _ComputerSwitchState extends State<_ComputerSwitch> {
               ),
               trailing: TRSwitch(
                 checked: c.enabled,
-                disabled: !ThisComputer.bundled || _busy,
-                onCheckedChange: _toggle,
+                disabled: !ThisComputer.bundled || busy,
+                onCheckedChange: onChanged,
                 semanticLabel: l.thisUseThisComputer,
               ),
             ),
           ],
         ),
-        if ((_error ?? c.error) case final message?) ErrorAlert(message),
+        if (c.error case final message?) ErrorAlert(message),
       ],
     );
   }

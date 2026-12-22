@@ -1,3 +1,5 @@
+import '../command_lane.dart';
+import '../action_roles.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
 import 'settings_page.dart' show SettingsCategory;
@@ -15,6 +17,7 @@ import '../session.dart';
 import '../demo/demo_session.dart';
 import '../live_resources.dart';
 import '../loading.dart';
+import '../text_roles.dart';
 
 class EnvironmentsPage extends StatefulWidget {
   const EnvironmentsPage({required this.session, required this.onUnauthorized, this.leading, super.key});
@@ -27,19 +30,19 @@ class EnvironmentsPage extends StatefulWidget {
   State<EnvironmentsPage> createState() => _EnvironmentsPageState();
 }
 
-class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources {
+class _EnvironmentsPageState extends State<EnvironmentsPage> with CommandLane, LiveResources {
   late final CoreApi _api = widget.session.api;
   List<EnvInfo>? _envs;
   String? _error;
-  String? _busy;
+  String? _activeEnv;
   // Reads never lock the controls. Each change instead supersedes reads
   // already in flight so they cannot overwrite the saved state.
   int _generation = 0;
-  bool get _idle => _busy == null;
+  bool get _idle => !commandBusy;
   List<OnlineDevice> _online = [];
 
   VoidCallback? _updateAction(EnvInfo env) {
-    if (env.provider != 'node' || env.state != 'connected' || !env.enabled || _busy != null) return null;
+    if (env.provider != 'node' || env.state != 'connected' || !env.enabled || commandBusy) return null;
     final host = env.wsl?.parentEnv ?? env.name;
     final d = _online.where((d) => d.updateHost == host && d.updateState != null).singleOrNull;
     if (d == null) return null;
@@ -51,7 +54,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
         description: l.updateDeviceHint,
         action: l.updateInstall,
       );
-      if (!approved || !mounted || _busy != null) return;
+      if (!approved || !mounted || commandBusy) return;
       await _run(env.name, () async {
         await _api.requestDeviceUpdate(d.id);
         return l.updateQueued;
@@ -107,24 +110,30 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
     return true;
   }
 
-  void _begin(String env) => setState(() {
-    _busy = env;
-    _generation++;
-    _error = null;
-  });
-
-  Future<void> _run(String env, Future<String> Function() action) async {
-    if (!_idle) return;
-    _begin(env);
-    try {
-      _toast(await action());
-    } on ApiException catch (e) {
-      if (e.unauthorized) return widget.onUnauthorized();
-      _toast(e.message, error: true);
-    } finally {
-      if (mounted) setState(() => _busy = null);
-    }
-    if (mounted && _error == null) await _refresh();
+  Future<void> _run(String env, Future<String?> Function() action) async {
+    var refresh = false;
+    await runCommand(
+      () async {
+        try {
+          final message = await action();
+          if (message != null) {
+            _toast(message);
+            refresh = true;
+          }
+        } on ApiException catch (e) {
+          if (!mounted) return;
+          if (e.unauthorized) return widget.onUnauthorized();
+          _toast(e.message, error: true);
+        }
+      },
+      onStart: () {
+        _activeEnv = env;
+        _generation++;
+        _error = null;
+      },
+      onFinish: () => _activeEnv = null,
+    );
+    if (refresh && mounted) await _refresh();
   }
 
   Future<void> _create() async {
@@ -163,26 +172,18 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
     });
   }
 
-  Future<void> _toggle(EnvInfo env, bool enabled) async {
-    if (!_idle) return;
-    _begin(env.name);
-    try {
-      final saved = await _api.setEnvEnabled(env.name, enabled);
-      if (mounted) {
-        setState(
-          () => _envs = [
-            for (final item in _envs!)
-              if (item.name == saved.name) saved else item,
-          ],
-        );
-      }
-    } on ApiException catch (e) {
-      if (e.unauthorized) return widget.onUnauthorized();
-      if (mounted) _toast(e.message, error: true);
-    } finally {
-      if (mounted) setState(() => _busy = null);
+  Future<void> _toggle(EnvInfo env, bool enabled) => _run(env.name, () async {
+    final saved = await _api.setEnvEnabled(env.name, enabled);
+    if (mounted) {
+      setState(
+        () => _envs = [
+          for (final item in _envs!)
+            if (item.name == saved.name) saved else item,
+        ],
+      );
     }
-  }
+    return null;
+  });
 
   Future<void> _delete(EnvInfo env) async {
     final l = context.l10n;
@@ -202,8 +203,9 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
   @override
   Widget build(BuildContext context) {
     final envs = _envs;
+    final create = CollectionCreate(context.l10n.environmentsAdd, _idle ? _create : null);
     return SettingsPage(
-      pattern: Collection(create: (label: context.l10n.environmentsAdd, invoke: _idle ? _create : null)),
+      pattern: Collection(create: create),
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.environments),
       error: _error,
@@ -219,16 +221,15 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
             wrapMetadata: true,
             leading: Icon(LucideIcons.laptop),
             trailing: Row(
-              spacing: TRSpacing.small,
+              spacing: TRLayoutGap.action,
               mainAxisSize: MainAxisSize.min,
               children: [loadingSwitch, loadingMenu],
             ),
           ),
-          empty: SettingsEmptyState.action(
-            context.l10n.environmentEmpty,
+          empty: create.empty(
+            title: context.l10n.environmentEmpty,
             description: context.l10n.environmentConnectHint,
             leading: const Icon(LucideIcons.server),
-            onPressed: _idle ? _create : null,
           ),
           content: (envs) => [
             TRSettingsGroup(
@@ -237,7 +238,7 @@ class _EnvironmentsPageState extends State<EnvironmentsPage> with LiveResources 
                   _environmentRow(
                     context,
                     env: env,
-                    busy: _busy == env.name,
+                    busy: _activeEnv == env.name,
                     onToggle: _idle ? (v) => _toggle(env, v) : null,
                     onEdit: _idle ? () => _edit(env) : null,
                     onUpdate: _updateAction(env),
@@ -284,7 +285,7 @@ TRNavigationRow _environmentRow(
     label: Text(env.displayName),
     description: Text([meta.join(' · '), if (env.description.isNotEmpty) env.description].join('\n')),
     trailing: Row(
-      spacing: TRSpacing.small,
+      spacing: TRLayoutGap.action,
       mainAxisSize: MainAxisSize.min,
       children: [
         Semantics(
@@ -298,7 +299,7 @@ TRNavigationRow _environmentRow(
         ),
         if (busy)
           TRIconButton(
-            appearance: TRAppearance.ghost,
+            appearance: AppAction.auxiliary,
             icon: const Icon(LucideIcons.ellipsis),
             label: context.l10n.environmentActions(env.displayName),
             loading: true,
@@ -353,12 +354,9 @@ class _EditEnvironmentState extends State<_EditEnvironment> {
     final valid = nameLength > 0 && nameLength <= 80 && length <= 1000;
     return AppEditor(
       title: Text(l.environmentEdit),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.medium,
+      content: TRFlowColumn.group(
         children: [
-          TRText(l.environmentPurposeHint, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+          AppText.support(l.environmentPurposeHint),
           TRSettingsForm(
             children: [
               TRTextField(
@@ -370,7 +368,7 @@ class _EditEnvironmentState extends State<_EditEnvironment> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TRText('${l.environmentDescription} ($length/1000)', variant: TRTextVariant.label),
+                  AppText.label('${l.environmentDescription} ($length/1000)'),
                   TRTextarea(
                     name: l.environmentDescription,
                     initialValue: widget.env.description,
@@ -386,7 +384,7 @@ class _EditEnvironmentState extends State<_EditEnvironment> {
 
       changed: name != widget.env.displayName || description != widget.env.description,
       primaryAction: TRButton(
-        intent: TRIntent.primary,
+        intent: AppAction.commit,
         onPressed:
             valid && (name.trim() != widget.env.displayName || description.trim() != widget.env.description)
             ? () => Navigator.pop(context, (name.trim(), description.trim()))
@@ -451,7 +449,7 @@ class _CreateDialogState extends State<_CreateDialog> {
       ),
       fields: {_name: ''},
       primaryAction: TRButton(
-        intent: TRIntent.primary,
+        intent: AppAction.commit,
         onPressed: _submit,
         child: Text(context.l10n.environmentsAdd),
       ),
@@ -472,18 +470,15 @@ class _PairingDialog extends StatelessWidget {
     final command = 'ENVD_HUB_URL=$host ENVD_NAME=$env ENVD_TOKEN=$token envd';
     final title = Text(context.l10n.environmentsConnectYourComputer);
     final done = TRButton(
-      intent: TRIntent.primary,
+      intent: AppAction.commit,
       onPressed: () => Navigator.pop(context),
       child: Text(context.l10n.chatDone),
     );
-    final content = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      spacing: TRSpacing.medium,
+    final content = TRFlowColumn.group(
       children: [
         TRText(context.l10n.environmentsRunThisOnTheComputerTheToken),
         CodeBlock(text: command, language: 'bash'),
-        TRText(context.l10n.environmentsFullShell, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+        AppText.support(context.l10n.environmentsFullShell),
       ],
     );
     if (inline) return TREditor(title: title, content: content, primaryAction: done);
@@ -491,10 +486,10 @@ class _PairingDialog extends StatelessWidget {
       title: title,
       content: content,
       actions: Wrap(
-        spacing: TRSpacing.small,
+        spacing: TRLayoutGap.action,
         children: [
           TRButton(
-            appearance: TRAppearance.outline,
+            appearance: AppAction.alternative,
             onPressed: () => Clipboard.setData(ClipboardData(text: command)),
             leading: const Icon(LucideIcons.copy),
             child: Text(context.l10n.commonCopy),

@@ -1,13 +1,18 @@
+import '../action_roles.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../control_sizes.dart';
 import '../l10n/localization.dart';
 import '../pages/settings_page.dart';
+import '../product_layout.dart';
 import '../router.dart';
 import '../session.dart';
+import '../text_roles.dart';
 import 'demo_files.dart';
 import 'demo_session.dart';
 import 'controls.dart';
@@ -105,15 +110,36 @@ class Scenario {
     Scenario('auth.setup', Routes.setup, (l) => l.setupWelcome, AppStage.setup),
     Scenario('auth.login', Routes.login, (l) => l.authSignIn, AppStage.login),
     Scenario('auth.loading', Routes.loading, (l) => l.demoLoading, AppStage.loading),
+    Scenario(
+      'settings.subagents.error',
+      Routes.settingsCategory(SettingsCategory.subagents),
+      (l) => '${l.settingsSubagents} · ${l.demoError}',
+    ),
     Scenario('settings.search', Routes.settingsSearch, (l) => l.settingsSearch),
     Scenario('settings.notes.browse', Routes.notes, (l) => l.manageNotes),
     Scenario('settings.files.browse', Routes.files, (l) => l.manageFiles),
     Scenario('settings.scheduled-tasks.browse', Routes.schedules, (l) => l.schedulesTitle),
+    Scenario(
+      'settings.scheduled-tasks.detail',
+      Routes.schedule('item-0'),
+      (l) => '${l.schedulesTitle} · ${l.schedulesHistory}',
+    ),
+    Scenario(
+      'settings.scheduled-tasks.edit',
+      '${Routes.schedule('item-0')}/edit',
+      (l) => '${l.schedulesTitle} · ${l.commonEdit}',
+    ),
+    Scenario(
+      'settings.scheduled-tasks.duplicate',
+      '${Routes.schedule('item-0')}/duplicate',
+      (l) => '${l.schedulesTitle} · ${l.commonDuplicate}',
+    ),
     Scenario('settings.archive.browse', Routes.viewer(SettingsCategory.archive), (l) => l.manageArchive),
     for (final category in SettingsCategory.destinations)
       if (category != SettingsCategory.environments)
         Scenario('settings.${category.slug}', Routes.settingsCategory(category), category.label),
     for (final category in [
+      SettingsCategory.model,
       SettingsCategory.notes,
       SettingsCategory.vault,
       SettingsCategory.skills,
@@ -254,8 +280,9 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
       (s) =>
           q.isEmpty ? s.group == group : '${groups[s.group]} ${s.label(l)} ${s.id}'.toLowerCase().contains(q),
     );
-    return Column(
-      spacing: TRSpacing.small,
+    return TRFlowColumn.related(
+      mainAxisSize: MainAxisSize.max,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         TRTextField(
           controller: search,
@@ -267,17 +294,17 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
           SizedBox(
             width: double.infinity,
             child: Wrap(
-              spacing: TRSpacing.extraSmall,
-              runSpacing: TRSpacing.extraSmall,
+              spacing: TRLayoutGap.toolbar,
+              runSpacing: TRLayoutGap.toolbar,
               alignment: WrapAlignment.spaceBetween,
               children: [
                 for (final e in groups.entries)
                   Semantics(
                     selected: e.key == group,
                     child: TRButton(
-                      uiSize: TRUiSize.md,
-                      intent: e.key == group ? TRIntent.primary : TRIntent.neutral,
-                      appearance: e.key == group ? TRAppearance.solid : TRAppearance.ghost,
+                      uiSize: UnumSize.desktopChrome,
+                      intent: AppAction.choice(e.key == group, navigation: true).intent,
+                      appearance: AppAction.choice(e.key == group, navigation: true).appearance,
                       onPressed: () => setState(() => group = e.key),
                       child: Text(e.value),
                     ),
@@ -322,9 +349,8 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
     };
     return ListView(
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.medium,
+        TRFlowColumn.group(
+          mainAxisSize: MainAxisSize.max,
           children: [
             if (failed) TRText(l.commonSomethingWentWrong),
             if (view == _View.save) ...[
@@ -336,7 +362,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                 onChanged: (_) => setState(() {}),
               ),
               TRButton(
-                intent: TRIntent.primary,
+                intent: AppAction.commit,
                 onPressed: busy || key.isEmpty || taken || saved == null
                     ? null
                     : () => updateSaved({...saved!, key: Uri(queryParameters: widget.backend.parameters)}),
@@ -349,7 +375,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                 child: Text(l.demoSaveCurrent),
               ),
               if (entries.isEmpty)
-                TRText(l.demoNoSaved, color: TRTextColor.muted)
+                AppText.secondary(l.demoNoSaved)
               else
                 TRNavigationGroup(
                   children: [
@@ -397,11 +423,12 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
           builder: (context, box) {
             // Preserve room for the search field and results when the keyboard opens.
             final compact = box.maxHeight < TRMeasurements.measureXl;
-            return Column(
-              spacing: TRSpacing.small,
+            return TRFlowColumn.related(
+              mainAxisSize: MainAxisSize.max,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Row(
-                  spacing: TRSpacing.extraSmall,
+                  spacing: TRLayoutGap.toolbar,
                   children: [
                     if (view != _View.browse)
                       TRIconButton(
@@ -409,14 +436,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                         icon: const Icon(LucideIcons.arrowLeft),
                         onPressed: () => show(view == _View.save ? _View.saved : _View.browse),
                       ),
-                    Expanded(
-                      child: TRText(
-                        title,
-                        variant: TRTextVariant.headingSm,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                    Expanded(child: AppText.paneTitle(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
                     if (view == _View.browse)
                       TRIconButton(
                         label: l.demoSaved,
@@ -428,7 +448,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                 ),
                 if (!compact)
                   Row(
-                    spacing: TRSpacing.extraSmall,
+                    spacing: TRLayoutGap.toolbar,
                     children: [
                       TRIconButton(
                         label: l.demoPrevious,
@@ -452,7 +472,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                   ),
                 if (!compact && view == _View.browse)
                   Row(
-                    spacing: TRSpacing.small,
+                    spacing: TRLayoutGap.inline,
                     children: [
                       Expanded(child: LanguagePicker(compact: true)),
                       TRIconButton(
@@ -492,10 +512,10 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                     width: double.infinity,
                     child: Wrap(
                       alignment: WrapAlignment.spaceBetween,
-                      runSpacing: TRSpacing.small,
+                      runSpacing: TRLayoutGap.action,
                       children: [
                         TRButton(
-                          appearance: TRAppearance.ghost,
+                          appearance: AppAction.auxiliary,
                           onPressed: widget.exit,
                           child: Text(l.demoExit),
                         ),
@@ -533,7 +553,7 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onLongPress: toggle,
-              child: const SizedBox(width: TRSpacing.extraLarge, height: TRMeasurements.measureSm),
+              child: const SizedBox(width: ProductLayout.demoTriggerWidth, height: TRMeasurements.measureSm),
             ),
           ),
         if (ready && !hidden)
@@ -541,10 +561,12 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
             child: open
                 ? panel(context)
                 : Padding(
-                    padding: MediaQuery.viewInsetsOf(context) + const EdgeInsets.all(TRSpacing.small),
+                    padding:
+                        MediaQuery.viewInsetsOf(context) +
+                        const EdgeInsets.all(ProductLayout.demoLauncherInset),
                     child: LayoutBuilder(
                       builder: (context, box) {
-                        final side = TRControlMetrics.heightOf(TRUiSize.xl);
+                        final side = TRControlMetrics.heightOf(UnumSize.touch);
                         final pos = widget.session.launcher;
                         double move(double value, double delta, double extent) =>
                             extent <= side ? value : (value + 2 * delta / (extent - side)).clamp(-1.0, 1.0);
@@ -562,8 +584,8 @@ class _DemoPanelState extends State<DemoPanel> with WidgetsBindingObserver {
                             },
                             child: TRSurface.overlay(
                               child: TRIconButton(
-                                uiSize: TRUiSize.xl,
-                                intent: TRIntent.primary,
+                                uiSize: UnumSize.touch,
+                                intent: AppAction.commit,
                                 label: context.l10n.demoTitle,
                                 icon: const Icon(LucideIcons.panelsTopLeft),
                                 onPressed: toggle,

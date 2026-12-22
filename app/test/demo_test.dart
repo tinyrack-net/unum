@@ -56,6 +56,77 @@ void main() {
     expect(tester.testTextInput.isVisible, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  test('chat.new browses and creates projects in a session-local workspace', () async {
+    final scenario = Scenario.find('chat.new')!;
+    final s = scenario.create();
+    addTearDown(s.dispose);
+    final env = (await s.api.envs()).first;
+    expect(env.name, 'sandbox-1');
+    expect(env.state, 'connected');
+    expect(env.createDir, isTrue);
+    expect(await s.api.envDirs(env.name, '/'), ['workspace']);
+    expect(await s.api.envDirs(env.name, '/workspace'), ['docs', 'unum']);
+    final existing = await s.createProject(name: 'Docs', env: env.name, path: '/workspace/docs');
+    final project = await s.createProject(
+      name: 'Draft',
+      env: env.name,
+      path: '/workspace',
+      createFolder: true,
+    );
+    expect(project.path, '/workspace/Draft');
+    expect(await s.api.envDirs(env.name, '/workspace'), contains('Draft'));
+    expect(await s.api.envDirs(env.name, project.path), isEmpty);
+    expect((await s.api.searchDirs(env.name, 'draft', false, null)).paths, [project.path]);
+    expect((await s.api.projects()).map((p) => p.id), [existing.id, project.id]);
+    expect((await s.api.search('Draft', scope: 'project')).items.single.id, project.id);
+    await expectLater(
+      s.createProject(name: 'Draft', env: env.name, path: '/workspace', createFolder: true),
+      throwsA(isA<ApiException>()),
+    );
+    final fresh = scenario.create();
+    addTearDown(fresh.dispose);
+    expect(await fresh.api.projects(), isEmpty);
+    expect(await fresh.api.envDirs(env.name, '/workspace'), isNot(contains('Draft')));
+  });
+  test('schedule history is stable and paginated per task', () async {
+    final s = Scenario.find('settings.scheduled-tasks.detail')!.create();
+    addTearDown(s.dispose);
+    final tasks = (await s.api.schedules()).tasks;
+    final first = await s.api.scheduleHistory(tasks.first.id, 0);
+    expect(first, hasLength(30));
+    expect(first.first.state, tasks.first.last);
+    expect(first.first.conversation, 'demo');
+    expect(first.any((run) => run.manual), isTrue);
+    final rest = await s.api.scheduleHistory(tasks.first.id, first.length);
+    expect(rest, hasLength(2));
+    expect(rest.first.at, lessThan(first.last.at));
+    expect(await s.api.scheduleHistory(tasks.first.id, first.length + rest.length), isEmpty);
+    expect((await s.api.scheduleHistory(tasks.first.id, 0)).first.at, first.first.at);
+    expect((await s.api.scheduleHistory(tasks[1].id, 0)).first.state, 'failed');
+    await expectLater(s.api.scheduleHistory('missing', 0), throwsA(isA<ApiException>()));
+  });
+  for (final mode in ['detail', 'edit', 'duplicate']) {
+    testWidgets('schedule $mode cold link opens the requested task', (tester) async {
+      final scenario = Scenario.fromUri(Uri.parse('/?demo=settings.scheduled-tasks.$mode'))!;
+      final live = _OfflineSession();
+      final locale = LocaleController(await SharedPreferences.getInstance());
+      addTearDown(live.dispose);
+      addTearDown(locale.dispose);
+      await tester.pumpWidget(DemoHost.preview(session: live, locale: locale, initial: scenario));
+      await tester.pumpAndSettle();
+      if (mode == 'detail') {
+        expect(find.text('Review the daily report.'), findsOneWidget);
+        expect(find.byType(TRDisclosureRow), findsWidgets);
+      } else {
+        final name = mode == 'edit' ? 'Daily review 1' : currentMessages.scheduleCopy('Daily review 1');
+        final values = tester
+            .widgetList<EditableText>(find.byType(EditableText))
+            .map((e) => e.controller.text);
+        expect(values, containsAll([name, 'Review the daily report.']));
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
   test('demo scenario manifest', () {
     final ids = Scenario.all.map((s) => s.id).toList();
     expect(ids.toSet(), hasLength(ids.length));

@@ -1,3 +1,4 @@
+import '../action_roles.dart';
 import '../queries.dart';
 
 import 'dart:async';
@@ -115,7 +116,7 @@ class _ModelSelectState extends State<ModelSelect> {
                 TRIconButton(
                   label: label,
                   icon: const Icon(LucideIcons.cpu),
-                  appearance: TRAppearance.ghost,
+                  appearance: AppAction.auxiliary,
                   onPressed: null,
                 ),
               )
@@ -131,12 +132,12 @@ class _ModelSelectState extends State<ModelSelect> {
         return TRIconButton(
           label: '${l.modelFailed} · ${l.routerRetry}',
           icon: const Icon(LucideIcons.refreshCw),
-          appearance: TRAppearance.ghost,
+          appearance: AppAction.auxiliary,
           onPressed: widget.enabled ? _reload : null,
         );
       }
       return TRButton(
-        appearance: TRAppearance.outline,
+        appearance: AppAction.retry,
         onPressed: _reload,
         child: Text('${l.modelFailed} · ${l.routerRetry}'),
       );
@@ -193,7 +194,7 @@ class _ModelSelectState extends State<ModelSelect> {
     final retry = TRIconButton(
       label: '${l.modelFailed} · ${l.routerRetry}',
       icon: const Icon(LucideIcons.refreshCw),
-      appearance: TRAppearance.ghost,
+      appearance: AppAction.auxiliary,
       onPressed: widget.enabled ? _reload : null,
     );
     if (!widget.compact) {
@@ -209,6 +210,6 @@ class _ModelSelectState extends State<ModelSelect> {
         ],
       );
     }
-    return Row(mainAxisSize: MainAxisSize.min, spacing: TRSpacing.extraSmall, children: [retry, select]);
+    return Row(mainAxisSize: MainAxisSize.min, spacing: TRLayoutGap.toolbar, children: [retry, select]);
   }
 }

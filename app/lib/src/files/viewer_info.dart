@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'dart:async';
 
 import 'package:go_router/go_router.dart';
@@ -138,10 +140,8 @@ Future<bool> showViewerInfo(
       );
     },
   );
-  Widget actions(BuildContext c) => Wrap(
+  Widget actions(BuildContext c) => TRActionGroup(
     alignment: WrapAlignment.end,
-    spacing: TRSpacing.small,
-    runSpacing: TRSpacing.small,
     children: [
       if (canOpen)
         TRButton(
@@ -149,7 +149,7 @@ Future<bool> showViewerInfo(
           onPressed: () => Navigator.pop(c, true),
           child: Text(l.viewerOpen),
         ),
-      TRButton(appearance: TRAppearance.ghost, onPressed: () => Navigator.pop(c), child: Text(l.windowClose)),
+      TRButton(appearance: AppAction.cancel, onPressed: () => Navigator.pop(c), child: Text(l.windowClose)),
     ],
   );
   final title = Text(l.viewerFileInfo);

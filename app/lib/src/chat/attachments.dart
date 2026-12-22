@@ -6,15 +6,15 @@ import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
-
-import '../files/thumbnail.dart';
-import '../files/viewer.dart';
-import '../files/preview.dart' show languages;
-
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
+import '../files/thumbnail.dart';
+import '../files/viewer.dart';
+import '../files/preview.dart' show languages;
 import '../l10n/localization.dart';
+import '../text_roles.dart';
+import 'chat_layout.dart';
 
 String screenshotName(String extension) => 'screenshot-${DateTime.now().microsecondsSinceEpoch}.$extension';
 
@@ -355,7 +355,7 @@ class _AttachmentGridState extends State<AttachmentGrid> {
   ({double width, int columns}) _layout(double width) {
     final count = widget.files.length;
     if (count == 1) return (width: math.min(width, TRMeasurements.measureMd), columns: 1);
-    const gap = TRSpacing.small;
+    const gap = ChatLayout.attachmentGridGap;
     const minWidth = TRMeasurements.measureMd / 2;
     final capacity = ((width + gap) ~/ (minWidth + gap)).clamp(1, count);
     final rows = (count / capacity).ceil();
@@ -379,12 +379,12 @@ class _AttachmentGridState extends State<AttachmentGrid> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: end ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          spacing: TRSpacing.small,
+          spacing: ChatLayout.attachmentGridGap,
           children: [
             for (var i = 0; i < widget.files.length; i += columns)
               Row(
                 mainAxisSize: MainAxisSize.min,
-                spacing: TRSpacing.small,
+                spacing: ChatLayout.attachmentGridGap,
                 children: [
                   for (final file in widget.files.skip(i).take(columns))
                     SizedBox(
@@ -467,10 +467,10 @@ class _AttachmentTileState extends State<_AttachmentTile> {
             if (!image || status != null)
               Padding(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: TRSpacing.small,
-                  vertical: TRSpacing.extraSmall,
+                  horizontal: TRLayoutGap.inline,
+                  vertical: TRLayoutGap.caption,
                 ),
-                child: TRText(status ?? file.name, variant: TRTextVariant.caption, truncate: true),
+                child: AppText.tag(status ?? file.name, truncate: true),
               ),
           ],
         ),

@@ -1,12 +1,16 @@
+import '../action_roles.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../command_lane.dart';
 import '../core_client.dart';
 import '../editor.dart';
 import '../session.dart';
 import '../settings_framework.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 import '../loading.dart';
 import 'provider_headers.dart';
@@ -27,7 +31,7 @@ class ProviderDialog extends StatefulWidget {
   State<ProviderDialog> createState() => _ProviderDialogState();
 }
 
-class _ProviderDialogState extends State<ProviderDialog> {
+class _ProviderDialogState extends State<ProviderDialog> with CommandLane {
   LlmProviderView? get saved => widget.provider;
   // A server upgrade can retire a preset without removing its saved providers.
   late final presets = [
@@ -43,7 +47,13 @@ class _ProviderDialogState extends State<ProviderDialog> {
   late final model = TextEditingController(text: saved?.model);
   final keyField = TextEditingController();
   final headers = <ProviderHeader>[];
-  bool busy = false, loading = false;
+  static const _mutation = 'mutation';
+  static const _lookup = 'models';
+  bool _closing = false;
+  int _modelGeneration = 0;
+  bool get busy => _closing || commandActive(_mutation);
+  bool get loading => commandActive(_lookup);
+  bool get canLoad => saved != null && !replacing && !urlChanged;
   String? error;
   List<String> models = [];
   bool get hasKey => saved != null && saved!.keySource != 'none';
@@ -79,42 +89,65 @@ class _ProviderDialogState extends State<ProviderDialog> {
     });
   }
 
+  void _credentialsChanged() {
+    _modelGeneration++;
+    models = [];
+    error = null;
+  }
+
   Future<void> load() async {
-    setState(() {
-      loading = true;
-      error = null;
-    });
-    try {
-      final result = await widget.session.queries.fetch(widget.session.queries.models(saved!.id));
-      if (!mounted) return;
-      setState(() {
-        models = result.toSet().toList();
-        if (models.isEmpty) error = context.l10n.providerNoModels;
-      });
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-      } else if (mounted) {
-        setState(() => error = context.l10n.providerListFailed);
-      }
-    } finally {
-      if (mounted) setState(() => loading = false);
-    }
-  }
-
-  Future<void> remove() async {
-    final provider = saved!;
-    final ok = await confirmSettingsDanger(
-      context,
-      title: context.l10n.mcpRemovePrompt(provider.name),
-      action: context.l10n.commonRemove,
-      description: context.l10n.providerRemoveHint,
+    if (!mounted || busy || !canLoad) return;
+    await runCommand(
+      () async {
+        final generation = _modelGeneration;
+        final session = widget.session;
+        bool current() => mounted && generation == _modelGeneration && canLoad;
+        try {
+          final result = await session.queries.fetch(session.queries.models(saved!.id));
+          if (!current()) return;
+          setState(() {
+            models = result.toSet().toList();
+            if (models.isEmpty) error = context.l10n.providerNoModels;
+          });
+        } on ApiException catch (e) {
+          if (e.unauthorized) {
+            await session.unauthorized();
+          } else if (current()) {
+            setState(() => error = context.l10n.providerListFailed);
+          }
+        }
+      },
+      key: _lookup,
+      onStart: () => error = null,
     );
-    if (mounted && ok) await submit(() => widget.session.api.deleteProvider(provider.id));
   }
 
-  Future<void> save() async {
-    if (busy) return;
+  Future<void> _mutate(Future<void> Function() task, {Future<bool> Function()? confirm}) async {
+    if (_closing) return;
+    await runCommand(
+      task,
+      key: _mutation,
+      confirm: confirm,
+      onStart: () {
+        _modelGeneration++;
+      },
+    );
+  }
+
+  Future<void> remove() {
+    final provider = saved!;
+    return _mutate(
+      () => submit(() => widget.session.api.deleteProvider(provider.id)),
+      confirm: () => confirmSettingsDanger(
+        context,
+        title: context.l10n.mcpRemovePrompt(provider.name),
+        action: context.l10n.commonRemove,
+        description: context.l10n.providerRemoveHint,
+      ),
+    );
+  }
+
+  Future<void> save() => _mutate(() async {
     if ([name, url, model].any((c) => c.text.trim().isEmpty)) {
       setState(() => error = context.l10n.providerRequired);
       return;
@@ -141,36 +174,29 @@ class _ProviderDialogState extends State<ProviderDialog> {
       headers: values,
     );
     await submit(() => widget.session.api.saveProvider(input, id: saved?.id));
-  }
+  });
 
   Future<void> submit(Future<LlmProviders> Function() action) async {
-    setState(() {
-      busy = true;
-      error = null;
-    });
+    setState(() => error = null);
     try {
       final result = await action();
-      if (mounted) Navigator.pop(context, result);
+      if (!mounted) return;
+      _closing = true;
+      Navigator.pop(context, result);
     } on ApiException catch (e) {
       if (e.unauthorized) {
         await widget.session.unauthorized();
       } else if (mounted) {
         setState(() => error = e.message);
       }
-    } finally {
-      if (mounted) setState(() => busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final canLoad = saved != null && !replacing && !urlChanged;
     return AppEditor(
       title: Text(saved == null ? context.l10n.providerAdd : context.l10n.providerEdit),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.large,
+      content: TRFlowColumn.sections(
         children: [
           TRSettingsForm(
             children: [
@@ -190,12 +216,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
                   ],
                   onValueChange: changePreset,
                 ),
-              if (preset.id == 'opencode-go')
-                TRText(
-                  context.l10n.providerSessionHeader,
-                  variant: TRTextVariant.bodySm,
-                  color: TRTextColor.muted,
-                ),
+              if (preset.id == 'opencode-go') AppText.support(context.l10n.providerSessionHeader),
               TRTextField(
                 label: context.l10n.providerName,
                 controller: name,
@@ -213,8 +234,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.next,
                 onChanged: (_) => setState(() {
-                  error = null;
-                  models = [];
+                  _credentialsChanged();
                   keyField.clear();
                   for (final h in headers) {
                     h.value.clear();
@@ -224,7 +244,7 @@ class _ProviderDialogState extends State<ProviderDialog> {
               TRTextField(
                 label: context.l10n.modelKey,
                 controller: keyField,
-                onChanged: (_) => setState(() => error = null),
+                onChanged: (_) => setState(_credentialsChanged),
                 textInputAction: TextInputAction.next,
                 enabled: !busy,
                 obscureText: true,
@@ -235,24 +255,21 @@ class _ProviderDialogState extends State<ProviderDialog> {
                   _ => context.l10n.providerBearer,
                 },
               ),
-              if (hasKey)
-                TRText(context.l10n.providerKeeping, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+              if (hasKey) AppText.support(context.l10n.providerKeeping),
               if (hasSecrets && (saved!.headerNames.isNotEmpty || headers.isNotEmpty))
-                TRText(
+                AppText.support(
                   context.l10n.providerSecretsWarning(
                     [if (hasKey) context.l10n.modelKey, ...saved!.headerNames].join(', '),
                   ),
-                  variant: TRTextVariant.bodySm,
-                  color: TRTextColor.muted,
                 ),
-              ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(() => error = null)),
+              ProviderHeaders(headers: headers, busy: busy, onChanged: () => setState(_credentialsChanged)),
             ],
           ),
           TRSettingsForm(
             children: [
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
-                spacing: TRSpacing.small,
+                spacing: TRLayoutGap.inline,
                 children: [
                   Expanded(
                     child: TRTextField(
@@ -291,8 +308,8 @@ class _ProviderDialogState extends State<ProviderDialog> {
           ),
           if (widget.canRemove)
             TRButton(
-              intent: TRIntent.danger,
-              appearance: TRAppearance.outline,
+              intent: AppAction.destructive,
+              appearance: AppAction.editorRemoval,
               onPressed: busy ? null : remove,
               child: Text(context.l10n.commonRemove),
             ),
@@ -309,8 +326,8 @@ class _ProviderDialogState extends State<ProviderDialog> {
         keyField: '',
       },
       primaryAction: TRButton(
-        intent: TRIntent.primary,
-        loading: busy,
+        intent: AppAction.commit,
+        loading: commandRunning(_mutation),
         onPressed: busy ? null : save,
         child: Text(saved == null ? context.l10n.environmentsAdd : context.l10n.settingsSaveChanges),
       ),

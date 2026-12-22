@@ -102,11 +102,13 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
         builder: (c, update) {
           final title = name.trim();
           final text = description.trim();
+          final appearanceChanged = icon != item.icon || color != item.color;
           final valid =
               _validTitle(title) &&
               _validDescription(text) &&
-              (title != item.title || text != item.description || icon != item.icon || color != item.color);
-          return TRDialog(
+              (title != item.title || text != item.description || appearanceChanged);
+          return AppEditor(
+            changed: name != item.title || description != item.description || appearanceChanged,
             title: Text(l.capsuleEditInfo),
             content: TRSettingsForm(
               children: [
@@ -164,14 +166,10 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
                 ),
               ],
             ),
-            actions: _actions(
-              c,
-              l.commonCancel,
-              TRButton(
-                intent: TRIntent.primary,
-                onPressed: valid ? () => Navigator.pop(c, true) : null,
-                child: Text(l.commonSave),
-              ),
+            primaryAction: TRButton(
+              intent: AppAction.commit,
+              onPressed: valid ? () => Navigator.pop(c, true) : null,
+              child: Text(l.commonSave),
             ),
           );
         },
@@ -202,7 +200,8 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
             if (valid) Navigator.pop(c, name.trim());
           }
 
-          return TRDialog(
+          return AppEditor(
+            changed: name != item.title,
             title: Text(l.capsuleDuplicate),
             content: TRSettingsForm(
               children: [
@@ -216,14 +215,10 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
                 ),
               ],
             ),
-            actions: _actions(
-              c,
-              l.commonCancel,
-              TRButton(
-                intent: TRIntent.primary,
-                onPressed: valid ? submit : null,
-                child: Text(l.commonDuplicate),
-              ),
+            primaryAction: TRButton(
+              intent: AppAction.commit,
+              onPressed: valid ? submit : null,
+              child: Text(l.commonDuplicate),
             ),
           );
         },
@@ -391,16 +386,6 @@ Future<XFile?> _pickPodSource() => openFile(
   ],
 );
 
-Widget _actions(BuildContext context, String dismiss, Widget? primary) => Wrap(
-  alignment: WrapAlignment.end,
-  spacing: TRSpacing.small,
-  runSpacing: TRSpacing.small,
-  children: [
-    TRButton(appearance: TRAppearance.ghost, onPressed: () => Navigator.pop(context), child: Text(dismiss)),
-    ?primary,
-  ],
-);
-
 class _SourceHistory extends StatefulWidget {
   const _SourceHistory({required this.session, required this.item, required this.currentOnly});
   final bool currentOnly;
@@ -410,7 +395,7 @@ class _SourceHistory extends StatefulWidget {
   State<_SourceHistory> createState() => _SourceHistoryState();
 }
 
-class _SourceHistoryState extends State<_SourceHistory> with SettingsAsyncAction {
+class _SourceHistoryState extends State<_SourceHistory> with CommandLane, SettingsAsyncAction {
   @override
   AppSession get actionSession => widget.session;
   List<PodVersion>? versions;
@@ -519,7 +504,7 @@ class _SourceHistoryState extends State<_SourceHistory> with SettingsAsyncAction
                 },
               ),
             TRButton(
-              appearance: TRAppearance.outline,
+              appearance: AppAction.alternative,
               onPressed: () {
                 Map<String, String> files(PodSource value) =>
                     value.code == null ? value.files : {'view.js': value.code!};
@@ -540,12 +525,17 @@ class _SourceHistoryState extends State<_SourceHistory> with SettingsAsyncAction
           ],
         ],
       ),
-      actions: _actions(
-        context,
-        l.windowClose,
-        !widget.currentOnly && !stale && data != null && revision != current
-            ? TRButton(onPressed: busy ? null : restore, child: Text(l.capsuleRestore))
-            : null,
+      actions: TRActionGroup(
+        alignment: WrapAlignment.end,
+        children: [
+          TRButton(
+            appearance: AppAction.cancel,
+            onPressed: () => Navigator.pop(context),
+            child: Text(l.windowClose),
+          ),
+          if (!widget.currentOnly && !stale && data != null && revision != current)
+            TRButton(onPressed: busy ? null : restore, child: Text(l.capsuleRestore)),
+        ],
       ),
     );
   }

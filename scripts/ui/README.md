@@ -160,3 +160,152 @@ conditional builders manually. When adding a collection, update the file
 inventory and add a rendered state test. Check partial reads with
 `scripts/capture env.default env.hosts-error`: the latter fails only the
 host lookup, leaving the environment list and a read-only Retry visible.
+
+### Shared creation and editor dismissal
+
+Create one `CollectionCreate(label, invoke)` per screen and pass it to
+`Collection(create: create)`. Use `create.empty(...)` for the first item;
+pass a null callback to disable both controls. `SettingsEmptyState.clearFilters`
+is for clearing search/scope instead. The generic action constructor is private.
+Add a demo empty scene to the identity matrix in `ui_contracts_test.dart`.
+Both architecture and rendered contracts run for changes to pages or the
+settings framework.
+
+For metadata dialogs, use `AppEditor` and track the original draft separately
+from whether it can be saved. A modified but invalid draft still needs discard
+confirmation. To exercise project dismissal in `chat.new`, open Add project →
+New folder, enter a name and press Escape. The demo folder tree is in memory;
+no environment connection is used.
+
+`flutter:settings_architecture` also checks editor ownership in page code:
+
+- UI-E01: an `AppEditor` must track actual opening values through `fields`
+  or a nonconstant `changed` expression. Compare raw draft values even when
+  validation fails; trimming and validation belong to submission.
+- UI-E02: use `AppEditor` instead of placing a `TRTextField` or `TRTextarea`
+  inside a plain `TRDialog`. An ephemeral `TRTextField` explicitly marked
+  `TextInputAction.search` filters content and does not own a saved draft.
+
+The syntax pass cannot follow extracted widgets, prove that all fields are
+tracked, or verify that a search field is really a filter. Test dismissal
+with a changed, invalid, and reverted draft. Verify that cancelling discard
+retains input and closing a clean dialog does not prompt.
+
+### Foreground reads and destructive actions
+
+For a single-lane `SettingsAsyncAction`, use `runRead` and `retryRead` for a
+repeatable read. `run` clears the retry and never stores its task. A command
+followed by a refresh is still a command: do not wrap the pair in `runRead`.
+Separate background readers must keep their generation and draft checks;
+call `readFailed` inside `setState` only for the current read. Use
+`settings.subagents.error` for a one-shot demo error followed by recovery.
+
+`confirmSettingsDanger` and `confirmDiscard` share one prompt implementation.
+Concurrent callers do not inherit an approval, and each prompt accepts only
+one answer. Callers still guard their own resource through completion (e.g.
+provider removal excludes save). Never replay a mutation from page retry.
+
+### Control vs visual sizes
+
+The only owner of explicit control sizes is `app/lib/src/control_sizes.dart`.
+Omit `uiSize` on normal controls. For a secondary action use
+`UnumSize.secondary(context)` (32 desktop / 48 comfortable). Drawer rows
+use `navigation` and `project` at the shell breakpoint. The composer/queue
+and search tabs have a nested toolbar role (32 desktop / 40 on phones).
+Base sizes are minimums for scaled text, not fixed outer constraints.
+
+Use `TRVisualSize.sm` for compact badges, status glyphs and spinners. The
+sidebar's 12px activity spinner is centered in a 32px menu slot. Never use
+a visual's size as a tap target. Spacing, typography and breakpoint tokens
+are not controls. Use `scripts/test flutter:control_size_policy` to check all
+of `app/lib`, including prefixed enums, values lookups, shorthand arguments
+and generated control metrics. No local opt-outs. Add rendered coverage for
+new roles, including loading/loaded and hover/touch behavior.
+
+### Ghost actions in framed surfaces
+
+Align resting labels and icon boxes with the surrounding content, not the
+outside of the button. Use the parent component's action slots (`TRDrawer`,
+`TRPopover`, dialogs, request cards and code blocks) or an aligned direct
+command in `TRSettingsForm`. Keep button padding symmetric and let the parent
+reserve clearance for the full keyboard ring; never compensate with local
+insets, transforms or smaller targets. `layout/row-action-padding` checks
+known compositions. For custom wrappers, measure ink, hit bounds, pointer
+feedback and keyboard focus separately. Test the closed, open and loading
+states. On Files → Filters verify Reset aligns with Direction and only Apply
+commits a new selection. On Account compare Revoke with the device menu.
+
+### Painted action vs touch target
+
+Use `TRChatRequestCard.actions` for a decision and its scope menu, with the
+fallback in `secondaryActions`. Framed slots size the button face separately
+from hit testing. Never replace an XL target with a smaller button to recover
+white space. Check `chat.approval` against the inner card edge and the end of
+the code preview, not just the button's widget box. Keep the paint centered in
+its target when busy, pressed or focused. Under text scaling, preserve complete
+labels before reducing button paint.
+
+### Product composition contracts
+
+Start with a page, section, divided list, or editor. For unframed content
+use `TRFlowColumn.sections`, `.group`, `.fields`, or `.related`. Use
+`TRActionGroup` for wrapping commands. Leave gaps to that parent. A custom
+row, sliver, or viewport can use `TRLayoutGap` by relationship. Do not pick a
+primitive by its current pixel value. The only primitive owners are
+`product_layout.dart`, `shell_layout.dart`, `chat/chat_layout.dart` and
+`files/file_layout.dart`. Share geometry with loading and scroll estimates.
+
+Use `AppText` for product copy; slot text inherits unless a role explicitly
+requires otherwise. Markdown and file HTML parsers also map document headings.
+Use `AppAction` for command emphasis. Keep the actual Tinyrack constructor,
+accessible label and typed callback visible to slot and interaction checks.
+A destructive request must stay destructive even if also sensitive. The
+visual policy never grants consent or decides whether to execute a command.
+
+`test/layout_policy_test.dart` checks these boundaries on every app library
+change. It also prints reference counts. Set `LAYOUT_POLICY_BASELINE_LIB`
+to another checkout's app/lib for a second record. Counts are syntactic uses,
+not numbers of screens, and include references inside policy owners.
+
+### Write and retry ownership
+
+Single-write credential editors use `EditorSubmission` with `AppEditor`.
+Use `submitAction` for the primary command and `submit` on the final field.
+Validate before dispatch. Keep cleanup specific to the credential type; the
+command must not store the payload or register a retry. `SettingsAsyncAction`
+separates `run` (writes) from `runRead` and `readFailed` (retryable reads).
+Use `retryRead` directly, and `canRetryRead` for extra guards such as search
+composition. Capture the query, selection and offset of a failed append;
+retry that page, not the whole list. Discard obsolete results and callbacks.
+
+
+### Command and collection contracts
+
+Use `CommandLane.runCommand` for single-flight work, not a second mutable
+busy flag. Default to one lane per page. Use stable resource IDs for
+independent commands and separate opaque keys for page-level options. Never
+use a secret in a key. `confirm` holds the reservation without starting the
+spinner. `commandActive` disables a key; `commandRunning` shows actual work.
+The result indicates admission, not domain success. No request is queued.
+
+Use `runThenRead(write, read)` for refresh after a mutation. Only the read
+can be retried. A partial batch may offer read-only reconciliation even if
+the first refresh succeeded. `ResourceActions` handles independent reads
+and per-key failures for MCP and skills. A stale section cannot overwrite a
+newer read, including its error. UI-A01 checks duplicate busy fields and
+UI-A02 rejects syntactically visible mutations in retryable callbacks.
+
+### Reproducible web comparisons
+
+```
+scripts/capture settings.scheduled-tasks.detail settings.scheduled-tasks.edit settings.scheduled-tasks.duplicate --clock-ms 1782900000000
+# Use the reviewed output directory from the previous run, not a fresh baseline.
+scripts/capture settings.scheduled-tasks.detail settings.scheduled-tasks.edit settings.scheduled-tasks.duplicate --clock-ms 1782900000000 --before out/captures/<reviewed> --check-pixels
+```
+
+This opt-in gate compares every RGB pixel. Match the browser, fonts and host
+time zone as well as the checked viewport, theme, capture mode and timestamp.
+The test clock fixes wall time, not animation frames. Use only stable scenes.
+Do not replace baselines automatically. Review manifest.json and the three
+panels (before, after, difference) on failure. Widget and watch modes are
+not interchangeable with profile Chromium.

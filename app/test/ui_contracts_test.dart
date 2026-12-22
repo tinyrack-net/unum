@@ -48,6 +48,53 @@ void main() {
     expect(captureScenario('settings.policy.loading'), isNull);
     expect(captureScenario('settings.mcp.empty.error'), isNull);
   });
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('stop-all target follows other secondary actions at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.reset);
+      await mount(t, 'chat.agents');
+      Finder action(String label) =>
+          find.byWidgetPredicate((w) => w is TRIconButton && w.label == label).first;
+      final stop = t.getSize(action('Stop all agents'));
+      expect(stop, Size.square(width == 390 ? 48 : 32));
+      expect(stop, t.getSize(action('Copy message')));
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  for (final width in [320.0, 390.0, 1280.0]) {
+    testWidgets('approval face clears the preview and card without reducing the target at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.reset);
+      await mount(t, 'chat.approval');
+      final request = find.byType(TRChatRequestCard);
+      final box = t.getRect(find.descendant(of: request, matching: find.byType(DecoratedBox)).first);
+      final code = t.getRect(find.descendant(of: request, matching: find.byType(TRCodeBlock)).first);
+      final action = find.widgetWithText(TRButton, 'Allow once');
+      final target = t.getRect(action);
+      final face = t.getRect(
+        find
+            .descendant(
+              of: action,
+              matching: find.byWidgetPredicate(
+                (w) => w is AnimatedContainer && w.decoration is BoxDecoration,
+              ),
+            )
+            .first,
+      );
+      final menu = t.getRect(find.descendant(of: request, matching: find.byType(TRMenu)).last);
+      expect(target.height, width < 600 ? 48 : 40);
+      expect(face.height, width < 600 ? 40 : 32);
+      expect(face.center, target.center);
+      expect(face.center.dy, closeTo(menu.center.dy, .5));
+      final deny = t.getRect(find.widgetWithText(TRButton, 'Deny'));
+      expect(deny.top - code.bottom, closeTo(TRSpacing.medium, .5));
+      expect(box.bottom - TRControlMetrics.borderWidth - face.bottom, closeTo(TRSpacing.large, .5));
+      if (deny.top == target.top) expect(face.top - code.bottom, closeTo(TRSpacing.large, .5));
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
   for (final entry in patterns.entries) {
     final id = entry.key == SettingsCategory.environments ? 'env.default' : 'settings.${entry.key.slug}';
     testWidgets('$id renders its registered pattern', (tester) async {
@@ -89,7 +136,15 @@ void main() {
     expect(find.text('Retry'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
-  for (final id in ['settings.scheduled-tasks.empty', 'settings.capsules.empty']) {
+  for (final id in [
+    'settings.scheduled-tasks.empty',
+    'settings.capsules.empty',
+    'settings.notes.empty',
+    'settings.mcp.empty',
+    'settings.skills.empty',
+    'env.empty',
+    'settings.model.empty',
+  ]) {
     testWidgets('$id uses the same create action in the header and empty state', (tester) async {
       await mount(tester, id);
       final page = tester.widget<SettingsPage>(find.byType(SettingsPage));

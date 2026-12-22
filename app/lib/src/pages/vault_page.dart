@@ -1,3 +1,4 @@
+import '../command_lane.dart';
 import '../live_resources.dart';
 import '../queries.dart';
 import '../settings_framework.dart';
@@ -13,6 +14,7 @@ import '../editor.dart';
 import '../session.dart';
 import '../demo/demo_session.dart';
 import '../loading.dart';
+import '../text_roles.dart';
 import '../widgets.dart';
 
 /// Settings → Vault. Lists stored credentials by name and site only. A value
@@ -27,7 +29,7 @@ class VaultSettings extends StatefulWidget {
   State<VaultSettings> createState() => _VaultSettingsState();
 }
 
-class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction, LiveResources {
+class _VaultSettingsState extends State<VaultSettings> with CommandLane, SettingsAsyncAction, LiveResources {
   @override
   AppSession get actionSession => widget.session;
   late final CoreApi _api = widget.session.api;
@@ -46,7 +48,7 @@ class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction,
     _load();
   }
 
-  Future<void> _load() => run(_read);
+  Future<void> _load() => runRead(_read);
   Future<void> _read() async {
     final s = await widget.session.queries.fetch(Queries.secrets);
     if (!mounted) return;
@@ -62,19 +64,23 @@ class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction,
       description: context.l10n.vaultDeleteConsequences(_host(s.origin).toString()),
     );
     if (ok != true) return;
-    await run(() async {
-      await _api.deleteSecret(s.id);
-      if (!mounted) return;
-      _secrets = _secrets?.where((item) => item.id != s.id).toList();
-      await _read();
-      if (mounted) {
-        TRToast.show(
-          context,
-          message: context.l10n.vaultDeleted(s.name.toString()),
-          variant: TRStatusVariant.success,
-        );
-      }
-    });
+    await runThenRead(
+      () async {
+        await _api.deleteSecret(s.id);
+        if (!mounted) return;
+        _secrets = _secrets?.where((item) => item.id != s.id).toList();
+      },
+      () async {
+        await _read();
+        if (mounted) {
+          TRToast.show(
+            context,
+            message: context.l10n.vaultDeleted(s.name.toString()),
+            variant: TRStatusVariant.success,
+          );
+        }
+      },
+    );
   }
 
   Future<void> _replace(SecretInfo s) async {
@@ -102,7 +108,7 @@ class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction,
       leading: widget.leading,
       heading: const SettingsHeading.category(SettingsCategory.vault),
       error: error,
-      retry: _load,
+      retry: retryRead,
       children: [
         ...settingsCollection(
           items: secrets,
@@ -115,6 +121,7 @@ class _VaultSettingsState extends State<VaultSettings> with SettingsAsyncAction,
             settings: true,
             leading: Icon(LucideIcons.keyRound),
             description: true,
+            wrapMetadata: true,
             trailing: loadingMenu,
           ),
           empty: SettingsEmptyState(
@@ -198,13 +205,11 @@ class _ReplaceDialog extends StatefulWidget {
   State<_ReplaceDialog> createState() => _ReplaceDialogState();
 }
 
-class _ReplaceDialogState extends State<_ReplaceDialog> {
+class _ReplaceDialogState extends State<_ReplaceDialog> with CommandLane, EditorSubmission {
   late final Map<String, TextEditingController> _fields = {
     for (final f in widget.secret.fields)
       if (f != 'totp' && f != 'totp_seed') f: TextEditingController(),
   };
-  String? _error;
-  bool _busy = false;
 
   @override
   void dispose() {
@@ -224,32 +229,20 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
 
   static bool _masked(String field) => !const {'username', 'email', 'user'}.contains(field);
 
-  Future<void> _submit() async {
-    if (_busy) return;
-    final values = {
-      for (final e in _fields.entries)
-        if (e.value.text.isNotEmpty) e.key: e.value.text,
-    };
-    if (values.isEmpty) {
-      setState(() => _error = context.l10n.vaultEnterAtLeastOneValue);
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.api.replaceSecret(widget.secret, values);
-      if (mounted) Navigator.pop(context, true);
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) {
-        for (final c in _fields.values) {
-          c.clear();
-        }
-        setState(() => _busy = false);
-      }
+  @override
+  String? validateSubmission() =>
+      _fields.values.every((c) => c.text.isEmpty) ? context.l10n.vaultEnterAtLeastOneValue : null;
+
+  @override
+  Future<void> writeSubmission() => widget.api.replaceSecret(widget.secret, {
+    for (final e in _fields.entries)
+      if (e.value.text.isNotEmpty) e.key: e.value.text,
+  });
+
+  @override
+  void afterSubmission() {
+    for (final field in _fields.values) {
+      field.clear();
     }
   }
 
@@ -257,16 +250,9 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
   Widget build(BuildContext context) {
     return AppEditor(
       title: Text(context.l10n.vaultReplace(widget.secret.name.toString())),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: TRSpacing.large,
+      content: TRFlowColumn.fields(
         children: [
-          TRText(
-            context.l10n.vaultReplaceHint(_host(widget.secret.origin).toString()),
-            variant: TRTextVariant.bodySm,
-            color: TRTextColor.muted,
-          ),
+          AppText.support(context.l10n.vaultReplaceHint(_host(widget.secret.origin).toString())),
           TRSettingsForm(
             children: [
               for (final (i, f) in _fields.keys.indexed)
@@ -275,23 +261,19 @@ class _ReplaceDialogState extends State<_ReplaceDialog> {
                   controller: _fields[f],
                   textInputAction: i == _fields.length - 1 ? TextInputAction.done : TextInputAction.next,
                   obscureText: _masked(f),
+                  onSubmitted: i == _fields.length - 1 ? (_) => submit() : null,
                   maxLines: 1,
                   autofocus: i == 0,
                 ),
             ],
           ),
-          if (_error != null) ErrorAlert(_error!),
+          if (submissionError case final message?) ErrorAlert(message),
         ],
       ),
 
-      busy: _busy,
+      busy: submitting,
       fields: {for (final c in _fields.values) c: ''},
-      primaryAction: TRButton(
-        intent: TRIntent.primary,
-        loading: _busy,
-        onPressed: _busy ? null : _submit,
-        child: Text(context.l10n.filesReplace),
-      ),
+      primaryAction: submitAction(context.l10n.filesReplace),
     );
   }
 }

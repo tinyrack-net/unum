@@ -105,10 +105,30 @@ class Fixtures {
       'definition': {
         'name': name('Daily review', i),
         'trigger': {'frequency': 'daily', 'time': '09:00', 'timezone': 'Asia/Seoul', 'date': '2026-01-01'},
-        'action': {'type': 'prompt', 'prompt': 'Review the daily report.'},
+        'action': {'type': 'agent', 'prompt': 'Review the daily report.'},
       },
     },
   );
+  // One full page and a short final page, newest first.
+  List<ScheduleJson> scheduleHistory(ScheduledTask task, int offset) {
+    final runs = <ScheduleJson>[];
+    for (var i = offset; i < 32 && runs.length < 30; i++) {
+      final at = task.next - (i + 1) * Duration.secondsPerDay;
+      final failed = i == 0 ? task.last == 'failed' : i % 5 == 1;
+      runs.add({
+        'id': '${task.id}-run-$i',
+        'scheduled_at': at,
+        'started_at': at + 1,
+        'finished_at': at + 13,
+        'manual': i % 7 == 2,
+        'state': failed ? 'failed' : 'succeeded',
+        'result': failed ? 'Report unavailable.' : 'Daily report reviewed.',
+        if (!failed) 'conversation': 'demo',
+      });
+    }
+    return runs;
+  }
+
   late final sessions = rows(
     (i) => {
       'name': name(i.isEven ? 'Studio' : 'Phone', i),

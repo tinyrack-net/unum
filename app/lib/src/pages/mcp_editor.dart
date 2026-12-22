@@ -1,3 +1,6 @@
+import '../action_roles.dart';
+import '../command_lane.dart';
+
 import 'dart:async';
 
 import 'package:go_router/go_router.dart';
@@ -15,6 +18,7 @@ import '../queries.dart';
 import '../router.dart';
 import '../session.dart';
 import '../settings_framework.dart';
+import '../text_roles.dart';
 import 'settings_page.dart' show SettingsCategory;
 
 const _remote = 'remote';
@@ -30,7 +34,7 @@ class McpEditor extends StatefulWidget {
   State<McpEditor> createState() => _McpEditorState();
 }
 
-class _McpEditorState extends State<McpEditor> with SettingsEditorController {
+class _McpEditorState extends State<McpEditor> with CommandLane, SettingsEditorController {
   CoreApi get _api => widget.session.api;
   late final (String, String)? _editing = widget.id == null ? null : McpEntry.parseId(widget.id!);
 
@@ -60,7 +64,6 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
   final _picked = <String>{};
   bool _pasteInvalid = false;
 
-  bool _saving = false;
   bool _loading = true;
   String? _loadError;
   String? _error, _errorDetail;
@@ -70,7 +73,7 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
   String _initial = '';
 
   @override
-  bool get saving => _saving;
+  bool get saving => commandBusy;
   @override
   bool get dirty => _snapshot != _initial;
 
@@ -129,12 +132,13 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
   }
 
   Future<void> _load() async {
+    final session = widget.session;
     setState(() {
       _loading = true;
       _loadError = null;
     });
     try {
-      final envs = await widget.session.queries.fetch(Queries.envs);
+      final envs = await session.queries.fetch(Queries.envs);
       if (!mounted) return;
       _envs = envs;
       if (_editing case (final env, final name)) {
@@ -168,7 +172,7 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
         });
       }
     } on ApiException catch (e) {
-      if (e.unauthorized) await widget.session.unauthorized();
+      if (e.unauthorized) await session.unauthorized();
       if (mounted) {
         setState(() {
           _loading = false;
@@ -336,71 +340,75 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
   };
 
   Future<void> _save({bool anyway = false}) async {
-    if (_saving) return;
-    setState(() {
-      _clearError();
-      if (!_validate()) _errorDetail = null;
-    });
-    if (_error != null) return;
-    setState(() => _saving = true);
-    final l = context.l10n;
-    try {
-      if (_isRemote) {
-        final s = await _api.addMcpServer(
-          title: _name.text.trim(),
-          url: _url.text.trim(),
-          auth: _auth,
-          token: _auth == 'token' ? _token.text.trim() : null,
-          header: _auth == 'token' ? _header.text.trim() : null,
-          scheme: _auth == 'token' ? _scheme.text.trim() : null,
-        );
-        _token.clear();
-        _finish(s.id, s.status == 'connected' ? l.mcpFoundTools(s.tools.length) : null);
-        if (s.status == 'needs_auth' && s.auth == 'oauth') {
-          // The detail page shows progress; a failed sign-in can be retried there.
-          unawaited(
-            signInMcp(
-              _api,
-              s.id,
-            ).then((_) => widget.session.queries.invalidate([Queries.mcpServers]), onError: (_) {}),
+    await runCommand(
+      () async {
+        if (_error != null) return;
+        final session = widget.session;
+        final l = context.l10n;
+        try {
+          if (_isRemote) {
+            final s = await _api.addMcpServer(
+              title: _name.text.trim(),
+              url: _url.text.trim(),
+              auth: _auth,
+              token: _auth == 'token' ? _token.text.trim() : null,
+              header: _auth == 'token' ? _header.text.trim() : null,
+              scheme: _auth == 'token' ? _scheme.text.trim() : null,
+            );
+            if (!mounted) return;
+            _token.clear();
+            _finish(s.id, s.status == 'connected' ? l.mcpFoundTools(s.tools.length) : null);
+            if (s.status == 'needs_auth' && s.auth == 'oauth') {
+              // The detail page shows progress; a failed sign-in can be retried there.
+              unawaited(
+                signInMcp(
+                  session.api,
+                  s.id,
+                ).then((_) => session.queries.invalidate([Queries.mcpServers]), onError: (_) {}),
+              );
+            }
+            return;
+          }
+          final env = _envName!;
+          final Map<String, dynamic> set;
+          final remove = <String>[];
+          if (_batch case final batch?) {
+            set = {for (final name in _picked) name: batch[name]};
+          } else {
+            final name = _name.text.trim();
+            set = {name: _localConfig};
+            if (_editing case (_, final old) when old != name) remove.add(old);
+          }
+          final config = await _api.updateEnvMcp(env, set: set, remove: remove, allowErrors: anyway);
+          final tools = config.status.where((s) => set.containsKey(s.name)).fold(0, (n, s) => n + s.tools);
+          final failed = config.status
+              .where((s) => set.containsKey(s.name) && s.state == 'error')
+              .firstOrNull;
+          session.queries.invalidate([Queries.envs]);
+          _finish(
+            set.length == 1 ? McpEntry.localId(env, set.keys.single) : null,
+            failed == null ? l.mcpFoundTools(tools) : null,
           );
+        } on ApiException catch (e) {
+          if (e.unauthorized) {
+            await session.unauthorized();
+            return;
+          }
+          if (!mounted) return;
+          final (sentence, field) = explainMcpError(l, e.message);
+          setState(() {
+            _error = sentence;
+            _errorDetail = e.message;
+            _errorField = field;
+            _failedTest = !_isRemote && e.status == 400;
+          });
         }
-        return;
-      }
-      final env = _envName!;
-      final Map<String, dynamic> set;
-      final remove = <String>[];
-      if (_batch case final batch?) {
-        set = {for (final name in _picked) name: batch[name]};
-      } else {
-        final name = _name.text.trim();
-        set = {name: _localConfig};
-        if (_editing case (_, final old) when old != name) remove.add(old);
-      }
-      final config = await _api.updateEnvMcp(env, set: set, remove: remove, allowErrors: anyway);
-      final tools = config.status.where((s) => set.containsKey(s.name)).fold(0, (n, s) => n + s.tools);
-      final failed = config.status.where((s) => set.containsKey(s.name) && s.state == 'error').firstOrNull;
-      widget.session.queries.invalidate([Queries.envs]);
-      _finish(
-        set.length == 1 ? McpEntry.localId(env, set.keys.single) : null,
-        failed == null ? l.mcpFoundTools(tools) : null,
-      );
-    } on ApiException catch (e) {
-      if (e.unauthorized) {
-        await widget.session.unauthorized();
-        return;
-      }
-      if (!mounted) return;
-      final (sentence, field) = explainMcpError(l, e.message);
-      setState(() {
-        _error = sentence;
-        _errorDetail = e.message;
-        _errorField = field;
-        _failedTest = !_isRemote && e.status == 400;
-      });
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+      },
+      onStart: () {
+        _clearError();
+        if (!_validate()) _errorDetail = null;
+      },
+    );
   }
 
   void _finish(String? id, String? message) {
@@ -418,17 +426,15 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
   // Steps -----------------------------------------------------------------------
 
   TRStepsItem _step(String title, String? description, List<Widget> children) => TRStepsItem(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.medium,
+    child: TRFlowColumn.group(
+      mainAxisSize: MainAxisSize.max,
       children: [
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: TRSpacing.extraSmall,
+          spacing: TRLayoutGap.caption,
           children: [
             Semantics(header: true, child: TRText(title, weight: TRTextWeight.medium)),
-            if (description != null)
-              TRText(description, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+            if (description != null) AppText.support(description),
           ],
         ),
         ...children,
@@ -441,10 +447,10 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
     disabled: disabled,
     label: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: TRSpacing.extraSmall,
+      spacing: TRLayoutGap.caption,
       children: [
         TRText(title, weight: TRTextWeight.medium),
-        TRText(help, variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+        AppText.support(help),
       ],
     ),
   );
@@ -456,7 +462,7 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
         children: [
           TRRadioGroup(
             value: _location,
-            disabled: _saving,
+            disabled: commandBusy,
             onValueChange: (v) => setState(() {
               _location = v;
               _clearError();
@@ -506,14 +512,14 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
                 leading: TRCheckbox(
                   checked: _picked.contains(name),
                   // No label: the row's own text names it, the checkbox adds its state.
-                  disabled: _saving,
+                  disabled: commandBusy,
                   onCheckedChange: (v) => setState(() => v ? _picked.add(name) : _picked.remove(name)),
                 ),
                 label: Text(name.isEmpty ? l.mcpUnnamed : name),
                 // The badge shares the description line so long commands fit a phone.
                 description: Wrap(
-                  spacing: TRSpacing.small,
-                  runSpacing: TRSpacing.extraSmall,
+                  spacing: TRLayoutGap.inline,
+                  runSpacing: TRLayoutGap.caption,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     if (_target?.mcpServers.any((s) => s.name == name) == true)
@@ -566,7 +572,7 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
             placeholders: const ['--flag'],
             addLabel: l.mcpAddArgument,
             removeLabel: (i) => l.mcpRemoveRow('${i + 1}'),
-            disabled: _saving,
+            disabled: commandBusy,
             onChanged: (v) => setState(() => _args = v),
           ),
           TRTextRows(
@@ -578,7 +584,7 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
             removeLabel: (i) => l.mcpRemoveRow('${i + 1}'),
             errorText: _fieldError(McpField.variables),
             invalidRows: _badVariables,
-            disabled: _saving,
+            disabled: commandBusy,
             onChanged: (v) => setState(() => _env = v),
           ),
           TRSettingsForm(
@@ -613,8 +619,9 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
         children: [
           TRRadioGroup(
             value: _auth,
-            disabled: _saving,
+            disabled: commandBusy,
             onValueChange: (v) => setState(() {
+              if (!mounted) return;
               _token.clear();
               _auth = v;
             }),
@@ -663,23 +670,20 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
           variant: TRStatusVariant.danger,
           icon: const Icon(LucideIcons.circleAlert),
           title: Text(_failedTest ? l.mcpCouldNotConnect : l.mcpCheckFields),
-          description: Column(
+          description: TRFlowColumn.related(
+            mainAxisSize: MainAxisSize.max,
             crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: TRSpacing.small,
             children: [
               Text(message),
               if (_errorDetail case final raw? when raw != message)
-                TRDisclosureButton(
-                  label: Text(l.mcpShowDetails),
-                  content: TRText.selectable(raw, variant: TRTextVariant.code),
-                ),
+                TRDisclosureButton(label: Text(l.mcpShowDetails), content: AppText.selectableCode(raw)),
             ],
           ),
           actions: [
             if (_failedTest)
               TRButton(
-                appearance: TRAppearance.outline,
-                onPressed: _saving ? null : () => _save(anyway: true),
+                appearance: AppAction.alternative,
+                onPressed: commandBusy ? null : () => _save(anyway: true),
                 child: Text(l.mcpSaveAnyway),
               ),
           ],
@@ -696,7 +700,7 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
     // Short enough for a phone header; the last step says it is tested first.
     final label = _isRemote ? l.mcpAdd : l.commonSave;
     return SettingsPage(
-      pattern: Editing(label: label, save: _loading || _loadError != null ? null : _save, busy: _saving),
+      pattern: Editing(label: label, save: _loading || _loadError != null ? null : _save, busy: commandBusy),
       leading: widget.leading,
       heading: SettingsHeading.secondary(title),
       error: _loadError,
@@ -706,15 +710,15 @@ class _McpEditorState extends State<McpEditor> with SettingsEditorController {
           const LoadingRegion(child: LoadingRows(settings: true, widths: [.4, .5, .3], description: true))
         else if (_loadError == null)
           AbsorbPointer(
-            absorbing: _saving,
+            absorbing: commandBusy,
             // Editing has no choices to sequence: one form, then the test result.
             child: editing
                 // Each heading and hint is read on its own, as in the steps list.
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: TRSpacing.extraLarge,
+                    spacing: TRLayoutGap.feature,
                     children: [
-                      if (where != null) TRText(l.mcpEditRunsOn(where), color: TRTextColor.muted),
+                      if (where != null) AppText.secondary(l.mcpEditRunsOn(where)),
                       _what().child,
                       if (_error != null) _test().child,
                     ],

@@ -9,6 +9,7 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/queries.dart';
+import 'package:unum_app/src/settings_framework.dart';
 import 'package:unum_app/src/activity.dart';
 import 'package:unum_app/src/pages/settings_page.dart';
 import 'package:unum_app/src/pages/browser_page.dart';
@@ -46,6 +47,8 @@ class _Api implements CoreApi {
 
   final revoked = <String>[];
   bool subagentsEnabled = true;
+  bool failWrite = false;
+  int writes = 0;
   Completer<void>? holdReads;
   final envEnabled = <String, bool>{};
   @override
@@ -72,6 +75,8 @@ class _Api implements CoreApi {
 
   @override
   Future<SubagentSettings> updateSubagents({required bool enabled}) async {
+    writes++;
+    if (failWrite) throw const ApiException(503, 'Write failed');
     subagentsEnabled = enabled;
     return SubagentSettings.fromJson({'enabled': enabled});
   }
@@ -164,6 +169,59 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('two triggers yield one confirmation and only one approval', (t) async {
+    await t.pumpWidget(_app(const Text('owner')));
+    final owner = t.element(find.text('owner'));
+    Future<bool> request() => confirmSettingsDanger(owner, title: 'Remove item?', action: 'Remove');
+    final first = request();
+    final second = request();
+    await t.pumpAndSettle();
+    expect(find.byType(TRAlertDialog, skipOffstage: false), findsOneWidget);
+    final approve = t.widget<TRButton>(find.widgetWithText(TRButton, 'Remove')).onPressed!;
+    approve();
+    approve();
+    await t.pumpAndSettle();
+    expect(find.text('owner'), findsOneWidget);
+    expect(await Future.wait([first, second]), [true, false]);
+    final next = request();
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(await next, isFalse);
+  });
+
+  testWidgets('refresh failure keeps delegation visible; retry never replays a write', (t) async {
+    final session = _Session();
+    addTearDown(session.dispose);
+    session.activity.resources.reload = null;
+    await t.pumpWidget(_app(SubagentsPage(session: session)));
+    await t.pumpAndSettle();
+    final l = t.element(find.byType(SubagentsPage)).l10n;
+    await _changeRemotely(t, session, 'settings');
+    session.api.holdReads!.completeError(const ApiException(503, 'Read failed'));
+    session.api.holdReads = null;
+    await t.pump();
+    await t.pump();
+    expect(find.text('Read failed'), findsOneWidget);
+    expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isTrue);
+    session.api.subagentsEnabled = false;
+    await t.tap(find.text(l.routerRetry));
+    await t.pumpAndSettle();
+    expect(find.byType(SettingsErrorState), findsNothing);
+    expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isFalse);
+    expect(session.api.writes, 0);
+    await t.pump(const Duration(seconds: 2));
+    await t.pumpAndSettle();
+    session.api.failWrite = true;
+    await t.tap(find.text(l.agentsEnable));
+    await t.pumpAndSettle();
+    expect(find.text('Write failed'), findsOneWidget);
+    expect(find.text(l.routerRetry), findsNothing);
+    expect(session.api.writes, 1);
+    expect(session.api.subagentsEnabled, isFalse);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('browser reset requires fresh consent after cancellation or failure', (t) async {
     final session = _Session();
     addTearDown(session.dispose);

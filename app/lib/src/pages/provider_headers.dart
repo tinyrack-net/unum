@@ -1,3 +1,5 @@
+import '../action_roles.dart';
+
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -41,15 +43,14 @@ class _ProviderHeadersState extends State<ProviderHeaders> {
   Widget build(BuildContext context) {
     final headers = widget.headers;
     final busy = widget.busy;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: TRSpacing.large,
+    return TRFlowColumn.fields(
+      mainAxisSize: MainAxisSize.max,
       children: [
         for (final h in headers)
           Row(
             key: ObjectKey(h),
             crossAxisAlignment: CrossAxisAlignment.end,
-            spacing: TRSpacing.small,
+            spacing: TRLayoutGap.inline,
             children: [
               Expanded(
                 child: TRTextField(
@@ -84,7 +85,7 @@ class _ProviderHeadersState extends State<ProviderHeaders> {
         Align(
           alignment: Alignment.centerLeft,
           child: TRButton(
-            appearance: TRAppearance.outline,
+            appearance: AppAction.alternative,
             leading: const Icon(LucideIcons.plus),
             onPressed: busy ? null : () => update(() => headers.add(ProviderHeader())),
             child: Text(context.l10n.providerAddHeader),

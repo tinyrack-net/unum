@@ -5,6 +5,8 @@ import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
+import '../shell_layout.dart';
+
 bool get supportsMobilePreview =>
     !kIsWeb &&
     const {
@@ -68,13 +70,13 @@ class _SystemBars extends StatelessWidget {
       children: [
         Positioned(
           top: 0,
-          left: TRSpacing.large,
-          right: TRSpacing.large,
+          left: ShellLayout.previewStatusInset,
+          right: ShellLayout.previewStatusInset,
           height: MobilePreview.statusHeight,
           child: IconTheme(
             data: IconThemeData(color: color, size: TRControlMetrics.compactIcon),
             child: Row(
-              spacing: TRSpacing.extraSmall,
+              spacing: TRLayoutGap.toolbar,
               children: [
                 Text(
                   '9:41',
@@ -97,7 +99,7 @@ class _SystemBars extends StatelessWidget {
         Positioned(
           left: 0,
           right: 0,
-          bottom: TRSpacing.small,
+          bottom: ShellLayout.previewGestureBottom,
           child: Center(
             child: Container(
               width: TRMeasurements.previewGestureWidth,

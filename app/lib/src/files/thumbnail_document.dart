@@ -91,7 +91,7 @@ class _Page extends StatelessWidget {
       child: SizedBox(
         width: TRMeasurements.overlayWidthSm,
         child: Padding(
-          padding: const EdgeInsets.all(TRSpacing.medium),
+          padding: FileDocumentLayout.thumbnailPadding,
           child: rows.isNotEmpty
               ? _table(colors)
               : RichText(
@@ -137,7 +137,7 @@ class _Page extends StatelessWidget {
             children: [
               for (var i = 0; i < columns; i++)
                 Padding(
-                  padding: const EdgeInsets.all(TRSpacing.extraSmall),
+                  padding: FileDocumentLayout.cellPadding,
                   child: Text(
                     i < row.length ? row[i] : '',
                     maxLines: 1,
