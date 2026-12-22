@@ -486,18 +486,18 @@ class _AssetContentState extends State<AssetContent> {
               ),
             ),
           );
-          final editor = preview
-              ? rendered()
-              : _DocumentSource(
-                  key: ObjectKey(d),
-                  draft: draft,
-                  ext: ext,
-                  locked: locked,
-                  markdown: markdown,
-                  search: search,
-                  toggleWrap: () => setState(() => d.wrap = !d.wrap),
-                  child: _source(d, ext, locked),
-                );
+          // Edit and preview share one frame, so switching keeps the text in place.
+          final editor = _DocumentSource(
+            key: ObjectKey(d),
+            draft: draft,
+            ext: ext,
+            locked: locked,
+            markdown: markdown,
+            preview: preview,
+            search: search,
+            toggleWrap: () => setState(() => d.wrap = !d.wrap),
+            child: preview ? rendered() : _source(d, ext, locked),
+          );
           return TRDocumentLayout(
             toolbar: toolbar,
             child: alongside

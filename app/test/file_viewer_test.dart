@@ -11,6 +11,7 @@ import 'package:unum_app/src/files/documents.dart';
 import 'package:unum_app/src/files/preview.dart';
 import 'package:unum_app/src/files/text_blocks.dart';
 import 'package:unum_app/src/files/viewer.dart';
+import 'package:unum_app/src/files/viewer_find.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
 void main() {
@@ -225,19 +226,29 @@ void main() {
       expect(find.byType(TRTable), findsOneWidget);
       expect(find.text('1 row · 2 columns'), findsOneWidget);
       expect(find.byIcon(LucideIcons.chevronRight), findsNothing);
-      await tester.tap(find.byIcon(LucideIcons.search));
-      await tester.pumpAndSettle();
+      final rail = find.byType(TRViewerToolbar);
+      Future<void> command(String label, IconData icon) async {
+        if (width < 600) {
+          await tester.tap(find.descendant(of: rail, matching: find.byIcon(LucideIcons.ellipsis)));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(label).last);
+        } else {
+          await tester.tap(find.descendant(of: rail, matching: find.byIcon(icon)));
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await command('Search in file', LucideIcons.search);
       await tester.enterText(
         find.descendant(of: find.byType(TRTextField), matching: find.byType(EditableText)),
         'absent',
       );
       await tester.pumpAndSettle();
       expect(find.text('No matching lines'), findsOneWidget);
-      await tester.tap(find.byIcon(LucideIcons.x).last);
+      await tester.tap(find.descendant(of: find.byType(ViewerFindBar), matching: find.byIcon(LucideIcons.x)));
       await tester.pumpAndSettle();
       expect(find.byType(TRSplitView), width > 840 ? findsOneWidget : findsNothing);
-      await tester.tap(find.text('Source'));
-      await tester.pumpAndSettle();
+      await command('Source', LucideIcons.codeXml);
       expect(find.byType(TRCodeBlock), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();

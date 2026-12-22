@@ -12,6 +12,9 @@ import 'package:unum_app/src/l10n/localization.dart';
 const wide = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAAAAABawyK/AAAAC0lEQVR4nGNggAEAAAoAAX+AdF4AAAAASUVORK5CYII=';
 const square = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAAAAACMmsGiAAAAC0lEQVR4nGNgwAQAABQAAX3+Hu4AAAAASUVORK5CYII=';
 final canvas = find.byType(InteractiveViewer);
+
+/// Top left of the canvas, between the fixed header and tool rail.
+var origin = Offset.zero;
 TransformationController controller(WidgetTester t) =>
     t.widget<InteractiveViewer>(canvas).transformationController!;
 
@@ -59,7 +62,13 @@ Future<void> showPictures(WidgetTester t, {bool reduced = false}) async {
   );
   await t.tap(find.text('open'));
   await t.pumpAndSettle();
+  // Size the window so the canvas between the header and the rail is
+  // exactly 400 × 800, whatever the chrome measures.
+  t.view.physicalSize = Size(400, 1600 - t.getSize(canvas).height);
+  await t.pumpAndSettle();
   expect(t.getSize(canvas), const Size(400, 800));
+  origin = t.getTopLeft(canvas);
+  expect(origin.dy, greaterThan(0));
 }
 
 Future<void> doubleTap(WidgetTester t, Offset point) async {
@@ -90,7 +99,7 @@ void main() {
     await showPictures(t);
     final c = controller(t);
     const point = Offset(140, 345);
-    await doubleTap(t, point);
+    await doubleTap(t, origin + point);
     await t.pump(TRMotion.slow ~/ 2);
     expect(c.value.getMaxScaleOnAxis(), inExclusiveRange(1, 2.5));
     expect(c.toScene(point).dx, closeTo(point.dx, .001));
@@ -99,7 +108,7 @@ void main() {
     await t.drag(canvas, const Offset(-450, 220));
     await t.pumpAndSettle();
     expect(c.toScene(const Offset(400, 400)), const Offset(400, 400));
-    await doubleTap(t, point);
+    await doubleTap(t, origin + point);
     await t.pump(TRMotion.slow ~/ 2);
     expect(c.value.getMaxScaleOnAxis(), inExclusiveRange(1, 2.5));
     await t.pumpAndSettle();
@@ -110,11 +119,11 @@ void main() {
     await showPictures(t);
     final c = controller(t);
     const focal = Offset(190, 390);
-    final a = await t.startGesture(focal - const Offset(20, 0));
-    final b = await t.startGesture(focal + const Offset(20, 0));
+    final a = await t.startGesture(origin + focal - const Offset(20, 0));
+    final b = await t.startGesture(origin + focal + const Offset(20, 0));
     for (var distance = 30.0; distance <= 100; distance += 10) {
-      await a.moveTo(focal - Offset(distance, 0));
-      await b.moveTo(focal + Offset(distance, 0));
+      await a.moveTo(origin + focal - Offset(distance, 0));
+      await b.moveTo(origin + focal + Offset(distance, 0));
       await t.pump();
     }
     expect(c.value.getMaxScaleOnAxis(), closeTo(5, .001));
@@ -132,7 +141,7 @@ void main() {
     testWidgets('switch only mounts incoming file and respects reduced motion: $reduced', (t) async {
       await showPictures(t, reduced: reduced);
       final old = controller(t);
-      await doubleTap(t, const Offset(200, 400));
+      await doubleTap(t, origin + const Offset(200, 400));
       if (reduced) expect(old.value.getMaxScaleOnAxis(), 2.5);
       await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await t.pump();
@@ -142,13 +151,14 @@ void main() {
       expect(controller(t).value.isIdentity(), isTrue);
       await t.pump(TRMotion.slow ~/ 2);
       expect(t.getTopLeft(canvas).dx, reduced ? isZero : greaterThan(0));
+      expect(t.getTopLeft(canvas).dy, origin.dy);
       await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await t.pump();
       await t.pump();
       expect(canvas, findsOneWidget);
       expect(t.getTopLeft(canvas).dx, reduced ? isZero : lessThan(0));
       await t.pumpAndSettle();
-      expect(t.getTopLeft(canvas), Offset.zero);
+      expect(t.getTopLeft(canvas), origin);
     });
   }
 }

@@ -8,6 +8,12 @@ import '../l10n/localization.dart';
 import '../widgets.dart' show pageMaxWidth;
 import 'text_blocks.dart';
 
+/// The widest match count a find bar reserves, so the field keeps its width
+/// while results arrive.
+const _countReserve = '999 / 999+';
+
+/// Find field, match count and navigation shown over the top of a viewer
+/// body. The count keeps its width whether or not there are matches.
 class ViewerFindBar extends StatelessWidget {
   const ViewerFindBar({
     required this.changed,
@@ -16,6 +22,7 @@ class ViewerFindBar extends StatelessWidget {
     required this.index,
     required this.count,
     this.partial = false,
+    this.status,
     super.key,
   });
   final ValueChanged<String> changed;
@@ -24,6 +31,9 @@ class ViewerFindBar extends StatelessWidget {
   final int index, count;
   final bool partial;
 
+  /// Replaces the count while searching or after an error, e.g. a spinner.
+  final Widget? status;
+
   @override
   Widget build(BuildContext context) {
     final l = context.l10n;
@@ -31,6 +41,7 @@ class ViewerFindBar extends StatelessWidget {
       if (count > 0) select((index + step) % count);
     }
 
+    final reserve = TRViewerReadout.widthOf(context, _countReserve);
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): close,
@@ -49,11 +60,17 @@ class ViewerFindBar extends StatelessWidget {
               onSubmitted: (_) => move(1),
             ),
           ),
-          if (count > 0)
-            Semantics(
-              liveRegion: true,
-              child: TRText('${index + 1} / $count${partial ? '+' : ''}', variant: TRTextVariant.label),
-            ),
+          SizedBox(
+            width: reserve,
+            child:
+                status ??
+                TRViewerReadout(
+                  count > 0 ? '${index + 1} / $count${partial ? '+' : ''}' : '',
+                  reserve: _countReserve,
+                  liveRegion: true,
+                  muted: count == 0,
+                ),
+          ),
           TRIconButton(
             appearance: TRAppearance.ghost,
             label: l.viewerPreviousMatch,
@@ -78,31 +95,18 @@ class ViewerFindBar extends StatelessWidget {
   }
 }
 
-class DocumentFind extends StatefulWidget {
-  const DocumentFind({required this.close, required this.blocks, super.key});
-  final VoidCallback close;
+/// Literal, case-insensitive matches in a text document.
+class DocumentSearch extends ChangeNotifier {
+  DocumentSearch(this.blocks);
   final TextBlocks blocks;
-  @override
-  State<DocumentFind> createState() => _DocumentFindState();
-}
-
-class _DocumentFindState extends State<DocumentFind> {
-  final scroll = ScrollController(keepScrollOffset: false);
-  final active = GlobalKey();
-  String get source => widget.blocks.source;
-  List<int> get starts => widget.blocks.starts;
+  String get source => blocks.source;
+  List<int> get starts => blocks.starts;
   static const maxMatches = 10000;
   List<int> matches = const [];
   int index = 0, line = 0, length = 0;
 
-  @override
-  void dispose() {
-    scroll.dispose();
-    super.dispose();
-  }
-
   // First offset at or beyond target in a sorted list.
-  int lowerBound(List<int> offsets, int target) {
+  static int lowerBound(List<int> offsets, int target) {
     var lo = 0, hi = offsets.length;
     while (lo < hi) {
       final mid = (lo + hi) ~/ 2;
@@ -131,19 +135,70 @@ class _DocumentFindState extends State<DocumentFind> {
   }
 
   void select(int target) {
-    setState(() {
-      index = target;
-      line = matches.isEmpty ? 0 : lowerBound(starts, matches[index] + 1) - 1;
-    });
+    index = target;
+    line = matches.isEmpty ? 0 : lowerBound(starts, matches[index] + 1) - 1;
+    notifyListeners();
+  }
+}
+
+/// [ViewerFindBar] bound to a [DocumentSearch].
+class DocumentFindBar extends StatelessWidget {
+  const DocumentFindBar({required this.search, required this.close, super.key});
+  final DocumentSearch search;
+  final VoidCallback close;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: search,
+    builder: (context, _) => ViewerFindBar(
+      changed: search.find,
+      close: close,
+      select: search.select,
+      index: search.index,
+      count: search.matches.length,
+      partial: search.matches.length == DocumentSearch.maxMatches,
+    ),
+  );
+}
+
+/// Numbered lines of a document with every match highlighted, starting at
+/// the active match. It begins below the find bar shown over it.
+class DocumentMatches extends StatefulWidget {
+  const DocumentMatches({required this.search, super.key});
+  final DocumentSearch search;
+  @override
+  State<DocumentMatches> createState() => _DocumentMatchesState();
+}
+
+class _DocumentMatchesState extends State<DocumentMatches> {
+  final scroll = ScrollController(keepScrollOffset: false);
+  final active = GlobalKey();
+  DocumentSearch get search => widget.search;
+  String get source => search.source;
+
+  @override
+  void initState() {
+    super.initState();
+    search.addListener(reveal);
+  }
+
+  @override
+  void dispose() {
+    search.removeListener(reveal);
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void reveal() {
+    setState(() {});
     if (scroll.hasClients) scroll.jumpTo(0);
     // The active line starts at offset zero, even with variable-height rows.
     // Reveal the actual hit within wrapped lines, not just the line's start.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || matches.isEmpty || !scroll.hasClients) return;
+      if (!mounted || search.matches.isEmpty || !scroll.hasClients) return;
       final paragraph = active.currentContext?.findRenderObject();
       if (paragraph is! RenderParagraph) return;
       final caret = paragraph.getOffsetForCaret(
-        TextPosition(offset: matches[index] - starts[line]),
+        TextPosition(offset: search.matches[search.index] - search.starts[search.line]),
         Rect.zero,
       );
       final p = scroll.position;
@@ -153,18 +208,23 @@ class _DocumentFindState extends State<DocumentFind> {
 
   Widget row(BuildContext context, int i) {
     final colors = context.tinyrackTheme;
+    final starts = search.starts, matches = search.matches;
     final start = starts[i];
-    final end = widget.blocks.end(i);
+    final end = search.blocks.end(i);
     var pos = start;
     final spans = <TextSpan>[];
-    for (var j = lowerBound(matches, start - length + 1); j < matches.length && matches[j] < end; j++) {
+    for (
+      var j = DocumentSearch.lowerBound(matches, start - search.length + 1);
+      j < matches.length && matches[j] < end;
+      j++
+    ) {
       final hit = matches[j].clamp(start, end);
       if (hit > pos) spans.add(TextSpan(text: source.substring(pos, hit)));
-      pos = (matches[j] + length).clamp(hit, end);
+      pos = (matches[j] + search.length).clamp(hit, end);
       spans.add(
         TextSpan(
           text: source.substring(hit, pos),
-          style: j == index
+          style: j == search.index
               ? TextStyle(backgroundColor: colors.primary, color: colors.onPrimary)
               : TextStyle(backgroundColor: colors.warningSurface, color: colors.warningForeground),
         ),
@@ -175,10 +235,10 @@ class _DocumentFindState extends State<DocumentFind> {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: TRSpacing.medium,
       children: [
-        TRText('${widget.blocks.lines[i]}', color: TRTextColor.muted, variant: TRTextVariant.code),
+        TRText('${search.blocks.lines[i]}', color: TRTextColor.muted, variant: TRTextVariant.code),
         Expanded(
           child: RichText(
-            key: i == line ? active : null,
+            key: i == search.line ? active : null,
             text: TextSpan(
               children: spans,
               style: TRTypography.resolve(context, TRTextVariant.code).copyWith(color: colors.text),
@@ -194,54 +254,44 @@ class _DocumentFindState extends State<DocumentFind> {
 
   @override
   Widget build(BuildContext context) {
-    final l = context.l10n;
     const center = ValueKey('active-line');
+    final line = search.line;
+    final top = TRViewerFrame.overlayExtentOf(context);
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: pageMaxWidth),
-        child: Padding(
-          padding: const EdgeInsets.all(TRSpacing.large),
-          child: Column(
-            spacing: TRSpacing.medium,
-            children: [
-              ViewerFindBar(
-                changed: find,
-                close: widget.close,
-                select: select,
-                index: index,
-                count: matches.length,
-                partial: matches.length == maxMatches,
-              ),
-              Expanded(
-                child: length != 0 && matches.isEmpty
-                    ? Center(child: TRText(l.viewerNoMatch, color: TRTextColor.muted))
-                    : SelectionArea(
-                        child: CustomScrollView(
-                          controller: scroll,
-                          center: center,
-                          slivers: [
-                            SliverList.builder(
-                              itemCount: line,
-                              itemBuilder: (context, i) => row(context, line - i - 1),
-                            ),
-                            SliverList.builder(
-                              key: center,
-                              itemCount: starts.length - line,
-                              itemBuilder: (context, i) => row(context, line + i),
-                            ),
-                          ],
-                        ),
+        child: search.length != 0 && search.matches.isEmpty
+            ? Center(child: TRText(context.l10n.viewerNoMatch, color: TRTextColor.muted))
+            : SelectionArea(
+                child: CustomScrollView(
+                  controller: scroll,
+                  center: center,
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: TRSpacing.large),
+                      sliver: SliverList.builder(
+                        itemCount: line,
+                        itemBuilder: (context, i) => row(context, line - i - 1),
                       ),
+                    ),
+                    SliverPadding(
+                      key: center,
+                      padding: EdgeInsets.fromLTRB(TRSpacing.large, top, TRSpacing.large, TRSpacing.large),
+                      sliver: SliverList.builder(
+                        itemCount: search.starts.length - line,
+                        itemBuilder: (context, i) => row(context, line + i),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ],
-          ),
-        ),
       ),
     );
   }
 }
 
+/// Page number entry shown over a paged viewer.
 class ViewerPageField extends StatefulWidget {
   const ViewerPageField({required this.count, required this.go, required this.close, super.key});
   final int count;

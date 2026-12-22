@@ -24,6 +24,7 @@ import '../overlay_history_stub.dart' if (dart.library.js_interop) '../overlay_h
 import '../router.dart';
 import '../pages/settings_page.dart' show SettingsCategory;
 import '../session.dart';
+import '../demo/demo_files.dart';
 import '../demo/demo_session.dart';
 import '../widgets.dart' show secondaryActionSize;
 import '../loading.dart';
@@ -1137,8 +1138,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       _respond(request, (conn) => conn.submitCredential(request, fields));
 
   @override
-  Widget build(BuildContext context) =>
-      FileWorkspace(key: ValueKey(widget.conversationId), child: _conversation(context));
+  Widget build(BuildContext context) => FileWorkspace(
+    key: ValueKey(widget.conversationId),
+    child: Builder(
+      builder: (context) {
+        openDemoFile(widget.session, context);
+        return _conversation(context);
+      },
+    ),
+  );
 
   Widget _conversation(BuildContext context) {
     final waiting = _loading && _items.isEmpty;

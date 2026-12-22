@@ -216,8 +216,14 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
                 builder: (context, snapshot) => panel(context, snapshot, gallery),
               ),
             ),
-            if (gallery != null && filmstrip && controlsVisible)
-              ViewerFilmstrip(files: widget.files, gallery: gallery),
+            // Outside the per-file frame, so the strip keeps its scroll
+            // position and thumbnails while files change. Hidden chrome
+            // fades it without giving up its space.
+            if (gallery != null && filmstrip)
+              TRViewerChrome(
+                visible: controlsVisible,
+                child: ViewerFilmstrip(files: widget.files, gallery: gallery),
+              ),
           ],
         ),
       ),
@@ -256,24 +262,23 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
     final details = [
       if (file.name.contains('.') && file.extension.length <= 10) file.extension.toUpperCase(),
       if (size != null) byteLabel(size),
+      if (preview != null && (preview.truncated || preview.unavailable == PreviewUnavailable.tooLarge))
+        l.viewerLarge,
     ].join('  ·  ');
     final image =
         preview?.kind == FileKind.image ||
         (gallery != null && preview == null && error == null && motion.raster(file));
-    final immersive = image || preview?.kind == FileKind.video;
     final compact =
         TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
+    // One header for every kind and state: the description line is always
+    // present, so the body does not move when the size or a limit arrives.
     final header = TRPaneHeader.standard(
       leadingAlignment: compact ? TRPaneHeaderLeadingAlignment.glyph : TRPaneHeaderLeadingAlignment.box,
       leading: compact
           ? TRPaneLeading.icon(label: l.windowClose, icon: LucideIcons.x, onPressed: widget.close)
-          : immersive
-          ? null
           : TRPaneLeading.custom(Icon(icon, color: tint)),
       title: TRPaneTitle.text(file.name),
-      description: compact || details.isEmpty
-          ? null
-          : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
+      description: Text(details.isEmpty ? '\u00a0' : details, maxLines: 1, overflow: TextOverflow.ellipsis),
       paneActions: [
         if (widget.toggle != null)
           TRPaneAction(
@@ -310,96 +315,61 @@ class _ViewerState extends State<_Viewer> with SingleTickerProviderStateMixin {
           TRPaneAction(iconOnly: true, label: l.windowClose, icon: LucideIcons.x, onPressed: widget.close),
       ],
     );
-    Widget body = ColoredBox(
-      color: colors.surfaceMuted,
-      child: error != null
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                spacing: TRSpacing.large,
-                children: [
-                  Icon(LucideIcons.fileWarning, color: colors.textMuted),
-                  Text(switch (error) {
-                    ApiException(status: 404) => l.viewerDeleted,
-                    ApiException(status: 401 || 403) => l.viewerDenied,
-                    _ => l.coreDownloadFailed,
-                  }),
-                  TRButton(
-                    onPressed: () => setState(() => future = loadPreview(file)),
-                    child: Text(l.routerRetry),
-                  ),
-                ],
-              ),
-            )
-          : preview == null
-          ? image
-                ? motion.loading(index)
-                : const Center(child: TRSpinner())
-          : preview.kind == FileKind.unknown
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                spacing: TRSpacing.medium,
-                children: [
-                  Icon(
-                    LucideIcons.fileQuestion,
-                    color: colors.textMuted,
-                    size: TRControlMetrics.heightOf(TRUiSize.xl),
-                  ),
-                  Text(
-                    preview.unavailable == PreviewUnavailable.tooLarge ? l.viewerLarge : l.viewerUnsupported,
-                  ),
-                  if (external)
-                    TRButton(onPressed: busy ? null : () => save(true), child: Text(l.viewerOpen)),
-                  TRButton(
-                    intent: TRIntent.primary,
-                    leading: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
-                    onPressed: busy || !file.canExport ? null : () => save(),
-                    child: Text(saveLabel),
-                  ),
-                ],
-              ),
-            )
-          : PreviewBody(
-              preview: preview,
-              gallery: gallery,
-              controlsVisible: controlsVisible,
-              toggleControls: () => setState(() => controlsVisible = !controlsVisible),
-            ),
+    final chrome = ViewerChrome(
+      header: header,
+      gallery: gallery,
+      visible: !image || controlsVisible,
+      toggle: () => setState(() => controlsVisible = !controlsVisible),
     );
-    if (gallery != null && image && preview == null) {
-      body = Stack(
-        fit: StackFit.expand,
-        children: [
-          motion.viewport(index, null, body),
-          if (controlsVisible)
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: ViewerControls(gallery: gallery),
-            ),
-        ],
-      );
-    } else if (gallery != null && !image && preview?.kind != FileKind.pdf) {
-      body = Column(
-        children: [
-          Expanded(child: motion.viewport(index, preview, body)),
-          ViewerControls(gallery: gallery),
-        ],
+    Widget plain(Widget body) => ViewerScaffold(chrome: chrome, preview: preview, body: body);
+    if (error != null) {
+      return plain(
+        Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: TRSpacing.large,
+            children: [
+              Icon(LucideIcons.fileWarning, color: colors.textMuted),
+              Text(switch (error) {
+                ApiException(status: 404) => l.viewerDeleted,
+                ApiException(status: 401 || 403) => l.viewerDenied,
+                _ => l.coreDownloadFailed,
+              }),
+              TRButton(
+                onPressed: () => setState(() => future = loadPreview(file)),
+                child: Text(l.routerRetry),
+              ),
+            ],
+          ),
+        ),
       );
     }
-    if (immersive) {
-      return TRFloatingPane(
-        alwaysFloating: true,
-        keepTitle: true,
-        header: image && !controlsVisible ? const SizedBox.shrink() : header,
-        body: body,
+    if (preview == null) return plain(image ? motion.loading(index) : const Center(child: TRSpinner()));
+    if (preview.kind == FileKind.unknown) {
+      return plain(
+        Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: TRSpacing.medium,
+            children: [
+              Icon(
+                LucideIcons.fileQuestion,
+                color: colors.textMuted,
+                size: TRControlMetrics.heightOf(TRUiSize.xl),
+              ),
+              Text(preview.unavailable == PreviewUnavailable.tooLarge ? l.viewerLarge : l.viewerUnsupported),
+              if (external) TRButton(onPressed: busy ? null : () => save(true), child: Text(l.viewerOpen)),
+              TRButton(
+                intent: TRIntent.primary,
+                leading: Icon(mobileShare ? LucideIcons.share : LucideIcons.download),
+                onPressed: busy || !file.canExport ? null : () => save(),
+                child: Text(saveLabel),
+              ),
+            ],
+          ),
+        ),
       );
     }
-    return Column(
-      children: [
-        header,
-        Expanded(child: body),
-      ],
-    );
+    return PreviewBody(preview: preview, chrome: chrome);
   }
 }

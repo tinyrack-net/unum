@@ -8,6 +8,7 @@ import '../l10n/localization.dart';
 import '../pages/settings_page.dart';
 import '../router.dart';
 import '../session.dart';
+import 'demo_files.dart';
 import 'demo_session.dart';
 import 'controls.dart';
 import 'options.dart';
@@ -97,6 +98,7 @@ class Scenario {
         Routes.settingsCategory(SettingsCategory.environments),
         (l) => '${l.settingsEnvironments} · ${entry.value(l)}',
       ),
+    for (final id in viewerScenarios) Scenario(id, '/c/demo', (_) => id),
     Scenario('auth.connect', Routes.connect, (l) => l.authConnect, AppStage.connect),
     Scenario('auth.unreachable', Routes.connect, (l) => l.authConnectionFailed, AppStage.unreachable),
     Scenario('auth.setup', Routes.setup, (l) => l.setupWelcome, AppStage.setup),

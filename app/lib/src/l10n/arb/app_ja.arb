@@ -537,6 +537,8 @@
   "viewerRestore": "分割表示",
   "viewerOpenFailed": "開けるアプリがありません。保存してください。",
   "viewerRotate": "回転",
+  "editorTools": "編集ツール",
+  "viewerTools": "ファイルツール",
   "viewerWrap": "折り返し",
   "viewerDeleted": "ファイルは利用できません。",
   "viewerDenied": "アクセスが拒否されました。",

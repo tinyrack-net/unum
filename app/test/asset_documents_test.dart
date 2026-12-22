@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:re_editor/re_editor.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/chat_markdown.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/asset_documents.dart';
 import 'package:unum_app/src/pages/skills_page.dart';
@@ -297,13 +298,15 @@ void main() {
       find.descendant(of: find.byType(TRDocumentToolbar), matching: find.byType(TRMenu)),
       findsOneWidget,
     );
-    expect(find.byType(TRToolbar), findsOneWidget);
+    // The tool rail is always present below the text, even unfocused.
+    final rail = find.byType(TRViewerToolbar);
+    expect(rail, findsOneWidget);
     final title = find.descendant(of: find.byType(TRButton), matching: find.byType(Text)).first;
     expect(tester.getSize(title).width, greaterThan(40));
-    expect(
-      tester.getRect(find.byType(CodeEditor)).top - tester.getRect(find.byType(TRDocumentToolbar)).bottom,
-      TRSpacing.small,
-    );
+    final editor = tester.getRect(find.byType(CodeEditor));
+    expect(editor.top - tester.getRect(find.byType(TRDocumentToolbar)).bottom, TRSpacing.small);
+    // The rail, with its top rule, meets the text without a gap.
+    expect(tester.getRect(rail).top, editor.bottom);
     final code = tester.widget<CodeEditor>(find.byType(CodeEditor));
     code.controller!.replaceSelection('test');
     code.controller!.selectAll();
@@ -345,9 +348,27 @@ void main() {
     await tester.tap(find.text('docs/test.md'));
     await tester.pumpAndSettle();
     expect(draft.files[''], '**[text](docs/test.md)**');
+    final rail = tester.getRect(find.byType(TRViewerToolbar));
+    final body = tester.getRect(find.byType(CodeEditor));
     await tester.tap(find.text('Preview'));
     await tester.pumpAndSettle();
-    expect(find.byType(TRToolbar), findsNothing);
+    // Preview keeps the rail in place with formatting disabled, and the
+    // rendered text takes the editor's rect.
+    expect(tester.getRect(find.byType(TRViewerToolbar)), rail);
+    expect(
+      tester
+          .widget<TRToolbarButton>(
+            find.ancestor(of: find.byTooltip('Bold (Ctrl+B)'), matching: find.byType(TRToolbarButton)),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester.getRect(
+        find.ancestor(of: find.byType(ChatMarkdown), matching: find.byType(SingleChildScrollView)).first,
+      ),
+      body,
+    );
     expect(tester.takeException(), isNull);
   });
 

@@ -1,3 +1,8 @@
+import 'dart:async';
+
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+
 import '../widgets.dart' show pageMaxWidth;
 
 import 'package:flutter_svg/flutter_svg.dart';
@@ -20,17 +25,10 @@ import 'viewer_find.dart';
 /// Exhaustive dispatch keeps adding a detected format without a renderer a
 /// compile-time error. Renderers only see a bounded snapshot, never CoreApi.
 class PreviewBody extends StatelessWidget {
-  const PreviewBody({
-    required this.preview,
-    this.gallery,
-    this.controlsVisible = true,
-    this.toggleControls,
-    super.key,
-  });
-  final ViewerGallery? gallery;
-  final bool controlsVisible;
-  final VoidCallback? toggleControls;
+  const PreviewBody({required this.preview, this.chrome = const ViewerChrome(), super.key});
+  final ViewerChrome chrome;
   final Preview preview;
+  ViewerGallery? get gallery => chrome.gallery;
   @override
   Widget build(BuildContext context) => switch (preview.kind) {
     FileKind.image => _Picture(
@@ -44,38 +42,42 @@ class PreviewBody extends StatelessWidget {
       ),
       preview: preview,
       key: ObjectKey(preview.data),
-      gallery: gallery,
-      controlsVisible: controlsVisible,
-      toggleControls: toggleControls,
+      chrome: chrome,
     ),
-    FileKind.pdf => PdfBody(preview, gallery: gallery),
-    FileKind.video || FileKind.audio => MediaBody(preview),
-    FileKind.archive => _Archive(preview),
-    FileKind.unknown => Center(child: Text(context.l10n.viewerUnsupported)),
+    FileKind.pdf => PdfBody(preview, chrome: chrome),
+    FileKind.video || FileKind.audio => MediaBody(preview, chrome: chrome),
+    FileKind.archive => _Archive(preview, chrome),
+    FileKind.unknown => ViewerScaffold(
+      chrome: chrome,
+      preview: preview,
+      body: Center(child: Text(context.l10n.viewerUnsupported)),
+    ),
     FileKind.text ||
     FileKind.code ||
     FileKind.json ||
     FileKind.markdown ||
     FileKind.table ||
     FileKind.html ||
-    FileKind.svg => _Document(preview),
+    FileKind.svg => _Document(preview, chrome),
   };
 }
 
+/// A zoomable picture with zoom and rotate leading its rail. A document
+/// showing an SVG passes its own commands in [before] and [actions].
 class _Picture extends StatefulWidget {
   const _Picture(
     this.image, {
     this.preview,
     super.key,
-    this.gallery,
-    this.controlsVisible = true,
-    this.toggleControls,
+    this.chrome,
+    this.before = const [],
+    this.actions = const [],
   });
   final Preview? preview;
   final Widget image;
-  final ViewerGallery? gallery;
-  final bool controlsVisible;
-  final VoidCallback? toggleControls;
+  final ViewerChrome? chrome;
+  final List<Widget> before;
+  final List<TRViewerAction> actions;
   @override
   State<_Picture> createState() => _PictureState();
 }
@@ -98,6 +100,7 @@ class _PictureState extends State<_Picture> with SingleTickerProviderStateMixin 
   void initState() {
     super.initState();
     // Share the Image widget's decode; only retain the first frame's size.
+    gestures.transform.addListener(zoomed);
     if (widget.image case Image(:final image)) {
       stream = image.resolve(ImageConfiguration.empty);
       stream!.addListener(dimensions);
@@ -107,12 +110,12 @@ class _PictureState extends State<_Picture> with SingleTickerProviderStateMixin 
   @override
   void dispose() {
     stream?.removeListener(dimensions);
+    gestures.transform.removeListener(zoomed);
     gestures.dispose();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget picture(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       gestures.layout(
         box.biggest,
@@ -125,7 +128,7 @@ class _PictureState extends State<_Picture> with SingleTickerProviderStateMixin 
         onPointerCancel: gestures.release,
         onPointerUp: gestures.release,
         child: GestureDetector(
-          onTap: widget.toggleControls,
+          onTap: widget.chrome?.toggle,
           onDoubleTapDown: (details) => doubleTap = details.localPosition,
           onDoubleTap: () => gestures.zoom(gestures.fitted ? 2.5 : 1, focal: doubleTap),
           child: InteractiveViewer(
@@ -144,54 +147,80 @@ class _PictureState extends State<_Picture> with SingleTickerProviderStateMixin 
           ),
         ),
       );
-      final gallery = widget.gallery;
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          gallery?.motion?.viewport(gallery.index, widget.preview, picture, fitted: () => gestures.fitted) ??
-              picture,
-          if (widget.controlsVisible)
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: ValueListenableBuilder(
-                valueListenable: gestures.transform,
-                builder: (context, matrix, _) => ViewerControls(
-                  gallery: widget.gallery,
-                  commands: [
-                    ViewerZoom(
-                      out: gestures.fitted ? null : () => gestures.zoom(gestures.scale / 1.25),
-                      indicator: TRButton(
-                        appearance: TRAppearance.ghost,
-                        onPressed: () => gestures.zoom(1),
-                        child: Text('${(gestures.scale * 100).round()}%'),
-                      ),
-                      zoomIn: gestures.scale >= PictureGestures.maxScale
-                          ? null
-                          : () => gestures.zoom(gestures.scale * 1.25),
-                    ),
-                    const TRToolbarSeparator(),
-                    TRIconButton(
-                      appearance: TRAppearance.ghost,
-                      label: context.l10n.viewerRotate,
-                      icon: const Icon(LucideIcons.rotateCw),
-                      onPressed: () {
-                        gestures.reset();
-                        setState(() => turns++);
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      );
+      final gallery = widget.chrome?.gallery;
+      return gallery?.motion?.viewport(
+            gallery.index,
+            widget.preview,
+            picture,
+            fitted: () => gestures.fitted,
+          ) ??
+          picture;
     },
+  );
+
+  // The rail follows the zoom, which also changes while the picture lays
+  // out (a resize keeps the visible point). Rebuild it after that frame.
+  bool railDirty = false;
+  void zoomed() {
+    if (railDirty || !mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      railDirty = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        railDirty = false;
+        if (mounted) setState(() {});
+      });
+    } else {
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => Builder(
+      builder: (context) {
+        final child = picture(context);
+        final zoom = viewerZoom(
+          context,
+          width: box.maxWidth,
+          out: gestures.fitted ? null : () => gestures.zoom(gestures.scale / 1.25),
+          value: '${(gestures.scale * 100).round()}%',
+          reset: () => gestures.zoom(1),
+          zoomIn: gestures.scale >= PictureGestures.maxScale
+              ? null
+              : () => gestures.zoom(gestures.scale * 1.25),
+        );
+        return ViewerScaffold(
+          chrome: widget.chrome,
+          preview: widget.preview,
+          swipe: false,
+          leading: [
+            ...widget.before,
+            if (widget.before.isNotEmpty) const TRToolbarSeparator(),
+            ...zoom.leading,
+          ],
+          actions: [
+            ...zoom.actions,
+            TRViewerAction(
+              label: context.l10n.viewerRotate,
+              icon: LucideIcons.rotateCw,
+              onPressed: () {
+                gestures.reset();
+                setState(() => turns++);
+              },
+            ),
+            ...widget.actions,
+          ],
+          body: child,
+        );
+      },
+    ),
   );
 }
 
 class _Archive extends StatefulWidget {
-  const _Archive(this.preview);
+  const _Archive(this.preview, this.chrome);
   final Preview preview;
+  final ViewerChrome chrome;
   @override
   State<_Archive> createState() => _ArchiveState();
 }
@@ -202,68 +231,82 @@ class _ArchiveState extends State<_Archive> {
   Widget build(BuildContext context) => FutureBuilder(
     future: entries,
     builder: (context, s) {
-      if (s.hasError) return Center(child: Text(context.l10n.viewerBad));
       final items = s.data;
-      if (items == null) return const Center(child: TRSpinner());
-      if (items.isEmpty) return Center(child: TRText(context.l10n.viewerEmpty, color: TRTextColor.muted));
-      return Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: pageMaxWidth),
-          child: ListView.builder(
-            padding: const EdgeInsets.all(TRSpacing.large),
-            itemCount: items.length + 1,
-            itemBuilder: (context, i) {
-              if (i == 0) {
-                return TRPaneHeader.standard(
-                  title: TRPaneTitle.custom(
-                    TRText(
-                      context.l10n.viewerArchiveCount(items.length),
-                      variant: TRTextVariant.label,
-                      color: TRTextColor.muted,
-                    ),
-                  ),
-                );
-              }
-              final item = items[i - 1];
-              final folder = item.name.endsWith('/');
-              final path = item.name.split('/').where((s) => s.isNotEmpty).toList();
-              return TRSurface(
-                child: TRNavigationRow.staticContent(
-                  label: Text(path.lastOrNull ?? item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  description: path.length > 1
-                      ? Text(
-                          path.take(path.length - 1).join('/'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        )
-                      : null,
-                  leading: Icon(
-                    folder ? LucideIcons.folder : LucideIcons.file,
-                    color: folder ? context.tinyrackTheme.warning : context.tinyrackTheme.textMuted,
-                  ),
-                  trailing: folder
-                      ? null
-                      : TRText(byteLabel(item.size), variant: TRTextVariant.bodySm, color: TRTextColor.muted),
-                ),
-              );
-            },
+      return ViewerScaffold(
+        chrome: widget.chrome,
+        preview: widget.preview,
+        leading: [
+          TRText(
+            items == null ? '' : context.l10n.viewerArchiveCount(items.length),
+            variant: TRTextVariant.label,
+            color: TRTextColor.muted,
           ),
-        ),
+        ],
+        body: s.hasError
+            ? Center(child: Text(context.l10n.viewerBad))
+            : items == null
+            ? const Center(child: TRSpinner())
+            : items.isEmpty
+            ? Center(child: TRText(context.l10n.viewerEmpty, color: TRTextColor.muted))
+            : Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: pageMaxWidth),
+                  child: ListView.builder(
+                    padding: const EdgeInsets.all(TRSpacing.large),
+                    itemCount: items.length,
+                    itemBuilder: (context, i) {
+                      final item = items[i];
+                      final folder = item.name.endsWith('/');
+                      final path = item.name.split('/').where((s) => s.isNotEmpty).toList();
+                      return TRSurface(
+                        child: TRNavigationRow.staticContent(
+                          label: Text(
+                            path.lastOrNull ?? item.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          description: path.length > 1
+                              ? Text(
+                                  path.take(path.length - 1).join('/'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                )
+                              : null,
+                          leading: Icon(
+                            folder ? LucideIcons.folder : LucideIcons.file,
+                            color: folder ? context.tinyrackTheme.warning : context.tinyrackTheme.textMuted,
+                          ),
+                          trailing: folder
+                              ? null
+                              : TRText(
+                                  byteLabel(item.size),
+                                  variant: TRTextVariant.bodySm,
+                                  color: TRTextColor.muted,
+                                ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
       );
     },
   );
 }
 
 class _Document extends StatefulWidget {
-  const _Document(this.preview);
+  const _Document(this.preview, this.chrome);
   final Preview preview;
+  final ViewerChrome chrome;
   @override
   State<_Document> createState() => _DocumentState();
 }
 
 class _DocumentState extends State<_Document> {
-  bool raw = false, wrap = true, search = false;
+  bool raw = false, wrap = true, copied = false;
+  DocumentSearch? search;
+  Timer? copyReset;
   Preview get p => widget.preview;
   String get source => p.text!;
   late final rows = tableRows(source, p.file.extension);
@@ -283,38 +326,25 @@ class _DocumentState extends State<_Document> {
   bool get rawSimple => (p.kind != FileKind.json || formatted != null) && rawBlocks.simple;
   late final safe = passiveSvg(source);
   int page = 0;
+  static const pageSize = 50;
+  int get pages => ((rows.length - 1) / pageSize).ceil();
+
+  @override
+  void dispose() {
+    copyReset?.cancel();
+    search?.dispose();
+    super.dispose();
+  }
+
   Widget table(BuildContext context) {
     final columns = rows.fold<int>(0, (v, r) => r.length > v ? r.length : v);
-    final body = rows.skip(1 + page * 50).take(50);
+    final body = rows.skip(1 + page * pageSize).take(pageSize);
     Widget cell(List<String> row, int i) => TRText.selectable(i >= row.length ? '' : row[i]);
-    final l = context.l10n;
-    final paged = rows.length > 51;
     return SingleChildScrollView(
+      padding: const EdgeInsets.all(TRSpacing.large),
       child: Align(
         alignment: Alignment.topLeft,
         child: TRTable(
-          caption: Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: TRSpacing.small,
-            children: [
-              Text(l.viewerDimensions(columns, rows.length - 1)),
-              if (paged) ...[
-                TRIconButton(
-                  appearance: TRAppearance.ghost,
-                  label: l.viewerPrevious,
-                  icon: const Icon(LucideIcons.chevronLeft),
-                  onPressed: page == 0 ? null : () => setState(() => page--),
-                ),
-                Text('${page + 1} / ${((rows.length - 1) / 50).ceil()}'),
-                TRIconButton(
-                  appearance: TRAppearance.ghost,
-                  label: l.viewerNext,
-                  icon: const Icon(LucideIcons.chevronRight),
-                  onPressed: (page + 1) * 50 >= rows.length - 1 ? null : () => setState(() => page++),
-                ),
-              ],
-            ],
-          ),
           striped: true,
           columns: [
             const TRTableColumn(label: Text('#')),
@@ -324,7 +354,11 @@ class _DocumentState extends State<_Document> {
             for (final (n, row) in body.indexed)
               TRTableRow(
                 cells: [
-                  TRText('${page * 50 + n + 1}', variant: TRTextVariant.bodySm, color: TRTextColor.muted),
+                  TRText(
+                    '${page * pageSize + n + 1}',
+                    variant: TRTextVariant.bodySm,
+                    color: TRTextColor.muted,
+                  ),
                   for (var i = 0; i < columns; i++) cell(row, i),
                 ],
               ),
@@ -339,11 +373,13 @@ class _DocumentState extends State<_Document> {
     if (!(original ? rawSimple : formattedBlocks.simple)) {
       final lines = original ? rawBlocks : formattedBlocks;
       return ListView.builder(
+        padding: const EdgeInsets.all(TRSpacing.large),
         itemCount: lines.starts.length,
         itemBuilder: (context, i) => TRText.selectable(lines.text(i), variant: TRTextVariant.code),
       );
     }
     return SingleChildScrollView(
+      padding: const EdgeInsets.all(TRSpacing.large),
       child: TRCodeBlock(
         code: text,
         wrap: wrap,
@@ -353,12 +389,17 @@ class _DocumentState extends State<_Document> {
     );
   }
 
+  bool get alternate => p.kind != FileKind.code && p.kind != FileKind.text;
+  bool get hasPreview => alternate && (p.kind != FileKind.json || formatted != null);
+  bool get canWrap => raw || !hasPreview ? rawSimple : p.kind == FileKind.json && formattedBlocks.simple;
+
   Widget document(BuildContext context) {
     final l = context.l10n;
-    if (raw) return code(source);
+    if (!hasPreview || raw) return code(source);
     switch (p.kind) {
       case FileKind.markdown:
         return SingleChildScrollView(
+          padding: const EdgeInsets.all(TRSpacing.large),
           child: TRCard(
             padding: TRCardPadding.lg,
             semanticContainer: false,
@@ -369,34 +410,34 @@ class _DocumentState extends State<_Document> {
         return table(context);
       case FileKind.json:
         return code(formatted ?? source);
-      case FileKind.svg:
-        if (!safe) throw const FormatException();
-        return _Picture(SvgPicture.string(source, errorBuilder: (_, _, _) => Text(l.viewerBad)));
       case FileKind.html:
         return Align(
           alignment: Alignment.topCenter,
-          child: TRCard(
-            semanticContainer: false,
-            padding: TRCardPadding.lg,
-            child: ListView.separated(
-              shrinkWrap: true,
-              separatorBuilder: (_, _) => const SizedBox(height: TRSpacing.medium),
-              itemCount: blocks.length + 1,
-              itemBuilder: (context, i) {
-                if (i == 0) {
-                  return TRText(l.viewerStatic, variant: TRTextVariant.caption, color: TRTextColor.muted);
-                }
-                final b = blocks[i - 1];
-                return TRText.selectable(
-                  (b.tag == 'li' ? '• ' : '') + b.text,
-                  variant: switch (b.tag) {
-                    'h1' => TRTextVariant.headingLg,
-                    'h2' || 'h3' => TRTextVariant.headingMd,
-                    'pre' => TRTextVariant.code,
-                    _ => TRTextVariant.body,
-                  },
-                );
-              },
+          child: Padding(
+            padding: const EdgeInsets.all(TRSpacing.large),
+            child: TRCard(
+              semanticContainer: false,
+              padding: TRCardPadding.lg,
+              child: ListView.separated(
+                shrinkWrap: true,
+                separatorBuilder: (_, _) => const SizedBox(height: TRSpacing.medium),
+                itemCount: blocks.length + 1,
+                itemBuilder: (context, i) {
+                  if (i == 0) {
+                    return TRText(l.viewerStatic, variant: TRTextVariant.caption, color: TRTextColor.muted);
+                  }
+                  final b = blocks[i - 1];
+                  return TRText.selectable(
+                    (b.tag == 'li' ? '• ' : '') + b.text,
+                    variant: switch (b.tag) {
+                      'h1' => TRTextVariant.headingLg,
+                      'h2' || 'h3' => TRTextVariant.headingMd,
+                      'pre' => TRTextVariant.code,
+                      _ => TRTextVariant.body,
+                    },
+                  );
+                },
+              ),
             ),
           ),
         );
@@ -405,86 +446,169 @@ class _DocumentState extends State<_Document> {
     }
   }
 
+  void copy() {
+    Clipboard.setData(ClipboardData(text: source));
+    copyReset?.cancel();
+    setState(() => copied = true);
+    copyReset = Timer(TRMotion.feedback, () {
+      if (mounted) setState(() => copied = false);
+    });
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) => rail(context, box.maxWidth));
+
+  // Compact rails hold the gallery and a readout; the mode switch and page
+  // steps move into the overflow menu instead of scrolling the rail.
+  Widget rail(BuildContext context, double width) {
+    final compact = width < TRViewerToolbar.compactWidth;
     final l = context.l10n;
-    final alternate = p.kind != FileKind.code && p.kind != FileKind.text;
-    final hasPreview = alternate && (p.kind != FileKind.json || formatted != null);
-    if (search) {
-      return DocumentFind(blocks: rawBlocks, close: () => setState(() => search = false));
-    }
-    Widget body;
-    try {
-      body = document(context);
-    } catch (_) {
-      body = Column(
-        children: [
-          Text(l.viewerBad),
-          Expanded(child: code(source)),
-        ],
+    final finding = search;
+    final svg = p.kind == FileKind.svg && hasPreview && !raw && finding == null && safe;
+    final switches = hasPreview;
+    final pager = p.kind == FileKind.table && hasPreview && !raw && finding == null && pages > 1;
+    // Preview and source switch through one toggle command, so the rail
+    // has the same shape for every document. Dimensions shrink first; the
+    // page readout keeps its width.
+    final leading = <Widget>[
+      if (!switches)
+        TRText(
+          p.kind == FileKind.text && p.data.length > maxRichBytes || alternate
+              ? l.viewerPlain
+              : languages[p.file.extension]?.toUpperCase() ?? 'UTF-8',
+          color: TRTextColor.muted,
+          variant: TRTextVariant.label,
+        ),
+    ];
+    final middle = p.kind == FileKind.table && hasPreview && !raw && finding == null
+        ? TRText(
+            l.viewerDimensions(rows.fold<int>(0, (v, r) => r.length > v ? r.length : v), rows.length - 1),
+            color: TRTextColor.muted,
+            variant: TRTextVariant.label,
+            maxLines: 1,
+          )
+        : null;
+    final trailing = <Widget>[
+      if (pager) ...[
+        if (!compact)
+          TRIconButton(
+            appearance: TRAppearance.ghost,
+            label: l.viewerPrevious,
+            icon: const Icon(LucideIcons.chevronLeft),
+            onPressed: page == 0 ? null : () => setState(() => page--),
+          ),
+        TRViewerReadout('${page + 1} / $pages', reserve: '$pages / $pages'),
+        if (!compact)
+          TRIconButton(
+            appearance: TRAppearance.ghost,
+            label: l.viewerNext,
+            icon: const Icon(LucideIcons.chevronRight),
+            onPressed: page + 1 >= pages ? null : () => setState(() => page++),
+          ),
+      ],
+    ];
+    final actions = [
+      if (switches)
+        TRViewerAction(
+          label: l.viewerSource,
+          icon: LucideIcons.codeXml,
+          selected: raw,
+          onPressed: () => setState(() => raw = !raw),
+        ),
+      if (pager && compact) ...[
+        TRViewerAction(
+          label: l.viewerPrevious,
+          icon: LucideIcons.chevronLeft,
+          onPressed: page == 0 ? null : () => setState(() => page--),
+        ),
+        TRViewerAction(
+          label: l.viewerNext,
+          icon: LucideIcons.chevronRight,
+          onPressed: page + 1 >= pages ? null : () => setState(() => page++),
+        ),
+      ],
+      TRViewerAction(
+        label: l.viewerWrap,
+        icon: LucideIcons.wrapText,
+        selected: wrap,
+        // Kept in place, but only source shown as one block can wrap.
+        onPressed: canWrap && finding == null ? () => setState(() => wrap = !wrap) : null,
+      ),
+      TRViewerAction(
+        label: l.viewerSearch,
+        icon: LucideIcons.search,
+        selected: finding != null,
+        onPressed: () => setState(() {
+          if (finding == null) {
+            search = DocumentSearch(rawBlocks);
+          } else {
+            finding.dispose();
+            search = null;
+          }
+        }),
+      ),
+      TRViewerAction(
+        label: copied ? l.chatCopied : l.commonCopy,
+        icon: copied ? LucideIcons.check : LucideIcons.copy,
+        onPressed: copy,
+      ),
+    ];
+    if (svg) {
+      return _Picture(
+        SvgPicture.string(source, errorBuilder: (_, _, _) => Text(l.viewerBad)),
+        preview: p,
+        chrome: widget.chrome,
+        before: leading,
+        actions: actions,
       );
     }
-    final prose = !raw && (p.kind == FileKind.html || p.kind == FileKind.markdown);
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: prose ? TRMeasurements.overlayWidthMd + TRMeasurements.measureLg : pageMaxWidth,
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(TRSpacing.large),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: TRSpacing.medium,
-            children: [
-              Row(
-                spacing: TRSpacing.small,
-                children: [
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: hasPreview
-                          ? TRButton(
-                              appearance: TRAppearance.outline,
-                              leading: Icon(raw ? LucideIcons.eye : LucideIcons.code),
-                              onPressed: () => setState(() => raw = !raw),
-                              child: Text(raw ? l.viewerPreview : l.viewerSource),
-                            )
-                          : TRText(
-                              p.kind == FileKind.text && p.data.length > maxRichBytes || alternate
-                                  ? l.viewerPlain
-                                  : languages[p.file.extension]?.toUpperCase() ?? 'UTF-8',
-                              color: TRTextColor.muted,
-                              variant: TRTextVariant.label,
-                            ),
-                    ),
-                  ),
-                  if (raw || !hasPreview ? rawSimple : p.kind == FileKind.json && formattedBlocks.simple)
-                    TRIconButton(
-                      appearance: wrap ? TRAppearance.solid : TRAppearance.ghost,
-                      label: l.viewerWrap,
-                      icon: const Icon(LucideIcons.wrapText),
-                      onPressed: () => setState(() => wrap = !wrap),
-                    ),
-                  TRIconButton(
-                    appearance: TRAppearance.ghost,
-                    label: l.viewerSearch,
-                    icon: const Icon(LucideIcons.search),
-                    onPressed: () => setState(() => search = true),
-                  ),
-                  TRCopyButton(
-                    appearance: TRAppearance.ghost,
-                    value: source,
-                    idleLabel: l.commonCopy,
-                    copiedLabel: l.chatCopied,
-                  ),
-                ],
-              ),
-              Expanded(child: body),
-            ],
+    Widget body;
+    if (finding != null) {
+      body = DocumentMatches(search: finding);
+    } else {
+      try {
+        if (p.kind == FileKind.svg && hasPreview && !raw && !safe) throw const FormatException();
+        body = document(context);
+      } catch (_) {
+        body = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(TRSpacing.large, TRSpacing.large, TRSpacing.large, 0),
+              child: Text(l.viewerBad),
+            ),
+            Expanded(child: code(source)),
+          ],
+        );
+      }
+      final prose = hasPreview && !raw && (p.kind == FileKind.html || p.kind == FileKind.markdown);
+      body = Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: prose ? TRMeasurements.overlayWidthMd + TRMeasurements.measureLg : pageMaxWidth,
           ),
+          child: body,
         ),
-      ),
+      );
+    }
+    return ViewerScaffold(
+      chrome: widget.chrome,
+      preview: p,
+      overlay: finding == null
+          ? null
+          : DocumentFindBar(
+              search: finding,
+              close: () => setState(() {
+                finding.dispose();
+                search = null;
+              }),
+            ),
+      leading: leading,
+      middle: middle,
+      trailing: trailing,
+      actions: actions,
+      body: body,
     );
   }
 }

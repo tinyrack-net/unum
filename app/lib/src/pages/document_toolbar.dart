@@ -151,13 +151,6 @@ class _DocumentHeader extends StatelessWidget {
                     icon: Icon(preview ? LucideIcons.pencil : LucideIcons.eye),
                     onPressed: toggle,
                   ),
-              if (locked)
-                TRIconButton(
-                  appearance: TRAppearance.ghost,
-                  label: l.commonSearch,
-                  icon: const Icon(LucideIcons.search),
-                  onPressed: draft._current.find.findMode,
-                ),
               menu,
             ],
           ),
@@ -176,11 +169,15 @@ class _DocumentSource extends StatelessWidget {
     required this.toggleWrap,
     required this.search,
     required this.child,
+    this.preview = false,
     super.key,
   });
   final AssetDocuments draft;
   final String ext;
   final bool locked, markdown;
+
+  /// Shows [child] as rendered output. The rail stays, its commands disabled.
+  final bool preview;
   final VoidCallback toggleWrap;
   final Widget? search;
   final Widget child;
@@ -242,7 +239,6 @@ class _DocumentSource extends StatelessWidget {
     final d = draft._current;
     final c = d.code;
     final touch = TRUiDensityScope.of(context) == TRUiDensity.comfortable;
-    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
     final l = context.l10n;
     final js = ext == 'js' || ext == 'mjs';
     final language = markdown
@@ -258,158 +254,155 @@ class _DocumentSource extends StatelessWidget {
       c.makeCursorVisible();
     }
 
-    Widget tools() => ListenableBuilder(
-      listenable: d.edits,
-      builder: (context, _) {
-        Widget button(
-          IconData icon,
-          String label,
-          VoidCallback? command, {
-          bool active = false,
-          String? shortcut,
-          bool focus = true,
-        }) {
-          final press = command == null
-              ? null
-              : focus
-              ? () => run(command)
-              : command;
-          if (touch) {
-            return TRIconButton(
-              label: label,
-              appearance: active ? TRAppearance.outline : TRAppearance.ghost,
-              icon: Icon(icon),
-              onPressed: press,
-            );
-          }
-          final mod = Theme.of(context).platform == TargetPlatform.macOS ? '⌘' : 'Ctrl+';
-          return TRToolbarButton(
-            tooltip: shortcut == null ? label : '$label ($mod$shortcut)',
-            selected: active,
-            onPressed: press,
-            child: Icon(icon, semanticLabel: label, size: TRControlMetrics.iconSizeOf(TRUiSize.md)),
-          );
-        }
+    Widget button(
+      IconData icon,
+      String label,
+      VoidCallback? command, {
+      bool active = false,
+      String? shortcut,
+      bool focus = true,
+      bool edits = true,
+    }) {
+      // Read-only documents keep the rail with editing disabled.
+      final press = command == null || preview || (locked && edits)
+          ? null
+          : focus
+          ? () => run(command)
+          : command;
+      if (touch) {
+        return TRIconButton(
+          label: label,
+          appearance: active ? TRAppearance.outline : TRAppearance.ghost,
+          icon: Icon(icon),
+          onPressed: press,
+        );
+      }
+      final mod = Theme.of(context).platform == TargetPlatform.macOS ? '⌘' : 'Ctrl+';
+      return TRToolbarButton(
+        tooltip: shortcut == null ? label : '$label ($mod$shortcut)',
+        selected: active,
+        onPressed: press,
+        child: Icon(icon, semanticLabel: label, size: TRControlMetrics.iconSizeOf(TRUiSize.md)),
+      );
+    }
 
+    List<Widget> tools() {
+      {
         Widget mark(IconData icon, String title, String marker, [String? key]) =>
             button(icon, title, () => c.surround(marker), active: c.surrounded(marker), shortcut: key);
         final headings = RegExp(r'^#{1,6} ');
         final lists = RegExp(r'^(?:[-*+] (?:\[[ xX]\] )?|\d+\. )');
-        return CodeEditorTapRegion(
-          child: TRToolbar(
-            children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  primary: false,
-                  child: Row(
-                    spacing: TRSpacing.extraSmall,
+        return [
+          CodeEditorTapRegion(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: TRViewerToolbar.gapOf(context),
+              children: [
+                TRToolbarGroup(
+                  children: [
+                    button(LucideIcons.undo2, l.editorUndo, c.canUndo ? c.undo : null, shortcut: 'Z'),
+                    button(LucideIcons.redo2, l.editorRedo, c.canRedo ? c.redo : null, shortcut: 'Shift+Z'),
+                  ],
+                ),
+                const TRToolbarSeparator(),
+                if (markdown) ...[
+                  TRToolbarGroup(
                     children: [
-                      TRToolbarGroup(
-                        children: [
-                          button(LucideIcons.undo2, l.editorUndo, c.canUndo ? c.undo : null, shortcut: 'Z'),
-                          button(
-                            LucideIcons.redo2,
-                            l.editorRedo,
-                            c.canRedo ? c.redo : null,
-                            shortcut: 'Shift+Z',
-                          ),
+                      TRMenu.icon(
+                        icon: const Icon(LucideIcons.heading),
+                        uiSize: touch ? TRUiSize.xl : TRUiSize.md,
+                        label: l.editorHeading,
+                        onOpen: () {
+                          d.headingSelection = c.selection;
+                          d.headingOpen.value = true;
+                        },
+                        onClose: () => d.headingOpen.value = false,
+                        menuChildren: [
+                          for (var i = 0; i <= 4; i++)
+                            TRMenuItem(
+                              onPressed: () => run(
+                                () => c.prefixLines(i == 0 ? '' : '${'#' * i} ', replace: headings),
+                                d.headingSelection,
+                              ),
+                              child: Text(i == 0 ? l.editorBody : '${l.editorHeading} $i'),
+                            ),
                         ],
                       ),
-                      const TRToolbarSeparator(),
-                      if (markdown) ...[
-                        TRToolbarGroup(
-                          children: [
-                            TRMenu.icon(
-                              icon: const Icon(LucideIcons.heading),
-                              uiSize: touch ? TRUiSize.xl : TRUiSize.md,
-                              label: l.editorHeading,
-                              onOpen: () {
-                                d.headingSelection = c.selection;
-                                d.headingOpen.value = true;
-                              },
-                              onClose: () => d.headingOpen.value = false,
-                              menuChildren: [
-                                for (var i = 0; i <= 4; i++)
-                                  TRMenuItem(
-                                    onPressed: () => run(
-                                      () => c.prefixLines(i == 0 ? '' : '${'#' * i} ', replace: headings),
-                                      d.headingSelection,
-                                    ),
-                                    child: Text(i == 0 ? l.editorBody : '${l.editorHeading} $i'),
-                                  ),
-                              ],
-                            ),
-                            mark(LucideIcons.bold, l.editorBold, '**', 'B'),
-                            mark(LucideIcons.italic, l.editorItalic, '*', 'I'),
-                            mark(LucideIcons.strikethrough, l.editorStrike, '~~'),
-                          ],
-                        ),
-                        const TRToolbarSeparator(),
-                        TRToolbarGroup(
-                          children: [
-                            button(LucideIcons.list, l.editorList, () => c.prefixLines('- ', replace: lists)),
-                            button(
-                              LucideIcons.listOrdered,
-                              l.editorOrdered,
-                              () => c.prefixLines('1. ', numbered: true, replace: lists),
-                            ),
-                            button(
-                              LucideIcons.listChecks,
-                              l.editorChecklist,
-                              () => c.prefixLines('- [ ] ', replace: lists),
-                            ),
-                          ],
-                        ),
-                        const TRToolbarSeparator(),
-                        TRToolbarGroup(
-                          children: [
-                            button(LucideIcons.link, l.editorLink, c.insertLink, shortcut: 'K'),
-                            if (draft.docs.keys.any((p) => p.isNotEmpty && p != draft.selected))
-                              button(
-                                LucideIcons.fileSymlink,
-                                l.editorReference,
-                                () => reference(context, d),
-                                focus: false,
-                              ),
-                            mark(LucideIcons.code, l.editorInline, '`'),
-                            button(LucideIcons.squareCode, l.editorBlock, c.fencedBlock),
-                            button(LucideIcons.quote, l.editorQuote, () => c.prefixLines('> ')),
-                            button(LucideIcons.minus, l.editorRule, () => c.replaceSelection('\n\n---\n\n')),
-                          ],
-                        ),
-                      ] else
-                        TRToolbarGroup(
-                          children: [
-                            button(LucideIcons.indentDecrease, l.editorOutdent, c.applyOutdent),
-                            button(LucideIcons.indentIncrease, l.editorIndent, c.indentLines),
-                            if (js)
-                              button(
-                                LucideIcons.messageSquareCode,
-                                l.editorComment,
-                                () => c.prefixLines('// '),
-                              ),
-                            button(LucideIcons.wrapText, l.viewerWrap, toggleWrap, active: d.wrap),
-                            if (js && touch)
-                              for (final s in ['{', '}', '[', ']', '(', ')', ';', '=', '/', '`'])
-                                TRButton(
-                                  appearance: TRAppearance.ghost,
-                                  onPressed: () => run(() => c.replaceSelection(s)),
-                                  child: Text(s),
-                                ),
-                          ],
-                        ),
+                      mark(LucideIcons.bold, l.editorBold, '**', 'B'),
+                      mark(LucideIcons.italic, l.editorItalic, '*', 'I'),
+                      mark(LucideIcons.strikethrough, l.editorStrike, '~~'),
                     ],
                   ),
-                ),
-              ),
-              const TRToolbarSeparator(),
-              button(LucideIcons.search, l.commonSearch, d.find.findMode, shortcut: 'F', focus: false),
-            ],
+                  const TRToolbarSeparator(),
+                  TRToolbarGroup(
+                    children: [
+                      button(LucideIcons.list, l.editorList, () => c.prefixLines('- ', replace: lists)),
+                      button(
+                        LucideIcons.listOrdered,
+                        l.editorOrdered,
+                        () => c.prefixLines('1. ', numbered: true, replace: lists),
+                      ),
+                      button(
+                        LucideIcons.listChecks,
+                        l.editorChecklist,
+                        () => c.prefixLines('- [ ] ', replace: lists),
+                      ),
+                    ],
+                  ),
+                  const TRToolbarSeparator(),
+                  TRToolbarGroup(
+                    children: [
+                      button(LucideIcons.link, l.editorLink, c.insertLink, shortcut: 'K'),
+                      if (draft.docs.keys.any((p) => p.isNotEmpty && p != draft.selected))
+                        button(
+                          LucideIcons.fileSymlink,
+                          l.editorReference,
+                          () => reference(context, d),
+                          focus: false,
+                        ),
+                      mark(LucideIcons.code, l.editorInline, '`'),
+                      button(LucideIcons.squareCode, l.editorBlock, c.fencedBlock),
+                      button(LucideIcons.quote, l.editorQuote, () => c.prefixLines('> ')),
+                      button(LucideIcons.minus, l.editorRule, () => c.replaceSelection('\n\n---\n\n')),
+                    ],
+                  ),
+                ] else
+                  TRToolbarGroup(
+                    children: [
+                      button(LucideIcons.indentDecrease, l.editorOutdent, c.applyOutdent),
+                      button(LucideIcons.indentIncrease, l.editorIndent, c.indentLines),
+                      if (js)
+                        button(LucideIcons.messageSquareCode, l.editorComment, () => c.prefixLines('// ')),
+                      button(LucideIcons.wrapText, l.viewerWrap, toggleWrap, active: d.wrap),
+                      if (js && touch)
+                        for (final s in ['{', '}', '[', ']', '(', ')', ';', '=', '/', '`'])
+                          TRButton(
+                            appearance: TRAppearance.ghost,
+                            onPressed: () => run(() => c.replaceSelection(s)),
+                            child: Text(s),
+                          ),
+                    ],
+                  ),
+              ],
+            ),
           ),
-        );
-      },
+        ];
+      }
+    }
+
+    Widget status(BuildContext context) => Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: TRSpacing.medium,
+      children: [
+        TRText(language, variant: TRTextVariant.caption, color: TRTextColor.muted),
+        TRViewerReadout(
+          l.editorCursor(c.selection.extentIndex + 1, c.selection.extentOffset + 1),
+          reserve: l.editorCursor(88888, 888),
+          muted: true,
+        ),
+      ],
     );
+
     final field = CallbackShortcuts(
       bindings: {
         for (final meta in [true, false]) ...{
@@ -425,46 +418,36 @@ class _DocumentSource extends StatelessWidget {
       },
       child: child,
     );
-    return LayoutBuilder(
-      builder: (context, box) {
-        final compact = box.maxHeight < TRMeasurements.overlayWidthSm;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: TRSpacing.small,
-          children: [
-            if (!locked && !touch && (!compact || search == null)) tools(),
-            ?search,
-            Expanded(child: field),
-            if (!locked && touch && search == null && (!compact || keyboard))
-              ListenableBuilder(
-                listenable: Listenable.merge([d.focus, d.headingOpen]),
-                builder: (context, _) =>
-                    d.focus.hasFocus || d.headingOpen.value ? tools() : const SizedBox.shrink(),
-              ),
-            if (!touch && !compact)
-              ListenableBuilder(
-                listenable: d.edits,
-                builder: (context, _) => Row(
-                  children: [
-                    Expanded(
-                      child: TRText(
-                        language,
-                        variant: TRTextVariant.caption,
-                        color: TRTextColor.muted,
-                        truncate: true,
-                      ),
-                    ),
-                    TRText(
-                      l.editorCursor(c.selection.extentIndex + 1, c.selection.extentOffset + 1),
-                      variant: TRTextVariant.caption,
-                      color: TRTextColor.muted,
-                    ),
-                  ],
+    final body = preview ? child : field;
+    // The rail stays at the bottom in every state. On touch it rests on the
+    // keyboard, and find floats over the text instead of pushing it down.
+    return ListenableBuilder(
+      listenable: d.edits,
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, box) => TRViewerFrame(
+          overlay: search,
+          body: body,
+          toolbar: TRViewerToolbar(
+            padded: false,
+            semanticLabel: l.editorTools,
+            leading: tools(),
+            trailing: [
+              if (!touch && box.maxWidth >= TRBreakpoints.compact) status(context),
+              const TRToolbarSeparator(),
+              CodeEditorTapRegion(
+                child: button(
+                  LucideIcons.search,
+                  l.commonSearch,
+                  d.find.findMode,
+                  shortcut: 'F',
+                  focus: false,
+                  edits: false,
                 ),
               ),
-          ],
-        );
-      },
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -696,6 +696,8 @@
   "viewerRestore": "Split view",
   "viewerOpenFailed": "No app could open this file. Try saving it.",
   "viewerRotate": "Rotate",
+  "editorTools": "Editor tools",
+  "viewerTools": "File tools",
   "viewerWrap": "Wrap lines",
   "viewerDeleted": "File no longer available.",
   "viewerDenied": "Access denied.",

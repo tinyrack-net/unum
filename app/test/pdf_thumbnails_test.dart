@@ -11,6 +11,7 @@ import 'package:unum_app/src/files/players.dart';
 import 'package:unum_app/src/files/preview.dart';
 import 'package:unum_app/src/files/source.dart';
 import 'package:unum_app/src/files/viewer_controls.dart';
+import 'package:unum_app/src/files/viewer_find.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
 // A document longer than both viewports. Alternate page proportions and
@@ -66,36 +67,64 @@ void main() {
         MaterialApp(
           localizationsDelegates: appDelegates,
           theme: width < 600 ? TinyrackTheme.light() : TinyrackTheme.dark(),
-          home: Scaffold(body: PdfBody(file, gallery: ViewerGallery(0, 3, (_) {}))),
+          home: Scaffold(
+            body: PdfBody(
+              file,
+              chrome: ViewerChrome(gallery: ViewerGallery(0, 3, (_) {}, toggleFilmstrip: () {})),
+            ),
+          ),
         ),
       );
-      final toggle = find.byIcon(LucideIcons.galleryVertical);
+      final rail = find.byType(TRViewerToolbar);
+      final ready = find.descendant(of: rail, matching: find.text('1 / 50'));
+      Future<void> command(String label) async {
+        final button = find.descendant(
+          of: rail,
+          matching: find.byWidgetPredicate((w) => w is TRIconButton && w.label == label),
+        );
+        if (button.evaluate().isEmpty) {
+          await t.tap(find.descendant(of: rail, matching: find.byIcon(LucideIcons.ellipsis)));
+          await t.pump();
+          await t.pump(const Duration(milliseconds: 300));
+          await t.tap(find.text(label).last);
+        } else {
+          await t.tap(button);
+        }
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 300));
+      }
+
       final tiles = find.byType(PdfPageView, skipOffstage: false);
-      final rail = find.byType(PdfThumbnails);
+      final thumbs = find.byType(PdfThumbnails);
       final viewer = find.byType(PdfViewer);
-      await _until(t, () => toggle.evaluate().isNotEmpty);
+      // The rail is drawn before the document opens; nothing in it moves.
+      final before = t.getRect(rail);
+      await _until(t, () => ready.evaluate().isNotEmpty);
+      expect(t.getRect(rail), before);
       final controller = t.widget<PdfViewer>(viewer).controller!;
       expect(tiles, findsNothing);
-      await t.tap(toggle);
-      await t.pump();
-      final images = find.descendant(of: rail, matching: find.byType(RawImage));
+      await command('Page thumbnails');
+      final images = find.descendant(of: thumbs, matching: find.byType(RawImage));
       await _until(t, () => images.evaluate().isNotEmpty);
       expect(tiles.evaluate().length, lessThan(10));
       for (final image in t.widgetList<RawImage>(images)) {
         expect(image.image!.width, lessThanOrEqualTo(256));
         expect(image.image!.height, lessThanOrEqualTo(256));
       }
-      expect(t.widget<PdfThumbnails>(rail).document, same(controller.document));
+      expect(t.widget<PdfThumbnails>(thumbs).document, same(controller.document));
       if (width < 600) {
-        expect(t.getRect(rail).top, t.getRect(viewer).bottom);
+        expect(t.getRect(thumbs).top, t.getRect(viewer).bottom);
       } else {
-        expect(t.getRect(rail).right, t.getRect(viewer).left);
+        expect(t.getRect(thumbs).right, t.getRect(viewer).left);
       }
       await t.tap(find.text('2'));
       await _until(t, () => controller.pageNumber == 2 && find.text('2 / 50').evaluate().isNotEmpty);
-      expect(t.widget<PdfThumbnails>(rail).page, 2);
+      expect(t.widget<PdfThumbnails>(thumbs).page, 2);
+      final pageBounds = t.getRect(viewer);
+      expect(find.text('2 / 50').hitTestable(), findsOneWidget);
       await t.tap(find.text('2 / 50'));
       await t.pump();
+      expect(t.getRect(viewer), pageBounds);
       await t.enterText(find.byType(EditableText), '48');
       await t.testTextInput.receiveAction(TextInputAction.go);
       await t.pump();
@@ -104,21 +133,27 @@ void main() {
         () => controller.pageNumber == 48 && find.text('48').hitTestable().evaluate().isNotEmpty,
       );
       expect(find.text('1'), findsNothing);
-      expect(t.widget<PdfThumbnails>(rail).page, 48);
-      await t.tap(find.byIcon(LucideIcons.search));
-      await t.pump();
-      expect(rail, findsNothing);
+      expect(t.widget<PdfThumbnails>(thumbs).page, 48);
+      final pages = t.getRect(viewer);
+      await command('Search in file');
+      // The find bar floats over the page; thumbnails and page stay put.
+      expect(t.getRect(viewer), pages);
+      expect(thumbs, findsOneWidget);
       await t.enterText(find.byType(EditableText), 'Page 20');
       await _until(t, () => controller.pageNumber == 20);
-      await t.tap(find.byIcon(LucideIcons.x));
+      await t.tap(find.descendant(of: find.byType(ViewerFindBar), matching: find.byIcon(LucideIcons.x)));
       await t.pump();
       await _until(t, () => find.text('20').hitTestable().evaluate().isNotEmpty);
-      expect(t.widget<PdfThumbnails>(rail).page, 20);
-      await t.tap(toggle);
-      await t.pump();
+      expect(t.widget<PdfThumbnails>(thumbs).page, 20);
+      await command('Page thumbnails');
       expect(tiles, findsNothing);
-      expect(find.byIcon(LucideIcons.plus), findsOneWidget);
-      expect(find.byIcon(LucideIcons.chevronRight), findsOneWidget);
+      final labels = t.widgetList<TRIconButton>(
+        find.descendant(of: rail, matching: find.byType(TRIconButton)),
+      );
+      expect(labels.map((b) => b.label), contains('Next file'));
+      await command('Next page');
+      await _until(t, () => controller.pageNumber == 21);
+      expect(t.getRect(rail), before);
       await t.pumpWidget(const SizedBox.shrink());
       await t.pump(const Duration(seconds: 1));
     });

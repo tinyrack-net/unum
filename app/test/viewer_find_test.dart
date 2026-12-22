@@ -12,6 +12,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/files/preview.dart';
 import 'package:unum_app/src/files/renderers.dart';
 import 'package:unum_app/src/files/source.dart';
+import 'package:unum_app/src/files/viewer_find.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
 Future<void> open(WidgetTester t, String name, String data) async {
@@ -51,13 +52,37 @@ String pdf() {
   return body.toString();
 }
 
+/// Runs a rail command, through the overflow menu on compact rails.
+Future<void> command(WidgetTester t, String label) async {
+  final rail = find.byType(TRViewerToolbar);
+  final button = find.descendant(
+    of: rail,
+    matching: find.byWidgetPredicate((w) => w is TRIconButton && w.label == label),
+  );
+  if (button.evaluate().isEmpty) {
+    await t.tap(find.descendant(of: rail, matching: find.byIcon(LucideIcons.ellipsis)));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text(label).last);
+  } else {
+    await t.tap(button);
+  }
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 300));
+}
+
 void main() {
   final input = find.byType(EditableText);
   testWidgets('find highlights literal occurrences, jumps with context and wraps both ways', (t) async {
     await open(t, 'note.txt', 'a. A. ab\n${'middle\n' * 1000}before\nlast A.\nafter');
     await t.pumpAndSettle();
-    await t.tap(find.byIcon(LucideIcons.search));
+    final body = t.getRect(find.byType(TRCodeBlock));
+    await command(t, 'Search in file');
     await t.pumpAndSettle();
+    // The find bar floats over the text; the first line starts below it.
+    final bar = t.getRect(find.byType(ViewerFindBar));
+    expect(t.getRect(find.byType(CustomScrollView)).top, body.top - TRSpacing.large);
+    expect(t.getRect(find.text('a. A. ab', findRichText: true)).top, greaterThanOrEqualTo(bar.bottom));
     await t.enterText(input, 'a.');
     await t.pumpAndSettle();
     expect(find.text('1 / 3'), findsOneWidget);
@@ -107,8 +132,7 @@ void main() {
     await open(t, 'large.json', '"${'a' * 4093}needle${'b' * 600000}"');
     await t.pumpAndSettle();
     expect(find.byType(TRCodeBlock), findsNothing);
-    await t.tap(find.byIcon(LucideIcons.search));
-    await t.pumpAndSettle();
+    await command(t, 'Search in file');
     await t.enterText(input, 'needle');
     await t.pumpAndSettle();
     expect(find.text('1 / 1'), findsOneWidget);
@@ -120,7 +144,7 @@ void main() {
     final line = '${'word ' * 800}끝';
     await open(t, 'note.txt', '$line\n${'more\n' * 50}');
     await t.pumpAndSettle();
-    await t.tap(find.byIcon(LucideIcons.search));
+    await command(t, 'Search in file');
     await t.pumpAndSettle();
     await t.enterText(input, '끝');
     await t.pumpAndSettle();
@@ -144,15 +168,18 @@ void main() {
     final viewer = t.widget<PdfViewer>(find.byType(PdfViewer));
     final controller = viewer.controller!;
     expect(viewer.params.pagePaintCallbacks, isNotEmpty);
-    await t.tap(find.byIcon(LucideIcons.search));
-    await t.pump();
+    final page = t.getRect(find.byType(PdfViewer));
+    await command(t, 'Search in file');
     await t.enterText(input, 'needle');
-    await until(() => find.text('1 / 2').evaluate().isNotEmpty);
+    expect(t.getRect(find.byType(PdfViewer)), page);
+    // The page readout also reads "1 / 2"; count matches in the bar only.
+    Finder matches(String text) => find.descendant(of: find.byType(ViewerFindBar), matching: find.text(text));
+    await until(() => matches('1 / 2').evaluate().isNotEmpty);
     await t.tap(find.byIcon(LucideIcons.chevronDown));
-    await until(() => controller.pageNumber == 2 && find.text('2 / 2').evaluate().isNotEmpty);
+    await until(() => controller.pageNumber == 2 && matches('2 / 2').evaluate().isNotEmpty);
     await t.enterText(input, 'absent');
     await until(() => find.text('No matches').evaluate().isNotEmpty);
-    await t.tap(find.byIcon(LucideIcons.x));
+    await t.tap(find.descendant(of: find.byType(ViewerFindBar), matching: find.byIcon(LucideIcons.x)));
     await t.pump();
     await t.tap(find.text('2 / 2'));
     await t.pump();
