@@ -150,10 +150,12 @@ String progressLabel(TurnActivity? activity, DateTime now, {AppLocalizations? me
   };
 }
 
-String elapsed(TurnActivity? activity, DateTime now, {AppLocalizations? messages}) {
+/// Time since [start], such as the start of a single tool call. Empty when
+/// unknown or under ten seconds.
+String elapsed(DateTime? start, DateTime now, {AppLocalizations? messages}) {
   final l = messages ?? currentMessages;
-  if (activity == null) return '';
-  final seconds = now.difference(activity.startedAt).inSeconds;
+  if (start == null) return '';
+  final seconds = now.difference(start).inSeconds;
   if (seconds < 10) return '';
   return seconds < 60
       ? l.activitySeconds(seconds.toString())

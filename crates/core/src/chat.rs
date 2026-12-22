@@ -1489,6 +1489,8 @@ impl Conversation {
 
     pub(crate) fn tool_started(&self, id: Uuid, name: &str, arguments: &serde_json::Value) {
         self.progress(Phase::Executing, Some(name));
+        // The turn may have waited for the user. Each call reports its own start.
+        let started_at = Some(now());
         self.with(|st| {
             st.stored.items.push(TranscriptItem::Tool {
                 id,
@@ -1496,10 +1498,16 @@ impl Conversation {
                 arguments: arguments.clone(),
                 ok: None,
                 output: None,
+                started_at,
             });
             self.emit_locked(
                 st,
-                CoreToClient::ToolCall { id, name: name.to_string(), arguments: arguments.clone() },
+                CoreToClient::ToolCall {
+                    id,
+                    name: name.to_string(),
+                    arguments: arguments.clone(),
+                    started_at,
+                },
             );
         });
     }
@@ -2418,7 +2426,14 @@ mod recovery_tests {
             )?;
             conv.commit_reply(&msg).await?;
             let id = Uuid::new_v4();
+            let before = now();
             conv.tool_started(id, "env_exec", &json!({}));
+            // Each call is timed from its own start, not from the turn's.
+            let started = conv.with(|st| match st.stored.items.last() {
+                Some(TranscriptItem::Tool { started_at, .. }) => *started_at,
+                _ => None,
+            });
+            assert!(started.is_some_and(|t| t >= before));
             if completed {
                 conv.tool_finished(id, "t", true, "saved".into()).await;
             }

@@ -932,8 +932,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           } else {
             existing.run = run;
           }
-        case ToolCallEvent(:final id, :final name, :final arguments):
-          _items.add(_ToolItem(id, name, arguments));
+        case ToolCallEvent(:final id, :final name, :final arguments, :final startedAt):
+          // Older servers omit the start; the call has just begun.
+          _items.add(_ToolItem(id, name, arguments, startedAt: startedAt ?? DateTime.now()));
         case ToolResultEvent(:final id, :final ok, :final output):
           for (final item in _items.whereType<_ToolItem>()) {
             if (item.id == id) {
