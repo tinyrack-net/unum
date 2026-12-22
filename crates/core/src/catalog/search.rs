@@ -42,6 +42,9 @@ fn terms(q: &str) -> Vec<&str> {
         .map(|s| match s {
             "예약" | "알림" | "반복" | "일정" | "予約" | "reminders" | "cron" => "schedule",
             "노트" | "메모" | "メモ" => "notes",
+            "대화" | "채팅" | "会話" | "チャット" | "conversation" | "conversations" | "history" => {
+                "chats"
+            }
             "브라우저" | "웹" | "ブラウザ" => "browser",
             "캡슐" | "カプセル" => "capsule",
             "스킬" | "スキル" => "skill",

@@ -68,6 +68,8 @@ pub fn decide(
                 | "env_list_dir"
                 | "notes_search"
                 | "notes_read"
+                | "chats_search"
+                | "chats_read"
                 | "skill_read"
                 | "skill_list"
                 | "skill_tree"

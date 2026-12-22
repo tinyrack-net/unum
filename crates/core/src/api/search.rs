@@ -1,6 +1,7 @@
 //! Owner search over persisted, client-visible data. Never match raw JSON, model
 //! history, tool payloads, schedule actions, connection strings or credentials.
 use super::*;
+use crate::chat::search::{MessageText, candidates, excerpt};
 use crate::db::Db;
 use axum::extract::Query;
 use futures::TryStreamExt;
@@ -247,36 +248,6 @@ impl<'a> Window<'a> {
     }
 }
 
-// A lowercase mapping may expand a character. Map the match back to original
-// characters instead of using folded byte offsets to slice UTF-8.
-fn excerpt(text: &str, terms: &[&str]) -> Option<String> {
-    let folded = text.to_lowercase();
-    let needle = *terms.first()?;
-    let pos = folded.find(needle)?;
-    if !terms[1..].iter().all(|t| folded.contains(t)) {
-        return None;
-    }
-    let mut offset = 0;
-    let before = text
-        .chars()
-        .take_while(|c| {
-            offset += c.to_lowercase().map(char::len_utf8).sum::<usize>();
-            offset <= pos
-        })
-        .count();
-    let start = before.saturating_sub(55);
-    let mut chars = text.chars().skip(start);
-    let mut snippet = String::new();
-    if start > 0 {
-        snippet.push('…');
-    }
-    snippet.extend(chars.by_ref().take(145 + needle.chars().count()));
-    if chars.next().is_some() {
-        snippet.push('…');
-    }
-    Some(snippet)
-}
-
 fn project(row: &sqlx::any::AnyRow) -> anyhow::Result<Option<Uuid>> {
     Ok(row.try_get::<Option<String>, _>("project_id")?.map(|s| s.parse()).transpose()?)
 }
@@ -308,27 +279,14 @@ async fn documents(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
-// Minimal projection of stored items.
-#[derive(serde::Deserialize)]
-struct MessageText {
-    #[serde(rename = "type")]
-    kind: String,
-    text: Option<String>,
-}
-impl MessageText {
-    fn record(self, hit: &mut SearchHit, index: usize, terms: &[&str]) {
-        if !matches!(self.kind.as_str(), "user" | "assistant") {
-            return;
-        }
-        let Some(text) = self.text else { return };
-        if hit.index.is_some() {
-            let folded = text.to_lowercase();
-            hit.count += usize::from(terms.iter().all(|t| folded.contains(t)));
-        } else if let Some(snippet) = excerpt(&text, terms) {
-            hit.snippet = snippet;
-            hit.index = Some(index);
-            hit.count = 1;
-        }
+fn record(item: &MessageText, hit: &mut SearchHit, index: usize, terms: &[&str]) {
+    let Some(text) = item.matching(terms) else { return };
+    if hit.index.is_some() {
+        hit.count += 1;
+    } else if let Some(snippet) = excerpt(text, terms) {
+        hit.snippet = snippet;
+        hit.index = Some(index);
+        hit.count = 1;
     }
 }
 
@@ -351,15 +309,22 @@ async fn chats(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    // One ordered stream, one hit per chat. Do not load entire conversations
-    // (or touch the live runtime cache). A left join preserves title-only hits.
-    let mut rows = sqlx::query(
+    // One ordered stream, one hit per chat. Join only indexed candidate entries,
+    // never whole conversations (or the live runtime cache). A left join
+    // preserves title-only hits.
+    let (filter, binds) = candidates(db, &page.terms, 1);
+    let sql = format!(
         "SELECT c.id,c.title,c.project_id,e.position,e.payload FROM conversations c
-        LEFT JOIN conversation_entries e ON e.conversation_id=c.id AND e.stream='items'
+        LEFT JOIN conversation_entries e ON e.conversation_id=c.id AND {filter}
         WHERE c.archived_at IS NULL AND c.scheduled=0
-        ORDER BY c.updated_at DESC,c.created_at DESC,c.id,e.position DESC",
-    )
-    .fetch(&db.pool);
+        ORDER BY c.updated_at DESC,c.created_at DESC,c.id,e.position DESC"
+    );
+    // Only generated placeholders enter the SQL; terms are bound.
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for b in binds {
+        query = query.bind(b);
+    }
+    let mut rows = query.fetch(&db.pool);
     let mut current: Option<SearchHit> = None;
     while let Some(row) = rows.try_next().await? {
         let id = row.try_get::<String, _>("id")?;
@@ -373,7 +338,7 @@ async fn chats(db: &Db, page: &mut Window<'_>) -> anyhow::Result<()> {
         }
         if let Some(position) = row.try_get::<Option<i64>, _>("position")? {
             let item: MessageText = serde_json::from_str(&row.try_get::<String, _>("payload")?)?;
-            item.record(current.as_mut().unwrap(), position.try_into()?, &page.terms);
+            record(&item, current.as_mut().unwrap(), position.try_into()?, &page.terms);
         }
     }
     if let Some(hit) = current {

@@ -35,7 +35,9 @@ struct Entry {
     turn: Option<i64>,
     checkpoint: Option<i64>,
     run: Option<String>,
+    search: Option<String>,
 }
+
 impl Entry {
     fn item(position: usize, item: &TranscriptItem, turns: &mut usize) -> Result<Self> {
         let mut row = Self {
@@ -45,6 +47,11 @@ impl Entry {
             turn: None,
             checkpoint: None,
             run: None,
+            search: Some(match item {
+                TranscriptItem::User { text, .. } => super::search::search_text("user", Some(text)),
+                TranscriptItem::Assistant { text } => super::search::search_text("assistant", Some(text)),
+                _ => String::new(),
+            }),
         };
         match item {
             TranscriptItem::User { .. } => {
@@ -90,6 +97,7 @@ impl Progress {
                 turn: None,
                 checkpoint: None,
                 run: None,
+                search: None,
             });
         }
         for &i in self.dirty.keys().filter(|&&i| i + self.item_base < self.items) {
@@ -128,6 +136,7 @@ impl Delta {
             turn: None,
             checkpoint: None,
             run: None,
+            search: None,
         });
         self.history += 1;
         Ok(())
@@ -141,19 +150,27 @@ impl Delta {
             sqlx::query("DELETE FROM conversation_entries WHERE conversation_id=$1 AND ((stream='history' AND position >= $2) OR (stream='items' AND position >= $3))")
                 .bind(&id).bind(self.history as i64).bind(self.items as i64).execute(&mut *conn).await?;
         }
-        for batch in self.rows.chunks(128) {
+        for batch in self.rows.chunks(112) {
             let mut sql = String::from(
-                "INSERT INTO conversation_entries(conversation_id,stream,position,payload,turn_number,checkpoint_offset,run_id) VALUES ",
+                "INSERT INTO conversation_entries(conversation_id,stream,position,payload,turn_number,checkpoint_offset,run_id,search_text) VALUES ",
             );
             for i in 0..batch.len() {
                 if i != 0 {
                     sql.push(',');
                 }
-                let n = 6 * i + 2;
-                sql.push_str(&format!("($1,${n},${},${},${},${},${})", n + 1, n + 2, n + 3, n + 4, n + 5));
+                let n = 7 * i + 2;
+                sql.push_str(&format!(
+                    "($1,${n},${},${},${},${},${},${})",
+                    n + 1,
+                    n + 2,
+                    n + 3,
+                    n + 4,
+                    n + 5,
+                    n + 6
+                ));
             }
             sql.push_str(
-                " ON CONFLICT(conversation_id,stream,position) DO UPDATE SET payload=excluded.payload, checkpoint_offset=excluded.checkpoint_offset,run_id=excluded.run_id,turn_number=excluded.turn_number",
+                " ON CONFLICT(conversation_id,stream,position) DO UPDATE SET payload=excluded.payload, checkpoint_offset=excluded.checkpoint_offset,run_id=excluded.run_id,turn_number=excluded.turn_number,search_text=excluded.search_text",
             );
             // Only generated numeric placeholders enter the SQL; all data is bound.
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&id);
@@ -164,7 +181,8 @@ impl Delta {
                     .bind(&row.payload)
                     .bind(row.turn)
                     .bind(row.checkpoint)
-                    .bind(&row.run);
+                    .bind(&row.run)
+                    .bind(&row.search);
             }
             query.execute(&mut *conn).await?;
         }

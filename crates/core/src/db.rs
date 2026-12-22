@@ -24,6 +24,8 @@ static POSTGRES: Migrator = sqlx::migrate!("./migrations/postgres");
 #[derive(Clone)]
 pub struct Db {
     pub pool: AnyPool,
+    /// Selects dialect-specific SQL, e.g. the transcript search index.
+    pub sqlite: bool,
     // Shared by HTTP, agent and background writers. Never retain conversations via the database.
     sidebar: std::sync::Arc<std::sync::RwLock<std::sync::Weak<crate::chat::Sidebar>>>,
 }
@@ -52,8 +54,7 @@ impl Db {
 
     #[cfg(test)]
     pub async fn migrate(&self) -> Result<()> {
-        let sqlite = self.pool.connect_options().database_url.scheme() == "sqlite";
-        Ok((if sqlite { &SQLITE } else { &POSTGRES }).run(&self.pool).await?)
+        Ok((if self.sqlite { &SQLITE } else { &POSTGRES }).run(&self.pool).await?)
     }
 
     async fn connect_to(url: &str, target: Option<i64>) -> Result<Self> {
@@ -90,7 +91,7 @@ impl Db {
         }
         .context("database migration failed")?;
         info!(backend = if sqlite { "sqlite" } else { "postgres" }, "database ready");
-        Ok(Self { pool, sidebar: Default::default() })
+        Ok(Self { pool, sqlite, sidebar: Default::default() })
     }
 }
 

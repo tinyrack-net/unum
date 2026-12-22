@@ -45,6 +45,8 @@ ActionLabel describeAction(String name, Object? args, {AppLocalizations? message
     'schedule_pause' ||
     'schedule_resume' ||
     'schedule_delete' => (LucideIcons.calendarClock, l.activityManageSchedule),
+    'chats_search' => (LucideIcons.messagesSquare, l.activitySearchChats),
+    'chats_read' => (LucideIcons.messagesSquare, l.activityReadChat),
     'notes_search' => (LucideIcons.notebook, l.activitySearchNotes),
     'notes_read' => (LucideIcons.notebook, l.activityReadNote),
     'notes_write' => (LucideIcons.notebook, l.activitySaveNote),

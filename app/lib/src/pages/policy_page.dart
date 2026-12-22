@@ -94,6 +94,10 @@ mixin _PolicyEditor<T extends StatefulWidget> on State<T>, LiveResources<T> {
       ('notes_read', context.l10n.policyNotesRead),
       ('notes_write', context.l10n.policyNotesWrite),
     ],
+    context.l10n.searchChats: [
+      ('chats_search', context.l10n.activitySearchChats),
+      ('chats_read', context.l10n.activityReadChat),
+    ],
     context.l10n.policyWebDevices: [
       ('fetch', context.l10n.activityContactAWebsite),
       ('browser_*', context.l10n.policyUseTheBrowser),

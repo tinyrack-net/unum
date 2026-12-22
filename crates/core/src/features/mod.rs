@@ -1,4 +1,5 @@
 //! Built-ins contribute instructions only for routes advertised this turn.
+mod chat_tools;
 mod note_tools;
 pub mod notes;
 use crate::{agent::Turn, llm::ToolSpec, policy::Policy};
@@ -48,7 +49,7 @@ macro_rules! registry {
         }
     };
 }
-registry!(note_tools);
+registry!(note_tools, chat_tools);
 
 #[cfg(test)]
 mod tests;

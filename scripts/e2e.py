@@ -1494,6 +1494,17 @@ async def schedule_checks(c, token, h):
     check((await change('delete', 6)).is_success, 'delete schedule')
 
 
+async def chat_recall_checks(token):
+    source, _ = await chat(token, '@say recall-5531 볼트 정리 완료')
+    _, found = await chat(token, script(execute('chats_search', {'query':'Recall-5531 볼트'}), '@say {{last}}'))
+    hits = json.loads(outputs(found))['results']
+    # The source prompt contains the reply text too; newest message first.
+    check([(h['conversation'], h['role']) for h in hits] == [(source, 'assistant'), (source, 'user')]
+          and hits[0]['snippet'] == 'recall-5531 볼트 정리 완료', f'past chat search matches visible text without asking: {hits}')
+    _, read = await chat(token, script(execute('chats_read', {'conversation':source, 'around':hits[0]['position']}), '@say {{last}}'))
+    check('볼트 정리 완료' in outputs(read) and 'Untrusted' in outputs(read), 'past chat read returns marked history')
+
+
 async def note_checks(c, token, h):
     settings = BASE + '/api/settings/features'
     async def access(level):
@@ -1595,6 +1606,7 @@ async def main():
         r = await c.post(f"{BASE}/api/envs", headers=h, json={"name":"forbidden", "provider":"docker"})
         check(r.status_code >= 400, "cannot create a Docker environment")
         await note_checks(c, token, h)
+        await chat_recall_checks(token)
         await subagent_checks(c, token, h)
         await schedule_checks(c, token, h)
         # Compare identical global configuration: MCP/skill checks below mutate the prompt.

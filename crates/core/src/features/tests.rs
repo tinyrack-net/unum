@@ -33,9 +33,14 @@ fn prompt_follows_policy() {
     assert!(!writable.contains("Save durable"));
     p.rules.insert("notes_write".into(), Decision::Deny);
     let turn = Prepared::prepare(&settings, &p);
-    assert_eq!(turn.specs().count(), 2);
+    let notes = |t: &Prepared| t.specs().filter(|s| s.function.name.starts_with("notes_")).count();
+    assert_eq!(notes(&turn), 2);
     assert!(!turn.instructions().contains("Never store secrets"));
     p.rules.insert("notes_*".into(), Decision::Deny);
+    let turn = Prepared::prepare(&settings, &p);
+    assert_eq!(notes(&turn), 0);
+    assert!(!turn.instructions().contains("Persistent notes"));
+    p.rules.insert("chats_*".into(), Decision::Deny);
     let turn = Prepared::prepare(&settings, &p);
     assert_eq!(turn.specs().count(), 0);
     assert!(turn.instructions().is_empty());

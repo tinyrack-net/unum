@@ -10,6 +10,7 @@ mod entries;
 mod queue;
 mod repository;
 mod runtime;
+pub(crate) mod search;
 mod sidebar;
 pub(crate) use repository::PageRequest;
 use repository::{ConversationRepository, activity_from};
