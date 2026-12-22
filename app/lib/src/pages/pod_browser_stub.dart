@@ -1,10 +1,11 @@
 import 'package:flutter/widgets.dart';
 
 import '../core_client.dart';
+import '../queries.dart';
 
 class PodBrowser extends StatelessWidget {
   const PodBrowser({
-    required CoreApi api,
+    required SessionQueries queries,
     required PodSummary pod,
     required VoidCallback onFailure,
     super.key,

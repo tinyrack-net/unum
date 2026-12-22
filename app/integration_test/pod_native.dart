@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/pages/pod_browser.dart';
+import 'package:unum_app/src/queries.dart';
 
 Future<void> checkNativePod(WidgetTester tester, String base, String token) async {
   if (!await podBrowserAvailable()) {
@@ -13,6 +14,8 @@ Future<void> checkNativePod(WidgetTester tester, String base, String token) asyn
     return;
   }
   final api = CoreApi(CoreConfig(baseUrl: base, token: token));
+  final queries = SessionQueries(api);
+  addTearDown(queries.dispose);
   final fresh = await api.importPod(
     jsonEncode({
       'format': 'unum-capsule-v1',
@@ -48,7 +51,7 @@ Future<void> checkNativePod(WidgetTester tester, String base, String token) asyn
         textDirection: TextDirection.ltr,
         child: SafeArea(
           child: PodBrowser(
-            api: api,
+            queries: queries,
             pod: pod,
             onFailure: () {
               failed = true;

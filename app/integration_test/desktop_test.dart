@@ -181,10 +181,16 @@ for line in sys.stdin:
         },
       });
       expect((saved['status'] as List).single, containsPair('tools', 1));
-      await t.tap(find.text('MCP services on this computer'));
+      final services = find.text('MCP services on this computer');
+      await t.ensureVisible(services);
+      await t.pumpAndSettle();
+      await t.tap(services.hitTestable());
       await _until(t, () => find.text('desktop-fixture').evaluate().isNotEmpty, seconds: 6);
       await t.pumpAndSettle();
-      await t.tap(find.text('desktop-fixture'));
+      final fixture = find.text('desktop-fixture');
+      await t.ensureVisible(fixture);
+      await t.pumpAndSettle();
+      await t.tap(fixture.hitTestable());
       await t.pumpAndSettle();
       expect(find.text('demo_tool'), findsOneWidget);
       final removed = await _patch('/api/envs/$name/mcp', token, {

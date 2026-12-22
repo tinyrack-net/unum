@@ -7,6 +7,14 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/queries.dart';
 
 class _Api implements CoreApi {
+  final libraries = <Completer<List<PodSummary>>>[];
+  @override
+  Future<List<PodSummary>> capsuleLibrary() {
+    final c = Completer<List<PodSummary>>();
+    libraries.add(c);
+    return c.future;
+  }
+
   final requests = <Completer<FileTimeline>>[];
   @override
   Future<FileTimeline> fileTimeline() {
@@ -20,6 +28,27 @@ class _Api implements CoreApi {
 }
 
 void main() {
+  test('browser access rechecks consent independently of a pending library read', () async {
+    const pod = PodSummary('a', 'A', 1, browser: true, hasBrowser: true, hasView: true);
+    final api = _Api();
+    final q = SessionQueries(api);
+    addTearDown(q.dispose);
+    final pending = q.fetch(Queries.capsuleLibrary);
+    final check = q.checkPodBrowserAccess(pod);
+    expect(api.libraries, hasLength(2));
+    api.libraries.last.complete(const [
+      PodSummary('a', 'A', 1, hasBrowser: true, hasView: true),
+      PodSummary('a', 'A', 2, browser: true, hasBrowser: true, hasView: true),
+      PodSummary('b', 'B', 1, browser: true, hasBrowser: true, hasView: true),
+    ]);
+    expect(await check, isFalse);
+    api.libraries.first.complete(const [pod]);
+    await pending;
+    expect(q.peek(Queries.capsuleLibrary)!.first.canRunBrowser, isFalse);
+    final allowed = q.checkPodBrowserAccess(pod);
+    api.libraries.last.complete(const [pod]);
+    expect(await allowed, isTrue);
+  });
   const old = FileTimeline(0, 1, 42, []), fresh = FileTimeline(0, 0, 0, []);
   test('watermark reads finish independently of local cache invalidation', () async {
     final api = _Api();

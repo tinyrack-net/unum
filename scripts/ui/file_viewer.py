@@ -71,6 +71,7 @@ async def main():
                 await page.goto(BASE + path)
                 await page.wait_for_selector('flt-semantics-placeholder', state='attached')
                 await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
+                await page.wait_for_url(BASE + path, timeout=6000)
             await visit('/files')
             host = page.locator('flt-semantics-host')
             try:
@@ -79,6 +80,9 @@ async def main():
                 for name, choice in [('Filters', 'Received'), ('Unlimited', '1 year')]:
                     if name == 'Unlimited':
                         await visit('/settings/files')
+                        # Wait for the settings transition to finish before targeting the select.
+                        await host.get_by_role("button", name="Retention period Unlimited").wait_for(timeout=6000)
+                        await page.wait_for_timeout(400)
                     await host.get_by_role('button', name=name, exact=False).last.click(timeout=3000)
                     option = host.get_by_text(choice, exact=True).or_(host.get_by_label(choice, exact=True)).first
                     await option.wait_for(timeout=3000)
@@ -96,7 +100,8 @@ async def main():
                     await option.wait_for(state='hidden', timeout=3000)
                     if name == 'Unlimited':
                         await visit('/files')
-                    assert page.url.endswith('/files')
+                        await report.wait_for(timeout=6000)
+                    assert page.url == BASE + '/files', page.url
                 async with page.expect_response(lambda r: r.url.endswith(wave_path) and r.status == 200, timeout=10000):
                     await page.reload()
                     await page.wait_for_selector('flt-semantics-placeholder', state='attached')

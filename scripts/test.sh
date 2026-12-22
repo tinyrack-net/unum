@@ -87,8 +87,14 @@ if ((full)); then
   run_bg query-boundary python3 scripts/check_queries.py
   run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --example module_check && cargo build -p envd && cargo build --release -p envd'
   run_bg flutter bash -c 'cargo build -p unum-core && export UNUM_TEST_SERVER="$PWD/target/debug/unum-server" && cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && cd .. && scripts/ui-check --strict && cd app && flutter test'
-elif [[ " ${ORDER[*]} " == *' e2e '* ]]; then
-  run_bg envd cargo build -p envd
+else
+  if [[ " ${ORDER[*]} " == *' e2e '* ]]; then
+    run_bg envd cargo build -p envd
+  fi
+  # Both Python clients launch this local fixture, not the Compose server.
+  if [[ " ${ORDER[*]} " =~ " "(browser|vault)" " ]]; then
+    run_bg module-check cargo build -p unum-core --example module_check
+  fi
 fi
 # Only the Playwright suites load the web client; the others skip its ~100 s release build.
 web_args=()

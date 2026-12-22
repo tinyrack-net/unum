@@ -103,9 +103,11 @@ def select(files):
                 continue
             if f.startswith("app/integration_test/"):
                 tasks.update(
-                    {"android_test": ["android"], "desktop_test": ["desktop-linux", "desktop-windows"]}.get(
-                        p.stem, ["desktop-linux"]
-                    )
+                    {
+                        "android_test": ["android"],
+                        "desktop_test": ["desktop-linux", "desktop-windows"],
+                        "pod_native": ["android", "desktop-linux", "desktop-windows"],
+                    }.get(p.stem, ["desktop-linux"])
                 )
                 continue
             if f.startswith("app/test/") and f.endswith("_test.dart") and p.exists():
@@ -191,6 +193,10 @@ def select(files):
             tasks.update(["compose", "e2e"])
         elif f.startswith("scripts/"):
             tasks.add("scripts")
+            if f == "scripts/ui/file_viewer.py":
+                tasks.add("ui-files")
+            if f in ("scripts/module_check.py", "scripts/test.sh"):
+                tasks.update(["browser", "vault"])
             if f == "scripts/ui/capture.py":
                 tasks.add("capture:chat.new")
             if "ui-" + p.stem in SUITES:

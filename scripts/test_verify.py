@@ -33,6 +33,10 @@ class Plan(unittest.TestCase):
         with self.assertRaises(SystemExit):
             list(commands(["ui-mcp*0"], False))
 
+    def test_module_and_viewer_suites(self):
+        self.assertIn("ui-files", select(["scripts/ui/file_viewer.py"]))
+        self.assertTrue({"browser", "vault"}.issubset(select(["scripts/module_check.py"])))
+
     def test_suite(self):
         self.assertEqual(
             list(commands(["ui-mcp"], False)), [(".", ["scripts/test.sh", "ui-mcp"])]
@@ -53,6 +57,11 @@ class Scope(unittest.TestCase):
         self.assertEqual(select(["app/ios/Runner/Info.plist"]), [])
         self.assertEqual(
             select(["app/integration_test/android_test.dart"]), ["android", "dart"]
+        )
+
+        self.assertEqual(
+            select(["app/integration_test/pod_native.dart"]),
+            ["android", "dart", "desktop-linux", "desktop-windows"],
         )
 
     def test_fresh_worktree_generates_localizations(self):

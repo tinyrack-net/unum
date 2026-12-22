@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
 import '../core_client.dart';
+import '../queries.dart';
 
 @JS('unumMountPod')
 external JSFunction _mount(
@@ -16,8 +17,8 @@ external JSFunction _mount(
 );
 
 class PodBrowser extends StatefulWidget {
-  const PodBrowser({required this.api, required this.pod, required this.onFailure, super.key});
-  final CoreApi api;
+  const PodBrowser({required this.queries, required this.pod, required this.onFailure, super.key});
+  final SessionQueries queries;
   final PodSummary pod;
   final VoidCallback onFailure;
   @override
@@ -53,9 +54,8 @@ class _PodBrowserState extends State<PodBrowser> {
     if (!_active || _checking) return;
     _checking = true;
     try {
-      final pod = widget.pod;
-      final pods = await widget.api.capsuleLibrary().timeout(const Duration(seconds: 10));
-      if (!pods.any((p) => p.id == pod.id && p.revision == pod.revision && p.canRunBrowser)) {
+      final allowed = await widget.queries.checkPodBrowserAccess(widget.pod);
+      if (!allowed) {
         _fail();
       }
     } catch (_) {
@@ -69,7 +69,7 @@ class _PodBrowserState extends State<PodBrowser> {
     if (!_active || !mounted) throw StateError('Closed capsule');
     final parts = jsonDecode(data.toDart) as List;
     final pod = widget.pod;
-    final result = await widget.api.podHttp(
+    final result = await widget.queries.api.podHttp(
       pod.id,
       revision: pod.revision,
       generation: _generation,
@@ -93,7 +93,7 @@ class _PodBrowserState extends State<PodBrowser> {
     frame.title = widget.pod.title;
     try {
       if (!widget.pod.canRunBrowser) return _fail();
-      final bundle = await widget.api.podBundle(widget.pod);
+      final bundle = await widget.queries.api.podBundle(widget.pod);
       if (!_active || !mounted) return;
       _generation = bundle.generation;
       _close = _mount(
