@@ -29,6 +29,11 @@ class TranscriptController extends ScrollController {
         : TranscriptScrollMode.following;
   }
 
+  // A centered viewport clamps its computed end to zero. With a short
+  // tail the real end can be negative (part of the history is visible).
+  // The trailing sliver supplies it during the same layout pass.
+  double? centeredEnd;
+
   // Consumed once by the new conversation's keyed viewport, before paint.
   double? restoreOffset;
 
@@ -64,6 +69,10 @@ class _TranscriptPosition extends ScrollPositionWithSingleContext {
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    final end = owner.centeredEnd;
+    if (end != null && end < 0 && maxScrollExtent == 0) {
+      maxScrollExtent = end.clamp(minScrollExtent, 0.0);
+    }
     final resized = _viewport != viewportDimension;
     _viewport = viewportDimension;
     final mode = owner.mode;

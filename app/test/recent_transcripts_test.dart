@@ -21,6 +21,8 @@ class _Socket extends ChatConnection {
   Future<void> connect() async {}
   @override
   Future<void> close() => frames.close();
+  @override
+  void send(String text, {ModelSelection? selection, List<ChatAttachment> attachments = const []}) {}
   late String? current;
   late int request;
   @override
@@ -70,6 +72,56 @@ Future<(_Socket, Future<void> Function(String))> _mount(WidgetTester t) async {
 }
 
 void main() {
+  for (final preview in [true, false]) {
+    testWidgets('sent page stays at the top on every frame of reentry (preview: $preview)', (t) async {
+      final (socket, visit) = await _mount(t);
+      final items = <TranscriptItem>[
+        for (var i = 0; i < 10; i++) ...[UserItem('Q$i'), AssistantItem('A$i')],
+        if (!preview) ToolItem('t', 'tool', {'large': 'x' * 300000}, ok: true),
+      ];
+      socket.snapshot(items);
+      await t.pumpAndSettle();
+      t.widget<TRChatComposer>(find.byType(TRChatComposer)).onSend('latest');
+      socket.frames
+        ..add(const AssistantStart())
+        ..add(const AssistantDelta('short'))
+        ..add(const TurnDone());
+      await t.pumpAndSettle();
+      items.addAll(const [UserItem('latest'), AssistantItem('short')]);
+      double top(String text) => t.getTopLeft(find.text(text)).dy;
+      final sent = top('latest');
+      expect(sent, lessThan(150));
+      await visit('other');
+      final composer = t.getRect(find.byType(TRChatComposer));
+      socket.snapshot([
+        for (var i = 0; i < 10; i++) ...[UserItem('B$i'), AssistantItem('reply')],
+      ]);
+      await t.pump();
+      final first = top('B9');
+      expect(t.getRect(find.byType(TRChatComposer)), composer);
+      await t.pumpAndSettle();
+      expect(first, greaterThan(200));
+      expect(top('B9'), closeTo(first, 1));
+      await visit('demo');
+      if (preview) {
+        expect(top('latest'), closeTo(sent, 1));
+      } else {
+        expect(find.text('latest'), findsNothing);
+      }
+      socket.snapshot(items);
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+        expect(top('latest'), closeTo(sent, 1));
+      }
+      await visit('other');
+      await visit('demo');
+      socket.snapshot([...items, const UserItem('later turn'), const AssistantItem('new reply')]);
+      await t.pumpAndSettle();
+      expect(top('later turn'), greaterThan(200));
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('warm route paints before open but only the current snapshot unlocks it', (t) async {
     final (socket, visit) = await _mount(t);
     final first = socket.request;
