@@ -7,7 +7,7 @@ if [[ $0 != unum-suite-snapshot ]]; then
   exec bash -c "$(<scripts/test.sh)" unum-suite-snapshot "$@"
 fi
 source scripts/stack.sh
-case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) export PATH="$HOME/.cargo/bin:$PATH";; esac
+source scripts/toolchain.sh
 export PYTHONUNBUFFERED=1
 # name: command run with the stack's env (BASE, STACK, ports, tokens)
 declare -A SUITES=(
@@ -86,11 +86,14 @@ step 'prerequisites'
 if ((full)); then
   run_bg query-boundary python3 scripts/check_queries.py
   run_bg rust bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --example module_check && cargo build -p envd && cargo build --release -p envd'
-  run_bg flutter bash -c 'cargo build -p unum-core && export UNUM_TEST_SERVER="$PWD/target/debug/unum-server" && cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && flutter pub run tinyrack_ui:tinyrack_ui_check --strict && flutter test'
+  run_bg flutter bash -c 'cargo build -p unum-core && export UNUM_TEST_SERVER="$PWD/target/debug/unum-server" && cd app && dart format --output=none --set-exit-if-changed lib test && flutter analyze && cd .. && scripts/ui-check --strict && cd app && flutter test'
 elif [[ " ${ORDER[*]} " == *' e2e '* ]]; then
   run_bg envd cargo build -p envd
 fi
-run_bg images docker compose --env-file /dev/null -f deploy/compose.yaml build
+# Only the Playwright suites load the web client; the others skip its ~100 s release build.
+web_args=()
+[[ " ${ORDER[*]} " == *' ui-'* ]] || web_args=(--build-arg WEB_STAGE=no-web)
+run_bg images docker compose --env-file /dev/null -f deploy/compose.yaml build "${web_args[@]}"
 if [[ " ${ORDER[*]} " == *" desktop-linux "* ]]; then
   run_bg desktop-build bash -c 'cargo build --release -p envd && cargo build -p unum-core && export UNUM_SERVER="$PWD/target/debug/unum-server" && cd app && flutter build linux --debug -t integration_test/desktop_test.dart'
 fi

@@ -10,12 +10,21 @@ FROM rust:1-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
-# Worktrees share this target cache. A checkout can predate the cached
-# binaries even when the source differs, so refresh workspace inputs.
+# Worktrees share this target cache, and a checkout's mtimes say nothing about
+# what the cache last compiled. Compare content with the inputs of the last
+# successful build: changed files become newer than every artifact, unchanged
+# files older, so Cargo rebuilds only the affected crates. Without a record
+# (first or failed build) every input counts as changed.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
-    find crates -type f -exec touch {} + \
+    find Cargo.toml Cargo.lock crates -type f -print0 | sort -z | xargs -0 sha256sum >/tmp/inputs \
+ && if [ -f target/.unum-inputs ]; then grep -vxFf target/.unum-inputs /tmp/inputs || :; else cat /tmp/inputs; fi \
+    | cut -c67- | tr '\n' '\0' >/tmp/changed \
+ && find Cargo.toml Cargo.lock crates -type f -exec touch -d @1 {} + \
+ && xargs -0 -r touch </tmp/changed \
+ && rm -f target/.unum-inputs \
  && cargo build --release --locked -p unum-core -p envd \
+ && cp /tmp/inputs target/.unum-inputs \
  && mkdir -p /out \
  && cp target/release/unum-server target/release/envd /out/
 
@@ -48,6 +57,11 @@ RUN flutter build web --no-pub --release --no-web-resources-cdn \
 
 FROM scratch AS prebuilt-web
 COPY out/web/ /out/web/
+
+# API-only test stacks (scripts/test.sh without web UI suites) skip the web
+# build; core then serves only the API.
+FROM debian:bookworm-slim AS no-web
+RUN mkdir -p /out/web
 
 FROM ${WEB_STAGE} AS web-files
 

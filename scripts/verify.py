@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess as sp
 import time
 import tomllib
@@ -46,12 +47,46 @@ def changed(base):
     )
 
 
+L10N = Path("app/lib/src/l10n/generated/app_localizations.dart")
+PACKAGE_CONFIG = Path("app/.dart_tool/package_config.json")
+IMPORT = re.compile(r"^\s*(?:import|export|part)\s+'([^']+)'", re.MULTILINE)
+
+
+def widget_users(files):
+    """Widget tests that transitively import any of the changed app files."""
+    app = Path("app")
+    importers = {}
+    for f in [*app.glob("lib/**/*.dart"), *app.glob("test/**/*.dart")]:
+        for uri in IMPORT.findall(f.read_text(errors="replace")):
+            if uri.startswith("package:unum_app/"):
+                target = app / "lib" / uri.removeprefix("package:unum_app/")
+            elif ":" in uri:
+                continue
+            else:
+                target = Path(os.path.normpath(f.parent / uri))
+            importers.setdefault(target, set()).add(f)
+    seen = {Path(f) for f in files}
+    stack = list(seen)
+    while stack:
+        for user in importers.get(stack.pop(), ()):
+            if user not in seen:
+                seen.add(user)
+                stack.append(user)
+    return sorted(
+        f.stem.removesuffix("_test")
+        for f in seen
+        if f.parent == app / "test" and f.name.endswith("_test.dart") and f.exists()
+    )
+
+
 def select(files):
     tasks = set()
     for f in files:
         p = Path(f)
         if p.suffix == ".md":
             continue
+        if f.startswith(("app/macos/", "app/ios/")):
+            continue  # Built and tested by CI on Apple runners only.
         if f.startswith("app/"):
             tasks.add("dart")
             if f.startswith("app/test/capture_"):
@@ -65,6 +100,13 @@ def select(files):
                 continue
             if f.startswith("app/linux/"):
                 tasks.add("desktop-linux")
+                continue
+            if f.startswith("app/integration_test/"):
+                tasks.update(
+                    {"android_test": ["android"], "desktop_test": ["desktop-linux", "desktop-windows"]}.get(
+                        p.stem, ["desktop-linux"]
+                    )
+                )
                 continue
             if f.startswith("app/test/") and f.endswith("_test.dart") and p.exists():
                 tasks.add("flutter:" + p.stem.removesuffix("_test"))
@@ -113,13 +155,16 @@ def select(files):
                         else "model"
                     )
                 tasks.add("capture:" + scene)
-            else:
-                tasks.add("flutter:all")
+            elif f.startswith("app/lib/"):
+                tasks.add("flutter:graph:" + f)
                 if p.name == "core_client.dart":
                     tasks.add("rust:unum-proto")
                     tasks.add("e2e")
                 else:
                     tasks.add("capture:chat.new")
+            else:
+                tasks.add("flutter:all")
+                tasks.add("capture:chat.new")
         elif f.startswith("crates/"):
             crate = p.parts[1]
             tasks.add("rust:" + PACKAGES.get(crate, "all"))
@@ -154,10 +199,16 @@ def select(files):
                 tasks.add("queue")
             if p.stem in ("mock_llm", "e2e"):
                 tasks.add("e2e")
+        elif f.startswith(".github/"):
+            tasks.add("workflows")
         elif f.startswith("Cargo."):
             tasks.update(["rust:all", "e2e"])
         else:
             tasks.add("full")
+    graph = sorted(t.removeprefix("flutter:graph:") for t in tasks if t.startswith("flutter:graph:"))
+    tasks = {t for t in tasks if not t.startswith("flutter:graph:")}
+    if graph:
+        tasks.update("flutter:" + name for name in widget_users(graph))
     if "flutter:all" in tasks:
         tasks = {t for t in tasks if not t.startswith("flutter:") or t == "flutter:all"}
     return sorted(tasks)
@@ -211,6 +262,8 @@ def commands(tasks, check):
             "stack.sh",
             "ui/dev.sh",
             "external-check.sh",
+            "ui-check",
+            "toolchain.sh",
         ]:
             if Path("scripts", script).exists():
                 yield ".", ["bash", "-n", "scripts/" + script]
@@ -231,6 +284,11 @@ def commands(tasks, check):
                 "-q",
             ],
         )
+    if "workflows" in tasks:
+        yield ".", ["actionlint"] if shutil.which("actionlint") else [
+            "python3", "-c",
+            "import sys,yaml,pathlib;[yaml.safe_load(p.read_text()) for p in pathlib.Path('.github/workflows').glob('*.yml')]",
+        ]
     if "l10n" in tasks:
         locales = [
             {k for k in json.loads(p.read_text()) if not k.startswith("@")}
@@ -238,19 +296,26 @@ def commands(tasks, check):
         ]
         if len(locales) != 3 or not all(x == locales[0] for x in locales):
             raise SystemExit("Locale keys differ")
+    flutter = any(t.startswith(("flutter:", "capture:")) for t in tasks)
+    if "dart" in tasks or flutter or "l10n" in tasks:
+        # A fresh worktree has no package config; without it dart format falls
+        # back to the default language version and reports every file.
+        if not PACKAGE_CONFIG.exists():
+            yield "app", ["flutter", "pub", "get", "--enforce-lockfile"]
+    if "l10n" in tasks:
         yield "app", ["flutter", "gen-l10n"]
-    if "dart" in tasks or (check and any(t.startswith("flutter:") for t in tasks)):
+    elif "dart" in tasks or flutter:
+        # Nor generated localizations; every Dart step needs them.
+        if not L10N.exists():
+            yield "app", ["flutter", "gen-l10n"]
+    if "dart" in tasks or (check and flutter):
         yield (
             "app",
             ["dart", "format", "--output=none", "--set-exit-if-changed", "lib", "test"],
         )
         yield ".", ["python3", "scripts/check_queries.py"]
         yield "app", ["flutter", "analyze"]
-        if not check:
-            yield (
-                "app",
-                ["flutter", "pub", "run", "tinyrack_ui:tinyrack_ui_check", "--strict"],
-            )
+        yield ".", ["scripts/ui-check", "--strict"]
     for t in tasks:
         kind, _, arg = t.partition(":")
         if kind == "rust" and arg in {*PACKAGES.values(), "all"}:
@@ -266,7 +331,7 @@ def commands(tasks, check):
             captures.append(arg)
         elif t.split("*")[0] in SUITES and re.fullmatch(r"[\w-]+(?:\*[1-9]\d*)?", t):
             suites.append(t)
-        elif t not in ("scripts", "dart", "compose", "l10n"):
+        elif t not in ("scripts", "dart", "compose", "l10n", "workflows"):
             raise SystemExit("Unknown target: " + t)
     if check:
         return

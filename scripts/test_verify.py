@@ -37,3 +37,36 @@ class Plan(unittest.TestCase):
         self.assertEqual(
             list(commands(["ui-mcp"], False)), [(".", ["scripts/test.sh", "ui-mcp"])]
         )
+
+
+class Scope(unittest.TestCase):
+    def test_shared_library_selects_its_importers(self):
+        tasks = select(["app/lib/src/demo/demo_panel.dart"])
+        self.assertNotIn("flutter:all", tasks)
+        self.assertTrue(any(t.startswith("flutter:") for t in tasks))
+
+    def test_workflows_only_lint(self):
+        tasks = select([".github/workflows/ci.yml"])
+        self.assertEqual(tasks, ["workflows"])
+
+    def test_platform_only(self):
+        self.assertEqual(select(["app/ios/Runner/Info.plist"]), [])
+        self.assertEqual(
+            select(["app/integration_test/android_test.dart"]), ["android", "dart"]
+        )
+
+    def test_fresh_worktree_generates_localizations(self):
+        import verify
+
+        missing = verify.Path("/nonexistent")
+        orig = verify.L10N, verify.PACKAGE_CONFIG
+        verify.L10N = verify.PACKAGE_CONFIG = missing
+        try:
+            cmds = [c for _, c in commands(["flutter:loading"], True)]
+        finally:
+            verify.L10N, verify.PACKAGE_CONFIG = orig
+        self.assertEqual(
+            cmds[:2],
+            [["flutter", "pub", "get", "--enforce-lockfile"], ["flutter", "gen-l10n"]],
+        )
+        self.assertIn(["scripts/ui-check", "--strict"], cmds)

@@ -496,11 +496,19 @@ scripts/capture chat.new settings.mcp # mock-only; see scripts/ui/README.md
 scripts/test ui-mcp 'ui-requests*2'  # suites without unrelated checks
 scripts/test external                # disposable Postgres restore and Moto S3
 scripts/test --full                  # legacy scripts/test.sh, including native suites
-scripts/stats                        # local timings and web capture cache hit rate
+scripts/stats [--all]                # timings, failure counts, capture cache (all worktrees)
 UNUM_TOKEN=<session> scripts/smoke.sh # optional read-only connection check
 ```
 
-Selection is a heuristic, not a coverage guarantee. It includes staged,
+The wrappers put a Linux Flutter SDK and cargo first on PATH, so the Windows
+SDK under /mnt/c is never used (UNUM_FLUTTER_ROOT picks another SDK), and
+generate localizations in a fresh worktree. scripts/ui-check runs the strict
+tinyrack_ui check from a native executable cached per design revision in
+~/.cache/unum/ui-check.
+
+App library changes select the widget tests that import them (transitively);
+pubspec and unknown app files still run all of them. Workflow edits only run
+actionlint (or a YAML parse). Selection is a heuristic, not a coverage guarantee. It includes staged,
 unstaged and non-ignored untracked files; use explicit targets to override it.
 If main is unavailable the default base is HEAD. Review the plan for shared
 contracts, platform behavior and screens that need a specific scenario.
@@ -513,8 +521,11 @@ JOBS=2 limits suite concurrency. KEEP=1 retains integration stacks for inspectio
 (not the host fixtures). Logs and timings are under out/runs/<id>/; the wrapper
 and the suite runner each print their directory. scripts/clean --run <id>
 removes an inactive integration run's Docker resources, not its logs. Use
-scripts/clean --stale for runs older than a day in this checkout. On WSL the
-Windows suites copy local sources to temporary snapshots, not a shared checkout.
+scripts/clean --stale for runs older than a day in this checkout. Suites
+without web UI build the server image without the web client. On WSL the
+Windows suites copy local sources into locked persistent snapshots
+(%LOCALAPPDATA%\unum-test\slot-N, UNUM_WINDOWS_SLOTS=3) shared by worktrees,
+rewriting only changed files so cargo and Flutter build incrementally.
 Android serializes access to the dedicated unum_test emulator. No push needed.
 
 For a separate, **billable** discovery behavior evaluation, set the Bifrost

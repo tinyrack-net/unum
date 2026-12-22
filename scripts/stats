@@ -1,33 +1,72 @@
 #!/usr/bin/env python3
-"""Local historical timings; no telemetry leaves the worktree."""
+"""Local historical timings; no telemetry leaves this machine.
+
+scripts/stats            this worktree
+scripts/stats --all      every git worktree of this repository
+"""
 
 import json
+import re
+import subprocess as sp
+import sys
 from collections import defaultdict
 from pathlib import Path
-from statistics import median
+from statistics import median, quantiles
 
-out = Path(__file__).resolve().parents[1] / "out"
-times = defaultdict(list)
+repo = Path(__file__).resolve().parents[1]
+roots = [repo]
+if "--all" in sys.argv[1:]:
+    listing = sp.run(
+        ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+    ).stdout
+    roots = [Path(line[9:]) for line in listing.splitlines() if line.startswith("worktree ")]
+
+ok = defaultdict(list)
+failed = defaultdict(int)
 hits = misses = 0
-for file in out.glob("captures/*/manifest.json"):
-    item = json.loads(file.read_text())
-    cache = item["cache"]
-    hits += cache == "hit"
-    misses += cache == "miss"
-    times["capture:" + cache].append(item["seconds"])
-for file in out.glob("runs/*/timings"):
-    for line in file.read_text().splitlines():
-        name, seconds, status = line.split()
-        if status == "0":
-            times[name].append(float(seconds))
-for file in out.glob("runs/*/timings.jsonl"):
-    for line in file.read_text().splitlines():
-        item = json.loads(line)
-        if not item["status"]:
-            times[" ".join(item["command"][:3])].append(item["seconds"])
+
+
+def record(name, seconds, success):
+    name = re.sub(r"-\d+$", "", name)  # repeated suites: ui-mcp-3 -> ui-mcp
+    if success:
+        ok[name].append(seconds)
+    else:
+        failed[name] += 1
+
+
+for out in (root / "out" for root in roots):
+    for file in out.glob("captures/*/manifest.json"):
+        try:
+            item = json.loads(file.read_text())
+        except (OSError, ValueError):
+            continue
+        cache = item.get("cache")
+        hits += cache == "hit"
+        misses += cache == "miss"
+        record("capture:" + str(cache), item.get("seconds", 0), True)
+    for file in out.glob("runs/*/timings"):
+        for line in file.read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 3:
+                record(parts[0], float(parts[1]), parts[2] == "0")
+    for file in out.glob("runs/*/timings.jsonl"):
+        for line in file.read_text().splitlines():
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            record(" ".join(item["command"][:3]), item["seconds"], not item["status"])
+
+print(f"{len(roots)} worktree(s)")
 if hits + misses:
-    print(
-        f"Web capture cache hits: {hits}/{hits + misses} ({hits / (hits + misses):.0%})"
-    )
-for name, values in sorted(times.items()):
-    print(f"{name:36} median {median(values):6.2f}s ({len(values)} successful)")
+    print(f"Web capture cache hits: {hits}/{hits + misses} ({hits / (hits + misses):.0%})")
+print(f"{'':40} {'median':>8} {'p90':>8} {'ok':>5} {'fail':>5}")
+for name in sorted(set(ok) | set(failed)):
+    values = ok.get(name, [])
+    med = f"{median(values):7.1f}s" if values else "       -"
+    p90 = f"{quantiles(values, n=10)[-1]:7.1f}s" if len(values) >= 2 else med
+    rate = failed[name] / (failed[name] + len(values))
+    flag = "  unstable" if failed[name] and rate >= 0.2 else ""
+    print(f"{name[:40]:40} {med:>8} {p90:>8} {len(values):5} {failed[name]:5}{flag}")

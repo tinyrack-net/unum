@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 set -eu
 cd "$(dirname "$0")/.."
-case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) export PATH="$HOME/.cargo/bin:$PATH";; esac
+source scripts/toolchain.sh
 exec python3 scripts/verify.py test "$@"

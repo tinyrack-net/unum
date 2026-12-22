@@ -53,8 +53,9 @@ Read `README.md` for the architecture. Keep these invariants:
 
 ## Fast verification (WSL2/Linux)
 
-* Start with scripts/test --plan. Use scripts/check during iteration,
-  scripts/test or explicit targets before reporting. Inspect the plan and
+* Start with scripts/test --plan. Use scripts/check and explicit targets
+  (flutter:<name>, rust:<pkg>, one suite) while iterating; run scripts/test
+  once before reporting. Native suites (android, desktop-*) run last, once. Inspect the plan and
   add missing coverage for shared code, security, contracts and persistence.
   Docs alone need no builds. Do not run unrelated builds after each edit.
 * scripts/test ui-mcp e2e runs just those integrations; 'ui-requests*4'
@@ -121,5 +122,5 @@ Read `README.md` for the architecture. Keep these invariants:
   gaps out of individual rows. Use TRDividedRows only inside an existing
   section. Match loading and loaded geometry, including lazy lists. Compare
   measured edges and gaps, not just tokens. Check custom builders manually;
-  run `flutter pub run tinyrack_ui:tinyrack_ui_check --strict` in app/.
+  run `scripts/ui-check --strict` (cached tinyrack_ui_check).
   Fix violations upstream or migrate the composition; don't suppress them.

@@ -102,13 +102,13 @@ void main() {
       'notes_page': 'Danger Select Select',
       'policy_page': 'Select Danger',
       'provider_dialog': 'Danger Select Select',
-      'schedules_page': 'Select Select Zone',
+      'schedules_page': 'Select Zone',
       'settings_page': 'Editor Danger Danger Editor Menu',
       'skill_files': 'Menu Menu Danger Dialog Select',
       'skills_page': 'Danger Dialog Dialog Danger',
       'vault_page': 'Danger Editor Menu',
       '../editor': 'AlertDialog',
-      '../settings_framework': 'AlertDialog',
+      '../settings_framework': 'Menu AlertDialog',
       '../device/updates': 'AlertDialog',
       '../files/viewer': 'Viewer',
       '../files/viewer_info': 'Drawer Dialog',
@@ -128,9 +128,11 @@ void main() {
     for (final source in sources) {
       final code = File('$pages/$source.dart').readAsStringSync().replaceAll(RegExp(r'//[^\n]*'), '');
       if (!source.startsWith('../')) {
+        // Browse pages preview items as cards; settings sections never do.
+        final card = source == 'notes_page' ? '' : 'TRCard|';
         expect(
           code,
-          isNot(matches(RegExp(r'\b(?:PageBody|TRCard|TRListCard|showTRAlertDialog)\s*[<(]'))),
+          isNot(matches(RegExp('\\b(?:PageBody|${card}TRListCard|showTRAlertDialog)\\s*[<(]'))),
           reason: source,
         );
         if (code.contains('Editing(')) {
