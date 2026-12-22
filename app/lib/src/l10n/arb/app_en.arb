@@ -687,6 +687,7 @@
   "viewerShare": "Share",
   "viewerUnsupported": "No preview available for this file.",
   "viewerBad": "Could not display this file.",
+  "viewerPlain": "Plain text",
   "viewerLarge": "Preview size limit reached.",
   "viewerSource": "Source",
   "viewerPreview": "Preview",

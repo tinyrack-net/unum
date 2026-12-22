@@ -2,12 +2,14 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/files/documents.dart';
 import 'package:unum_app/src/files/preview.dart';
+import 'package:unum_app/src/files/text_blocks.dart';
 import 'package:unum_app/src/files/viewer.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 
@@ -35,14 +37,60 @@ void main() {
       expect(canHandOff(name), isFalse);
     }
   });
-  test('partial text is not parsed or exported as the original', () async {
-    final bytes = utf8.encode('x' * (2 * 1024 * 1024 - 1) + '한글');
+  test('large text stays complete through 5 MiB, including multibyte UTF-8', () async {
+    final bytes = utf8.encode('x' * (maxTextBytes - 6) + '한글');
     final p = await loadPreview(FileSource.memory('large.json', bytes));
     expect(p.kind, FileKind.text);
-    expect(p.truncated, isTrue);
+    expect(p.truncated, isFalse);
+    expect(p.original, same(bytes));
+    expect(p.text!.endsWith('한글'), isTrue);
+    for (final n in [maxRichBytes, maxRichBytes + 1]) {
+      final rich = await loadPreview(FileSource.memory('a.json', utf8.encode('1' * n)));
+      expect(rich.kind, n == maxRichBytes ? FileKind.json : FileKind.text);
+    }
+  });
+  test('oversized text skips reads and never exports a probe', () async {
+    for (final ext in ['JSON', 'jsonl', 'csv', 'md', 'dart', 'txt', 'log', 'svg', 'html']) {
+      final file = FileSource(
+        'a.$ext',
+        () async => fail('full read'),
+        size: maxTextBytes + 1,
+        prefix: (_) async => fail('probe'),
+      );
+      final p = await loadPreview(file);
+      expect(p.unavailable, PreviewUnavailable.tooLarge);
+      expect(p.original, isNull);
+    }
+    final file = FileSource(
+      'a.json',
+      () async => [42],
+      prefix: (end) async {
+        expect(end, maxTextBytes);
+        return http.Response.bytes(Uint8List(end + 1)..fillRange(0, 512, 65), 206);
+      },
+    );
+    final p = await loadPreview(file);
+    expect(p.unavailable, PreviewUnavailable.tooLarge);
     expect(p.original, isNull);
-    expect(p.text!.endsWith('x'), isTrue);
-    expect(await p.file.read(), same(bytes));
+    expect(await file.read(), [42]);
+  });
+  test('blocks bound long lines and group tiny lines without splitting UTF-16 pairs', () {
+    final source = '${'x' * 4095}😀${'y' * 70000}';
+    final b = TextBlocks(source);
+    expect(b.simple, isFalse);
+    expect(b.text(1).startsWith('😀'), isTrue);
+    expect(List.generate(b.starts.length, b.text).join(), source);
+    expect(b.lines, everyElement(1));
+    final blank = TextBlocks('\n' * 100000);
+    expect(blank.starts.length, lessThan(1600));
+    expect(blank.lines.last, 100001);
+    expect(List.generate(blank.starts.length, blank.text).join('\n'), '\n' * 100000);
+  });
+  test('JSON limits nesting and formatted output, not quoted brackets', () {
+    final quoted = jsonEncode('"[' * 100);
+    expect(prettyJson(quoted, false), quoted);
+    expect(() => prettyJson('[' * 65 + ']' * 65, false), throwsFormatException);
+    expect(() => prettyJson("${'[' * 60}${'0,' * 10000}0${']' * 60}", false), throwsFormatException);
   });
   test('large files without a renderer are unsupported, not too large', () async {
     const mib = 1024 * 1024;
@@ -59,6 +107,7 @@ void main() {
   });
   for (final (name, size, tooLarge) in [
     ('scene.blend', 3 * 1024 * 1024, false),
+    ('large.json', maxTextBytes + 1, true),
     ('large.pdf', 33 * 1024 * 1024, true),
   ]) {
     testWidgets('viewer explains why $name cannot be previewed', (tester) async {
@@ -87,6 +136,34 @@ void main() {
       final l = lookupAppLocalizations(const Locale('en'));
       expect(find.text(tooLarge ? l.viewerLarge : l.viewerUnsupported), findsOneWidget);
       expect(find.text(tooLarge ? l.viewerUnsupported : l.viewerLarge), findsNothing);
+    });
+  }
+  for (final dark in [false, true]) {
+    testWidgets('standalone viewer inherits Material typography (dark: $dark)', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: dark ? TinyrackTheme.dark() : TinyrackTheme.light(),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TRButton(
+                onPressed: () =>
+                    viewFile(context, FileSource('large.json', () async => [], size: maxTextBytes + 1)),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      final message = find.text(lookupAppLocalizations(const Locale('en')).viewerLarge);
+      final context = tester.element(message);
+      final style = DefaultTextStyle.of(context).style;
+      expect(style.color, Theme.of(context).textTheme.bodyMedium!.color);
+      expect(style.decoration, isNot(TextDecoration.underline));
     });
   }
   test('HTML and SVG are inert', () {

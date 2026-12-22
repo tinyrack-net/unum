@@ -88,6 +88,7 @@ class _ContentState extends State<_Content> {
   Future<void> _load() async {
     try {
       final file = widget.thumbnail.source;
+      if (oversizedText(file)) return;
       const probe = 4096;
       const binary = 4 * 1024 * 1024;
       final size = file.size;

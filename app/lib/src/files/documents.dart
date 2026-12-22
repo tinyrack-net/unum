@@ -98,17 +98,50 @@ bool passiveSvg(String source) {
   return true;
 }
 
+// Limit nesting before decoding, then stop indentation as soon as its output
+// budget is spent. Quoted brackets and escaped quotes are data, not nesting.
 String prettyJson(String source, bool lines) {
-  const indent = JsonEncoder.withIndent('  ');
+  var depth = 0;
+  var quoted = false;
+  for (var i = 0; i < source.length; i++) {
+    final c = source.codeUnitAt(i);
+    if (quoted && c == 92) {
+      i++;
+    } else if (c == 34) {
+      quoted = !quoted;
+    } else if (!quoted) {
+      if (c == 91 || c == 123) depth++;
+      if (c == 93 || c == 125) depth--;
+      if (depth > 64 || depth < 0) throw const FormatException();
+    }
+  }
   final json = lines
       ? const LineSplitter().convert(source).where((s) => s.trim().isNotEmpty).map(jsonDecode).toList()
       : jsonDecode(source);
-  return indent.convert(json);
+  final output = _FormattedJson();
+  const JsonEncoder.withIndent('  ').startChunkedConversion(output).add(json);
+  return output.buffer.toString();
+}
+
+class _FormattedJson implements Sink<String> {
+  final buffer = StringBuffer();
+  @override
+  void add(String chunk) {
+    if (buffer.length + chunk.length > 1024 * 1024) throw const FormatException();
+    buffer.write(chunk);
+  }
+
+  @override
+  void close() {}
 }
 
 List<List<String>> tableRows(String source, String ext) {
   final rows = Csv(fieldDelimiter: ext == 'tsv' ? '\t' : ',', autoDetect: false).decode(source);
-  if (rows.isEmpty || rows.length > 10001 || rows.any((r) => r.length > 128)) throw const FormatException();
+  if (rows.isEmpty ||
+      rows.length > 10001 ||
+      rows.any((r) => r.length > 128 || r.any((cell) => cell.toString().length > 4096))) {
+    throw const FormatException();
+  }
   return [
     for (final row in rows) [for (final cell in row) cell.toString()],
   ];

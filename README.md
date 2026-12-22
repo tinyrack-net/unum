@@ -658,7 +658,11 @@ can fall back when that shared library is missing.
 The Flutter client resolves a file source to a bounded snapshot. The renderer
 never receives a bearer URL. Only authenticated CoreApi requests fetch data;
 core streams object-store reads including single byte ranges. Text previews
-stop at 2 MiB, with rich document formatting limited to 512 KiB. Archives
+show complete files up to 5 MiB. Larger text files are export-only; known
+oversized text attachments skip both body and thumbnail reads. Rich formatting
+is limited to 512 KiB of input. JSON falls back to plain text beyond 64 levels
+of nesting or 1 Mi UTF-16 units of formatted output. Large or long-line text
+uses virtualized blocks, including during search (first 10,000 hits). Archives
 are limited to 8 MiB (16 MiB inflated gzip); other binary previews to 32 MiB.
 Media playback uses a local snapshot, not a network playlist. HTML is a static
 text projection, not a browser. SVG supports passive vector primitives only.

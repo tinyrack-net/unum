@@ -53,8 +53,7 @@ void showWorkspacePanel(BuildContext context, WorkspacePanel buildPanel) {
   }
   Navigator.of(context).push(
     PageRouteBuilder<void>(
-      pageBuilder: (context, _, _) => ColoredBox(
-        color: context.tinyrackTheme.surface,
+      pageBuilder: (context, _, _) => TRSurface.page(
         child: SafeArea(child: buildPanel(() => Navigator.pop(context), null, true)),
       ),
     ),

@@ -528,6 +528,7 @@
   "viewerShare": "공유",
   "viewerUnsupported": "이 파일은 미리보기를 지원하지 않아요.",
   "viewerBad": "파일을 표시할 수 없어요.",
+  "viewerPlain": "일반 텍스트",
   "viewerLarge": "미리보기 크기 제한을 초과했어요.",
   "viewerSource": "원본",
   "viewerPreview": "미리보기",
