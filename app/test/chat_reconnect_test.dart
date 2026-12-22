@@ -141,7 +141,7 @@ void main() {
 
   Finder action(String label) => find.byWidgetPredicate((w) => w is TRIconButton && w.label == label);
   for (final width in [390.0, 1280.0]) {
-    testWidgets('prompt actions remain anchored through failure and resume at $width', (t) async {
+    testWidgets('prompt actions pack against the right edge through failure and resume at $width', (t) async {
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = Size(width, 844);
       addTearDown(t.view.resetPhysicalSize);
@@ -158,22 +158,57 @@ void main() {
       final copy = action('Copy message');
       final retry = action('Retry');
       final bubble = find.byType(TRChatUserBubble);
-      List<Rect> geometry() => [
-        for (final f in [bubble, copy, edit]) t.getRect(f),
-      ];
-      final initial = geometry();
-      expect(t.widget<TRIconButton>(edit).onPressed, isNull);
+      final initialBubble = t.getRect(bubble);
+      final initialCopy = t.getRect(copy);
+      expect(initialCopy.right, initialBubble.right);
+      expect(edit, findsNothing);
       expect(t.widget<TRIconButton>(copy).onPressed, isNotNull);
       socket.frames.add(const CoreError('503'));
       socket.frames.add(const TurnDone());
       await t.pumpAndSettle();
-      expect(geometry(), initial);
+      expect(t.getRect(bubble), initialBubble);
+      expect(t.getRect(edit), initialCopy);
+      expect(t.getRect(copy).top, initialCopy.top);
+      expect(t.getRect(copy).right, lessThanOrEqualTo(t.getRect(edit).left));
       expect(t.getRect(retry).right, lessThanOrEqualTo(t.getRect(copy).left));
       await t.tap(retry);
       await t.pump();
-      expect(geometry(), initial);
+      expect(t.getRect(bubble), initialBubble);
+      expect(t.getRect(copy), initialCopy);
       expect(retry, findsNothing);
       expect(socket.writes, ['send:inspect', 'command:resume']);
+      await t.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('empty action rows retain their height while running at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final socket = (await _mount(t)).sockets.single;
+      socket.snapshot(const [
+        UserItem('', attachments: [ChatAttachment('a', 'notes.txt', 'text/plain', 12, null, null)]),
+        ToolItem('b', 'env_list', {}, ok: true),
+        UserItem('next'),
+      ], running: true);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      final next = find.byType(TRChatUserBubble);
+      final reply = find.byType(ReplyActions).first;
+      final before = t.getRect(next);
+      final height = t.getSize(reply).height;
+      expect(height, greaterThan(0));
+      expect(action('Copy message'), findsOneWidget);
+      expect(action('Edit message'), findsNothing);
+      expect(action('Branch from here'), findsNothing);
+      expect(action('Regenerate answer'), findsNothing);
+      socket.frames.add(const TurnDone());
+      await t.pumpAndSettle();
+      expect(action('Edit message'), findsNWidgets(2));
+      expect(action('Branch from here'), findsWidgets);
+      expect(action('Regenerate answer'), findsWidgets);
+      expect(t.getSize(reply).height, height);
+      expect(t.getRect(next), before);
       await t.pumpWidget(const SizedBox());
     });
   }
@@ -215,7 +250,7 @@ void main() {
     expect(find.byType(TRChatUserBubble), findsOneWidget);
     controller.text = 'different';
     await t.pump();
-    expect(t.widget<TRIconButton>(action('Retry')).onPressed, isNull);
+    expect(action('Retry'), findsNothing);
     controller.text = '//help';
     await t.pump();
     await t.tap(action('Retry'));
