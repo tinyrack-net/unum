@@ -154,6 +154,7 @@ class DemoBackend implements LocalBackend {
       'chat.html' => 'Unum architecture',
       'chat.capsule' => 'Counter',
       'chat.request.ledger' => '가계부 · 월별 지출 분석',
+      'chat.long' => 'Release review: desktop and mobile updates, accessibility checks, deployment schedule and final approval for the next production rollout',
       _ => 'Release review',
     }),
     if (scenario == 'chat.activity') ...[

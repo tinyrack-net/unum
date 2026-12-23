@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
+import 'package:unum_app/src/chat/chat_page.dart';
 import 'package:unum_app/src/chat/result_visibility.dart';
 import 'package:unum_app/src/chat/streaming_reply.dart';
 import 'package:unum_app/src/chat/transcript_scroll.dart';
@@ -74,6 +75,97 @@ Future<(_Socket, Future<void> Function(String))> _mount(WidgetTester t, {VoidCal
 }
 
 void main() {
+  for (final accepted in [true, false]) {
+    testWidgets('rapid round trip validates the pending turn (accepted: $accepted)', (t) async {
+      final (socket, visit) = await _mount(t);
+      final items = [
+        for (var i = 0; i < 10; i++) ...[UserItem('q$i'), AssistantItem('a$i')],
+      ];
+      socket.snapshot(items);
+      await t.pumpAndSettle();
+      t.widget<TRChatComposer>(find.byType(TRChatComposer)).onSend('pending');
+      await visit('other');
+      final stale = socket.request;
+      await visit('demo');
+      socket.snapshot(const [UserItem('obsolete')], serial: stale);
+      await t.pump();
+      expect(find.text('obsolete'), findsNothing);
+      final label = accepted ? 'pending' : 'different';
+      socket.snapshot([...items, UserItem(label), const AssistantItem('answer')]);
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(find.text(label)).dy, accepted ? lessThan(150) : greaterThan(200));
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('switch before acknowledgement restores the confirmed page at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final (socket, visit) = await _mount(t);
+      final items = [
+        for (var i = 0; i < 10; i++) ...[UserItem('old $i'), AssistantItem('answer $i')],
+      ];
+      socket.snapshot(items);
+      await t.pumpAndSettle();
+      t.widget<TRChatComposer>(find.byType(TRChatComposer)).onSend('in flight');
+      await t.pump();
+      await visit('other');
+      socket.snapshot(const [UserItem('other'), AssistantItem('answer')]);
+      await t.pumpAndSettle();
+      await visit('demo');
+      expect(find.text('in flight'), findsNothing);
+      socket.snapshot([...items, const UserItem('in flight'), const AssistantItem('short')]);
+      double? first;
+      for (var i = 0; i < 25; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+        final top = t.getTopLeft(find.text('in flight')).dy;
+        first ??= top;
+        expect(first, inInclusiveRange(60, 150));
+        expect(top, closeTo(first, 1), reason: 'frame $i');
+      }
+      await t.pumpWidget(const SizedBox());
+    });
+    testWidgets('toggle during glide and revisit both modes at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final (socket, visit) = await _mount(t);
+      final session = t.widget<ChatPage>(find.byType(ChatPage)).session;
+      final items = [
+        for (var i = 0; i < 10; i++) ...[UserItem('old $i'), AssistantItem('answer $i')],
+      ];
+      socket.snapshot(items);
+      await t.pumpAndSettle();
+      t.widget<TRChatComposer>(find.byType(TRChatComposer)).onSend('latest');
+      socket.frames
+        ..add(const AssistantStart())
+        ..add(const AssistantDelta('short'))
+        ..add(const TurnDone());
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 280));
+      double y() => t.getTopLeft(find.text('latest')).dy;
+      for (final enabled in [false, true, false, true]) {
+        await session.setPageTurns(enabled);
+        await t.pump();
+        final top = y();
+        await t.pumpAndSettle();
+        expect(y(), enabled ? lessThan(150) : greaterThan(300));
+        expect(top, closeTo(y(), 1), reason: 'toggle $enabled');
+        await visit('other');
+        await visit('demo');
+        expect(y(), closeTo(top, 1));
+        socket.snapshot([...items, const UserItem('latest'), const AssistantItem('short')]);
+        for (var i = 0; i < 20; i++) {
+          await t.pump(const Duration(milliseconds: 16));
+          expect(y(), closeTo(top, 1), reason: 'frame $i');
+        }
+      }
+      await t.pumpWidget(const SizedBox());
+    });
+  }
   testWidgets('first visible frame uses the destination draft, not the outgoing dock', (t) async {
     double? expected;
     double top() => t.getTopLeft(find.text('old 11')).dy;

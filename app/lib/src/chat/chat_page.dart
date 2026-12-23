@@ -164,6 +164,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   late ChatDraft _current;
   DraftAttachments get _draft => _current.files;
   ({ChatDraft draft, _UserItem item, String original, int turn})? _sending;
+  // A route can change before the socket acknowledges the send. Keep only
+  // its layout metadata, never an optimistic transcript preview.
+  ({String id, _PageRange pages})? _departedSend;
   // Local rejections never enter the paged transcript or its turn numbering.
   ({_UserItem item, String original, _ErrorItem error})? _rejected;
   bool _stopping = false;
@@ -292,6 +295,18 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final pending = _sending;
     if (pending == null) return;
     _sending = null;
+    final departed = _departedSend;
+    _departedSend = null;
+    if (accepted &&
+        departed != null &&
+        identical(widget.session.config, _cacheSession) &&
+        !widget.session.conversationRemoved(departed.id)) {
+      if (_open == departed.id) {
+        _pages = departed.pages;
+      } else {
+        _recent.rememberPage(departed.id, departed.pages);
+      }
+    }
     pending.draft.finish(accepted: accepted);
     if (!accepted && update && pending.draft == _current) {
       _input.value = _current.value;
@@ -627,7 +642,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   void _rememberTranscript() {
     final id = _open;
-    if (id == null || widget.session.conversationRemoved(id) || _sending?.draft == _current) return;
+    if (id == null || widget.session.conversationRemoved(id)) return;
+    if (_sending?.draft == _current) {
+      if (_pages case final pages?) _departedSend = (id: id, pages: pages);
+      return;
+    }
     _recent.rememberPage(id, _pages);
     // Keep only the socket page, not arbitrarily many prepended pages. The
     // centered viewport already measures offsets relative to this page.
@@ -912,7 +931,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           if (origin == null) return;
           _store.created(origin, conversation.id);
           widget.session.addConversation(conversation);
-          if (origin != _current) return;
+          if (origin != _current) {
+            final turn = _sending!.turn;
+            _departedSend = (id: conversation.id, pages: (first: turn, last: turn));
+            return;
+          }
           // The server has applied the new-chat default. Keep that route even
           // after the conversation acquires an id and settings change.
           _savedModel = _currentModel;
@@ -1214,7 +1237,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         : const <ChatCommand>[];
     return WindowPane(
       key: ValueKey(empty),
-      keepTitle: _link != _Link.online,
+      keepTitle: true,
+      titleSurface: false,
       header: TRPaneHeader.standard(
         leadingAlignment: WindowPane.integrated(context)
             ? TRPaneHeaderLeadingAlignment.box
@@ -1727,9 +1751,40 @@ class _ChatViewport extends StatelessWidget {
   final Widget jump;
   final Widget? composer;
 
+  Widget _history(BuildContext context, double bottomInset) {
+    final child = transcript(bottomInset);
+    final header = TRFloatingPane.topInsetOf(context);
+    // A native window header sits outside the transcript, so it has no overlap.
+    if (!floating || header == 0) return child;
+    final surface = context.tinyrackTheme.surface;
+    final extent = ChatLayout.transcriptInsets(top: header, bottom: 0).top;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        child,
+        Positioned.fill(
+          bottom: null,
+          child: IgnorePointer(
+            child: Container(
+              height: extent,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: [0, header / extent, 1],
+                  colors: [surface, surface.withValues(alpha: .9), surface.withValues(alpha: 0)],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Only transcript scrolling drives the floating title. Reattaching the
+    // Only transcript scrolling drives the floating controls. Reattaching the
     // composer after a viewer closes also emits editor metrics at offset zero.
     final input = composer == null
         ? null
@@ -1741,7 +1796,7 @@ class _ChatViewport extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(child: transcript(0)),
+          Expanded(child: _history(context, 0)),
           ?input,
         ],
       );
@@ -1756,7 +1811,7 @@ class _ChatViewport extends StatelessWidget {
             builder: (_, bounds) {
               // The lower bound is the unobscured height. Paint behind the dock
               // at full height, but reserve its exact overlap in the last page.
-              return SizedBox.expand(child: transcript(bounds.maxHeight - bounds.minHeight));
+              return SizedBox.expand(child: _history(context, bounds.maxHeight - bounds.minHeight));
             },
           ),
         ),

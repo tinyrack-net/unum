@@ -109,6 +109,28 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('long session title truncates on one line without its own surface', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.reset);
+    final session = Scenario.find('chat.long')!.create();
+    addTearDown(session.dispose);
+    await t.pumpWidget(UnumApp(session: session));
+    await t.pumpAndSettle();
+    final title = find.descendant(
+      of: find.byType(TRPaneHeader),
+      matching: find.text(session.conversations!.first.title),
+    );
+    final text = t.widget<Text>(title);
+    expect(text.maxLines, 1);
+    expect(text.overflow, TextOverflow.ellipsis);
+    final box = t.renderObject<RenderBox>(title);
+    expect(box.getMaxIntrinsicWidth(double.infinity), greaterThan(box.size.width));
+    expect(find.ancestor(of: title, matching: find.byType(BackdropFilter)), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('mobile chat keeps its scrolled header after closing a live inspector', (t) async {
     SharedPreferences.setMockInitialValues({});
     t.view.devicePixelRatio = 1;
@@ -147,15 +169,23 @@ void main() {
     final position = t.state<ScrollableState>(list).position;
     position.jumpTo(position.pixels + t.getTopLeft(row).dy - 320);
     await settle();
-    double opacity() => t
-        .widget<Opacity>(
-          find
-              .ancestor(of: find.text(session.conversations!.first.title), matching: find.byType(Opacity))
-              .first,
-        )
-        .opacity;
+    final title = find.text(session.conversations!.first.title);
+    void expectPinnedTitle() {
+      expect(title, findsOneWidget);
+      final pane = find.ancestor(of: title, matching: find.byType(TRFloatingPane)).first;
+      final floating = t.widget<TRFloatingPane>(pane);
+      expect(floating.keepTitle, isTrue);
+      expect(floating.titleSurface, isFalse);
+      expect(
+        t.getRect(title).bottom,
+        lessThanOrEqualTo(
+          t.getRect(find.ancestor(of: title, matching: find.byType(TRPaneHeader)).first).bottom,
+        ),
+      );
+    }
+
     expect(position.extentBefore, greaterThan(80));
-    expect(opacity(), 0);
+    expectPinnedTitle();
     final before = position.pixels;
     await t.tap(row);
     await settle();
@@ -166,7 +196,7 @@ void main() {
     await t.binding.handlePopRoute();
     await settle();
     expect(position.pixels, before);
-    expect(opacity(), 0);
+    expectPinnedTitle();
     // The live dock offers the same inspector even far from the batch.
     await t.tap(find.byKey(const ValueKey('agents-pill')));
     await settle();
