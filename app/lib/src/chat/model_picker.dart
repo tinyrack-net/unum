@@ -2,13 +2,11 @@ import '../queries.dart';
 
 import 'dart:async';
 
-import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../l10n/localization.dart';
-import '../loading.dart';
 import '../session.dart';
 
 /// A model of one provider, shown and sent by its raw ID.
@@ -28,7 +26,6 @@ class ModelSelect extends StatefulWidget {
     required this.onChanged,
     this.enabled = true,
     this.label,
-    this.helperText,
     this.before = const [],
     this.after = const [],
   });
@@ -36,7 +33,7 @@ class ModelSelect extends StatefulWidget {
   final ModelChoice? value;
   final ValueChanged<ModelChoice> onChanged;
   final bool enabled;
-  final String? label, helperText;
+  final String? label;
 
   /// Rows sharing this field's form, so related settings read as one group.
   final List<Widget> before, after;
@@ -111,9 +108,7 @@ class _ModelSelectState extends State<ModelSelect> {
     Widget form(List<Widget> model) =>
         TRSettingsForm(children: [...widget.before, ...model, ...widget.after]);
     if (loading) {
-      return LoadingRegion(
-        child: form([TRNavigationRow.staticContent(label: Text(label), description: const LoadingLine(.5))]),
-      );
+      return form([TRSelect<ModelChoice>.loading(label: label, loadingLabel: l.demoLoading)]);
     }
     final retry = TRNavigationRow(
       label: Text(l.modelFailed),
@@ -140,10 +135,15 @@ class _ModelSelectState extends State<ModelSelect> {
       TRSelect<ModelChoice>.controlled(
         enabled: widget.enabled,
         label: label,
-        helperText: widget.helperText,
         width: double.infinity,
         presentation: TRSelectPresentation.adaptive(context),
         searchable: true,
+        // Provider lookup still works when a single repeated subtitle is hidden.
+        filter: (item, query) {
+          final term = query.toLowerCase();
+          return item.label.toLowerCase().contains(term) ||
+              providers[item.value.provider]!.name.toLowerCase().contains(term);
+        },
         searchPlaceholder: l.modelSearch,
         noResultsText: l.modelNoResults,
         placeholder: l.modelChoose,
@@ -153,8 +153,7 @@ class _ModelSelectState extends State<ModelSelect> {
             TRSelectItem(
               value: c,
               label: c.model,
-              description: providers[c.provider]!.name,
-              leading: const Icon(LucideIcons.cpu),
+              description: providers.length > 1 ? providers[c.provider]!.name : null,
             ),
         ],
         onValueChange: (choice) {

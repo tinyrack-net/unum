@@ -117,7 +117,7 @@ Future<_Session> _mount(WidgetTester t, Widget Function(_Session) page, {bool se
 
 void main() {
   for (final width in [360.0, 1280.0]) {
-    testWidgets('chat settings keep labels, help and arrows aligned while loading at $width', (t) async {
+    testWidgets('chat settings keep labels, values and arrows aligned while loading at $width', (t) async {
       await t.binding.setSurfaceSize(Size(width, 844));
       addTearDown(() => t.binding.setSurfaceSize(null));
       final pending = Completer<ChatSettings>();
@@ -134,21 +134,41 @@ void main() {
       expect(t.widgetList<TRSelect<String>>(fields).every((field) => !field.enabled), isTrue);
       List<Rect> bounds() => [
         for (var i = 0; i < 3; i++) ...[t.getRect(fields.at(i)), t.getRect(arrows.at(i))],
-        for (final help in [
-          l.chatDefaultSendDescription,
-          l.chatSteeringDescription,
-          l.chatFollowUpsDescription,
-        ])
-          t.getRect(find.text(help)),
+        for (final title in [l.chatDefaultSend, l.chatSteerHandling, l.chatQueueHandling])
+          t.getRect(find.text(title)),
       ];
       final loading = bounds();
       pending.complete(ChatSettings.fromJson(s.api.modes));
       await t.pumpAndSettle();
       expect(find.byType(TRSkeleton), findsNothing);
+      for (final field in t.widgetList<TRSelect<String>>(fields)) {
+        expect(field.inlineValue, isTrue);
+        expect(field.helperText, isNull);
+        for (final item in field.items) {
+          expect(item.description, isNotNull);
+          expect(find.text(item.description!), findsNothing);
+        }
+      }
       expect(bounds(), loading);
       expect(t.widgetList<TRSelect<String>>(fields).every((field) => field.enabled), isTrue);
     });
   }
+
+  testWidgets('option explanations are visible only while choosing', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.reset);
+    final s = await _mount(t, (s) => ChatSettingsPage(session: s));
+    final l = t.element(find.byType(ChatSettingsPage)).l10n;
+    await t.tap(find.text(l.chatSteerHandling));
+    await t.pumpAndSettle();
+    expect(find.byType(TRDrawer), findsOneWidget);
+    expect(find.text(l.chatSteerAllOption), findsOneWidget);
+    await t.tap(find.text(l.chatSteerOneOption));
+    await t.pumpAndSettle();
+    expect(find.text(l.chatSteerOneOption), findsNothing);
+    expect(s.api.modes['steeringMode'], 'one-at-a-time');
+  });
 
   testWidgets('chat modes save independently and refresh on changes from another device', (t) async {
     final s = await _mount(t, (s) => ChatSettingsPage(session: s));

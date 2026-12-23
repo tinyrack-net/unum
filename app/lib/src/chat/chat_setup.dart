@@ -180,11 +180,6 @@ class _ChatSetupState extends State<ChatSetup> {
             value: choice,
             label: l.modelName,
             enabled: w.enabled,
-            helperText: agent == null
-                ? null
-                : changed
-                ? l.setupChosen
-                : l.setupFromAgent,
             onChanged: (choice) => _choose(w, choice),
             before: [
               if (agent != null)
@@ -218,13 +213,6 @@ class _ChatSetupState extends State<ChatSetup> {
                 value: effort,
                 inherited: fromAgent ?? options?.defaultEffort,
                 enabled: w.enabled,
-                helperText: effort != null
-                    ? l.setupChosen
-                    : fromAgent != null
-                    ? l.setupFromAgent
-                    : options?.defaultEffort != null
-                    ? l.setupFromModel
-                    : l.setupFromProvider,
                 onChanged: (level) {
                   if (choice != null) _choose(w, choice, effort: level);
                 },
