@@ -403,6 +403,12 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Question 37'), findsOneWidget);
     expect(t.widgetList<ChatMarkdown>(find.byType(ChatMarkdown)).map((w) => w.data), ['Replacement']);
+    // The replacement alone leaves room for older turns. Complete the mock
+    // read so its HTTP timeout cannot outlive this test.
+    if (b.requests.isNotEmpty) {
+      expect(b.requests, [74]);
+      b.responses.single.complete(http.Response(jsonEncode(_page(0, 37)), 200));
+    }
     await t.pumpWidget(const SizedBox());
   });
   testWidgets('scrolling up preserves the visible anchor through consecutive prepends', (t) async {

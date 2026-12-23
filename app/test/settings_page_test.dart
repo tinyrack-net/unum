@@ -514,7 +514,8 @@ void main() {
       find.byType(TRSelect<({String provider, String model})>),
     );
     expect(select.items.map((i) => i.label), ['test', 'vendor/other-1']);
-    expect(select.items.map((i) => i.description).toSet(), {'Initial connection'});
+    expect(select.items.every((i) => i.description == null), isTrue);
+    expect(select.filter!(select.items.first, 'Initial connection'), isTrue);
     select.onValueChange!((provider: 'initial', model: 'vendor/other-1'));
     await tester.pumpAndSettle();
     expect(session.api.defaultModel, 'initial:vendor/other-1');

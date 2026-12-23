@@ -262,12 +262,25 @@ class SettingsPage extends StatelessWidget {
         TRAdaptiveWidthClass.compact;
     if (viewport case final content?) {
       final pane = pagePane(header: header, body: content, keepTitle: true);
-      return compact ? pane : TRUiDensityScope(controlSize: UnumSize.desktopForm, child: pane);
+      return compact
+          ? pane
+          : TRUiDensityScope(
+              controlSize: UnumSize.desktopForm,
+              popupSize: UnumSize.desktopChrome,
+              child: pane,
+            );
     }
     final body = document
         ? Column(
             children: [
-              if (compact) header else TRUiDensityScope(controlSize: UnumSize.desktopForm, child: header),
+              if (compact)
+                header
+              else
+                TRUiDensityScope(
+                  controlSize: UnumSize.desktopForm,
+                  popupSize: UnumSize.desktopChrome,
+                  child: header,
+                ),
               Expanded(
                 child: TRDocumentLayout(
                   page: true,

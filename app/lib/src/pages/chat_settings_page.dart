@@ -41,13 +41,13 @@ class _ChatSettingsPageState extends State<ChatSettingsPage>
     settings = await widget.session.queries.fetch(Queries.chatSettings);
   }
 
-  Widget picker(ChatSetting field, String? value, String label, String help) {
+  Widget picker(ChatSetting field, String? value, String label) {
     final l = context.l10n;
     if (value == null) {
       return TRSelect<String>.loading(
         key: ValueKey(field),
         label: label,
-        helperText: help,
+        inlineValue: true,
         loadingLabel: l.demoLoading,
       );
     }
@@ -55,18 +55,27 @@ class _ChatSettingsPageState extends State<ChatSettingsPage>
       key: ValueKey(field),
       presentation: TRSelectPresentation.adaptive(context),
       label: label,
-      helperText: help,
+      inlineValue: true,
       enabled: !busy,
       value: value,
-      items: field == ChatSetting.defaultSendMode
-          ? [
-              TRSelectItem(value: SendMode.steer.wire, label: l.chatSteer),
-              TRSelectItem(value: SendMode.followUp.wire, label: l.chatQueueHint),
-            ]
-          : [
-              TRSelectItem(value: QueueMode.all.wire, label: l.chatAllTogether),
-              TRSelectItem(value: QueueMode.oneAtATime.wire, label: l.chatOneAtATime),
-            ],
+      items: switch (field) {
+        ChatSetting.defaultSendMode => [
+          TRSelectItem(value: SendMode.steer.wire, label: l.chatSteerChoice, description: l.chatSteerOption),
+          TRSelectItem(value: SendMode.followUp.wire, label: l.chatQueueHint, description: l.chatQueueOption),
+        ],
+        ChatSetting.steeringMode || ChatSetting.followUpMode => [
+          TRSelectItem(
+            value: QueueMode.all.wire,
+            label: l.chatAllTogether,
+            description: field == ChatSetting.steeringMode ? l.chatSteerAllOption : l.chatQueueAllOption,
+          ),
+          TRSelectItem(
+            value: QueueMode.oneAtATime.wire,
+            label: l.chatOneAtATime,
+            description: field == ChatSetting.steeringMode ? l.chatSteerOneOption : l.chatQueueOneOption,
+          ),
+        ],
+      },
       onValueChange: (mode) {
         if (mode == null || mode == value) return;
         run(() async {
@@ -82,19 +91,9 @@ class _ChatSettingsPageState extends State<ChatSettingsPage>
     final section = Section.list(
       title: l.chatQueueTitle,
       children: [
-        picker(
-          ChatSetting.defaultSendMode,
-          settings?.defaultSendMode.wire,
-          l.chatDefaultSend,
-          l.chatDefaultSendDescription,
-        ),
-        picker(ChatSetting.steeringMode, settings?.steeringMode.wire, l.chatSteer, l.chatSteeringDescription),
-        picker(
-          ChatSetting.followUpMode,
-          settings?.followUpMode.wire,
-          l.chatQueueHint,
-          l.chatFollowUpsDescription,
-        ),
+        picker(ChatSetting.defaultSendMode, settings?.defaultSendMode.wire, l.chatDefaultSend),
+        picker(ChatSetting.steeringMode, settings?.steeringMode.wire, l.chatSteerHandling),
+        picker(ChatSetting.followUpMode, settings?.followUpMode.wire, l.chatQueueHandling),
       ],
     );
     return SettingsPage(

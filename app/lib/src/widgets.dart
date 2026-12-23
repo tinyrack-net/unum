@@ -22,6 +22,7 @@ class AppDensity extends StatelessWidget {
     return TRUiDensityScope(
       density: phone ? TRUiDensity.comfortable : TRUiDensity.standard,
       controlSize: phone ? null : UnumSize.desktopForm,
+      popupSize: phone ? UnumSize.touch : UnumSize.desktopChrome,
       child: TRAdaptiveActions(child: child),
     );
   }
@@ -347,6 +348,7 @@ class PageBody extends StatelessWidget {
       body: TRUiDensityScope(
         density: TRUiDensityScope.of(context),
         controlSize: TRUiDensityScope.controlSizeOf(context),
+        popupSize: TRUiDensityScope.popupSizeOf(context),
         child: Builder(
           builder: (context) {
             Widget content(Widget child) => Center(
@@ -371,7 +373,9 @@ class PageBody extends StatelessWidget {
       ),
     );
     // Match the split navigation header on the first frame, including skeletons.
-    return compact ? pane : TRUiDensityScope(controlSize: UnumSize.desktopForm, child: pane);
+    return compact
+        ? pane
+        : TRUiDensityScope(controlSize: UnumSize.desktopForm, popupSize: UnumSize.desktopChrome, child: pane);
   }
 }
 
